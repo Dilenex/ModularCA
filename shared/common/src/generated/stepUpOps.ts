@@ -129,6 +129,7 @@ export const StepUpOps = {
     RevokeSshCert: 'revoke-ssh-cert',
     CreateEnrollmentSecret: 'create-enrollment-secret',
     CreateEabKey: 'create-eab-key',
+    DeactivateAcmeAccount: 'deactivate-acme-account',
     ManageUserBadge: 'manage-user-badge',
     CreateSpace: 'create-space',
     CreateCertProfile: 'create-cert-profile',

@@ -4,8 +4,9 @@ import type { ProfileUsageModel } from '@shared/generated';
 import { apiGet } from '../../api/client';
 import ConfirmModal from '../../components/ConfirmModal';
 import { actionButtonDanger } from '@shared/components/actionButtons';
+import { Tag } from '@shared/components/cards/StatusBadge';
 import { PROFILE_TYPES, type ProfileType } from './profileRoutes';
-import { countedLines, deleteDisabledReason, historyLine, usagePath, userKindLabel, userLink, userText } from './profileUsage';
+import { UNUSED_TITLE, countedLines, deleteDisabledReason, historyLine, listedUnused, usagePath, userKindLabel, userLink, userText } from './profileUsage';
 
 /**
  * What uses one profile, from GET .../usage (the answer that also refuses its delete). Loads
@@ -35,25 +36,25 @@ export const UsedByList: React.FC<{ usage: ProfileUsageModel }> = ({ usage }) =>
     const counted = countedLines(usage);
     const history = historyLine(usage);
     if (!usage.systemPurpose && usage.users.length === 0 && counted.length === 0 && !history)
-        return <p className="text-xs text-ink-muted">Nothing uses this profile.</p>;
+        return <p className="text-sm text-ink-muted">Nothing uses this profile.</p>;
     return (
         <div className="space-y-1">
-            {usage.systemPurpose && <p className="text-xs text-ink">Found by its name: {usage.systemPurpose}.</p>}
+            {usage.systemPurpose && <p className="text-sm text-ink">Found by its name: {usage.systemPurpose}.</p>}
             {usage.users.length > 0 && (
-                <ul className="text-xs space-y-0.5">
+                <ul className="text-sm space-y-0.5">
                     {usage.users.map((u, i) => {
                         const to = userLink(u);
                         return (
                             <li key={`${u.kind}-${u.id ?? u.name}-${i}`} className="flex gap-2">
-                                <span className="text-ink-muted w-32 shrink-0">{userKindLabel(u)}</span>
+                                <span className="text-ink-muted w-36 shrink-0">{userKindLabel(u)}</span>
                                 {to ? <Link to={to} className="text-accent-ink hover:underline">{userText(u)}</Link> : <span className="text-ink">{userText(u)}</span>}
                             </li>
                         );
                     })}
                 </ul>
             )}
-            {counted.map((line) => <p key={line} className="text-xs text-ink">{line}</p>)}
-            {history && <p className="text-xs text-ink-muted">{history}</p>}
+            {counted.map((line) => <p key={line} className="text-sm text-ink">{line}</p>)}
+            {history && <p className="text-sm text-ink-muted">{history}</p>}
         </div>
     );
 };
@@ -61,15 +62,19 @@ export const UsedByList: React.FC<{ usage: ProfileUsageModel }> = ({ usage }) =>
 /** A profile's Used by list, loaded on its own: for the side panel and the profile's page. */
 export const ProfileUsedBy: React.FC<{ type: ProfileType; id: string; refresh?: unknown }> = ({ type, id, refresh }) => {
     const { usage, loading, failed } = useProfileUsage(type, id, refresh);
-    if (loading) return <p className="text-xs text-ink-muted">Loading…</p>;
-    if (failed || !usage) return <p className="text-xs text-ink-muted">What uses it could not be read.</p>;
+    if (loading) return <p className="text-sm text-ink-muted">Loading…</p>;
+    if (failed || !usage) return <p className="text-sm text-ink-muted">What uses it could not be read.</p>;
     return <UsedByList usage={usage} />;
 };
 
-/** The side panel's Used by block. */
+/** The "Unused" mark beside a profile's name in a list, from the list's own `inUse`. */
+export const UnusedTag: React.FC<{ profile: { inUse?: boolean | null } }> = ({ profile }) =>
+    listedUnused(profile) ? <span title={UNUSED_TITLE} className="shrink-0"><Tag label="Unused" /></span> : null;
+
+/** The side panel's Used by block: its label and rows at the size of the fields above it. */
 export const DrawerUsedBy: React.FC<{ type: ProfileType; id: string }> = ({ type, id }) => (
     <div className="py-2">
-        <span className="text-xs text-ink-muted">Used by</span>
+        <span className="label-caps">Used by</span>
         <div className="mt-1"><ProfileUsedBy type={type} id={id} /></div>
     </div>
 );

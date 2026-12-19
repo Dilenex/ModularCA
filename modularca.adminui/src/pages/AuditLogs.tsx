@@ -91,7 +91,7 @@ const ActorCell: React.FC<{ log: any; canOpenUsers?: boolean }> = ({ log, canOpe
 /// </summary>
 export function buildColumns(tab: Tab, opts: { canOpenUsers?: boolean } = {}): DataTableColumn<any>[] {
     const cat = tabCategory(tab);
-    const timeCol: DataTableColumn<any> = { key: 'timestamp', header: 'Timestamp', card: 'fact', defaultWidth: 190, minWidth: 160, sortable: tab === 'General', sortValue: (l) => (l.timestamp ? new Date(l.timestamp) : null), exportValue: (l) => (l.timestamp ? new Date(l.timestamp).toISOString() : ''), render: (l) => <Timestamp value={l.timestamp} className="text-xs text-ink-muted" /> };
+    const timeCol: DataTableColumn<any> = { key: 'timestamp', header: 'Timestamp', dateTime: true, card: 'fact', defaultWidth: 190, minWidth: 160, sortable: tab === 'General', sortValue: (l) => (l.timestamp ? new Date(l.timestamp) : null), exportValue: (l) => (l.timestamp ? new Date(l.timestamp).toISOString() : ''), render: (l) => <Timestamp value={l.timestamp} className="text-xs text-ink-muted" /> };
 
     if (cat === 'network') {
         return [

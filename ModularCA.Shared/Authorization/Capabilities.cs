@@ -26,6 +26,7 @@ public static class Capabilities
     // CA management
     public const string CaView = "ca.view";
     public const string CaManage = "ca.manage";
+    public const string CaApprove = "ca.approve";
 
     // Group & user management
     public const string GroupView = "group.view";
@@ -43,7 +44,7 @@ public static class Capabilities
         CertRequest, CertView, CertRevoke, CertReissue, CertApprove,
         ProfileView, ProfileUse, ProfileManage, ProfileAssign,
         TokenCreate, TokenManage,
-        CaView, CaManage,
+        CaView, CaManage, CaApprove,
         GroupView, GroupManage, UserManage,
         AuditView, BackupManage, SystemManage
     };
@@ -55,14 +56,17 @@ public static class Capabilities
     /// Capabilities granted to the Operator template. It carries <see cref="ProfileUse"/> since
     /// 0.4.4: approving and issuing ask for it on the signing and certificate profile, and
     /// without it the template's own <see cref="CertApprove"/> could approve nothing. The
-    /// migration <c>OperatorRoleUsesProfiles</c> adds it to installs from before.
+    /// migration <c>OperatorRoleUsesProfiles</c> adds it to installs from before. Since 0.4.7 it
+    /// carries <see cref="CaApprove"/> in place of <see cref="CaManage"/>: an operator approves
+    /// ceremonies about CA keys but no longer starts them or changes a CA or its settings. The
+    /// migration <c>OperatorApprovesWithoutManaging</c> makes the same change on installs from before.
     /// </summary>
     public static readonly string[] OperatorTemplate = new[]
     {
         CertRequest, CertView, CertRevoke, CertReissue, CertApprove,
         ProfileView, ProfileUse, ProfileAssign,
         TokenCreate, TokenManage,
-        CaView, CaManage,
+        CaView, CaApprove,
         GroupView
     };
 

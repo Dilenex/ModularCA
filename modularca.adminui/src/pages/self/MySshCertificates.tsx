@@ -355,7 +355,7 @@ export const MySshCertificatesTab: React.FC = () => {
             exportValue: namesOf, render: (c) => <span className="data-mono text-ink-muted">{namesOf(c)}</span>,
         },
         {
-            key: 'validBefore', header: 'Valid until', defaultWidth: 200, truncate: false,
+            key: 'validBefore', header: 'Valid until', dateTime: true, defaultWidth: 200, truncate: false,
             exportValue: (c) => dayTimeText(c.validBefore),
             render: (c) => <span className="text-xs text-ink-muted whitespace-nowrap tabular-nums">{dayTimeText(c.validBefore)}</span>,
         },

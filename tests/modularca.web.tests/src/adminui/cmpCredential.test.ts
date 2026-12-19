@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-    buildOpensslCmpCommand, commonNameOf, drawerTitle, isCmpCredentialRow,
-    signingProfileLabel, tokenColumnLabel, validateReferenceValue,
+    buildOpensslCmpCommand, drawerTitle, isCmpCredentialRow, tokenColumnLabel, validateReferenceValue,
 } from '@adminui/components/cmpCredential';
 
 /**
@@ -36,6 +35,11 @@ describe('CMP credential rows', () => {
         expect(drawerTitle({ usedForCmp: true, cmpReferenceValue: 'printer-fleet' })).toBe('CMP credential printer-fleet');
         expect(drawerTitle({ id: '8f14e45f-ceea-467a-9b3b-000000000000' })).toBe('Token 8f14e45f…');
     });
+
+    it('title the drawer by the name it was given, when it has one', () => {
+        expect(drawerTitle({ name: '  Lobby kiosk ', id: '8f14e45f-ceea-467a-9b3b-000000000000' })).toBe('Lobby kiosk');
+        expect(drawerTitle({ name: ' ', usedForCmp: true, cmpReferenceValue: 'printers' })).toBe('CMP credential printers');
+    });
 });
 
 describe('reference value validation', () => {
@@ -53,29 +57,16 @@ describe('reference value validation', () => {
     });
 });
 
-describe('signing profile labels', () => {
-    it('append the issuing CA common name when the API supplied the issuer', () => {
-        expect(signingProfileLabel({ id: '1', name: 'CMP Devices', issuer: { subjectDN: 'CN=Staging CA R1,O=Staging,C=US' } }))
-            .toBe('CMP Devices — Staging CA R1');
-        expect(signingProfileLabel({ id: '1', name: 'CMP Devices' })).toBe('CMP Devices');
-    });
-
-    it('fall back to the whole DN when it has no CN', () => {
-        expect(commonNameOf('O=Staging,C=US')).toBe('O=Staging,C=US');
-        expect(commonNameOf('C=US, CN=With Space')).toBe('With Space');
-    });
-});
-
 describe('the example command', () => {
-    it('names the endpoint and reference, and never carries the secret', () => {
-        const cmd = buildOpensslCmpCommand('https://ca4.example.test', 'staging-ca-r1', 'cmp-probe');
-        expect(cmd).toContain('-server https://ca4.example.test/cmp/staging-ca-r1');
+    it('names the address the server gave and the reference, and never carries the secret', () => {
+        const cmd = buildOpensslCmpCommand('https://ca.example.test/cmp/staging-ca-r1', 'cmp-probe');
+        expect(cmd).toContain('-server https://ca.example.test/cmp/staging-ca-r1');
         expect(cmd).toContain('-ref "cmp-probe"');
         expect(cmd).toContain('<shared secret>');
         expect(cmd).toContain('-cmd ir');
     });
 
-    it('leaves a visible placeholder when the CA label is unknown', () => {
-        expect(buildOpensslCmpCommand('https://x', null, 'r')).toContain('/cmp/<ca-label>');
+    it('leaves a visible placeholder when the server gave no address', () => {
+        expect(buildOpensslCmpCommand(null, 'r')).toContain('-server <CMP address of the CA>');
     });
 });

@@ -52,19 +52,26 @@ public sealed record ControlledSourceFilter(
 /// <item>system-admin: <c>system.manage</c> at system scope.</item>
 /// <item>space-admin(T): <c>system.manage</c> space-wide in T.</item>
 /// <item>ca-admin(X): <c>system.manage</c> on CA X.</item>
-/// <item>space-operator(T): <c>ca.manage</c> space-wide in T, which makes the holder a key-ceremony
-/// approver for the space.</item>
-/// <item>ca-operator(X): <c>ca.manage</c> on CA X, which makes the holder an approver and issuer of
-/// that CA's certificate requests. It approves no key ceremony.</item>
-/// <item>system-operator: <c>ca.manage</c> at instance scope, which makes the holder a key-ceremony
-/// approver for every space and the instance.</item>
+/// <item>space-manager(T), ca-manager(X), system-manager: <c>ca.manage</c> space-wide in T, on CA
+/// X, or at instance scope (since 0.4.7). A manager tier dominates the operator tier of its scope;
+/// no operator tier dominates it.</item>
+/// <item>space-operator(T): <c>ca.approve</c> space-wide in T; the holder approves the space's
+/// key ceremonies.</item>
+/// <item>ca-operator(X): <c>ca.approve</c> on CA X. Since 2026-12-18 the holder approves the key
+/// ceremonies of X's space acting on X (<c>CeremonySubjectCas</c>), and none of an instance CA.</item>
+/// <item>system-operator: <c>ca.approve</c> at instance scope; the holder approves key
+/// ceremonies for every space and the instance.</item>
+/// <item>No operator tier approves a privileged-account change, its own tier's included
+/// (<see cref="ControlledTier.Dominates"/>).</item>
 /// </list>
-/// <c>audit.view</c> alone (auditor) confers no tier.
+/// Before 0.4.7 <c>ca.manage</c> conferred the operator tier; the migration gives every holder of
+/// <c>ca.manage</c> <c>ca.approve</c> too, so each keeps the operator tier and gains the manager
+/// tier above it. <c>audit.view</c> alone (auditor) and <c>cert.approve</c> confer no tier.
 /// </summary>
 public static class ControlledTierResolver
 {
     /// <summary>Capabilities that can confer a controlled tier at some scope.</summary>
-    public static readonly string[] ControlledCapabilities = { Capabilities.SystemManage, Capabilities.CaManage };
+    public static readonly string[] ControlledCapabilities = { Capabilities.SystemManage, Capabilities.CaManage, Capabilities.CaApprove };
 
     /// <summary>True when <paramref name="capability"/> can confer a controlled tier at some scope.</summary>
     public static bool IsControlledCapability(string? capability) =>
@@ -75,7 +82,7 @@ public static class ControlledTierResolver
     /// <paramref name="spaceId"/> and <paramref name="caId"/> are null, a CA when
     /// <paramref name="caId"/> is set (which wins over the space), otherwise space-wide.
     /// <paramref name="caSpaceId"/> is stamped on CA tiers so a space admin can dominate them.
-    /// <c>ca.manage</c> on one CA confers ca-operator.
+    /// <c>ca.manage</c> confers a manager tier and <c>ca.approve</c> an operator tier of the scope.
     /// </summary>
     public static ControlledTier? TierFor(string capability, Guid? spaceId, Guid? caId, Guid? caSpaceId)
     {
@@ -86,6 +93,13 @@ public static class ControlledTierResolver
             return new ControlledTier(ControlledTierLevel.SystemAdmin, null);
         }
         if (string.Equals(capability, Capabilities.CaManage, StringComparison.OrdinalIgnoreCase))
+        {
+            if (caId != null) return new ControlledTier(ControlledTierLevel.CaManager, caId) { SpaceId = caSpaceId };
+            return spaceId != null
+                ? new ControlledTier(ControlledTierLevel.SpaceManager, null) { SpaceId = spaceId }
+                : new ControlledTier(ControlledTierLevel.SystemManager, null);
+        }
+        if (string.Equals(capability, Capabilities.CaApprove, StringComparison.OrdinalIgnoreCase))
         {
             if (caId != null) return new ControlledTier(ControlledTierLevel.CaOperator, caId) { SpaceId = caSpaceId };
             return spaceId != null
@@ -189,12 +203,17 @@ public static class ControlledTierResolver
     /// <summary>
     /// Every controlled tier held by every (non-deleted) user, or by <paramref name="userId"/> only,
     /// after disregarding the sources named in <paramref name="exclusions"/>. When
-    /// <paramref name="only"/> is set, just the sources it lists count (a worn badge).
+    /// <paramref name="only"/> is set, just the sources it lists count (a worn badge). When
+    /// <paramref name="capabilities"/> is set, only tiers those controlled capabilities confer count
+    /// (a ceremony approver needs <c>ca.approve</c>, not <c>ca.manage</c>); system-super counts always.
     /// </summary>
     public static async Task<List<ControlledHolding>> LoadHoldingsAsync(
-        ModularCADbContext db, Guid? userId, ControlledSourceExclusions? exclusions, ControlledSourceFilter? only = null)
+        ModularCADbContext db, Guid? userId, ControlledSourceExclusions? exclusions, ControlledSourceFilter? only = null,
+        IReadOnlyCollection<string>? capabilities = null)
     {
-        var caps = ControlledCapabilities;
+        var caps = capabilities == null
+            ? ControlledCapabilities
+            : ControlledCapabilities.Where(c => capabilities.Contains(c, StringComparer.OrdinalIgnoreCase)).ToArray();
         var ignoreGroup = exclusions?.GroupId;
         var ignoreRole = exclusions?.RoleId;
         var ignoreRoleCaps = exclusions?.RoleCapabilities;

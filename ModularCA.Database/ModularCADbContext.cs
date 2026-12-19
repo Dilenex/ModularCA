@@ -318,6 +318,8 @@ public partial class ModularCADbContext : DbContext
             // The lifecycle checks join requests to the certificates they renew
             // (CertificateLifecycle.ResolveReplacementsAsync, PendingRenewalsAsync).
             entity.HasIndex(c => c.RenewalOfCertificateId);
+            // The enrollment page lists the requests made with one token.
+            entity.HasIndex(c => c.EnrollmentTokenId);
             entity.HasOne(c => c.IssuedCertificate)
                   .WithMany()
                   .HasForeignKey(c => c.IssuedCertificateId)
@@ -793,8 +795,17 @@ public partial class ModularCADbContext : DbContext
         modelBuilder.Entity<AcmeNonceEntity>()
             .HasIndex(n => n.Value).IsUnique();
 
-        modelBuilder.Entity<AcmeEabKeyEntity>()
-            .HasIndex(e => e.KeyId).IsUnique();
+        modelBuilder.Entity<AcmeEabKeyEntity>(entity =>
+        {
+            entity.HasIndex(e => e.KeyId).IsUnique();
+            entity.HasIndex(e => e.CertificateAuthorityId);
+            // A key bound to a CA goes with it: left behind it would be accepted nowhere, and
+            // unbinding it would widen it to every CA.
+            entity.HasOne<CertificateAuthorityEntity>()
+                  .WithMany()
+                  .HasForeignKey(e => e.CertificateAuthorityId)
+                  .OnDelete(DeleteBehavior.Cascade);
+        });
 
         modelBuilder.Entity<EnrollmentTokenEntity>(entity =>
         {

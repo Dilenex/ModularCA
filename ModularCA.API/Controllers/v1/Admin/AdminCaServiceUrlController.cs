@@ -17,11 +17,12 @@ namespace ModularCA.API.Controllers.v1.Admin;
 /// always auto-generated from the base URL at cert-build time; no per-field overrides are stored.
 /// CreateOrUpdate/Delete/GetByCa resolve the owning CA through the
 /// cert → CertificateAuthority map, enforce the caller's <see cref="SpaceFence"/>, and audit-log the
-/// before/after <c>PublicBaseUrl</c> on every change.
+/// before/after <c>PublicBaseUrl</c> on every change. Reads need <c>cert.revoke</c> (the
+/// <c>CaOperator</c> policy), changes <c>ca.manage</c> (the <c>CaAdmin</c> policy).
 /// </summary>
 [ApiController]
 [Route("api/v1/admin/ca-service-urls")]
-[Authorize(Policy = "CaOperator")]
+[Authorize]
 [NodeRole(ProcessRole.Control)]
 public class AdminCaServiceUrlController(
     ICaServiceUrlService caServiceUrlService,
@@ -32,16 +33,16 @@ public class AdminCaServiceUrlController(
 {
     /// <summary>
     /// Resolves the CA owning a given CA-certificate id and verifies that
-    /// the caller's <see cref="SpaceFence"/> admits the CA's scope. Returns the CA
-    /// entity (for audit-log enrichment) when access is granted, or null on deny or for a
-    /// deleted CA.
+    /// the caller's <see cref="SpaceFence"/> for <paramref name="capability"/> admits the CA's
+    /// scope. Returns the CA entity (for audit-log enrichment) when access is granted, or null on
+    /// deny or for a deleted CA.
     /// </summary>
-    private async Task<Shared.Entities.CertificateAuthorityEntity?> ResolveOwningCaAsync(Guid caCertificateId)
+    private async Task<Shared.Entities.CertificateAuthorityEntity?> ResolveOwningCaAsync(Guid caCertificateId, string capability)
     {
         var ca = await db.CertificateAuthorities
             .AsNoTracking()
             .FirstOrDefaultAsync(c => c.CertificateId == caCertificateId);
-        return ca != null && SpaceFence.From(HttpContext, Capabilities.CertRevoke).Allows(ca.SpaceId) ? ca : null;
+        return ca != null && SpaceFence.From(HttpContext, capability).Allows(ca.SpaceId) ? ca : null;
     }
 
     /// <summary>
@@ -49,6 +50,7 @@ public class AdminCaServiceUrlController(
     /// <see cref="SpaceFence"/>; an instance-wide caller sees all.
     /// </summary>
     [HttpGet]
+    [Authorize(Policy = "CaOperator")]
     public async Task<IActionResult> GetAll()
     {
         var all = await caServiceUrlService.GetAllAsync();
@@ -83,10 +85,11 @@ public class AdminCaServiceUrlController(
     /// <see cref="SpaceFence"/>, so the reply does not reveal whether the CA exists.
     /// </summary>
     [HttpGet("{caCertificateId:guid}")]
+    [Authorize(Policy = "CaOperator")]
     public async Task<IActionResult> GetByCa(Guid caCertificateId)
     {
         // Space fence — 404 on mismatch to avoid existence oracles.
-        var owningCa = await ResolveOwningCaAsync(caCertificateId);
+        var owningCa = await ResolveOwningCaAsync(caCertificateId, Capabilities.CertRevoke);
         if (owningCa == null)
             return NotFound();
 
@@ -105,6 +108,7 @@ public class AdminCaServiceUrlController(
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{caCertificateId:guid}")]
+    [Authorize(Policy = "CaAdmin")]
     [RequireStepUp(StepUpOps.UpdateCaServiceUrl, "caCertificateId")]
     public async Task<IActionResult> CreateOrUpdate(Guid caCertificateId, [FromBody] CaServiceUrlRequest request)
     {
@@ -115,7 +119,7 @@ public class AdminCaServiceUrlController(
         // Resolve the owning CA and enforce space access before
         // the write lands. A compromised or over-delegated SystemOperator can no
         // longer redirect another space's AIA/CDP/OCSP URLs.
-        var owningCa = await ResolveOwningCaAsync(caCertificateId);
+        var owningCa = await ResolveOwningCaAsync(caCertificateId, Capabilities.CaManage);
         if (owningCa == null)
             return NotFound();
 
@@ -147,11 +151,12 @@ public class AdminCaServiceUrlController(
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{caCertificateId:guid}")]
+    [Authorize(Policy = "CaAdmin")]
     [RequireStepUp(StepUpOps.DeleteCaServiceUrl, "caCertificateId")]
     public async Task<IActionResult> Delete(Guid caCertificateId)
     {
         // Space fence.
-        var owningCa = await ResolveOwningCaAsync(caCertificateId);
+        var owningCa = await ResolveOwningCaAsync(caCertificateId, Capabilities.CaManage);
         if (owningCa == null)
             return NotFound();
 

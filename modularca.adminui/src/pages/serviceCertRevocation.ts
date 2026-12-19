@@ -57,6 +57,14 @@ export function serviceRevocationNotice(use: CaServiceUse, hold: boolean): Notic
 }
 
 /** Where a service certificate is replaced, or its key seen: the CA page's Services tab, or Keys & Renewal for an older key. */
+/**
+ * Whether the reader may revoke, hold or release a certificate: always for a leaf, and only with
+ * ca.manage (`managesCas`) for a CA certificate or a service certificate a CA uses, as the server asks.
+ */
+export function mayChangeRevocation(cert: { isCA?: boolean | null; caServiceUse?: unknown }, managesCas: boolean): boolean {
+    return managesCas || (!cert.isCA && !cert.caServiceUse);
+}
+
 export function caServicePageHref(use: CaServiceUse): string {
     return caDetailHref(use.caId, use.currentKey ? 'services' : 'keys');
 }

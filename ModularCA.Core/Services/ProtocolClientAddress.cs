@@ -1,3 +1,5 @@
+using ModularCA.Shared.Models.Config;
+
 namespace ModularCA.Core.Services;
 
 /// <summary>
@@ -40,5 +42,24 @@ public static class ProtocolClientAddress
             "OCSP" => string.IsNullOrWhiteSpace(caPublicBaseUrl) ? null : $"{caPublicBaseUrl.Trim().TrimEnd('/')}/ocsp",
             _ => null,
         };
+    }
+
+    /// <summary>
+    /// The public HTTPS base URL the addresses are built on, without a trailing slash: the
+    /// configured public name, or while none is set the request's own HTTPS origin, or over plain
+    /// HTTP the origin the request is redirected to, as <c>/api/v1/public/info</c> reports it.
+    /// </summary>
+    /// <param name="config">The system configuration.</param>
+    /// <param name="requestIsHttps">Whether the request asking came over HTTPS.</param>
+    /// <param name="requestAuthority">The request's host and port, as it named them.</param>
+    /// <param name="requestHostName">The request's host name alone.</param>
+    public static string HttpsBase(SystemConfig config, bool requestIsHttps, string requestAuthority, string? requestHostName)
+    {
+        var https = !string.IsNullOrWhiteSpace(config.Https.PublicDomain)
+            ? config.Https.GetPublicHttpsBaseUrl()
+            : requestIsHttps
+                ? $"https://{requestAuthority}"
+                : Hostnames.HttpsRedirectTarget.Build(requestHostName, string.Empty, config);
+        return https.TrimEnd('/');
     }
 }

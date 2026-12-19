@@ -27,6 +27,7 @@ const ca = (id: string, isSshCa: boolean, spaceId: string | null, ...capabilitie
 });
 
 const sshOperator: EffectiveCapabilities = { system: [], cas: [ca('fleet-ssh', true, null, Capabilities.CertRevoke, Capabilities.CertView, Capabilities.CertRequest)] };
+const sshManager: EffectiveCapabilities = { system: [], cas: [ca('fleet-ssh', true, null, Capabilities.CaManage, Capabilities.CertRevoke, Capabilities.CertView)] };
 const sshAuditor: EffectiveCapabilities = { system: [], cas: [ca('fleet-ssh', true, null, Capabilities.CertView, Capabilities.AuditView)] };
 const sshRequester: EffectiveCapabilities = { system: [], cas: [ca('fleet-ssh', true, null, Capabilities.CertRequest, Capabilities.CertView)] };
 const x509Admin: EffectiveCapabilities = { system: [], cas: [ca('acme-root', false, 's1', Capabilities.CaManage, Capabilities.CertRevoke, Capabilities.CertView, Capabilities.CertRequest)] };
@@ -67,9 +68,12 @@ describe('the menus', () => {
 
 describe('who is shown an SSH tab', () => {
     it('asks what the routes of each tab ask, on an SSH CA or at system scope', () => {
-        expect(canUseSshTab(sshOperator, 'keys')).toBe(true);
+        // Since 0.4.7 the keys tab, where a key is disabled, is for who manages the SSH CA (ca.manage);
+        // an operator signs and sees the certificates.
+        expect(canUseSshTab(sshOperator, 'keys')).toBe(false);
         expect(canUseSshTab(sshOperator, 'certificates')).toBe(true);
         expect(canUseSshTab(sshOperator, 'sign')).toBe(true);
+        expect(canUseSshTab(sshManager, 'keys')).toBe(true);
 
         // cert.view lists certificates; it neither lists the keys nor signs.
         expect(canUseSshTab(sshAuditor, 'certificates')).toBe(true);
@@ -131,11 +135,15 @@ describe('who is shown an SSH tab', () => {
 
 describe('the gates of the pages that carry an SSH tab', () => {
     it('admit the X.509 rule under the scope, or the SSH tab under any console scope', () => {
-        // An SSH operator holds no ca.manage, and opens Authorities for its SSH tab.
+        // A manager of an SSH CA holds no ca.manage in a space, and opens Authorities for its SSH tab.
+        expect(gateAllows(sshManager, CA_MANAGE_SPACE, acme)).toBe(false);
+        expect(gateAllows(sshManager, AUTHORITIES, ALL_SCOPE)).toBe(true);
+        expect(gateAllows(sshManager, AUTHORITIES, fleetSsh)).toBe(true);
+        expect(gateAllows(sshManager, AUTHORITIES, acme)).toBe(true);
+        // Since 0.4.7 an SSH operator does not open Authorities; it signs from Request Certificate.
         expect(gateAllows(sshOperator, CA_MANAGE_SPACE, ALL_SCOPE)).toBe(false);
-        expect(gateAllows(sshOperator, AUTHORITIES, ALL_SCOPE)).toBe(true);
-        expect(gateAllows(sshOperator, AUTHORITIES, fleetSsh)).toBe(true);
-        expect(gateAllows(sshOperator, AUTHORITIES, acme)).toBe(true);
+        expect(gateAllows(sshOperator, AUTHORITIES, ALL_SCOPE)).toBe(false);
+        expect(gateAllows(sshOperator, AUTHORITIES, fleetSsh)).toBe(false);
         expect(gateAllows(sshOperator, CERTIFICATE_REQUEST, ALL_SCOPE)).toBe(true);
 
         // An SSH auditor lists certificates and can neither sign nor list keys.

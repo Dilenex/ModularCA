@@ -6,7 +6,7 @@ namespace ModularCA.Core.Services;
 
 /// <summary>
 /// Warns when the instance's key-ceremony quorum cannot be met: a ceremony on an instance CA is
-/// approved by holders of <c>system.manage</c> or system-scoped <c>ca.manage</c>, and the
+/// approved by holders of <c>system.manage</c> or system-scoped <c>ca.approve</c>, and the
 /// initiator never counts, so a quorum of N needs N + 1 eligible accounts.
 /// </summary>
 public static class InstanceQuorumCheck
@@ -19,7 +19,7 @@ public static class InstanceQuorumCheck
             ? null
             : $"The instance requires {Math.Max(1, required)} approval(s) for key ceremonies on instance CAs, but only {eligible} "
               + $"account(s) can approve one. The initiator never counts, so {needed} are needed. Lower "
-              + "CeremonyRequiredApprovals in the security policy, or give more accounts ca.manage at system scope.";
+              + "CeremonyRequiredApprovals in the security policy, or give more accounts ca.approve at system scope.";
     }
 
     /// <summary>
@@ -31,7 +31,7 @@ public static class InstanceQuorumCheck
         var policy = await new EffectivePolicyResolver(db).ResolveAsync(null, ct);
         if (!policy.RequireKeyCeremony)
             return null;
-        var caps = new[] { Capabilities.SystemManage, Capabilities.CaManage };
+        var caps = new[] { Capabilities.SystemManage, Capabilities.CaApprove };
 
         var viaGroupGrants = db.CapabilityGrants
             .Where(g => g.Group.IsSystemGroup && g.ResourceType == null && caps.Contains(g.Capability))

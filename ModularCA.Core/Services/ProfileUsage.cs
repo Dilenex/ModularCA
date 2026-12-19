@@ -3,7 +3,9 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using ModularCA.Database;
 using ModularCA.Shared.Entities;
+using ModularCA.Shared.Enrollment;
 using ModularCA.Shared.Errors;
+using ModularCA.Shared.Interfaces;
 using ModularCA.Shared.Models.ProfileUsage;
 using ModularCA.Shared.Utils;
 
@@ -43,6 +45,11 @@ public enum ProfileKind
 /// A user the caller may not see (another space) is counted in
 /// <see cref="ProfileUsageModel.HiddenUsers"/>, never named, in the list and in a refusal.
 /// </para>
+/// <para>
+/// OCSP issues nothing under a profile, so an OCSP configuration or default that names one is no
+/// user. A protocol switched off for its CA or instance-wide is still a user, marked
+/// <see cref="ProfileUserModel.Off"/>: it names the profile and keeps it from deletion.
+/// </para>
 /// </summary>
 public static class ProfileUsage
 {
@@ -54,6 +61,9 @@ public static class ProfileUsage
 
     private static readonly string[] LiveBulkReissueStates =
         [BulkReissueStates.Planning, BulkReissueStates.Planned, BulkReissueStates.Running, BulkReissueStates.Canceling];
+
+    /// <summary>The protocol that issues nothing under a profile: a configuration or default of it that names one is no user.</summary>
+    private const string NoProfileProtocol = "OCSP";
 
     /// <summary>A user found, with the scope that decides whether the caller may see it.</summary>
     private sealed record Found(ProfileUserModel User, Guid? SpaceId, bool Unscoped = false);
@@ -77,20 +87,22 @@ public static class ProfileUsage
     /// <param name="kind">The kind of profile.</param>
     /// <param name="id">The profile.</param>
     /// <param name="caVisible">Whether the caller may see a thing of the given space (null for the instance); null to name everything.</param>
+    /// <param name="protocolOn">Whether a protocol is switched on instance-wide, by its name ("EST"); null takes every protocol as on.</param>
     /// <param name="ct">Cancellation token.</param>
     public static async Task<ProfileUsageModel?> ForAsync(ModularCADbContext db, ProfileKind kind, Guid id,
-        Func<Guid?, bool>? caVisible = null, CancellationToken ct = default)
+        Func<Guid?, bool>? caVisible = null, CancellationToken ct = default, Func<string, bool>? protocolOn = null)
     {
         var name = await NameAsync(db, kind, id, ct);
         if (name == null)
             return null;
 
         var usage = new ProfileUsageModel();
+        var on = protocolOn ?? (_ => true);
         var found = kind switch
         {
-            ProfileKind.Certificate => await CertificateUsersAsync(db, id, name, usage, ct),
-            ProfileKind.Signing => await SigningUsersAsync(db, id, usage, ct),
-            ProfileKind.Request => await RequestUsersAsync(db, id, usage, ct),
+            ProfileKind.Certificate => await CertificateUsersAsync(db, id, name, usage, on, ct),
+            ProfileKind.Signing => await SigningUsersAsync(db, id, usage, on, ct),
+            ProfileKind.Request => await RequestUsersAsync(db, id, usage, on, ct),
             _ => await SshUsersAsync(db, kind, id, ct),
         };
 
@@ -103,6 +115,137 @@ public static class ProfileUsage
         }
         usage.DeleteBlockedReason = BlockedReason(kind, name, usage);
         return usage;
+    }
+
+    /// <summary>
+    /// Whether a protocol is switched on instance-wide, by its feature flag, for
+    /// <see cref="ForAsync"/>'s <c>protocolOn</c>; null, every protocol taken as on, without flags.
+    /// </summary>
+    /// <param name="flags">The feature flags, or null.</param>
+    public static Func<string, bool>? ProtocolOn(IFeatureFlagService? flags) =>
+        flags == null ? null : protocol => flags.IsEnabled(ProtocolCompatibility.FeatureFlagName(protocol));
+
+    /// <summary>
+    /// Which of <paramref name="ids"/> (X.509 profiles of <paramref name="kind"/>) anything uses
+    /// now, by the users <see cref="ForAsync"/> lists, history aside: the "In use" mark of a
+    /// profile list, in a fixed number of queries whatever the number of profiles. Users in spaces
+    /// the caller cannot see count, as <see cref="ProfileUsageModel.HiddenUsers"/> do; a protocol
+    /// switched off counts, as it keeps the profile from deletion.
+    /// </summary>
+    /// <param name="db">The database.</param>
+    /// <param name="kind">Certificate, Signing or Request; any other kind gives an empty set.</param>
+    /// <param name="ids">The profiles of the list.</param>
+    /// <param name="ct">Cancellation token.</param>
+    public static async Task<HashSet<Guid>> InUseAsync(ModularCADbContext db, ProfileKind kind, IReadOnlyCollection<Guid> ids, CancellationToken ct = default)
+    {
+        var wanted = ids.Distinct().ToList();
+        var used = new HashSet<Guid>();
+        if (wanted.Count == 0)
+            return used;
+        var now = DateTime.UtcNow;
+        var liveCas = db.CertificateAuthorities.AsNoTracking().Select(ca => ca.Id);
+
+        switch (kind)
+        {
+            case ProfileKind.Certificate:
+            {
+                foreach (var p in await db.CertProfiles.AsNoTracking().Where(p => wanted.Contains(p.Id)).Select(p => new { p.Id, p.Name }).ToListAsync(ct))
+                    if (SystemCertProfiles.PurposeOf(p.Name) != null)
+                        used.Add(p.Id);
+                var infra = await db.CertificateAuthorities.IgnoreQueryFilters().AsNoTracking()
+                    .Where(ca => (ca.TsaCertProfileId != null && wanted.Contains(ca.TsaCertProfileId.Value))
+                        || (ca.OcspResponderCertProfileId != null && wanted.Contains(ca.OcspResponderCertProfileId.Value))
+                        || (ca.CmpSignerCertProfileId != null && wanted.Contains(ca.CmpSignerCertProfileId.Value)))
+                    .Select(ca => new { ca.TsaCertProfileId, ca.OcspResponderCertProfileId, ca.CmpSignerCertProfileId })
+                    .ToListAsync(ct);
+                used.UnionWith(infra.SelectMany(ca => new[] { ca.TsaCertProfileId, ca.OcspResponderCertProfileId, ca.CmpSignerCertProfileId }).OfType<Guid>());
+                used.UnionWith(await db.CaProtocolConfigs.AsNoTracking()
+                    .Where(c => c.CertProfileId != null && wanted.Contains(c.CertProfileId.Value) && c.Protocol != NoProfileProtocol && liveCas.Contains(c.CaId))
+                    .Select(c => c.CertProfileId!.Value).ToListAsync(ct));
+                used.UnionWith(await db.ProtocolDefaults.AsNoTracking()
+                    .Where(d => d.CertProfileId != null && wanted.Contains(d.CertProfileId.Value) && d.Protocol != NoProfileProtocol)
+                    .Select(d => d.CertProfileId!.Value).ToListAsync(ct));
+                used.UnionWith(await db.CertificateTemplates.AsNoTracking()
+                    .Where(t => wanted.Contains(t.CertProfileId) && liveCas.Contains(t.CaId))
+                    .Select(t => t.CertProfileId).ToListAsync(ct));
+                used.UnionWith(await db.AllowedCertProfileSigningProfiles.AsNoTracking()
+                    .Where(l => wanted.Contains(l.CertProfileId)).Select(l => l.CertProfileId).ToListAsync(ct));
+                used.UnionWith(await db.CertProfiles.AsNoTracking()
+                    .Where(p => p.InheritsFromId != null && wanted.Contains(p.InheritsFromId.Value))
+                    .Select(p => p.InheritsFromId!.Value).ToListAsync(ct));
+                foreach (var r in await db.RequestProfiles.AsNoTracking().Select(p => new { p.DefaultCertProfileId, p.AllowedCertProfileIds }).ToListAsync(ct))
+                {
+                    if (r.DefaultCertProfileId is Guid d && wanted.Contains(d))
+                        used.Add(d);
+                    used.UnionWith(GuidList(r.AllowedCertProfileIds).Where(wanted.Contains));
+                }
+                used.UnionWith(await db.EnrollmentTokens.AsNoTracking()
+                    .Where(t => t.CertProfileId != null && wanted.Contains(t.CertProfileId.Value) && !t.IsRevoked && t.UsesRemaining > 0 && t.ExpiresAt > now)
+                    .Select(t => t.CertProfileId!.Value).ToListAsync(ct));
+                used.UnionWith(await db.CertificateRequests.AsNoTracking()
+                    .Where(r => r.CertProfileId != null && wanted.Contains(r.CertProfileId.Value) && OpenRequestStatuses.Contains(r.Status))
+                    .Select(r => r.CertProfileId!.Value).ToListAsync(ct));
+                break;
+            }
+            case ProfileKind.Signing:
+            {
+                // A CA's only signing profile: its issuer has no other.
+                var issuers = await db.SigningProfiles.AsNoTracking().Where(p => p.IssuerId != null)
+                    .Select(p => new { p.Id, IssuerId = p.IssuerId!.Value }).ToListAsync(ct);
+                var only = issuers.GroupBy(p => p.IssuerId).Where(g => g.Count() == 1).Select(g => g.Single())
+                    .Where(p => wanted.Contains(p.Id)).ToList();
+                if (only.Count > 0)
+                {
+                    var onlyIssuers = only.Select(p => p.IssuerId).ToList();
+                    var withCa = (await db.CertificateAuthorities.AsNoTracking()
+                        .Where(ca => ca.CertificateId != null && onlyIssuers.Contains(ca.CertificateId.Value))
+                        .Select(ca => ca.CertificateId!.Value).ToListAsync(ct)).ToHashSet();
+                    used.UnionWith(only.Where(p => withCa.Contains(p.IssuerId)).Select(p => p.Id));
+                }
+                used.UnionWith(await db.CaProtocolConfigs.AsNoTracking()
+                    .Where(c => c.SigningProfileId != null && wanted.Contains(c.SigningProfileId.Value) && c.Protocol != NoProfileProtocol && liveCas.Contains(c.CaId))
+                    .Select(c => c.SigningProfileId!.Value).ToListAsync(ct));
+                used.UnionWith(await db.CertificateTemplates.AsNoTracking()
+                    .Where(t => wanted.Contains(t.SigningProfileId) && liveCas.Contains(t.CaId))
+                    .Select(t => t.SigningProfileId).ToListAsync(ct));
+                used.UnionWith(await db.SigningProfiles.AsNoTracking()
+                    .Where(p => p.InheritsFromId != null && wanted.Contains(p.InheritsFromId.Value))
+                    .Select(p => p.InheritsFromId!.Value).ToListAsync(ct));
+                used.UnionWith(await db.EnrollmentTokens.AsNoTracking()
+                    .Where(t => t.SigningProfileId != null && wanted.Contains(t.SigningProfileId.Value) && !t.IsRevoked && t.UsesRemaining > 0 && t.ExpiresAt > now)
+                    .Select(t => t.SigningProfileId!.Value).ToListAsync(ct));
+                used.UnionWith(await db.BulkReissueRuns.AsNoTracking()
+                    .Where(r => r.TargetSigningProfileId != null && wanted.Contains(r.TargetSigningProfileId.Value) && LiveBulkReissueStates.Contains(r.State))
+                    .Select(r => r.TargetSigningProfileId!.Value).ToListAsync(ct));
+                used.UnionWith(await db.CertificateRequests.AsNoTracking()
+                    .Where(r => r.SigningProfileId != null && wanted.Contains(r.SigningProfileId.Value) && OpenRequestStatuses.Contains(r.Status))
+                    .Select(r => r.SigningProfileId!.Value).ToListAsync(ct));
+                break;
+            }
+            case ProfileKind.Request:
+            {
+                used.UnionWith(await db.CaProtocolConfigs.AsNoTracking()
+                    .Where(c => c.RequestProfileId != null && wanted.Contains(c.RequestProfileId.Value) && c.Protocol != NoProfileProtocol && liveCas.Contains(c.CaId))
+                    .Select(c => c.RequestProfileId!.Value).ToListAsync(ct));
+                used.UnionWith(await db.ProtocolDefaults.AsNoTracking()
+                    .Where(d => d.RequestProfileId != null && wanted.Contains(d.RequestProfileId.Value) && d.Protocol != NoProfileProtocol)
+                    .Select(d => d.RequestProfileId!.Value).ToListAsync(ct));
+                used.UnionWith(await db.CertificateTemplates.AsNoTracking()
+                    .Where(t => t.RequestProfileId != null && wanted.Contains(t.RequestProfileId.Value) && liveCas.Contains(t.CaId))
+                    .Select(t => t.RequestProfileId!.Value).ToListAsync(ct));
+                used.UnionWith(await db.RequestProfiles.AsNoTracking()
+                    .Where(p => p.InheritsFromId != null && wanted.Contains(p.InheritsFromId.Value))
+                    .Select(p => p.InheritsFromId!.Value).ToListAsync(ct));
+                used.UnionWith(await db.EnrollmentTokens.AsNoTracking()
+                    .Where(t => t.RequestProfileId != null && wanted.Contains(t.RequestProfileId.Value) && !t.IsRevoked && t.UsesRemaining > 0 && t.ExpiresAt > now)
+                    .Select(t => t.RequestProfileId!.Value).ToListAsync(ct));
+                used.UnionWith(await db.CertificateRequests.AsNoTracking()
+                    .Where(r => r.RequestProfileId != null && wanted.Contains(r.RequestProfileId.Value) && OpenRequestStatuses.Contains(r.Status))
+                    .Select(r => r.RequestProfileId!.Value).ToListAsync(ct));
+                break;
+            }
+        }
+        return used;
     }
 
     /// <summary>
@@ -183,7 +326,7 @@ public static class ProfileUsage
 
     // ---- the users of each kind ----------------------------------------------------------------
 
-    private static async Task<List<Found>> CertificateUsersAsync(ModularCADbContext db, Guid id, string name, ProfileUsageModel usage, CancellationToken ct)
+    private static async Task<List<Found>> CertificateUsersAsync(ModularCADbContext db, Guid id, string name, ProfileUsageModel usage, Func<string, bool> protocolOn, CancellationToken ct)
     {
         usage.SystemPurpose = SystemCertProfiles.PurposeOf(name);
         var found = new List<Found>();
@@ -197,8 +340,9 @@ public static class ProfileUsage
             foreach (var role in InfrastructureCertProfiles.All.Where(r => InfrastructureCertProfiles.ChosenId(ca, r) == id))
                 found.Add(new(new() { Kind = ProfileUserKinds.CaCertificate, Id = ca.Id, Name = CaName(ca.Name, ca.IsDeleted), Detail = $"{role.CertType} certificate" }, ca.SpaceId));
 
-        var protocols = await db.CaProtocolConfigs.AsNoTracking().Where(c => c.CertProfileId == id).Select(c => new { c.CaId, c.Protocol }).ToListAsync(ct);
-        var defaults = await db.ProtocolDefaults.AsNoTracking().Where(d => d.CertProfileId == id).Select(d => new { d.SpaceId, d.Protocol }).ToListAsync(ct);
+        var protocols = await db.CaProtocolConfigs.AsNoTracking().Where(c => c.CertProfileId == id && c.Protocol != NoProfileProtocol)
+            .Select(c => new { c.CaId, c.Protocol, c.IsEnabled }).ToListAsync(ct);
+        var defaults = await db.ProtocolDefaults.AsNoTracking().Where(d => d.CertProfileId == id && d.Protocol != NoProfileProtocol).Select(d => new { d.SpaceId, d.Protocol }).ToListAsync(ct);
         var templates = await db.CertificateTemplates.AsNoTracking().Where(t => t.CertProfileId == id).Select(t => new { t.Id, t.Name, t.CaId }).ToListAsync(ct);
         var signing = await (from l in db.AllowedCertProfileSigningProfiles.AsNoTracking()
                              join s in db.SigningProfiles.AsNoTracking() on l.SigningProfileId equals s.Id
@@ -221,9 +365,9 @@ public static class ProfileUsage
 
         foreach (var p in protocols)
             if (cas.TryGetValue(p.CaId, out var ca) && !ca.Deleted)
-                found.Add(new(new() { Kind = ProfileUserKinds.Protocol, Id = p.CaId, Name = ca.Name, Detail = p.Protocol }, ca.SpaceId));
+                found.Add(new(new() { Kind = ProfileUserKinds.Protocol, Id = p.CaId, Name = ca.Name, Detail = p.Protocol, Off = !p.IsEnabled || !protocolOn(p.Protocol) }, ca.SpaceId));
         foreach (var d in defaults)
-            found.Add(DefaultUser(d.SpaceId, d.Protocol, spaces));
+            found.Add(DefaultUser(d.SpaceId, d.Protocol, spaces, protocolOn));
         foreach (var t in templates)
             if (cas.TryGetValue(t.CaId, out var ca) && !ca.Deleted)
                 found.Add(new(new() { Kind = ProfileUserKinds.Template, Id = t.Id, Name = t.Name }, ca.SpaceId));
@@ -244,14 +388,14 @@ public static class ProfileUsage
         }
 
         var now = DateTime.UtcNow;
-        usage.EnrollmentTokens = await db.EnrollmentTokens.CountAsync(t => t.CertProfileId == id && !t.IsRevoked && t.UsesRemaining > 0 && t.ExpiresAt > now, ct);
+        usage.EnrollmentTokens = await db.EnrollmentTokens.CountAsync(t => t.CertProfileId == id && !t.IsRevoked && (t.MaxUses <= 0 || t.UsesRemaining > 0) && t.ExpiresAt > now, ct);
         usage.OpenRequests = await db.CertificateRequests.CountAsync(r => r.CertProfileId == id && OpenRequestStatuses.Contains(r.Status), ct);
         usage.PastRequests = await db.CertificateRequests.CountAsync(r => r.CertProfileId == id && !OpenRequestStatuses.Contains(r.Status), ct);
         usage.IssuedCertificates = await db.Certificates.CountAsync(c => c.CertProfileId == id, ct);
         return found;
     }
 
-    private static async Task<List<Found>> SigningUsersAsync(ModularCADbContext db, Guid id, ProfileUsageModel usage, CancellationToken ct)
+    private static async Task<List<Found>> SigningUsersAsync(ModularCADbContext db, Guid id, ProfileUsageModel usage, Func<string, bool> protocolOn, CancellationToken ct)
     {
         var found = new List<Found>();
         var issuerId = await db.SigningProfiles.AsNoTracking().Where(p => p.Id == id).Select(p => p.IssuerId).FirstOrDefaultAsync(ct);
@@ -263,7 +407,8 @@ public static class ProfileUsage
                 found.Add(new(new() { Kind = ProfileUserKinds.IssuingCa, Id = ca.Id, Name = ca.Name, Detail = "its only signing profile" }, ca.SpaceId));
         }
 
-        var protocols = await db.CaProtocolConfigs.AsNoTracking().Where(c => c.SigningProfileId == id).Select(c => new { c.CaId, c.Protocol }).ToListAsync(ct);
+        var protocols = await db.CaProtocolConfigs.AsNoTracking().Where(c => c.SigningProfileId == id && c.Protocol != NoProfileProtocol)
+            .Select(c => new { c.CaId, c.Protocol, c.IsEnabled }).ToListAsync(ct);
         var templates = await db.CertificateTemplates.AsNoTracking().Where(t => t.SigningProfileId == id).Select(t => new { t.Id, t.Name, t.CaId }).ToListAsync(ct);
         var children = await db.SigningProfiles.AsNoTracking().Where(p => p.InheritsFromId == id)
             .Select(p => new { p.Id, p.Name, p.IssuerId, p.InheritanceEnabled }).ToListAsync(ct);
@@ -272,7 +417,7 @@ public static class ProfileUsage
 
         foreach (var p in protocols)
             if (cas.TryGetValue(p.CaId, out var ca) && !ca.Deleted)
-                found.Add(new(new() { Kind = ProfileUserKinds.Protocol, Id = p.CaId, Name = ca.Name, Detail = p.Protocol }, ca.SpaceId));
+                found.Add(new(new() { Kind = ProfileUserKinds.Protocol, Id = p.CaId, Name = ca.Name, Detail = p.Protocol, Off = !p.IsEnabled || !protocolOn(p.Protocol) }, ca.SpaceId));
         foreach (var t in templates)
             if (cas.TryGetValue(t.CaId, out var ca) && !ca.Deleted)
                 found.Add(new(new() { Kind = ProfileUserKinds.Template, Id = t.Id, Name = t.Name }, ca.SpaceId));
@@ -280,7 +425,7 @@ public static class ProfileUsage
             found.Add(ScopedByIssuer(new() { Kind = ProfileUserKinds.ChildSigningProfile, Id = c.Id, Name = c.Name, Detail = c.InheritanceEnabled ? null : "inheritance off" }, c.IssuerId, issuers));
 
         var now = DateTime.UtcNow;
-        usage.EnrollmentTokens = await db.EnrollmentTokens.CountAsync(t => t.SigningProfileId == id && !t.IsRevoked && t.UsesRemaining > 0 && t.ExpiresAt > now, ct);
+        usage.EnrollmentTokens = await db.EnrollmentTokens.CountAsync(t => t.SigningProfileId == id && !t.IsRevoked && (t.MaxUses <= 0 || t.UsesRemaining > 0) && t.ExpiresAt > now, ct);
         usage.BulkReissueRuns = await db.BulkReissueRuns.CountAsync(r => r.TargetSigningProfileId == id && LiveBulkReissueStates.Contains(r.State), ct);
         usage.OpenRequests = await db.CertificateRequests.CountAsync(r => r.SigningProfileId == id && OpenRequestStatuses.Contains(r.Status), ct);
         usage.PastRequests = await db.CertificateRequests.CountAsync(r => r.SigningProfileId == id && !OpenRequestStatuses.Contains(r.Status), ct);
@@ -288,11 +433,12 @@ public static class ProfileUsage
         return found;
     }
 
-    private static async Task<List<Found>> RequestUsersAsync(ModularCADbContext db, Guid id, ProfileUsageModel usage, CancellationToken ct)
+    private static async Task<List<Found>> RequestUsersAsync(ModularCADbContext db, Guid id, ProfileUsageModel usage, Func<string, bool> protocolOn, CancellationToken ct)
     {
         var found = new List<Found>();
-        var protocols = await db.CaProtocolConfigs.AsNoTracking().Where(c => c.RequestProfileId == id).Select(c => new { c.CaId, c.Protocol }).ToListAsync(ct);
-        var defaults = await db.ProtocolDefaults.AsNoTracking().Where(d => d.RequestProfileId == id).Select(d => new { d.SpaceId, d.Protocol }).ToListAsync(ct);
+        var protocols = await db.CaProtocolConfigs.AsNoTracking().Where(c => c.RequestProfileId == id && c.Protocol != NoProfileProtocol)
+            .Select(c => new { c.CaId, c.Protocol, c.IsEnabled }).ToListAsync(ct);
+        var defaults = await db.ProtocolDefaults.AsNoTracking().Where(d => d.RequestProfileId == id && d.Protocol != NoProfileProtocol).Select(d => new { d.SpaceId, d.Protocol }).ToListAsync(ct);
         var templates = await db.CertificateTemplates.AsNoTracking().Where(t => t.RequestProfileId == id).Select(t => new { t.Id, t.Name, t.CaId }).ToListAsync(ct);
         var children = await db.RequestProfiles.AsNoTracking().Where(p => p.InheritsFromId == id)
             .Select(p => new { p.Id, p.Name, p.CertificateAuthorityId, p.InheritanceEnabled }).ToListAsync(ct);
@@ -302,9 +448,9 @@ public static class ProfileUsage
 
         foreach (var p in protocols)
             if (cas.TryGetValue(p.CaId, out var ca) && !ca.Deleted)
-                found.Add(new(new() { Kind = ProfileUserKinds.Protocol, Id = p.CaId, Name = ca.Name, Detail = p.Protocol }, ca.SpaceId));
+                found.Add(new(new() { Kind = ProfileUserKinds.Protocol, Id = p.CaId, Name = ca.Name, Detail = p.Protocol, Off = !p.IsEnabled || !protocolOn(p.Protocol) }, ca.SpaceId));
         foreach (var d in defaults)
-            found.Add(DefaultUser(d.SpaceId, d.Protocol, spaces));
+            found.Add(DefaultUser(d.SpaceId, d.Protocol, spaces, protocolOn));
         foreach (var t in templates)
             if (cas.TryGetValue(t.CaId, out var ca) && !ca.Deleted)
                 found.Add(new(new() { Kind = ProfileUserKinds.Template, Id = t.Id, Name = t.Name }, ca.SpaceId));
@@ -312,7 +458,7 @@ public static class ProfileUsage
             found.Add(ScopedByCa(new() { Kind = ProfileUserKinds.ChildRequestProfile, Id = c.Id, Name = c.Name, Detail = c.InheritanceEnabled ? null : "inheritance off" }, c.CertificateAuthorityId, cas));
 
         var now = DateTime.UtcNow;
-        usage.EnrollmentTokens = await db.EnrollmentTokens.CountAsync(t => t.RequestProfileId == id && !t.IsRevoked && t.UsesRemaining > 0 && t.ExpiresAt > now, ct);
+        usage.EnrollmentTokens = await db.EnrollmentTokens.CountAsync(t => t.RequestProfileId == id && !t.IsRevoked && (t.MaxUses <= 0 || t.UsesRemaining > 0) && t.ExpiresAt > now, ct);
         usage.OpenRequests = await db.CertificateRequests.CountAsync(r => r.RequestProfileId == id && OpenRequestStatuses.Contains(r.Status), ct);
         usage.PastRequests = await db.CertificateRequests.CountAsync(r => r.RequestProfileId == id && !OpenRequestStatuses.Contains(r.Status), ct);
         return found;
@@ -384,13 +530,17 @@ public static class ProfileUsage
             .ToDictionaryAsync(s => s.Id, s => s.Name, ct);
     }
 
-    /// <summary>A protocol default for new CAs as a user, seen with its space (the instance's by an instance-wide caller).</summary>
-    private static Found DefaultUser(Guid? spaceId, string protocol, Dictionary<Guid, string> spaces) =>
+    /// <summary>
+    /// A protocol default for new CAs as a user, seen with its space (the instance's by an
+    /// instance-wide caller); marked off while the protocol is switched off instance-wide.
+    /// </summary>
+    private static Found DefaultUser(Guid? spaceId, string protocol, Dictionary<Guid, string> spaces, Func<string, bool> protocolOn) =>
         new(new()
         {
             Kind = ProfileUserKinds.ProtocolDefault,
             Name = spaceId is Guid s ? spaces.GetValueOrDefault(s, "a space") : "the instance",
             Detail = protocol,
+            Off = !protocolOn(protocol),
         }, spaceId);
 
     /// <summary>A profile bound to a CA is seen with the CA's space; an unbound one by everyone who sees profiles.</summary>
@@ -432,8 +582,8 @@ public static class ProfileUsage
     {
         ProfileUserKinds.CaCertificate => $"{user.Name}, for its {user.Detail}",
         ProfileUserKinds.IssuingCa => $"{user.Name}, as its only signing profile",
-        ProfileUserKinds.Protocol => $"{user.Detail} on {user.Name}",
-        ProfileUserKinds.ProtocolDefault => $"the {user.Detail} default for new CAs of {user.Name}",
+        ProfileUserKinds.Protocol => $"{user.Detail} on {user.Name}{(user.Off ? " (off)" : "")}",
+        ProfileUserKinds.ProtocolDefault => $"the {user.Detail} default for new CAs of {user.Name}{(user.Off ? " (off)" : "")}",
         ProfileUserKinds.Template => $"template '{user.Name}'",
         ProfileUserKinds.RequestProfile => $"request profile '{user.Name}'",
         ProfileUserKinds.SigningProfile => $"signing profile '{user.Name}'",
@@ -465,7 +615,7 @@ public static class ProfileUsage
         if (usage.OpenRequests > 0)
             parts.Add(Count(usage.OpenRequests, "request waiting for approval or issuance", "requests waiting for approval or issuance"));
         if (usage.EnrollmentTokens > 0)
-            parts.Add(Count(usage.EnrollmentTokens, "enrollment token", "enrollment tokens"));
+            parts.Add(Count(usage.EnrollmentTokens, "enrollment credential", "enrollment credentials"));
         if (usage.BulkReissueRuns > 0)
             parts.Add(Count(usage.BulkReissueRuns, "bulk reissue run", "bulk reissue runs"));
 

@@ -3,8 +3,9 @@
  * form read from a configuration row, whether it has changed, the body a save sends, and the
  * words of its notices. No React and no DOM, so it can be tested; ProtocolConfig.tsx draws from it.
  */
+import { advisoriesOf, isBlockingAdvisory } from './protocolAdvisories';
 import { ACME_CHALLENGE_OPTIONS, servedChallengeTypes } from './protocolConfigLoad';
-import { takesProfiles } from './protocolTable';
+import { takesProfiles, type CellState } from './protocolTable';
 
 /** The all-zero id: sent as a request profile, it sets none. Null or left out keeps the stored one. */
 export const NO_REQUEST_PROFILE = '00000000-0000-0000-0000-000000000000';
@@ -155,6 +156,144 @@ export interface RequestProfileChoice {
     id: string;
     name: string;
     certificateAuthorityId?: string | null;
+    /** Whether its requests wait for an approver; marked "(approval)" in the picker. */
+    requireApproval?: boolean | null;
+    /** Its default certificate profile, inheritance applied. */
+    effectiveDefaultCertProfileId?: string | null;
+    /** The certificate profiles it allows, inheritance applied, default first; empty when it allows any. */
+    designatedCertProfileIds?: string[] | null;
+}
+
+/** A certificate profile as the certificate profile list reports it. */
+export interface CertProfileChoice {
+    id: string;
+    name: string;
+}
+
+/**
+ * Whether the request profile leads the certificate profile for the protocol: ACME, EST, SCEP and
+ * CMP, as the server holds a saved pair to it. MSAE templates name their own pair.
+ */
+export function requestProfileLeads(protocol: string): boolean {
+    return ['ACME', 'EST', 'SCEP', 'CMP'].includes(protocol.toUpperCase());
+}
+
+/** The certificate profiles the request profile allows; null when it allows any, or is not known. */
+function designatedOf(requestProfile: RequestProfileChoice | null | undefined): string[] | null {
+    const ids = requestProfile?.designatedCertProfileIds;
+    return Array.isArray(ids) && ids.length > 0 ? ids : null;
+}
+
+/**
+ * The certificate profiles the picker offers with this request profile chosen: those it allows,
+ * or all of them when it allows any, names none, or the protocol does not follow it. The order
+ * given is kept.
+ */
+export function certProfilesFor<T extends CertProfileChoice>(protocol: string, profiles: readonly T[], requestProfile: RequestProfileChoice | null | undefined): T[] {
+    const designated = requestProfileLeads(protocol) ? designatedOf(requestProfile) : null;
+    return designated ? profiles.filter((p) => designated.includes(p.id)) : [...profiles];
+}
+
+/**
+ * The certificate profile the form takes when a request profile is chosen: the request profile's
+ * default when it is offered, else the first it allows that is offered, else the current one.
+ * `offered` is what the picker offers (certProfilesFor). A protocol that does not follow its
+ * request profile keeps the current one.
+ */
+export function leadCertProfile(protocol: string, current: string, requestProfile: RequestProfileChoice | null | undefined, offered: readonly CertProfileChoice[]): string {
+    if (!requestProfileLeads(protocol) || !requestProfile) return current;
+    const preferred = [requestProfile.effectiveDefaultCertProfileId, ...(designatedOf(requestProfile) ?? [])];
+    return preferred.find((id) => !!id && offered.some((p) => p.id === id)) ?? current;
+}
+
+/**
+ * What a protocol on a CA does with its stored settings, for the words of its notices: `issues`
+ * (switched on, nothing stops it), `cannotRun` (switched on, stopped by a blocking advisory),
+ * `off` (switched off, or not configured), or `default` (a default for new CAs, not a CA's).
+ */
+export type PairState = 'issues' | 'cannotRun' | 'off' | 'default';
+
+/**
+ * The state of a protocol's stored configuration row, as the table's cell reads it: off when
+ * there is no row or it is switched off, cannotRun when a blocking advisory stops it, else on.
+ */
+export function configRunState(config: any): CellState {
+    if (!config?.enabled) return 'off';
+    return advisoriesOf(config).some(isBlockingAdvisory) ? 'cannotRun' : 'on';
+}
+
+/** The PairState of a CA's protocol in a given cell state. */
+export const pairStateOf = (state: CellState): PairState => (state === 'on' ? 'issues' : state);
+
+/**
+ * The amber notice for a pair the request profile does not allow; null when it allows the pair,
+ * the protocol does not follow it, or nothing is known. The title states the problem; the detail
+ * names both profiles, says truthfully whether requests issue now (`state`), and names the profile
+ * to choose. `storedRefusal` is the server's sentence for the stored pair
+ * (`certProfileNotAllowed`), used when the request profile list could not be read and the form
+ * still holds that pair. `where` names the CA as noRequestProfileNotice does. Each notice is 20
+ * to 40 words.
+ */
+export function requestProfilePairNotice(args: {
+    protocol: string;
+    certProfileId: string;
+    requestProfile: RequestProfileChoice | null | undefined;
+    certProfiles: readonly CertProfileChoice[];
+    storedRefusal?: string | null;
+    where?: string;
+    state?: PairState;
+}): { title: string; detail: string } | null {
+    const { protocol, certProfileId, requestProfile, certProfiles, storedRefusal, where = 'this CA', state = 'issues' } = args;
+    if (!requestProfileLeads(protocol) || !certProfileId) return null;
+    const name = protocol.toUpperCase();
+    const title = state === 'issues'
+        ? `${name} issues under a profile its request profile does not allow`
+        : state === 'default'
+            ? `${name} defaults to a profile its request profile does not allow`
+            : `${name} is set to a profile its request profile does not allow`;
+    // What issues now, in one sentence, so it never contradicts a notice that says the protocol cannot run.
+    const now = state === 'issues' ? 'Requests still issue under it.'
+        : state === 'cannotRun' ? 'Nothing issues until the problem above is fixed.'
+            : state === 'off' ? `${name} is off, so nothing issues now.`
+                : 'New CAs get this pair until it is changed.';
+    if (!requestProfile) {
+        return storedRefusal ? { title, detail: `${storedRefusal} ${now} Choose an allowed profile, then save.` } : null;
+    }
+    const designated = designatedOf(requestProfile);
+    if (!designated || designated.includes(certProfileId)) return null;
+    const nameOf = (id: string | null | undefined) => certProfiles.find((p) => p.id === id)?.name ?? null;
+    const lead = nameOf(requestProfile.effectiveDefaultCertProfileId) ?? designated.map(nameOf).find((n): n is string => !!n) ?? null;
+    const current = nameOf(certProfileId);
+    const verb = state === 'issues' ? 'issues under' : state === 'default' ? 'would issue under' : 'is set to issue under';
+    return {
+        title,
+        detail: `${name} on ${where} ${verb} ${current ? `"${current}"` : 'a certificate profile'}, which "${requestProfile.name}" does not allow. ${now} `
+            + `Choose ${lead ? `"${lead}"` : 'an allowed profile'} under Certificate Profile, then save.`,
+    };
+}
+
+/**
+ * The request profiles of a CA's protocol picker in two groups: those designated for the
+ * protocol (`designatedIds`, the protocol's default request profile for the CA's scope) first,
+ * then every other one the server accepts. Nothing is left out; the order given is kept in each.
+ */
+export function groupRequestProfiles<T extends Pick<RequestProfileChoice, 'id'>>(profiles: readonly T[], designatedIds: readonly string[]): { designated: T[]; others: T[] } {
+    const designated = profiles.filter((p) => designatedIds.includes(p.id));
+    return { designated, others: profiles.filter((p) => !designatedIds.includes(p.id)) };
+}
+
+/**
+ * The request profile designated for each protocol, by protocol in upper case, from the answer
+ * of GET /api/v1/admin/protocol-defaults: the default a new CA of the scope would get. A
+ * protocol with none is left out.
+ */
+export function designatedRequestProfiles(defaults: any): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const d of Array.isArray(defaults?.protocols) ? defaults.protocols : []) {
+        if (typeof d?.protocol === 'string' && typeof d?.requestProfileId === 'string' && d.requestProfileId)
+            out[d.protocol.toUpperCase()] = d.requestProfileId;
+    }
+    return out;
 }
 
 /**

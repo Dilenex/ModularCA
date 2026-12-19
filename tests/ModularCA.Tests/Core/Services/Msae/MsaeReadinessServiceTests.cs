@@ -361,7 +361,7 @@ public class MsaeReadinessServiceTests
     }
 
     [Fact]
-    public async Task Pqc_only_on_the_space_is_a_failing_step_of_its_own()
+    public async Task Pqc_only_on_the_space_blocks_enrollment_as_a_condition_of_its_own()
     {
         var h = new Harness();
         h.EnableMsae(); h.BindRealm(); h.OfferTemplate("LabDevice", "2.25.1.2.3.4");
@@ -372,10 +372,43 @@ public class MsaeReadinessServiceTests
         await h.Db.SaveChangesAsync();
         var r = (await h.Service.EvaluateAsync(h.Ca.Id))!;
         var pqc = Step(r, "pqc-only");
-        Assert.Equal(MsaeReadinessState.Fail, pqc.State);
+        Assert.Equal(MsaeReadinessState.Blocked, pqc.State);
         Assert.False(r.Ready);
         // The CA here has no certificate to show a post-quantum chain, so it is said to issue nothing.
         Assert.Contains("issues nothing", pqc.Detail);
+        // Where it is set: the space's page, as the space alone puts the CA in the mode.
+        Assert.Equal($"/spaces/{space.Id}", pqc.Fix!.Path);
+        Assert.Contains($"space '{space.Name}'", pqc.Detail);
+        // The title says what is wrong, and where it is set is said once.
+        Assert.Equal("PQC Only stops this CA from issuing", pqc.Title);
+        Assert.DoesNotContain("It is set", pqc.Detail);
+    }
+
+    /// <summary>
+    /// PQC Only set for the instance puts a space CA in the mode: the step names the instance, not
+    /// the space, and opens Settings; with the space in the mode as well it names both.
+    /// </summary>
+    [Fact]
+    public async Task Pqc_only_set_for_the_instance_names_the_instance_once_and_opens_settings()
+    {
+        var h = new Harness();
+        h.EnableMsae(); h.BindRealm(); h.OfferTemplate("LabDevice", "2.25.1.2.3.4");
+        h.Db.SecurityPolicies.Add(new SecurityPolicyEntity { PqcOnlySince = DateTime.UtcNow.AddDays(-1) });
+        await h.Db.SaveChangesAsync();
+
+        var pqc = Step((await h.Service.EvaluateAsync(h.Ca.Id))!, "pqc-only");
+        Assert.Equal(MsaeReadinessState.Blocked, pqc.State);
+        Assert.Contains("PQC Only is on for the instance,", pqc.Detail);
+        Assert.DoesNotContain("space '", pqc.Detail);
+        Assert.Equal("/settings?tab=Certificates", pqc.Fix!.Path);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(pqc.Detail, "the instance"));
+
+        var space = await h.Db.Spaces.SingleAsync();
+        space.PqcOnlySince = DateTime.UtcNow.AddDays(-2);
+        await h.Db.SaveChangesAsync();
+        pqc = Step((await h.Service.EvaluateAsync(h.Ca.Id))!, "pqc-only");
+        Assert.Contains($"PQC Only is on for the instance and space '{space.Name}',", pqc.Detail);
+        Assert.Equal("/settings?tab=Certificates", pqc.Fix!.Path);
     }
 
     /// <summary>

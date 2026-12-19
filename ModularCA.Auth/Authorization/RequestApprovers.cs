@@ -8,7 +8,8 @@ namespace ModularCA.Auth.Authorization;
 
 /// <summary>
 /// Who could approve a certificate request: the active accounts that pass the Approve endpoint's
-/// checks on the request's CA (<see cref="Capabilities.CertRevoke"/>) and on its certificate and
+/// checks on the request's CA (<see cref="Capabilities.CertApprove"/>, or a system administrator
+/// for a request that names no CA) and on its certificate and
 /// signing profiles (<see cref="Capabilities.ProfileUse"/>), other than the requester and anyone
 /// who has already approved it.
 /// </summary>
@@ -49,10 +50,10 @@ public static class RequestApprovers
         Guid? signingProfileId, Guid? certProfileId, Guid? requesterId, IReadOnlyCollection<Guid> approvedBy)
     {
         var auth = CaGroupAuthorizationService.ForAnotherAccount(db);
-        var caId = await CaOfAsync(db, signingProfileId);
+        var ca = await CaOfAsync(db, signingProfileId);
         var others = 0;
         var requesterCanAct = false;
-        if (caId is Guid ca)
+        if (ca.CaId != null || ca.Unscoped)
         {
             var candidates = await db.Users.AsNoTracking()
                 .Where(u => u.IsActive && !u.IsDeleted && !u.IsServiceIdentity)
@@ -63,7 +64,7 @@ public static class RequestApprovers
             {
                 if (userId != requesterId && approvedBy.Contains(userId))
                     continue;
-                if (!await CanApproveAsync(auth, userId, ca, signingProfileId, certProfileId))
+                if (!await CanApproveAsync(auth, userId, ca.CaId, signingProfileId, certProfileId))
                     continue;
                 if (userId == requesterId)
                     requesterCanAct = true;
@@ -77,18 +78,28 @@ public static class RequestApprovers
         return new ApprovalOutlook(requiredCount, approvedBy.Count, others, selfApproves);
     }
 
-    private static async Task<bool> CanApproveAsync(ICaGroupAuthorizationService auth, Guid userId, Guid caId, Guid? signingProfileId, Guid? certProfileId)
-        => await auth.HasCaCapabilityAsync(userId, caId, Capabilities.CertRevoke)
+    /// <summary>
+    /// The Approve endpoint's checks for <paramref name="userId"/>: <c>cert.approve</c> on the
+    /// request's CA, or, for a request that names no CA (<paramref name="caId"/> null), a system
+    /// administrator; and <c>profile.use</c> on its profiles.
+    /// </summary>
+    private static async Task<bool> CanApproveAsync(ICaGroupAuthorizationService auth, Guid userId, Guid? caId, Guid? signingProfileId, Guid? certProfileId)
+        => (caId is Guid ca ? await auth.HasCaCapabilityAsync(userId, ca, Capabilities.CertApprove) : await auth.IsSystemAdminAsync(userId))
             && (certProfileId is not Guid cp || await auth.HasResourceCapabilityAsync(userId, Capabilities.ProfileUse, "CertProfile", cp))
             && (signingProfileId is not Guid sp || await auth.HasResourceCapabilityAsync(userId, Capabilities.ProfileUse, "SigningProfile", sp));
 
-    private static async Task<Guid?> CaOfAsync(ModularCADbContext db, Guid? signingProfileId)
+    /// <summary>
+    /// The CA a request routed through <paramref name="signingProfileId"/> belongs to, as the
+    /// Approve endpoint's capability check reads it (<see cref="CaTargetResolver"/>): the CA whose
+    /// certificate the profile's issuer is, a deleted CA included. <c>Unscoped</c> when the request
+    /// names no CA (no signing profile, or one with no issuer); both empty when the profile or its
+    /// issuer's CA does not exist, which nobody may approve.
+    /// </summary>
+    public static async Task<(Guid? CaId, bool Unscoped)> CaOfAsync(ModularCADbContext db, Guid? signingProfileId)
     {
-        if (signingProfileId is not Guid id)
-            return null;
-        var issuerId = await db.SigningProfiles.AsNoTracking().Where(sp => sp.Id == id).Select(sp => sp.IssuerId).FirstOrDefaultAsync();
-        return issuerId == null
-            ? null
-            : await db.CertificateAuthorities.AsNoTracking().Where(ca => ca.CertificateId == issuerId).Select(ca => (Guid?)ca.Id).FirstOrDefaultAsync();
+        var resolution = await new CaTargetResolver(db).ResolveAsync(CaTarget.SigningProfile, signingProfileId);
+        return resolution.NotFound
+            ? (null, false)
+            : resolution.Unscoped ? (null, true) : (resolution.CaIds[0], false);
     }
 }

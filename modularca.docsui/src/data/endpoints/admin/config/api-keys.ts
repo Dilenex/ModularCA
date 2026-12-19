@@ -110,6 +110,6 @@ export const adminApiKeys: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: '{ version, commit, buildTime }. commit is the first seven characters of the commit hash, or "unknown" for a build made outside a repository. buildTime is an ISO 8601 UTC time, or null when it cannot be read.',
-        notes: 'The version is not given to a caller who is not signed in. The consoles carry the version they were built from, so comparing the two shows a console and an API that come from different builds.',
+        notes: 'The version is not given to a caller who is not signed in. From 0.4.7 the management console\'s files carry no version or commit, since they are served to anyone: it reads both here once signed in, and says so when the server runs another version than the one it first read while the page stayed open.',
     },
 ];

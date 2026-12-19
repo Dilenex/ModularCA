@@ -163,7 +163,7 @@ namespace ModularCA.Core.Services
         /// stored DER by walking its outer structure only, and remembered per CRL row and number,
         /// so a page that lists many CAs reads each CRL's bytes once per new CRL.
         /// </remarks>
-        public async Task<List<CaCrlStatusDto>> GetCurrentAsync(IReadOnlyCollection<Guid>? caIds)
+        public async Task<List<CaCrlStatusDto>> GetCurrentAsync(IReadOnlyCollection<Guid>? caIds, Func<Guid, bool>? mayReadRunError = null)
         {
             var casQuery = _db.CertificateAuthorities.AsNoTracking()
                 .Where(ca => !ca.IsDeleted && !ca.IsSshCa && ca.CertificateId != null);
@@ -171,7 +171,7 @@ namespace ModularCA.Core.Services
                 casQuery = casQuery.Where(ca => caIds.Contains(ca.Id));
             var cas = await casQuery
                 .OrderBy(ca => ca.Name)
-                .Select(ca => new { ca.Id, ca.Name, ca.IsEnabled, CertificateId = ca.CertificateId!.Value })
+                .Select(ca => new { ca.Id, ca.Name, ca.Label, ca.IsEnabled, CertificateId = ca.CertificateId!.Value })
                 .ToListAsync();
             if (cas.Count == 0)
                 return [];
@@ -206,6 +206,15 @@ namespace ModularCA.Core.Services
             var latest = crls
                 .GroupBy(c => c.CaCertificateId)
                 .ToDictionary(g => g.Key, g => g.OrderByDescending(c => c.CrlNumber).First());
+            var latestDelta = await LatestDeltasAsync(schedules);
+            // Each schedule's last run, as the scheduler records it per row ("CrlExport:{TaskId}").
+            var runNames = schedules.Select(s => $"CrlExport:{s.TaskId}").ToList();
+            var runs = await _db.SchedulerJobStates.AsNoTracking()
+                .Where(j => runNames.Contains(j.JobName))
+                .Select(j => new { j.JobName, j.LastRunUtc, j.LastResult, j.LastError })
+                .ToDictionaryAsync(j => j.JobName);
+            var distributionPoints = await DistributionPointsAsync(
+                heads, cas.ToDictionary(ca => ca.Id, ca => ca.Label), certificates.ToDictionary(c => c.Key, c => c.Value.SerialNumber));
             var crlOff = (await _db.CaProtocolConfigs.AsNoTracking()
                     .Where(p => caIdList.Contains(p.CaId) && p.Protocol == "CRL" && !p.IsEnabled)
                     .Select(p => p.CaId)
@@ -226,6 +235,8 @@ namespace ModularCA.Core.Services
                 var schedule = CrlScheduleOrder.Preferred(full).FirstOrDefault();
                 certificates.TryGetValue(certificateId, out var certificate);
                 latest.TryGetValue(certificateId, out var crl);
+                var published = latestDelta.TryGetValue(certificateId, out var delta);
+                var run = schedule != null && runs.TryGetValue($"CrlExport:{schedule.TaskId}", out var r) ? r : null;
                 rows.Add(new CaCrlStatusDto
                 {
                     CaId = caId,
@@ -247,9 +258,105 @@ namespace ModularCA.Core.Services
                     EntryCount = crl?.Id is Guid crlId && counts.TryGetValue((crlId, crl.CrlNumber), out var n) ? n : null,
                     ThisUpdate = crl == null ? null : Utc(crl.ThisUpdate),
                     NextUpdate = crl == null ? null : Utc(crl.NextUpdate),
+                    DeltaCrlNumber = published ? delta.CrlNumber : null,
+                    DeltaNextUpdate = published ? (DateTime?)Utc(delta.NextUpdate) : null,
+                    LastRunUtc = run?.LastRunUtc is DateTime ran ? Utc(ran) : null,
+                    LastRunResult = run?.LastResult,
+                    // The error text is a server message: only a caller who manages the CA reads it.
+                    LastRunError = mayReadRunError?.Invoke(caId) == true ? run?.LastError : null,
+                    DistributionPointUrl = distributionPoints.GetValueOrDefault(certificateId),
                 });
             }
             return rows;
+        }
+
+        /// <summary>
+        /// The current delta CRL of each CA certificate the schedules belong to: the highest delta
+        /// number under any of its schedules, found in the database per schedule, then its row.
+        /// </summary>
+        private async Task<Dictionary<Guid, (long CrlNumber, DateTime NextUpdate)>> LatestDeltasAsync(List<CrlConfigurationEntity> schedules)
+        {
+            var result = new Dictionary<Guid, (long, DateTime)>();
+            if (schedules.Count == 0)
+                return result;
+            var taskIds = schedules.Select(s => s.TaskId).ToList();
+            var highest = await _db.Crls.AsNoTracking()
+                .Where(c => c.IsDelta && taskIds.Contains(c.TaskId))
+                .GroupBy(c => c.TaskId)
+                .Select(g => new { TaskId = g.Key, CrlNumber = g.Max(c => c.CrlNumber) })
+                .ToListAsync();
+            if (highest.Count == 0)
+                return result;
+            var caCertificateOf = schedules.ToDictionary(s => s.TaskId, s => s.CaCertificateId);
+            var latestTasks = highest
+                .GroupBy(h => caCertificateOf[h.TaskId])
+                .Select(g => g.OrderByDescending(h => h.CrlNumber).First())
+                .ToList();
+            var wantedTasks = latestTasks.Select(h => h.TaskId).ToList();
+            var wantedNumbers = latestTasks.Select(h => h.CrlNumber).Distinct().ToList();
+            var rows = await _db.Crls.AsNoTracking()
+                .Where(c => c.IsDelta && wantedTasks.Contains(c.TaskId) && wantedNumbers.Contains(c.CrlNumber))
+                .Select(c => new { c.TaskId, c.CrlNumber, c.NextUpdate })
+                .ToListAsync();
+            foreach (var h in latestTasks)
+                if (rows.FirstOrDefault(r => r.TaskId == h.TaskId && r.CrlNumber == h.CrlNumber) is { } row)
+                    result[caCertificateOf[h.TaskId]] = (row.CrlNumber, row.NextUpdate);
+            return result;
+        }
+
+        /// <summary>
+        /// The CRL distribution point of each listed key's certificate, as
+        /// <see cref="CaServiceUrlService.ResolveForCaAsync"/> gives it one certificate at a time
+        /// (<c>{base}/crl/{label}</c>, <c>{label}.g{n}</c> for a later key, the serial where the CA
+        /// has no label), read for the whole list in at most three queries. A certificate whose CA
+        /// has no public base URL has none.
+        /// </summary>
+        private async Task<Dictionary<Guid, string>> DistributionPointsAsync(
+            List<(Guid CaId, Guid CertificateId, int? Generation)> heads, IReadOnlyDictionary<Guid, string?> labels, IReadOnlyDictionary<Guid, string> serials)
+        {
+            var result = new Dictionary<Guid, string>();
+            var headIds = heads.Select(h => h.CertificateId).Distinct().ToList();
+            var bases = (await _db.CaServiceUrls.AsNoTracking()
+                    .Where(s => headIds.Contains(s.CaCertificateId))
+                    .Select(s => new { s.CaCertificateId, s.PublicBaseUrl })
+                    .ToListAsync())
+                .GroupBy(s => s.CaCertificateId)
+                .ToDictionary(g => g.Key, g => g.First().PublicBaseUrl);
+            if (!bases.Values.Any(b => !string.IsNullOrWhiteSpace(b)))
+                return result;
+
+            var caIds = heads.Select(h => h.CaId).Distinct().ToList();
+            var mapped = CaKeyRing.IsMapped(_db);
+            var active = mapped
+                ? await _db.CaKeyGenerations.AsNoTracking()
+                    .Where(g => caIds.Contains(g.CertificateAuthorityId) && g.State == CaKeyGenerationEntity.StateActive)
+                    .Select(g => new { g.CertificateAuthorityId, g.Generation })
+                    .ToListAsync()
+                : [];
+            var retained = mapped
+                ? await _db.CaKeyGenerations.AsNoTracking()
+                    .Where(g => headIds.Contains(g.HeadCertificateId) && g.State != CaKeyGenerationEntity.StateActive)
+                    .Select(g => new { g.HeadCertificateId, g.Generation })
+                    .ToListAsync()
+                : [];
+
+            foreach (var (caId, certificateId, generation) in heads)
+            {
+                if (!bases.TryGetValue(certificateId, out var baseUrl) || string.IsNullOrWhiteSpace(baseUrl))
+                    continue;
+                var label = labels.GetValueOrDefault(caId);
+                // The active key is the CA's own certificate; an earlier key is found by its head, newest generation first.
+                int? keyGeneration = generation == null
+                    ? active.FirstOrDefault(a => a.CertificateAuthorityId == caId)?.Generation ?? 1
+                    : retained.Where(r => r.HeadCertificateId == certificateId).Select(r => (int?)r.Generation).Max();
+                var identifier = !string.IsNullOrEmpty(label) && keyGeneration is int n
+                    ? CaKeyRing.PathSegment(label, n)
+                    : serials.GetValueOrDefault(certificateId);
+                if (string.IsNullOrEmpty(identifier))
+                    continue;
+                result[certificateId] = $"{baseUrl.TrimEnd('/')}/crl/{identifier}";
+            }
+            return result;
         }
 
         /// <summary>The entries of each CRL row at that number, from the cache or read once from its DER.</summary>
@@ -292,9 +399,10 @@ namespace ModularCA.Core.Services
 
         /// <summary>
         /// How many revoked certificates a DER CRL lists (RFC 5280 §5.1), found by stepping over the
-        /// outer fields without parsing the entries, or null when the bytes are not a CRL.
+        /// outer fields without parsing the entries, or null when the bytes are not a CRL. Public so
+        /// the anonymous CA list counts a CRL the same way as the console's CRL status.
         /// </summary>
-        internal static int? CountEntries(byte[]? der)
+        public static int? CountEntries(byte[]? der)
         {
             if (der == null || der.Length == 0)
                 return null;

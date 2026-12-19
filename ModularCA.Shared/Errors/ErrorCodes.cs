@@ -175,7 +175,9 @@ public static class ErrorCodes
 
     /// <summary>
     /// The request profile a certificate request was made under does not permit it: its names,
-    /// its certificate profile or its CA. Raised when the request is submitted, approved or issued.
+    /// its certificate profile or its CA. Raised when the request is submitted, approved or issued,
+    /// and when an enrollment token or a protocol configuration (a CA's, or a default for new CAs)
+    /// pairs a request profile with a certificate profile it does not allow.
     /// </summary>
     public const string RequestProfileRefused = "MCA-CFG-022";
 
@@ -201,6 +203,9 @@ public static class ErrorCodes
     /// CA or as a default for new CAs, is an infrastructure profile: one the application finds by
     /// name, one a CA issues its timestamp signer, OCSP responder or CMP signer from, or one that
     /// lists time stamping or OCSP signing. See <c>InfrastructureCertProfiles.WhyInfrastructureAsync</c>.
+    /// Also raised when a signed-in person's certificate request names such a profile, or when
+    /// one is renewed, reissued, approved or issued under it
+    /// (<c>InfrastructureCertProfiles.EnsureRequestableAsync</c>).
     /// </summary>
     public const string InfrastructureProfileAsDefault = "MCA-CFG-025";
 
@@ -295,12 +300,64 @@ public static class ErrorCodes
     public const string TemplateOfferRetired = "MCA-CFG-038";
 
     /// <summary>
-    /// A protocol configuration or a protocol default for new CAs names a request profile it
-    /// cannot use: one that does not exist or is bound to another CA (a default takes unbound
-    /// request profiles only). The two cases read alike, so the answer tells nothing of a profile
-    /// the caller may not see.
+    /// A protocol configuration, a protocol default for new CAs or a new enrollment token names a
+    /// request profile it cannot use: one that does not exist or is bound to another CA (a default
+    /// takes unbound request profiles only). The two cases read alike, so the answer tells nothing
+    /// of a profile the caller may not see.
     /// </summary>
     public const string ProtocolRequestProfileNotUsable = "MCA-CFG-039";
+
+    /// <summary>
+    /// An ACME external account binding key was asked to be bound to a CA that never serves ACME:
+    /// an SSH CA, or one with a reserved <c>system-</c> label.
+    /// </summary>
+    public const string AcmeEabKeyCaUnusable = "MCA-CFG-040";
+
+    /// <summary>
+    /// A role capability was limited to one resource the authorization never reads it on: a
+    /// resource type other than a certificate, signing or request profile, a capability other
+    /// than <c>profile.use</c>, a type without an id, or a profile that does not exist. Such a
+    /// binding would save and grant nothing.
+    /// </summary>
+    public const string RoleCapabilityLimitUnusable = "MCA-CFG-041";
+
+    /// <summary>
+    /// A new enrollment credential does not name one CA: a token the public enrollment page
+    /// accepts was asked for a space, for the instance's CAs or for no CA, a CMP credential's
+    /// signing profile issues from no CA, or the CA named is an SSH CA. A token's profiles belong
+    /// to one CA; only a token restricted to SCEP, which issues under the CA's SCEP configuration,
+    /// may be accepted across a space or the instance's CAs.
+    /// </summary>
+    public const string EnrollmentTokenNeedsOneCa = "MCA-CFG-050";
+
+    /// <summary>
+    /// A new enrollment token names a signing or certificate profile its CA cannot issue under: a
+    /// signing profile that does not issue from the CA's current certificate, or a certificate
+    /// profile that does not exist, is outside the CA's scope, is a CA profile or is kept for the
+    /// system's own certificates. A profile that does not exist and one of another scope read
+    /// alike. Also a SCEP token that names a certificate or request profile: SCEP issues under the
+    /// CA's SCEP configuration.
+    /// </summary>
+    public const string EnrollmentTokenProfileNotUsable = "MCA-CFG-051";
+
+    /// <summary>
+    /// A new token for the public enrollment page left out a profile, and the CA's protocol
+    /// settings name none to take in its place. Name it in the request.
+    /// </summary>
+    public const string EnrollmentTokenProfileNotSet = "MCA-CFG-052";
+
+    /// <summary>
+    /// A new token restricted to SCEP is for a CA or scope where SCEP cannot run: SCEP is switched
+    /// off instance-wide, the CA's key is not RSA, or the scope is in PQC Only mode.
+    /// </summary>
+    public const string EnrollmentProtocolUnavailable = "MCA-CFG-053";
+
+    /// <summary>
+    /// A new enrollment token or CMP credential names the System Signing CA. That CA signs the
+    /// instance's own keystore entries and issues no certificate to a client (issuance refuses it,
+    /// <see cref="SystemSigningCaReserved"/>), so such a credential could never be used.
+    /// </summary>
+    public const string EnrollmentCredentialAtSystemCa = "MCA-CFG-054";
 
     // ---- RES: missing resource, or collision with existing state ---------------------------
 
@@ -331,7 +388,8 @@ public static class ErrorCodes
     /// <summary>
     /// The certificate profile is one the application finds by name, or one a CA issues its own
     /// signers from, so the change asked for would leave something unable to be issued; or, on a
-    /// delete, anything else still uses it or it has history (see <see cref="ProfileInUse"/>).
+    /// delete, anything else still uses it or it has history (see <see cref="ProfileInUse"/>). Also
+    /// raised (400) when a CA names, for one of its own certificates, a profile anything else uses.
     /// </summary>
     public const string CertProfileInUse = "MCA-RES-007";
 
@@ -396,7 +454,9 @@ public static class ErrorCodes
     /// <summary>
     /// The certificate is a CA's OCSP responder, timestamp (TSA) signer or CMP signer, which the
     /// ordinary reissue would revoke while the CA still points at it. It is reissued from the
-    /// CA's page, which points the CA at the replacement.
+    /// CA's page, which points the CA at the replacement. Also a person's approval, issuance,
+    /// rejection or cancellation of a request the system wrote for one of its own certificates: the
+    /// path that wrote it issues it.
     /// </summary>
     public const string CaServiceCertificateReissue = "MCA-RES-017";
 
@@ -420,6 +480,27 @@ public static class ErrorCodes
     /// <see cref="CertProfileInUse"/> for the same refusal.
     /// </summary>
     public const string ProfileInUse = "MCA-RES-020";
+
+    /// <summary>
+    /// The ACME account is already deactivated, by its client or by an administrator, and cannot
+    /// be deactivated again.
+    /// </summary>
+    public const string AcmeAccountNotActive = "MCA-RES-021";
+
+    /// <summary>
+    /// A role was to be assigned to a built-in group (a system group, or a group the instance made
+    /// for a CA or a space), or its base role, the built-in role of its template, taken from it.
+    /// Their roles are fixed so that every instance is set up alike; give the role to a custom
+    /// group instead. An extra role such a group already holds can still be removed.
+    /// </summary>
+    public const string BuiltInGroupRolesFixed = "MCA-RES-022";
+
+    /// <summary>
+    /// A CMP credential was asked for a reference value (senderKID) that a usable credential
+    /// already has: one not revoked, not expired and not used up. Revoke it first, or choose
+    /// another reference value. An expired, used-up or revoked credential does not block it.
+    /// </summary>
+    public const string CmpReferenceValueInUse = "MCA-RES-025";
 
     // ---- POL: deliberate certificate-policy limits ------------------------------------------
 
@@ -584,6 +665,14 @@ public static class ErrorCodes
     /// <c>CertProfileUsageValidation</c>.
     /// </summary>
     public const string CertProfileUsageNotInCatalog = "MCA-PRF-002";
+
+    /// <summary>
+    /// A certificate profile's default validity is not valid: not a positive ISO 8601 duration,
+    /// longer than the profile's effective maximum, shorter than its effective minimum, or set on
+    /// a CA profile or a profile the application finds by name, which always take the maximum.
+    /// See <c>ValidityDefaultRule.Problem</c>.
+    /// </summary>
+    public const string ValidityDefaultInvalid = "MCA-PRF-003";
 
     /// <summary>
     /// Codes nothing raises any more. They stay in <see cref="All"/> so their numbers are never

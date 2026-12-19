@@ -16,6 +16,16 @@ export function displaySerial(serial: string | null | undefined): string {
 }
 
 /**
+ * A serial as a list column shows it: the first 8 and the last 4 characters of the whole-octet
+ * form (`displaySerial`) around an ellipsis. A serial of 13 characters or fewer is shown whole,
+ * since shortening it saves nothing. The full value goes in the cell's title.
+ */
+export function shortSerial(serial: string | null | undefined): string {
+    const full = displaySerial(serial);
+    return full.length > 13 ? `${full.slice(0, 8)}…${full.slice(-4)}` : full;
+}
+
+/**
  * Reads the serial number out of a PEM certificate so a page can land on the certificate it
  * just issued: the issue endpoint answers with the PEM only (no serial), and the certificate
  * routes are keyed by serial. DER walk: Certificate ::= SEQUENCE { tbsCertificate SEQUENCE {

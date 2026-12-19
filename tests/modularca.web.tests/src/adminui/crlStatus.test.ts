@@ -1,5 +1,8 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { crlFindings, crlRowName, disableMessage, intervalPreset, overlapText, toTimeSpan } from '@adminui/pages/crlStatus';
+import { crlDeltaText, crlFindings, crlLastRun, crlNextRunText, crlRowName, crlSchedulePath, crlTableDate, disableMessage, intervalPreset, overlapText, toTimeSpan } from '@adminui/pages/crlStatus';
+import { listDate } from '@adminui/pages/listDisplay';
 import { publicBaseUrlProblem, publicBaseUrlWarning } from '@adminui/pages/serviceUrlRules';
 
 const now = new Date('2026-12-16T12:00:00Z');
@@ -92,5 +95,71 @@ describe('a public base URL', () => {
         expect(publicBaseUrlWarning('', 'inherit')).toBeNull();
         expect(publicBaseUrlWarning('https://pki.example.com')).toMatch(/^Use http/);
         expect(publicBaseUrlWarning('http://pki.example.com')).toBeNull();
+    });
+});
+
+describe('the CRL tab of CA Distribution', () => {
+    const page = readFileSync(fileURLToPath(new URL('../../../../modularca.adminui/src/pages/Distribution.tsx', import.meta.url)), 'utf8');
+
+    it('says when a schedule runs next as a time, and its interval in a column of its own', () => {
+        const at = '2026-12-16T12:30:00Z';
+        expect(crlNextRunText(row({ nextRunUtc: at }), now)).toBe(listDate(at, now));
+        expect(crlNextRunText(row({ nextRunUtc: at, scheduleEnabled: false }), now)).toBe('-');
+        expect(crlNextRunText(row({ scheduleId: null, scheduleEnabled: null }), now)).toBe('-');
+        expect(crlNextRunText(row({ nextRunUtc: at }), now)).not.toMatch(/^Every/);
+        expect(page).toContain("key: 'interval', header: 'Interval'");
+    });
+
+    it('opens the side panel first, with the full page of a schedule only where there is one, and can be searched', () => {
+        expect(crlSchedulePath(row())).toBe('/distribution/crl/s-1');
+        expect(crlSchedulePath(row({ scheduleId: null }))).toBeNull();
+        expect(page).toContain('renderDrawer={(r) => <CrlDrawer row={r} now={now} />}');
+        expect(page).toContain('detailPath={crlSchedulePath}');
+        const crlTable = page.slice(page.indexOf('tableId="distribution-crls"'), page.indexOf('<ConfirmModal', page.indexOf('tableId="distribution-crls"')));
+        expect(crlTable).not.toContain('onRowClick=');
+        expect(crlTable).toContain('findable');
+    });
+
+    it('shows a date of today as its time alone, with the whole value in the title, and other days in full', () => {
+        const zone = process.env.TZ;
+        process.env.TZ = 'UTC';
+        try {
+            expect(crlTableDate('2026-12-16T17:00:00Z', now)).toEqual({ text: '05:00 PM', title: 'Dec 16, 2026, 05:00 PM' });
+            expect(crlTableDate('2026-12-17T17:00:00Z', now)).toEqual({ text: 'Dec 17, 2026, 05:00 PM' });
+            expect(crlTableDate(null, now)).toEqual({ text: '-' });
+        } finally {
+            if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone;
+        }
+    });
+
+    it('says in the side panel what the row lacks: the delta CRL and the last run', () => {
+        const zone = process.env.TZ;
+        process.env.TZ = 'UTC';
+        try {
+            expect(crlDeltaText(row({ deltaCrlNumber: 12, deltaNextUpdate: '2026-12-16T13:00:00Z' }), now)).toBe('No. 12, valid until Dec 16, 2026, 01:00 PM');
+            expect(crlDeltaText(row(), now)).toBeNull();
+            expect(crlLastRun(row(), now)).toBeNull();
+            expect(crlLastRun(row({ lastRunUtc: '2026-12-16T11:00:00Z', lastRunResult: 'success' }), now)).toEqual({ text: 'Succeeded Dec 16, 2026, 11:00 AM', error: undefined, tone: 'ok' });
+            expect(crlLastRun(row({ lastRunUtc: '2026-12-16T11:00:00Z', lastRunResult: 'failed', lastRunError: 'No key.' }), now)).toEqual({ text: 'Failed Dec 16, 2026, 11:00 AM', error: 'No key.', tone: 'crit' });
+            // The server sends the error text only to a caller who manages the CA; the rest see that it failed.
+            expect(crlLastRun(row({ lastRunUtc: '2026-12-16T11:00:00Z', lastRunResult: 'failed', lastRunError: null }), now)).toEqual({ text: 'Failed Dec 16, 2026, 11:00 AM', error: undefined, tone: 'crit' });
+        } finally {
+            if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone;
+        }
+    });
+
+    it('offers Delta once one is published, packs left, and gives the schedule a switch going through the bulk request', () => {
+        expect(page).toContain('row.deltaCrlNumber != null && <a href={`${API_BASE}/crl/${serial}/delta`}');
+        expect(page).toContain("header: 'CRL no.'");
+        // The table's frame fits its columns itself; the tab carries no width of its own.
+        expect(page).not.toContain('max-w-[80rem]');
+        const columns = page.slice(page.indexOf('const columns: DataTableColumn<CaCrlRow>[]'), page.indexOf('const bulkActions'));
+        expect(columns.match(/grow: false/g)).toHaveLength(9);
+        expect(page).toContain("{ label: 'Turn On',");
+        expect(page).toContain("{ label: 'Turn Off',");
+        expect(page).toContain('if (!on) { setConfirmDisable([row]); return; }');
+        expect(page).toContain('await setEnabled([row], true);');
+        expect(page).toContain('mayChange(r)');
+        expect(page).toContain('<CopyValue text={row.distributionPointUrl}');
     });
 });

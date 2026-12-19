@@ -149,6 +149,12 @@ public class EnrollmentPipeline : IEnrollmentPipeline
             return new EnrollmentOutcome.Failed($"Configured {protocol} certificate profile not found.",
                 Reason: EnrollmentFailureReason.ConfiguredProfileMissing);
 
+        // A profile the system keeps for its own certificates is refused before any row is
+        // written, whatever chose it: a configuration or template saved before the profile became
+        // one, or a profile the client asked for. Issuance refuses it too, as the backstop.
+        if (await InfrastructureCertProfiles.RequestRefusalAsync(_db, certProfile.Id, cancellationToken) is string serviceProfile)
+            return await RefuseAsync(submission, request, ca, EnrollmentRefusalReason.IssuanceRefusedByProfile, serviceProfile);
+
         // 6. The names, against the request profile. A fixed value in the profile can rewrite the
         //    subject, which is why the row below is written from the result and not from the CSR.
         var subject = request.Subject ?? string.Empty;
@@ -241,6 +247,7 @@ public class EnrollmentPipeline : IEnrollmentPipeline
             SigningProfile = signingProfile,
             RequestProfileId = context.RequestProfileId,
             SubjectOverrides = subjectOverrides,
+            EnrollmentTokenId = ModularCA.Core.Services.Journal.IssuanceNotes.TakeUsedEnrollmentTokenId(_db),
         };
         _db.CertificateRequests.Add(csrEntity);
         await _db.SaveChangesAsync(cancellationToken);
@@ -260,19 +267,24 @@ public class EnrollmentPipeline : IEnrollmentPipeline
         }
 
         // 9b. Issued. The window the client asked for, each end defaulted separately: a start of
-        //     now less the skew allowance, and an expiry of the certificate profile's maximum
-        //     measured from that start. The floor on the start is applied here rather than left to
-        //     the protocol, because a backdated notBefore is a certificate whose signatures can be
-        //     made to look older than a revocation. Everything below this only shortens.
+        //     now less the skew allowance, and, when the client named no expiry, the one
+        //     UnnamedExpiry gives (none when the profile has a default validity, which issuance then
+        //     applies). The floor on the start is applied here rather than left to the protocol,
+        //     because a backdated notBefore is a certificate whose signatures can be made to look
+        //     older than a revocation. Everything below this only shortens.
         var notBefore = CertificateValidityUtil.ClampRequestedNotBefore(submission.RequestedNotBefore, out _);
-        var profileMaximum = notBefore.Add(Iso8601ParserUtil.ParseIso8601(certProfile.ValidityPeriodMax ?? "P1Y"));
-        var notAfter = submission.RequestedNotAfter ?? profileMaximum;
+        var notAfter = submission.RequestedNotAfter
+            ?? await UnnamedExpiry.NotAfterAsync(_db, certProfile, notBefore, cancellationToken);
 
         // A protocol that has always shortened an over-long request rather than refusing it says
         // so; see EnrollmentSubmission.ClampRequestedNotAfterToProfileMax. Issuance refuses one,
         // and refusing where a client used to be issued is a wire change.
-        if (submission.ClampRequestedNotAfterToProfileMax && notAfter > profileMaximum)
-            notAfter = profileMaximum;
+        if (submission.ClampRequestedNotAfterToProfileMax && submission.RequestedNotAfter is DateTime requested)
+        {
+            var profileMaximum = notBefore.Add(Iso8601ParserUtil.ParseIso8601(certProfile.ValidityPeriodMax ?? "P1Y"));
+            if (requested > profileMaximum)
+                notAfter = profileMaximum;
+        }
 
         // For the signer's journal record of the certificate: the protocol, what the protocol's
         // own identifier answers, and the template the client named. A request that waits for
@@ -286,11 +298,13 @@ public class EnrollmentPipeline : IEnrollmentPipeline
             issuanceResult = await _issuance.IssueCertificateAsync(csrEntity.Id, notBefore, notAfter,
                 cancellationToken: cancellationToken);
         }
-        catch (RequestValidationException ex) when (submission.IssuanceRefusalIsRefusal)
+        catch (RequestValidationException ex) when (submission.IssuanceRefusalIsRefusal
+            || ex.Code == ModularCA.Shared.Errors.ErrorCodes.InfrastructureProfileAsDefault)
         {
             // Issuance refused the request on the profile's own rules. For a protocol that says so
             // - see EnrollmentSubmission.IssuanceRefusalIsRefusal - that is a refusal the client
             // should read, and the row it already wrote is closed rather than left for an approver.
+            // A profile kept for the system's own certificates is that refusal for every protocol.
             csrEntity.Status = RejectedStatus;
             await _db.SaveChangesAsync(cancellationToken);
             return await RefuseAsync(submission, request, ca,

@@ -10,7 +10,7 @@ export default function SetupUiGuide() {
                 The Setup UI is served at <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/setup</code> and
                 provides a guided wizard for the initial deployment of ModularCA. It is only accessible when the
                 system has not yet been bootstrapped. After successful setup, this UI becomes unavailable and the
-                system redirects to the Admin UI.
+                system redirects to the Management Console.
             </p>
 
             <div className="border-l-4 border-warn bg-warn-soft p-4 rounded-r mb-8">
@@ -241,7 +241,7 @@ export default function SetupUiGuide() {
                     <li>SCEP is not set up (no request profile, no protocol row for any CA) and Windows autoenrollment starts off: the Security step greys both out</li>
                     <li>The system signing CA and the root&apos;s OCSP responder and timestamp signer get the root&apos;s algorithm, ML-DSA of the composite&apos;s level under a composite root, so they are post-quantum as well. The Issuing CA must have a post-quantum key too, and its responder and signer follow its key the same way</li>
                     <li>SSH CAs sign nothing while the whole instance is in the mode, and none can be created</li>
-                    <li>The mode can be turned off later in the admin console, in Settings, through a ceremony unless a system super-administrator does it</li>
+                    <li>The mode can be turned off later in the management console, in Settings, through a ceremony unless a system super-administrator does it</li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
                     The server refuses what the mode refuses, with an <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MCA-POL</code> code,
@@ -382,7 +382,7 @@ export default function SetupUiGuide() {
                     first space, because nobody else could approve one, and you may approve your own
                     certificate requests for the same reason; with <em>Several people</em> ceremonies start
                     on and requests need someone else to approve them. Either way the choice is recorded in the audit log, and it can be changed
-                    later in the admin console: the Instance card of Spaces Policy for the instance, and the
+                    later in the management console: the Instance card of Spaces Policy for the instance, and the
                     space&apos;s own page for a space. Turn them on once a second administrator exists.
                 </p>
             </section>
@@ -392,7 +392,7 @@ export default function SetupUiGuide() {
                 <h2 className="text-2xl font-bold text-ink mb-3">Step 6: Security &amp; Features</h2>
                 <p className="text-ink leading-relaxed mb-3">
                     Enable or disable protocols, configure backup and authentication settings. These can be
-                    changed later through the Admin UI Settings page.
+                    changed later on the Management Console&apos;s Settings page.
                 </p>
                 <h3 className="text-lg font-semibold text-ink mb-2">Protocols</h3>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
@@ -530,7 +530,7 @@ export default function SetupUiGuide() {
                     operating system&apos;s TLS stack when the peer&apos;s certificate is signed by an ML-DSA or
                     composite CA. On Linux an instance served its console over an ML-DSA chain (see the
                     Overview); mutual TLS and certificate sign-in there are unmeasured. For a console that every
-                    browser accepts, choose an RSA or ECDSA root in Step 3; a composite root can be created afterwards in the admin console.
+                    browser accepts, choose an RSA or ECDSA root in Step 3; a composite root can be created afterwards in the management console.
                 </p>
                 <h3 className="text-lg font-semibold text-ink mb-2">What the server sends</h3>
                 <p className="text-ink leading-relaxed mb-3">
@@ -586,7 +586,7 @@ export default function SetupUiGuide() {
                     <li>The first space, the system groups and the instance CA policy are initialized; with PQC Only, the instance policy is in the mode since setup began</li>
                     <li>Configuration files are written (db.yaml, config.yaml, bootstrap.yaml)</li>
                     <li>Cleartext passwords are scrubbed from browser memory</li>
-                    <li>Setup is sealed and the system redirects to the Admin UI login</li>
+                    <li>Setup is sealed and the system redirects to the Management Console&apos;s sign-in</li>
                 </ol>
                 <p className="text-ink leading-relaxed mb-3">
                     The review has an Issuing CA card: the name, label, issuer, key, validity and what it signs,

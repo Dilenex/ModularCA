@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { requestSubmitBlocker, type RequestSubmitState } from '@adminui/pages/requestSubmit';
+import { requestSubmitBlock, requestSubmitBlocker, requestSubmitSummary, type RequestSubmitState } from '@adminui/pages/requestSubmit';
 
 /** A request ready to submit by pasted CSR; each test takes away what it is about. */
 const ready = (over: Partial<RequestSubmitState> = {}): RequestSubmitState => ({
@@ -37,7 +37,9 @@ describe('requestSubmitBlocker', () => {
         });
         expect(requestSubmitBlocker(nothing)).toBe('Choose a certificate authority.');
         expect(requestSubmitBlocker({ ...nothing, caChosen: true })).toBe('Choose a request profile.');
-        expect(requestSubmitBlocker({ ...nothing, caChosen: true, requestProfileChosen: true })).toBe('Choose a signing profile.');
+        // The request profile decides the certificate profiles allowed, so the certificate profile comes before the signing profile.
+        expect(requestSubmitBlocker({ ...nothing, caChosen: true, requestProfileChosen: true })).toBe('Choose a certificate profile.');
+        expect(requestSubmitBlocker({ ...nothing, caChosen: true, requestProfileChosen: true, certProfileChosen: true })).toBe('Choose a signing profile.');
         const profiles = { ...nothing, caChosen: true, requestProfileChosen: true, signingProfileChosen: true };
         expect(requestSubmitBlocker(profiles)).toBe('Choose a certificate profile.');
         expect(requestSubmitBlocker({ ...profiles, certProfileChosen: true })).toBe('Paste a CSR.');
@@ -68,10 +70,43 @@ describe('requestSubmitBlocker', () => {
         expect(requestSubmitBlocker(ready({ notAfter: 'not-a-date' }))).toBeNull();
     });
 
+    it('names the field the missing thing belongs to, so the form can say it there', () => {
+        expect(requestSubmitBlock(ready({ caChosen: false }))?.field).toBe('ca');
+        expect(requestSubmitBlock(ready({ requestProfileChosen: false }))?.field).toBe('requestProfile');
+        expect(requestSubmitBlock(ready({ certProfileChosen: false }))?.field).toBe('certProfile');
+        expect(requestSubmitBlock(ready({ certProfileChosen: false, requestProfileLacksCertProfile: true }))?.field).toBe('certProfile');
+        expect(requestSubmitBlock(ready({ signingProfileChosen: false }))?.field).toBe('signingProfile');
+        expect(requestSubmitBlock(ready({ hasCsr: false }))?.field).toBe('key');
+        expect(requestSubmitBlock(ready({ tab: 'kem' }))?.field).toBe('key');
+        expect(requestSubmitBlock(ready({ hasValidationErrors: true }))?.field).toBe('fields');
+        expect(requestSubmitBlock(ready({ blockedUpnNames: 2 }))?.field).toBe('fields');
+        expect(requestSubmitBlock(ready({ notAfter: '2026-06-15T09:00' }))?.field).toBe('validity');
+        expect(requestSubmitBlock(ready())).toBeNull();
+    });
+
+    it('sums it up beside the button with its step', () => {
+        expect(requestSubmitSummary(requestSubmitBlock(ready({ requestProfileChosen: false }))!, 4)).toBe('Step 1: Choose a request profile.');
+        expect(requestSubmitSummary(requestSubmitBlock(ready({ hasCsr: false }))!, 4)).toBe('Step 2: Paste a CSR.');
+        expect(requestSubmitSummary(requestSubmitBlock(ready({ hasValidationErrors: true }))!, 4)).toBe('Step 3: Fix the certificate fields marked in error.');
+        expect(requestSubmitSummary(requestSubmitBlock(ready({ notAfter: '2026-06-15T09:00' }))!, 3)).toBe('Step 3: Not After must be later than Not Before.');
+        expect(requestSubmitSummary(requestSubmitBlock(ready({ notAfter: '2026-06-15T09:00' }))!, 4)).toBe('Step 4: Not After must be later than Not Before.');
+    });
+
     it('disables the button and writes the line from the same answer in the form', () => {
         const form = readFileSync(resolve(__dirname, '../../../../modularca.adminui/src/components/CertificateRequestForm.tsx'), 'utf8');
         expect(form).toContain('const canSubmit = !loading && submitBlocker === null;');
         expect(form).toContain('disabled={!canSubmit}');
         expect(form).toContain('{submitBlocker && !loading && (');
+        expect(form).toContain('const submitBlocker = submitBlock?.text ?? null;');
+        // Beside each field, the same answer, only for the field it names.
+        for (const field of ['ca', 'requestProfile', 'certProfile', 'signingProfile', 'key', 'validity']) expect(form, field).toContain(`{missingAt('${field}')}`);
+        // A missing choice is a plain hint, as on the Enrollment form; amber is kept for a wrong value.
+        expect(form).toContain('? <FieldHint>{submitBlock.text}</FieldHint>');
+    });
+
+    it('offers no certificate profile the system keeps for its own certificates, which submission refuses', () => {
+        const form = readFileSync(resolve(__dirname, '../../../../modularca.adminui/src/components/CertificateRequestForm.tsx'), 'utf8');
+        expect(form).toContain('})), chosenCa).filter((p) => !p.isInfrastructure),');
+        expect(form).not.toMatch(/Service profiles|SERVICE_PROFILES_GROUP/);
     });
 });

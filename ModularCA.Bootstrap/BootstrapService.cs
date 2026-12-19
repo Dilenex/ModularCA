@@ -873,7 +873,7 @@ public class BootstrapService
 
         // Assign to all CA-level admin groups
         var caAdminGroups = db.CaGroups
-            .Where(g => g.Grants.Any(gr => gr.Capability == Shared.Authorization.Capabilities.CaManage) && !g.IsSystemGroup)
+            .Where(g => g.TemplateName == "Administrator" && !g.IsSystemGroup)
             .ToList();
         foreach (var group in caAdminGroups)
         {
@@ -950,7 +950,7 @@ public class BootstrapService
 
         // Assign to all CA-level admin groups
         var caAdminGroups = db.CaGroups
-            .Where(g => g.Grants.Any(gr => gr.Capability == Shared.Authorization.Capabilities.CaManage) && !g.IsSystemGroup)
+            .Where(g => g.TemplateName == "Administrator" && !g.IsSystemGroup)
             .ToList();
         foreach (var group in caAdminGroups)
         {

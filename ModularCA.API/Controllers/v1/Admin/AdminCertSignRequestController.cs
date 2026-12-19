@@ -24,7 +24,8 @@ namespace ModularCA.API.Controllers.v1.Admin;
 /// Admin endpoints for managing certificate signing requests including approval, rejection,
 /// multi-person approval workflows, CSR parsing, and profile validation.
 /// Approve/reject/cancel resolve the target CA and enforce the caller's
-/// <see cref="SpaceFence"/>. The <c>system-super</c> self-approval bypass is gated on
+/// <see cref="SpaceFence"/>: approving and rejecting need <c>cert.approve</c> on the request's CA,
+/// cancelling and issuing <c>cert.revoke</c>. The <c>system-super</c> self-approval bypass is gated on
 /// <c>SecurityPolicyEntity.AllowSystemSuperSelfApproval</c> (DB-backed, see <c>/admin/security-policy</c>).
 /// </summary>
 [ApiController]
@@ -538,10 +539,19 @@ public class AdminCertSignRequestController(
     /// the CSR status transitions to "Approved" and is ready for issuance. A requester may approve
     /// their own request only under <see cref="RequestApprovals.MaySelfApproveAsync"/>, and that
     /// approval completes it whatever the count: it is audited and answered as <c>selfApproved</c>.
+    /// Needs <c>cert.approve</c> on the request's CA and <c>profile.use</c> on its profiles. A
+    /// person's request under a certificate profile the system keeps for its own certificates is
+    /// refused, whenever it was made (<see cref="InfrastructureCertProfiles.EnsureRequestableAsync"/>,
+    /// 400 <c>MCA-CFG-025</c>); reject it instead. A request the system wrote for one of its own
+    /// certificates (flagged <see cref="ModularCA.Shared.Entities.CertRequestEntity.IsInfrastructureCert"/>)
+    /// is refused outright, 409 <c>MCA-RES-017</c>
+    /// (<see cref="ModularCA.Core.Services.CaServiceCertificates.ServiceRequestRefusal"/>): no
+    /// person approves it, and the path that wrote it issues it without an approval.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("{id:guid}/approve")]
-    [Authorize(Policy = "CaOperator")]
+    [Authorize]
+    [RequireCaCapability(Capabilities.CertApprove, CaTarget.Csr, "id")]
     [RequireStepUp(StepUpOps.ApproveRequest, "id")]
     public async Task<IActionResult> Approve(Guid id, [FromBody] ApproveCsrRequest request)
     {
@@ -556,8 +566,11 @@ public class AdminCertSignRequestController(
         if (csr == null) return NotFound();
 
         // Space fence.
-        var fence = await EnforceSpaceFenceAsync(csr.SigningProfileId, Capabilities.CertRevoke);
+        var fence = await EnforceSpaceFenceAsync(csr.SigningProfileId, Capabilities.CertApprove);
         if (fence != null) return fence;
+        if (await NoCaRefusalAsync(csr.SigningProfileId) is { } noCa) return noCa;
+        if (csr.IsInfrastructureCert)
+            throw ModularCA.Core.Services.CaServiceCertificates.ServiceRequestRefusal();
 
         // Enforce profile.use capability on both profiles referenced by the CSR
         if (csr.CertProfileId.HasValue)
@@ -573,6 +586,8 @@ public class AdminCertSignRequestController(
 
         if (csr.Status != "Pending" && csr.Status != "PendingApproval" && csr.Status != "PartiallyApproved")
             return BadRequest(new { error = $"CSR is already {csr.Status}" });
+
+        await InfrastructureCertProfiles.EnsureRequestableAsync(_db, csr.CertProfileId, HttpContext.RequestAborted);
 
         // The request profile may have changed since the request was made, and the names an
         // approver agrees to are the ones issuance will hold to it.
@@ -723,11 +738,14 @@ public class AdminCertSignRequestController(
     }
 
     /// <summary>
-    /// Rejects a pending certificate signing request with a reason.
+    /// Rejects a pending certificate signing request with a reason. Needs <c>cert.approve</c> on
+    /// the request's CA, as approving does. A request the system wrote for one of its own
+    /// certificates is refused, 409 <c>MCA-RES-017</c>, as approving it is.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpPost("{id:guid}/reject")]
-    [Authorize(Policy = "CaOperator")]
+    [Authorize]
+    [RequireCaCapability(Capabilities.CertApprove, CaTarget.Csr, "id")]
     [RequireStepUp(StepUpOps.RejectRequest, "id")]
     public async Task<IActionResult> Reject(Guid id, [FromBody] RejectCsrRequest request)
     {
@@ -740,8 +758,11 @@ public class AdminCertSignRequestController(
             return NotFound(new { error = "Certificate request not found" });
 
         // Space fence.
-        var fenceReject = await EnforceSpaceFenceAsync(csr.SigningProfileId, Capabilities.CertRevoke);
+        var fenceReject = await EnforceSpaceFenceAsync(csr.SigningProfileId, Capabilities.CertApprove);
         if (fenceReject != null) return fenceReject;
+        if (await NoCaRefusalAsync(csr.SigningProfileId) is { } noCa) return noCa;
+        if (csr.IsInfrastructureCert)
+            throw ModularCA.Core.Services.CaServiceCertificates.ServiceRequestRefusal();
 
         // A request an approver owns (PendingApproval, or PartiallyApproved under a quorum) is
         // exactly the kind that gets rejected; only a decided one is refused here.
@@ -766,7 +787,10 @@ public class AdminCertSignRequestController(
 
     /// <summary>
     /// Cancels an approved (but not yet issued) certificate signing request.
-    /// Sets the status to "Cancelled" so it no longer appears as actionable.
+    /// Sets the status to "Cancelled" so it no longer appears as actionable. Needs
+    /// <c>cert.revoke</c> on the request's CA (the <c>CaOperator</c> policy), as issuing does. A
+    /// request the system wrote for one of its own certificates is refused, 409 <c>MCA-RES-017</c>:
+    /// canceling the one the Web TLS provisioning is still trying would stop it until a restart.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpPost("{id:guid}/cancel")]
@@ -784,6 +808,8 @@ public class AdminCertSignRequestController(
         // Space fence.
         var fenceCancel = await EnforceSpaceFenceAsync(csr.SigningProfileId, Capabilities.CertRevoke);
         if (fenceCancel != null) return fenceCancel;
+        if (csr.IsInfrastructureCert)
+            throw ModularCA.Core.Services.CaServiceCertificates.ServiceRequestRefusal();
 
         if (csr.Status != "Approved" && csr.Status != "Pending" && csr.Status != "PendingApproval" && csr.Status != "PartiallyApproved")
             return BadRequest(new { error = $"Only requests that are still open can be cancelled. Current status: {csr.Status}" });
@@ -824,16 +850,34 @@ public class AdminCertSignRequestController(
     /// <summary>
     /// Returns null when the caller may act on the CSR, or an <see cref="IActionResult"/>
     /// (NotFound) when the CSR's CA is outside the caller's <see cref="SpaceFence"/> for
-    /// <paramref name="capability"/>. An instance-wide caller always passes; anyone else is
-    /// refused a CSR whose CA cannot be resolved.
+    /// <paramref name="capability"/>. The CA is the one the signing profile's issuer is, a deleted
+    /// one included, as the capability check reads it (<see cref="RequestApprovers.CaOfAsync"/>).
+    /// An instance-wide caller always passes; anyone else is refused a CSR whose CA cannot be resolved.
     /// </summary>
     private async Task<IActionResult?> EnforceSpaceFenceAsync(Guid? signingProfileId, string capability)
     {
         var fence = SpaceFence.From(HttpContext, capability);
         if (fence.InstanceWide)
             return null;
-        var caInfo = await ResolveCaFromSigningProfileAsync(signingProfileId);
-        return caInfo != null && fence.Allows(caInfo.Value.SpaceId) ? null : NotFound();
+        var ca = await RequestApprovers.CaOfAsync(_db, signingProfileId);
+        if (ca.CaId is not Guid caId)
+            return NotFound();
+        var spaceId = await _db.CertificateAuthorities.AsNoTracking().IgnoreQueryFilters()
+            .Where(c => c.Id == caId).Select(c => c.SpaceId).FirstOrDefaultAsync();
+        return fence.Allows(spaceId) ? null : NotFound();
+    }
+
+    /// <summary>
+    /// 403 when the request names no CA (no signing profile, or one with no issuer) and the caller
+    /// is not a system administrator: such a request was only ever a system administrator's to
+    /// decide, whatever system-scope capability another account holds. Null otherwise.
+    /// </summary>
+    private async Task<IActionResult?> NoCaRefusalAsync(Guid? signingProfileId)
+    {
+        if ((await RequestApprovers.CaOfAsync(_db, signingProfileId)).Unscoped
+            && !await _authService.IsSystemAdminAsync(_currentUser.User!.Id))
+            return StatusCode(403, new { error = "This request names no certificate authority; only a system administrator may decide it." });
+        return null;
     }
 }
 

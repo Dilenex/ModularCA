@@ -4,7 +4,6 @@ using Microsoft.EntityFrameworkCore;
 using ModularCA.API.Startup;
 using ModularCA.Auth.Authorization;
 using ModularCA.Core.Services.Acme;
-using ModularCA.Core.Services.Hostnames;
 using ModularCA.Database;
 using ModularCA.Shared.Entities;
 using ModularCA.Shared.Enrollment;
@@ -36,8 +35,8 @@ namespace ModularCA.API.Controllers.v1.User
         /// the one the directory advertises its own endpoints under. <c>eabRequired</c> says
         /// whether an ACME client must register with an external account binding at that CA, by
         /// the rule new-account enforces (<see cref="AcmeCaPolicy.EabRequiredAsync"/>): the
-        /// instance-wide setting or the CA's own. The directory's <c>meta</c> reports only the
-        /// instance-wide one.
+        /// instance-wide setting or the CA's own, which the CA's directory announces in its
+        /// <c>meta</c> as well.
         /// </summary>
         [HttpGet]
         public async Task<IActionResult> List()
@@ -81,12 +80,6 @@ namespace ModularCA.API.Controllers.v1.User
         /// is redirected to), as <c>/api/v1/public/info</c> reports it.
         /// </summary>
         private string PublicHttpsBaseUrl()
-        {
-            if (!string.IsNullOrWhiteSpace(config.Https.PublicDomain))
-                return config.Https.GetPublicHttpsBaseUrl();
-            return Request.IsHttps
-                ? $"https://{Request.Host}"
-                : HttpsRedirectTarget.Build(Request.Host.Host, string.Empty, config);
-        }
+            => ModularCA.Core.Services.ProtocolClientAddress.HttpsBase(config, Request.IsHttps, Request.Host.ToString(), Request.Host.Host);
     }
 }

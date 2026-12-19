@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import { Code, ConsoleLink, Notice, Ui, proseLinkClass } from '../components/DocBlocks';
+import { useRunningVersion } from '../useRunningVersion';
 
 const quickLinks = [
     {
@@ -24,7 +25,7 @@ const quickLinks = [
     },
     {
         title: 'UI Guide',
-        description: 'User guides for the Admin, User, Public, and Setup web interfaces.',
+        description: 'User guides for the Management Console and the User, Public, and Setup web interfaces.',
         to: '/ui/admin',
         icon: (
             <svg aria-hidden="true" className="w-8 h-8 text-accent-ink" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -45,6 +46,8 @@ const quickLinks = [
 ];
 
 export default function Overview() {
+    // Read by the shell after the session check; the docs' files carry no version.
+    const running = useRunningVersion();
     return (
         <div className="max-w-4xl mx-auto">
             <div className="mb-10">
@@ -244,6 +247,7 @@ export default function Overview() {
                 ))}
             </div>
 
+            {running && (
             <div className="p-4 bg-raised border border-line rounded-lg">
                 <div className="flex items-center gap-3">
                     <svg aria-hidden="true" className="w-5 h-5 text-ink-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -251,10 +255,11 @@ export default function Overview() {
                     </svg>
                     <div>
                         <span className="text-sm font-medium text-ink">Version</span>
-                        <span className="ml-2 text-sm text-ink-muted">{__APP_VERSION__}</span>
+                        <span className="ml-2 text-sm text-ink-muted">{running.version}</span>
                     </div>
                 </div>
             </div>
+            )}
         </div>
     );
 }

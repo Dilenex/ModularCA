@@ -28,6 +28,10 @@ public class EnrollmentTokenEntity
     [MaxLength(128)]
     public string Token { get; set; } = string.Empty;
 
+    /// <summary>
+    /// The account that made the token. A token goes with its creator when that account is
+    /// deleted (<c>UserManagementService</c>), so this always names an account that exists.
+    /// </summary>
     public Guid CreatedByUserId { get; set; }
 
     [ForeignKey("CreatedByUserId")]
@@ -49,6 +53,27 @@ public class EnrollmentTokenEntity
     public string? Protocol { get; set; }
 
     public bool IsRevoked { get; set; } = false;
+
+    /// <summary>When the token was revoked; null while it is not, and for a token revoked before 0.4.7.</summary>
+    public DateTime? RevokedAt { get; set; }
+
+    /// <summary>
+    /// A name the creator gave the token or credential, at most 100 characters, so it can be told
+    /// apart in the list; null when none was given. Not a secret.
+    /// </summary>
+    [MaxLength(100)]
+    public string? Name { get; set; }
+
+    /// <summary>
+    /// Whether the token was made under the rule that every token names its target: one CA (or,
+    /// for a SCEP challenge password only, one space or the instance's CAs), and for a token the
+    /// public enrollment page accepts, the certificate, signing and request profiles it issues
+    /// under, exactly. False for every row made before 0.4.7: such a token keeps the earlier
+    /// resolution on the public enrollment page, its own profiles when it names both, else a
+    /// protocol configuration of its CA or of the default CA
+    /// (<c>PublicEnrollmentController</c>), until it expires, is used up or is revoked.
+    /// </summary>
+    public bool NamedTarget { get; set; }
 
     /// <summary>
     /// Pre-selected request profile for QR/link enrollment. Controls subject/SAN validation rules.

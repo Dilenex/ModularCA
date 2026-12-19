@@ -276,3 +276,188 @@ export function applyFollowNotice(state: ApplyFollowState, now: number): Notice 
         detail: 'The host helper verified the package and runs its installer, which rehearses the database migrations before it replaces anything.',
     };
 }
+
+/* ─── Results in plain words ─── */
+
+/** The tone keys of the shared StatusBadge: green installed, amber refused, red failed. */
+export type ResultTone = 'active' | 'held' | 'revoked' | 'disabled';
+
+/**
+ * A run's outcome in plain words and its status color: installed (green), refused by the host
+ * helper before it changed anything (amber), failed (red). An unknown outcome is shown as given, gray.
+ */
+export function outcomeBadge(outcome: string | null | undefined): { tone: ResultTone; label: string } {
+    switch ((outcome || '').toLowerCase()) {
+        case 'applied': return { tone: 'active', label: 'Installed' };
+        case 'refused': return { tone: 'held', label: 'Refused' };
+        case 'failed': return { tone: 'revoked', label: 'Failed' };
+        default: return { tone: 'disabled', label: outcome || 'Unknown' };
+    }
+}
+
+/**
+ * What a run says of the package's signature: checked again by the host helper, or not, and why
+ * not when the operator skipped it. `warn` marks an install that went ahead without the check.
+ */
+export function signatureWords(result: Pick<UpdateResult, 'outcome' | 'signatureVerified'>): { text: string; warn: boolean } {
+    if (result.signatureVerified !== false) return { text: 'Verified by the host helper', warn: false };
+    return (result.outcome || '').toLowerCase() === 'applied'
+        ? { text: 'Not verified: the host helper ran with --no-verify-package', warn: true }
+        : { text: 'Not verified', warn: false };
+}
+
+/** One past run of the host helper, as the audit log recorded it. */
+export interface UpdateRun {
+    requestId: string | null;
+    fromVersion: string | null;
+    toVersion: string | null;
+    outcome: string;
+    reason: string | null;
+    finishedAt: string | null;
+    signatureVerified: boolean | null;
+}
+
+const field = (o: any, name: string): any => o?.[name] ?? o?.[name.charAt(0).toUpperCase() + name.slice(1)];
+const textOrNull = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
+
+/** What tells one run of the host helper from another. */
+export type RunIdentity = Partial<Pick<UpdateResult, 'requestId' | 'fromVersion' | 'toVersion' | 'outcome' | 'finishedAt'>>;
+
+const sameInstant = (a: string | null | undefined, b: string | null | undefined): boolean => {
+    if (!a || !b) return a === b;
+    const ta = Date.parse(a), tb = Date.parse(b);
+    return Number.isNaN(ta) || Number.isNaN(tb) ? a === b : ta === tb;
+};
+
+/**
+ * Whether `run` is the run `last` describes: by request id when the last one has one; otherwise
+ * (a run of the host command by hand, which has none) by its versions, outcome and end.
+ */
+export function isSameRun(run: Pick<UpdateRun, 'requestId' | 'fromVersion' | 'toVersion' | 'outcome' | 'finishedAt'>, last: RunIdentity | null): boolean {
+    if (!last) return false;
+    if (last.requestId) return run.requestId === last.requestId;
+    return !run.requestId && (run.fromVersion ?? '') === (last.fromVersion ?? '') && (run.toVersion ?? '') === (last.toVersion ?? '')
+        && (run.outcome || '').toLowerCase() === (last.outcome || '').toLowerCase() && sameInstant(run.finishedAt, last.finishedAt);
+}
+
+/**
+ * The host helper's runs from audit records of `UpdateApplied` and `UpdateFailed`, which the
+ * service writes once for each result the helper leaves, newest first, at most `limit`, without
+ * the run `except` describes (the last result, shown on its own; see {@link isSameRun}). A record
+ * whose details cannot be read is left out.
+ */
+export function runsFromAudit(records: readonly any[], except: RunIdentity | null = null, limit = 5): UpdateRun[] {
+    const runs: (UpdateRun & { at: number })[] = [];
+    for (const record of records) {
+        let details: any;
+        try {
+            details = typeof record?.detailsJson === 'string' ? JSON.parse(record.detailsJson) : record?.detailsJson;
+        } catch {
+            continue;
+        }
+        if (!details || typeof details !== 'object') continue;
+        const finishedAt = textOrNull(field(details, 'finishedAt')) ?? textOrNull(record?.timestamp);
+        const verified = field(details, 'signatureVerified');
+        const run: UpdateRun = {
+            requestId: textOrNull(field(details, 'requestId')),
+            fromVersion: textOrNull(field(details, 'fromVersion')),
+            toVersion: textOrNull(field(details, 'toVersion')),
+            outcome: textOrNull(field(details, 'outcome')) ?? (record?.actionType === 'UpdateApplied' ? 'applied' : 'failed'),
+            reason: textOrNull(field(details, 'reason')),
+            finishedAt,
+            signatureVerified: typeof verified === 'boolean' ? verified : null,
+        };
+        if (isSameRun(run, except)) continue;
+        runs.push({ ...run, at: Date.parse(finishedAt ?? '') || 0 });
+    }
+    return runs.sort((a, b) => b.at - a.at).slice(0, limit).map(({ at: _at, ...run }) => run);
+}
+
+/**
+ * Who asked for each console update, by request id, from the audit records of `UpdateRequested`
+ * (the account that chose Apply update). A record without a request id or an actor is skipped.
+ */
+export function requestersFromAudit(records: readonly any[]): Map<string, string> {
+    const out = new Map<string, string>();
+    for (const record of records) {
+        let details: any;
+        try {
+            details = typeof record?.detailsJson === 'string' ? JSON.parse(record.detailsJson) : record?.detailsJson;
+        } catch {
+            continue;
+        }
+        const requestId = textOrNull(field(details, 'requestId'));
+        const actor = textOrNull(record?.actorUsername);
+        if (requestId && actor && !out.has(requestId)) out.set(requestId, actor);
+    }
+    return out;
+}
+
+/**
+ * Who or what ran an update: the account that asked for it in the console, when the audit log
+ * still holds its request; the console, when it does not; the host command run by hand (`sudo
+ * modularca-apply-update.sh <package>`) for a run with no request id, which only that leaves.
+ * The host command does not record who ran it.
+ */
+export function runByWords(run: Pick<UpdateRun, 'requestId'>, requesters: ReadonlyMap<string, string>): string {
+    if (!run.requestId) return 'Host command, run by hand';
+    const who = requesters.get(run.requestId);
+    return who ? `${who}, from the console` : 'From the console';
+}
+
+/**
+ * The helper's sentence for a run, when it says more than the outcome and versions do: why a run
+ * was refused or failed. Null for an install, whose sentence only repeats them.
+ */
+export function resultWords(run: Pick<UpdateRun, 'outcome' | 'reason'>): string | null {
+    if (!run.reason || (run.outcome || '').toLowerCase() === 'applied') return null;
+    return run.reason;
+}
+
+/* ─── The last backup, for the apply dialog ─── */
+
+/** One archive of the backup list, as far as the dialog reads it. */
+export interface BackupArchive {
+    createdUtc: string;
+    uploaded?: boolean;
+    verification?: { state?: string | null } | null;
+}
+
+/** The newest backup this instance made whose check did not fail; an uploaded archive is not a backup of this instance. */
+export function lastGoodBackup<T extends BackupArchive>(entries: readonly T[]): T | null {
+    let latest: T | null = null;
+    for (const entry of entries) {
+        if (entry.uploaded || entry.verification?.state === 'failed') continue;
+        if (!latest || Date.parse(entry.createdUtc) > Date.parse(latest.createdUtc)) latest = entry;
+    }
+    return latest;
+}
+
+/** An age for people: "less than an hour", "5 hours", "3 days". */
+export function ageWords(ms: number): string {
+    const hours = Math.floor(Math.max(0, ms) / 3_600_000);
+    if (hours < 1) return 'less than an hour';
+    if (hours < 48) return `${hours} ${hours === 1 ? 'hour' : 'hours'}`;
+    const days = Math.floor(hours / 24);
+    return `${days} days`;
+}
+
+/** A backup older than this is called old in the dialog. */
+export const BACKUP_FRESH_MS = 24 * 3_600_000;
+
+/**
+ * What the apply dialog says of the last backup: its age, from the archives the Backup page
+ * lists. Cyan when there is one from the last day; amber when it is older or there is none;
+ * null when the list could not be read, so nothing is claimed.
+ */
+export function backupNotice(entries: readonly BackupArchive[] | null, now: number): Notice | null {
+    if (entries === null) return null;
+    const latest = lastGoodBackup(entries);
+    if (!latest) {
+        return { severity: 'warning', title: 'No backup of this instance', detail: 'Nothing here can be restored if the update goes wrong. Make a backup first on Backup & Restore.' };
+    }
+    const age = now - Date.parse(latest.createdUtc);
+    return age <= BACKUP_FRESH_MS
+        ? { severity: 'info', title: `Last backup ${ageWords(age)} ago`, detail: 'Restoring it is the way back if the update goes wrong; anything changed after it was made would be lost.' }
+        : { severity: 'warning', title: `Last backup ${ageWords(age)} ago`, detail: 'Anything changed since then would be lost if the update goes wrong and it is restored. Consider making a new backup first.' };
+}

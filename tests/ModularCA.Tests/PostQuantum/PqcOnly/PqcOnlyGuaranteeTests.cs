@@ -176,8 +176,11 @@ public sealed class PqcOnlyGuaranteeTests
         await p.IssueAsync(pqUnderClassical);
         var pqConsole = await g.WebTlsRequestAsync(g.PqUnderInstanceRootB, Pq.MlDsa65, 0);
         await p.W.Issuance.IssueWebTlsCertificateAsync(pqConsole, null, DateTime.UtcNow.AddDays(90));
-        var consoleNotInfrastructure = await g.WebTlsRequestAsync(g.PqIssuingB, "ECDSA", 256, infrastructure: false);
-        await p.W.Issuance.IssueCertificateAsync(consoleNotInfrastructure, null, DateTime.UtcNow.AddDays(90));
+        // Issuance refuses an unflagged request under this profile (MCA-CFG-025), so the flag is cleared after the fact.
+        var consoleNotInfrastructure = await g.WebTlsRequestAsync(g.PqIssuingB, "ECDSA", 256);
+        await p.W.Issuance.IssueWebTlsCertificateAsync(consoleNotInfrastructure, null, DateTime.UtcNow.AddDays(90));
+        p.W.Db.CertificateRequests.Single(r => r.Id == consoleNotInfrastructure).IsInfrastructureCert = false;
+        p.W.Db.SaveChanges();
         var classicalConsole = await g.WebTlsRequestAsync(g.PqIssuingB, "ECDSA", 256);
         await p.W.Issuance.IssueWebTlsCertificateAsync(classicalConsole, null, DateTime.UtcNow.AddDays(90));
         var classicalRootB = await p.CreateRootInAsync(g.SpaceB, "Behind B Classical Root", "ECDSA", 256);

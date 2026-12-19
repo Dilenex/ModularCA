@@ -14,9 +14,11 @@ import { Capabilities, StepUpOps, type MsaeReadiness, type MsaeReadinessStep } f
 import { copyText } from '@shared/clipboard';
 import { inputClass, labelClass } from '@shared/components/forms';
 import { actionButton, actionButtonPrimary } from '@shared/components/actionButtons';
-import { formatTimestamp, utcTitle } from './auditLogModel';
+import { Chevron } from '@shared/components/Chevron';
+import { utcTitle } from './auditLogModel';
 import {
-    ACTION_LABEL, RECENT_ENROLLMENTS, actionBody, checkSteps, clientDetails, fixReachable, isDone, nextStepKey, recentEnrollments, stepAction,
+    ACTION_LABEL, RECENT_ENROLLMENTS, actionBody, blockingConditions, checkSteps, clientDetails, clientDetailsOpenByDefault, consoleDateTime, fixReachable, isDone,
+    nextStepKey, readinessSummary, recentEnrollments, stepAction, stepTag,
     type MsaeAuditItem, type RecentEnrollment, type StepAction,
 } from './windowsAutoenrollment';
 import WindowsTemplates from './WindowsTemplates';
@@ -29,8 +31,8 @@ import WindowsTemplates from './WindowsTemplates';
  * (`/api/v1/admin/msae/{caId}/readiness`). A done step takes one line; the next one stands out
  * and carries the page's one bright button. Turning Windows autoenrollment on for the CA and
  * allowing Kerberos are done in place, through the protocol settings API with step-up, sending
- * only the field that changes. Below: what clients are given, with the setup kit, and the CA's
- * recent enrollments for a viewer who may read the audit log.
+ * only the field that changes. Below: what clients are given, collapsed until the CA is ready,
+ * the setup kit, and the CA's recent enrollments for a viewer who may read the audit log.
  *
  * Templates lists the CA's templates; each has its own page.
  *
@@ -38,11 +40,14 @@ import WindowsTemplates from './WindowsTemplates';
  * switcher moves the page to that CA (see msaeScope.ts).
  */
 
+// Color is status only: green done, amber worth checking or blocked; a step to do, or waiting on
+// one, is neutral. The words come from stepTag, which names the step a waiting one waits on.
 const STATE_STYLE: Record<string, { pill: string; label: string }> = {
     Pass: { pill: 'bg-ok-soft text-ok', label: 'Done' },
     Warn: { pill: 'bg-warn-soft text-warn', label: 'Check' },
-    Fail: { pill: 'bg-crit-soft text-crit', label: 'To do' },
-    Skip: { pill: 'bg-raised text-ink-muted', label: 'Not yet' },
+    Fail: { pill: 'bg-sunken text-ink border border-line', label: 'To do' },
+    Skip: { pill: 'bg-sunken text-ink-muted border border-line', label: 'Waits on an earlier step' },
+    Blocked: { pill: 'bg-warn-soft text-warn', label: 'Blocked' },
 };
 
 const Copy: React.FC<{ value: string; label: string }> = ({ value, label }) => {
@@ -64,14 +69,14 @@ const flattenCas = (cas: any[]): any[] => {
     return out;
 };
 
-/** A done step: one line. */
-const DoneStep: React.FC<{ step: MsaeReadinessStep; index: number }> = ({ step, index }) => {
+/** A done step, or one waiting on an earlier step: one line. */
+const DoneStep: React.FC<{ step: MsaeReadinessStep; index: number; tag: string }> = ({ step, index, tag }) => {
     const style = STATE_STYLE[step.state as string] ?? STATE_STYLE.Skip;
     return (
         <li className="flex items-center gap-3 px-3 py-1.5 text-sm" title={step.detail}>
             <span className="w-5 shrink-0 text-xs text-ink-muted tabular-nums text-right">{index + 1}</span>
             <span className="text-ink-muted min-w-0 truncate">{step.title}</span>
-            <span className={`ml-auto shrink-0 px-2 py-0.5 rounded-full text-[11px] font-semibold ${style.pill}`}>{style.label}</span>
+            <span className={`ml-auto shrink-0 px-2 py-0.5 rounded-full text-[11px] font-semibold ${style.pill}`}>{tag || style.label}</span>
         </li>
     );
 };
@@ -108,20 +113,40 @@ const OpenStep: React.FC<{
                         <p className="mt-2 text-xs text-ink-muted">A system administrator does this.</p>
                     )}
                 </div>
-                <div className="shrink-0 flex flex-col items-end gap-2">
+                {/* One line of buttons: the step's action, and where it is set as an outlined second button. */}
+                <div className="shrink-0 flex flex-wrap items-center justify-end gap-2">
                     {action && (
                         <button type="button" disabled={acting} onClick={() => onAction(action)} className={`${button} disabled:opacity-50`}>
                             {acting ? 'Saving…' : ACTION_LABEL[action]}
                         </button>
                     )}
                     {step.fix && reachable && (
-                        <Link to={step.fix.path} className={action ? 'text-xs text-accent-ink hover:underline' : button}>{step.fix.label}</Link>
+                        <Link to={step.fix.path} className={action ? actionButton : button}>{step.fix.label}</Link>
                     )}
                 </div>
             </div>
         </li>
     );
 };
+
+/** A condition set elsewhere that stops enrollment while it holds: no number, no Next, and the way to where it is set. */
+const BlockedCondition: React.FC<{ step: MsaeReadinessStep; fixReachable: boolean }> = ({ step, fixReachable: reachable }) => (
+    <li className="rounded-lg border border-warn/40 bg-raised p-4">
+        <div className="flex items-start gap-3">
+            <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-sm font-semibold text-ink">{step.title}</h3>
+                    <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${STATE_STYLE.Blocked.pill}`}>{STATE_STYLE.Blocked.label}</span>
+                </div>
+                <p className="mt-1 text-sm text-ink">{step.detail}</p>
+                {step.fix && !reachable && <p className="mt-2 text-xs text-ink-muted">A system administrator does this.</p>}
+            </div>
+            {step.fix && reachable && (
+                <div className="shrink-0"><Link to={step.fix.path} className={actionButton}>{step.fix.label}</Link></div>
+            )}
+        </div>
+    </li>
+);
 
 const MsaeSetup: React.FC<{ tab?: MsaeTab }> = ({ tab = 'setup' }) => {
     const { id } = useParams<{ id?: string }>();
@@ -236,10 +261,14 @@ const MsaeSetup: React.FC<{ tab?: MsaeTab }> = ({ tab = 'setup' }) => {
 
     const steps = readiness ? checkSteps(readiness.steps) : [];
     const next = readiness ? nextStepKey(readiness.steps) : null;
-    const remaining = steps.filter((s) => s.state === 'Fail').length;
+    const blocked = readiness ? blockingConditions(readiness.steps) : [];
     const details = readiness ? clientDetails(readiness.steps) : [];
     const clientStep = readiness?.steps.find((s) => s.state === 'Info');
     const isSystemAdmin = can(Capabilities.SystemManage);
+    // Collapsed until the CA is ready (clientDetailsOpenByDefault); a hand that opens or closes it wins until the CA changes.
+    const [detailsOpenByHand, setDetailsOpenByHand] = useState<boolean | null>(null);
+    useEffect(() => { setDetailsOpenByHand(null); }, [selectedId]);
+    const detailsOpen = detailsOpenByHand ?? (readiness ? clientDetailsOpenByDefault(readiness) : false);
 
     const tabLink = (t: MsaeTab, label: string) => (
         <Link to={{ pathname: selectedId ? msaeTabPath(selectedId, t) : '/authorities/windows', search }}
@@ -272,7 +301,7 @@ const MsaeSetup: React.FC<{ tab?: MsaeTab }> = ({ tab = 'setup' }) => {
                         <button type="button" onClick={() => { check(); loadRecent(); }} disabled={checking || !selectedId} className={`${actionButton} disabled:opacity-50`}>
                             {checking ? 'Checking…' : 'Check again'}
                         </button>
-                        {readiness && <span className="text-xs text-ink-muted pb-2" title={utcTitle(readiness.evaluatedAt)}>Checked {formatTimestamp(readiness.evaluatedAt)}</span>}
+                        {readiness && <span className="text-xs text-ink-muted pb-2" title={utcTitle(readiness.evaluatedAt)}>Checked {consoleDateTime(readiness.evaluatedAt)}</span>}
                     </>
                 )}
             </div>
@@ -289,35 +318,47 @@ const MsaeSetup: React.FC<{ tab?: MsaeTab }> = ({ tab = 'setup' }) => {
             {tab === 'setup' && readiness && (
                 <>
                     <div className={`rounded-lg border px-4 py-3 ${readiness.ready ? 'border-ok/40 bg-ok-soft' : 'border-warn/40 bg-warn-soft'}`}>
-                        <p className="text-sm font-semibold text-ink">
-                            {readiness.ready
-                                ? `${readiness.caName} is ready for Windows autoenrollment.`
-                                : `${readiness.caName} is not ready: ${remaining} step${remaining === 1 ? '' : 's'} to go.`}
-                        </p>
+                        <p className="text-sm font-semibold text-ink">{readinessSummary(readiness)}</p>
                     </div>
+
+                    {blocked.length > 0 && (
+                        <ul className="space-y-2" aria-label="Blocked by">
+                            {blocked.map((step) => <BlockedCondition key={step.key} step={step} fixReachable={!step.fix || fixReachable(step.fix.path, isSystemAdmin)} />)}
+                        </ul>
+                    )}
 
                     <ol className="space-y-2">
                         {steps.map((step, i) => isDone(step) && step.key !== next
-                            ? <DoneStep key={step.key} step={step} index={i} />
+                            ? <DoneStep key={step.key} step={step} index={i} tag={stepTag(step, steps)} />
                             : <OpenStep key={step.key} step={step} index={i} next={step.key === next}
                                 action={stepAction(step, readiness)} acting={acting !== null && acting === stepAction(step, readiness)} onAction={runAction}
                                 fixReachable={!step.fix || fixReachable(step.fix.path, isSystemAdmin)} />)}
                     </ol>
 
                     <section className="rounded-lg border border-line bg-raised p-4 space-y-3" aria-labelledby="msae-client-details">
-                        <div>
-                            <h2 id="msae-client-details" className="text-sm font-semibold text-ink">{clientStep?.title ?? 'Clients point at this policy service'}</h2>
-                            {clientStep && <p className="mt-1 text-xs text-ink-muted">{clientStep.detail}</p>}
-                        </div>
-                        <dl className="grid gap-x-3 gap-y-1 text-xs text-ink sm:grid-cols-[auto_1fr_auto] items-center">
-                            {details.map((d, i) => (
-                                <React.Fragment key={i}>
-                                    <dt className="font-medium">{d.label}</dt>
-                                    <dd className={d.copy ? 'font-mono break-all' : 'break-words'}>{d.value}</dd>
-                                    <span>{d.copy ? <Copy value={d.value} label={d.label} /> : null}</span>
-                                </React.Fragment>
-                            ))}
-                        </dl>
+                        <h2 id="msae-client-details" className="text-sm font-semibold text-ink">
+                            <button type="button" aria-expanded={detailsOpen} aria-controls="msae-client-details-body" onClick={() => setDetailsOpenByHand(!detailsOpen)}
+                                className="flex items-center gap-2 text-left hover:text-accent-ink">
+                                <Chevron open={detailsOpen} className="w-3 h-3 text-ink-muted" />
+                                {clientStep?.title ?? 'Clients point at this policy service'}
+                            </button>
+                        </h2>
+                        {detailsOpen ? (
+                            <div id="msae-client-details-body" className="space-y-3">
+                                {clientStep && <p className="text-xs text-ink-muted">{clientStep.detail}</p>}
+                                <dl className="grid gap-x-3 gap-y-1 text-xs text-ink sm:grid-cols-[auto_1fr_auto] items-center">
+                                    {details.map((d, i) => (
+                                        <React.Fragment key={i}>
+                                            <dt className="font-medium">{d.label}</dt>
+                                            <dd className={d.copy ? 'font-mono break-all' : 'break-words'}>{d.value}</dd>
+                                            <span>{d.copy ? <Copy value={d.value} label={d.label} /> : null}</span>
+                                        </React.Fragment>
+                                    ))}
+                                </dl>
+                            </div>
+                        ) : (
+                            <p className="text-xs text-ink-muted">The policy server address and id to give clients, for once the steps above are done.</p>
+                        )}
                         {readiness.realms.length > 0 && (
                             <div className="border-t border-line pt-3">
                                 <h3 className="text-xs font-semibold text-ink">Setup kit for the domain administrator</h3>
@@ -363,7 +404,7 @@ const MsaeSetup: React.FC<{ tab?: MsaeTab }> = ({ tab = 'setup' }) => {
                                         <tbody>
                                             {recent.map((r) => (
                                                 <tr key={r.id} className="border-t border-line">
-                                                    <td className="px-3 py-1.5 whitespace-nowrap text-xs" title={utcTitle(r.when)}>{formatTimestamp(r.when)}</td>
+                                                    <td className="px-3 py-1.5 whitespace-nowrap text-xs" title={utcTitle(r.when)}>{consoleDateTime(r.when)}</td>
                                                     <td className="px-3 py-1.5">
                                                         <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${r.accepted ? 'bg-ok-soft text-ok' : 'bg-crit-soft text-crit'}`}>{r.accepted ? 'Accepted' : 'Refused'}</span>
                                                     </td>

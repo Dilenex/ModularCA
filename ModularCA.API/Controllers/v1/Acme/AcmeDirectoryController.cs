@@ -59,6 +59,9 @@ public class AcmeDirectoryController(IAcmeNonceService nonceService, SystemConfi
     /// ACME directory — returns all endpoint URLs per RFC 8555 §7.1.1.
     /// Checks per-CA protocol config before serving the directory. Without a label it is the
     /// default CA's, and the URLs name that CA, so a client keeps to it if the default changes.
+    /// <c>meta.externalAccountRequired</c> is true whenever new-account at this CA would refuse an
+    /// account without a binding (<see cref="AcmeCaPolicy.EabRequiredAsync"/>: the instance-wide
+    /// setting or the CA's own).
     /// </summary>
     [HttpGet("directory")]
     public async Task<IActionResult> GetDirectory(string? caLabel = null)
@@ -84,7 +87,8 @@ public class AcmeDirectoryController(IAcmeNonceService nonceService, SystemConfi
             NewOrder = $"{acmeBase}/new-order",
             RevokeCert = $"{acmeBase}/revoke-cert",
             KeyChange = $"{acmeBase}/key-change",
-            Meta = AcmeDirectoryMeta.For(_config.Acme)
+            Meta = AcmeDirectoryMeta.For(_config.Acme,
+                await AcmeCaPolicy.EabRequiredAsync(_db, _config.Acme.ExternalAccountRequired, ca.Id, HttpContext?.RequestAborted ?? default))
         };
         return Ok(directory);
     }

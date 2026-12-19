@@ -12,11 +12,13 @@ import { DetailPage, DetailSection } from '../components/DetailPage';
 import { Capabilities, StepUpOps } from '@shared/generated';
 import { useAuth } from '../context/AuthContext';
 import { isInstanceWideCertProfile, mayChangeProfile, INSTANCE_WIDE_READ_ONLY } from './profiles/instanceWide';
+import { fittedKeyUsages, fittedKeyUsagesText } from './profiles/keyUsageFit';
+import { KeyUsageText } from './profiles/KeyUsageText';
 import { KEY_USAGE_OPTIONS, keyUsageLabel, canonicalizeUsages, parseListField, FieldSourceBadge, SourceBorderedField, SubmitBlockedHint } from './profileHelpers';
 import { useEkuCatalog, useKeyUsageCatalog } from '../hooks/useOidCatalog';
 import { CertProfileForm } from './profiles/CertProfileForm';
 import { KeyPolicySummary } from './profiles/KeyPolicyEditor';
-import { emptyForm, expiryAlertText, expiryWarningText, formFromProfile, formToCreateBody, formToUpdateBody, validate } from './profiles/certProfile';
+import { emptyForm, expiryAlertText, expiryWarningText, formFromProfile, formToCreateBody, formToUpdateBody, validate, validityDefaultText } from './profiles/certProfile';
 import { PROFILE_TYPES, profileBreadcrumbs, profileDetailPath } from './profiles/profileRoutes';
 import { ProfileDeleteButton, UsedByList, useProfileUsage } from './profiles/ProfileUsedBy';
 import { type CtLogChoice, ctLogChoicesFromResponse, ctLogDisplay, ctLogIdsFromStored } from './profiles/ctLogChoices';
@@ -190,8 +192,8 @@ const CertProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) => 
     );
 
     const p = profile ?? {};
-    // An instance-wide profile is read-only without CertRevoke at system scope, as the server requires.
-    const readOnly = !isNew && !mayChangeProfile(isInstanceWideCertProfile(p), can(Capabilities.CertRevoke));
+    // An instance-wide profile is read-only without CaManage at system scope, as the server requires.
+    const readOnly = !isNew && !mayChangeProfile(isInstanceWideCertProfile(p), can(Capabilities.CaManage));
     const title = isNew ? 'New certificate profile' : p.name;
 
     return (
@@ -232,10 +234,11 @@ const CertProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) => 
                     <DetailField label="Name" value={p.name} />
                     <DetailField label="Description" value={p.description} />
                     <DetailField label="Type" value={p.isCaProfile ? 'CA Profile' : 'Leaf Profile'} />
-                    <DetailField label="Key Usages" value={canonicalizeUsages(parseListField(p.keyUsages), KEY_USAGE_OPTIONS).map(keyUsageLabel).join(', ')} />
+                    <DetailField label="Key Usages" value={<KeyUsageText usages={fittedKeyUsages(canonicalizeUsages(parseListField(p.keyUsages), KEY_USAGE_OPTIONS), p.allowedKeyAlgorithms, !!p.isCaProfile, keyUsageLabel)} />} />
                     <DetailField label="Extended Key Usages" value={canonicalizeUsages(parseListField(p.extendedKeyUsages), ekuCatalog.options, ekuCatalog.aliases).map(ekuCatalog.label).join(', ')} />
                     <div className="py-1"><span className="text-xs text-ink-muted">Keys and signatures</span><KeyPolicySummary algorithms={p.allowedKeyAlgorithms} sizes={p.allowedKeySizes} signatures={p.allowedSignatureAlgorithms} /></div>
                     <DetailField label="Validity Period Min" value={periodText(p.validityPeriodMin)} />
+                    <DetailField label="Validity Period Default" value={validityDefaultText(p.validityPeriodDefault)} />
                     <DetailField label="Validity Period Max" value={periodText(p.validityPeriodMax)} />
                     <DetailField label="CT Enabled" value={p.ctEnabled ? 'Yes' : 'No'} />
                     {p.ctEnabled && <div className="py-1"><span className="text-xs text-ink-muted">CT Logs</span><CtLogList stored={p.ctLogIds} logs={ctLogs} /></div>}
@@ -267,9 +270,10 @@ const CertProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) => 
                                 <SourceBorderedField source={resolvedProfile.fieldSources?.Name} label="Name" value={resolvedProfile.name} />
                                 <SourceBorderedField source={resolvedProfile.fieldSources?.Description} label="Description" value={resolvedProfile.description} />
                                 <SourceBorderedField source={resolvedProfile.fieldSources?.IsCaProfile} label="CA Profile" value={resolvedProfile.isCaProfile ? 'Yes' : 'No'} />
-                                <SourceBorderedField source={resolvedProfile.fieldSources?.KeyUsages} label="Key Usages" value={canonicalizeUsages(parseListField(resolvedProfile.keyUsages), KEY_USAGE_OPTIONS).map(keyUsageLabel).join(', ')} />
+                                <SourceBorderedField source={resolvedProfile.fieldSources?.KeyUsages} label="Key Usages" value={fittedKeyUsagesText(fittedKeyUsages(canonicalizeUsages(parseListField(resolvedProfile.keyUsages), KEY_USAGE_OPTIONS), resolvedProfile.allowedKeyAlgorithms, !!resolvedProfile.isCaProfile, keyUsageLabel))} />
                                 <SourceBorderedField source={resolvedProfile.fieldSources?.ExtendedKeyUsages} label="Extended Key Usages" value={canonicalizeUsages(parseListField(resolvedProfile.extendedKeyUsages), ekuCatalog.options, ekuCatalog.aliases).map(ekuCatalog.label).join(', ')} />
                                 <SourceBorderedField source={resolvedProfile.fieldSources?.ValidityPeriodMin} label="Validity Period Min" value={periodText(resolvedProfile.validityPeriodMin)} />
+                                <SourceBorderedField source={resolvedProfile.fieldSources?.ValidityPeriodDefault} label="Validity Period Default" value={validityDefaultText(resolvedProfile.validityPeriodDefault)} />
                                 <SourceBorderedField source={resolvedProfile.fieldSources?.ValidityPeriodMax} label="Validity Period Max" value={periodText(resolvedProfile.validityPeriodMax)} />
                                 <div className={`pl-3 border-l-2 ${['AllowedKeyAlgorithms', 'AllowedKeySizes', 'AllowedSignatureAlgorithms'].some((k) => resolvedProfile.fieldSources?.[k] === 'overridden') ? 'border-l-ok' : 'border-l-line-strong'}`}>
                                     <div className="flex flex-wrap items-center gap-y-1">

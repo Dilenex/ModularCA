@@ -63,3 +63,29 @@ export function offersRevokeReplaced(role: ServiceRole, now: Date = new Date()):
 export function reissueLabel(role: ServiceRole): string {
     return role.certificate ? 'Reissue' : 'Issue';
 }
+
+/** Whether CMP is enabled on the CA, from its protocol configurations. */
+export const cmpEnabledOn = (ca: { protocolConfigs?: { protocol?: string; enabled?: boolean }[] | null }): boolean =>
+    (ca.protocolConfigs ?? []).some((pc) => (pc.protocol ?? '').toUpperCase() === 'CMP' && !!pc.enabled);
+
+/**
+ * The amber notice above the service certificates when CMP is enabled on the CA and it has no CMP
+ * signer, saying what signs CMP's responses instead; null when it has one or CMP is not enabled,
+ * where the missing signer changes nothing.
+ */
+export function cmpSignerNotice(ca: {
+    cmpSigningCertificateId?: string | null;
+    certificate?: { carriesDigitalSignature?: boolean | null } | null;
+    protocolConfigs?: { protocol?: string; enabled?: boolean }[] | null;
+}): { title: string; detail: string } | null {
+    if (ca.cmpSigningCertificateId || !cmpEnabledOn(ca)) return null;
+    return ca.certificate?.carriesDigitalSignature === true
+        ? {
+            title: 'CMP is enabled and has no signing certificate',
+            detail: "Its signature-protected responses are signed with the CA's own key. Issue the CMP signer below to give CMP a certificate that can be replaced without touching the CA.",
+        }
+        : {
+            title: 'CMP is enabled and has no signing certificate',
+            detail: 'Its responses are signed with the CA certificate, which OpenSSL-based clients reject. Shared-secret clients are unaffected. Issue the CMP signer below.',
+        };
+}

@@ -144,6 +144,7 @@ public class ValidityCeilingService : IValidityCeilingService
             signingProfile.Name,
             effectiveCertProfile.Name,
             effectiveCertProfile.ValidityPeriodMax,
+            effectiveCertProfile.IsCaProfile ? null : effectiveCertProfile.ValidityPeriodDefault,
             issuingCaName,
             issuingCaNotAfter,
             spaceName,

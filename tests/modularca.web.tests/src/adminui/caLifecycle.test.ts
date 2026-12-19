@@ -59,10 +59,24 @@ describe('the lifetime section of a CA page', () => {
             ['Certificates over this key', '2 (renewed 1 time)'],
             ['Current certificate expires', 'Jun 30, 2030 (in 400 days)'],
             ['Latest expiry it has issued', 'Jan 1, 2029'],
-            ['Longest validity its profiles allow', '397 days (TLS Server)'],
+            ['Longest validity its end-entity profiles allow', '397 days (TLS Server)'],
             ["Parent's certificate expires", 'Jan 1, 2040 (Root)'],
         ]);
         expect(rows[0].hint).toBe('earliest certificate');
+    });
+
+    it('says when the latest expiry is a service certificate, so it does not contradict the end-entity profiles', () => {
+        const rows = cryptoperiodRows({
+            certificateCount: 1, latestIssuedNotAfter: '2036-12-12T12:00:00Z', latestIssuedIsServiceCertificate: true,
+            longestProfileValidityDays: 730, longestProfileName: 'Device Client',
+        });
+        expect(rows.map((r) => [r.label, r.value])).toEqual([
+            ['Certificates over this key', '1 (never renewed)'],
+            ['Latest expiry it has issued', 'Dec 12, 2036 (a service certificate)'],
+            ['Longest validity its end-entity profiles allow', '2 years (Device Client)'],
+        ]);
+        const infraOnly = cryptoperiodRows({ certificateCount: 1, longestProfileValidityDays: 3650, longestProfileIsInfrastructure: true });
+        expect(infraOnly.at(-1)?.label).toBe('Longest validity its service certificate profiles allow');
     });
 
     it('says so when the certificate has expired, was never renewed, or has issued nothing still valid', () => {

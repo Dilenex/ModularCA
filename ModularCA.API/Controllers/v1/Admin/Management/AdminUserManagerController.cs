@@ -84,6 +84,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
             // in every space, with group memberships (system groups included) and password expiry
             // dates: a ready-made target list for password spraying.
             var users = await ScopeToCallerAsync(await _userService.GetAllUsers());
+            await WithholdSignInFactsAsync(users);
             return Ok(users);
         }
 
@@ -97,7 +98,11 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         public async Task<IActionResult> GetDeletedUsers() => Ok(await _userService.GetRetainedAccounts());
 
         /// <summary>
-        /// Retrieves a single user account by ID. Read-only; accessible to auditors.
+        /// Retrieves a single user account by ID. Read-only; accessible to auditors. Besides the
+        /// list's fields it carries the account's sign-in facts (<see cref="UserSignInFactsDto"/>),
+        /// for a caller who may administer the account or the account itself only, and what the
+        /// caller may do to it (<see cref="UserAccountActionsDto"/>), decided by the same rules the
+        /// account routes apply, so the page offers only what the server would take.
         /// </summary>
         [HttpGet("{id:guid}")]
         [Authorize(Policy = "CaDirectoryViewer")]
@@ -106,7 +111,110 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
             var user = await ScopeToCallerAsync(await _userService.GetUserById(id));
             if (user == null)
                 return NotFound(new { message = $"User with ID {id} not found" });
+            await WithholdSignInFactsAsync([user]);
+            if (user.SignInFactsShown)
+                user.SignIn = await SignInFactsAsync(id);
+            await _currentUser.EnsureLoadedAsync();
+            if (_currentUser.User != null)
+                user.Actions = await AccountActionsAsync(_currentUser.User.Id, id, user.PasswordSource);
             return Ok(user);
+        }
+
+        /// <summary>
+        /// What the account can do and why: per group it is in, the group's base role, other
+        /// roles and every capability with its source and where it applies; then the roles and
+        /// capabilities assigned to the account directly. Groups, roles and grants outside the
+        /// caller's <c>group.view</c> fence are left out without a trace, and an account the
+        /// caller cannot see is 404, as one that does not exist.
+        /// </summary>
+        [HttpGet("{id:guid}/access")]
+        [Authorize(Policy = "CaDirectoryViewer")]
+        public async Task<IActionResult> GetUserAccess(Guid id)
+        {
+            if (await ScopeToCallerAsync(await _userService.GetUserById(id)) == null)
+                return NotFound(new { message = $"User with ID {id} not found" });
+            return Ok(await AccessExplainer.ExplainUserAsync(_dbContext, id, SpaceFence.From(HttpContext, Capabilities.GroupView)));
+        }
+
+        /// <summary>The account's second factors, refreshable sessions and when its password was last set.</summary>
+        private async Task<UserSignInFactsDto> SignInFactsAsync(Guid id)
+        {
+            var now = DateTime.UtcNow;
+            return new UserSignInFactsDto
+            {
+                AuthenticatorApps = await _dbContext.TotpSecrets.AsNoTracking().CountAsync(t => t.UserId == id && t.IsVerified),
+                SecurityKeys = await _dbContext.Fido2Credentials.AsNoTracking().CountAsync(c => c.UserId == id),
+                ClientCertificates = await _dbContext.MtlsCredentials.AsNoTracking().CountAsync(c => c.UserId == id && !c.IsRevoked),
+                ActiveSessions = await _dbContext.RefreshTokens.AsNoTracking().CountAsync(t => t.UserId == id && !t.IsRevoked && t.ExpiresAt > now),
+                PasswordChangedAt = await _dbContext.PasswordHistory.AsNoTracking().Where(h => h.UserId == id)
+                    .OrderByDescending(h => h.ChangedAt).Select(h => (DateTime?)h.ChangedAt).FirstOrDefaultAsync(),
+            };
+        }
+
+        /// <summary>
+        /// What <paramref name="callerId"/> may do to the account <paramref name="id"/>, by the
+        /// checks <see cref="UpdateUser"/>, <see cref="ResetUserPassword"/>,
+        /// <see cref="ResetUserMfa"/> and <see cref="DeleteUser"/> make, in their order: the scope
+        /// gate, the tier gate, the last-controlled-user guard, the ceremony a non-super opens for
+        /// a controlled account and the pending-promotion refusal. A ceremony whose quorum nobody
+        /// could reach is found only when it is opened. Resets of one's own account are not
+        /// offered: the routes take them, but one's own password and second factors are changed
+        /// under My Account. A caller below system scope gets "You cannot administer this account"
+        /// for any refusal that could tell of a scope outside their view; the routes keep their
+        /// own answers.
+        /// </summary>
+        private async Task<UserAccountActionsDto> AccountActionsAsync(Guid callerId, Guid id, PasswordSource passwordSource)
+        {
+            var isSelf = callerId == id;
+            var isSuper = await _controlledUserSvc.IsSuperAsync(callerId);
+            var scope = await UserAdministrationAccess.RefusalAsync(_dbContext, _groupAuth, _controlledUserSvc, callerId, id);
+            var systemScope = await UserAdministrationAccess.RefusalAsync(_dbContext, _groupAuth, _controlledUserSvc, callerId, id, systemScopeOnly: true);
+            const string NotDominated = "This account holds a privileged tier you do not dominate.";
+            var tierOk = isSelf || await _controlledUserSvc.CanAdministerAccountAsync(callerId, id);
+            var tier = await _controlledUserSvc.GetDeletionTierAsync(id);
+            var ceremony = !isSelf && tier != null && !isSuper;
+            string? initiate = ceremony && !await _controlledUserSvc.CanInitiateAsync(callerId, tier!.Value)
+                ? "You cannot change the account of a user above your own tier." : null;
+            string? pending = !isSelf && !isSuper && !ceremony && await _controlledUserSvc.HasOpenPromotionAsync(id)
+                ? "A promotion of this user is pending; it must be executed or rejected first." : null;
+            string? last = tier != null && await _controlledUserSvc.CountDominatingControlledUsersAsync(tier.Value, id, actorUserId: callerId) == 0
+                ? "This is the last user who can administer its scope." : null;
+
+            // A caller who does not see every scope is not told why beyond that: a refusal could
+            // name a holding, a tier or a pending ceremony in a scope outside their view.
+            var seesAll = isSuper || await UserAdministrationAccess.HoldsAtSystemScopeAsync(_groupAuth, callerId, Capabilities.UserManage);
+            const string Neutral = "You cannot administer this account.";
+            if (!seesAll)
+            {
+                if (scope != null) scope = Neutral;
+                if (pending != null) pending = Neutral;
+                if (initiate != null) initiate = Neutral;
+                if (last != null) last = Neutral;
+            }
+            var blocker = await _userService.DeletionBlockerAsync(id) is { } b ? (seesAll ? b : Neutral) : null;
+
+            AccountActionDto Decide(params string?[] reasons)
+            {
+                var reason = reasons.FirstOrDefault(r => r != null);
+                return new AccountActionDto { Allowed = reason == null, Reason = reason, OpensCeremony = reason == null && ceremony };
+            }
+            string? Tier() => tierOk ? null : seesAll ? NotDominated : Neutral;
+            string? Self(string what) => isSelf ? what : null;
+
+            return new UserAccountActionsDto
+            {
+                Edit = Decide(scope, Tier(), initiate, pending),
+                Enable = Decide(scope, Tier(), initiate, pending),
+                Unlock = Decide(scope, Tier(), initiate, pending),
+                Disable = Decide(Self("You cannot disable your own account."), scope, Tier(), last, initiate, pending),
+                ResetPassword = Decide(Self("Change your own password under My Account."), scope, Tier(),
+                    passwordSource == PasswordSource.Directory
+                        ? "This account's password is checked by the directory only. Reset it there, or set the password source to Local first."
+                        : null,
+                    initiate, pending),
+                ResetMfa = Decide(Self("Manage your own second factors under My Account."), systemScope, Tier(), initiate, pending),
+                Delete = Decide(Self("You cannot delete your own account."), scope, Tier(), blocker, last, initiate),
+            };
         }
 
         /// <summary>
@@ -119,6 +227,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
             var user = await ScopeToCallerAsync(await _userService.GetUserByUsername(username));
             if (user == null)
                 return NotFound(new { message = $"User with username {username} not found" });
+            await WithholdSignInFactsAsync([user]);
             return Ok(user);
         }
 
@@ -132,58 +241,26 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
             var user = await ScopeToCallerAsync(await _userService.GetUserByEmail(email));
             if (user == null)
                 return NotFound(new { message = $"User with email {email} not found" });
+            await WithholdSignInFactsAsync([user]);
             return Ok(user);
         }
 
         /// <summary>
         /// Restricts a user list to accounts that share a space with the caller, and each account's
-        /// group memberships to the groups inside the caller's fence. A caller whose cert.view
-        /// fence is instance-wide sees everyone.
+        /// group memberships to the groups inside the caller's fence, by
+        /// <see cref="UserDirectoryVisibility"/>. A caller whose <c>group.view</c> fence is
+        /// instance-wide sees everyone.
         /// </summary>
-        /// <remarks>
-        /// Users carry no space of their own; their spaces come from their group memberships and
-        /// from space- or CA-scoped grants and roles on the user (owner decision Q2). An account is
-        /// visible when one of those lies inside the caller's <see cref="SpaceFence"/> (an
-        /// instance group, an instance CA or a global grant needs instance scope). An account with
-        /// none is visible only to an instance-wide caller.
-        /// </remarks>
         private async Task<List<UserEntityDto>> ScopeToCallerAsync(List<UserEntityDto> users)
         {
             var fence = SpaceFence.From(HttpContext, Capabilities.GroupView);
-            if (fence.InstanceWide)
+            var visibleGroupIds = await UserDirectoryVisibility.VisibleGroupIdsAsync(_dbContext, fence);
+            if (visibleGroupIds == null)
                 return users;
             if (fence.IsEmpty)
                 return [];
 
-            var visibleGroupIds = await _dbContext.CaGroups
-                .AsNoTracking()
-                .Where(fence.Predicate<ModularCA.Shared.Entities.CaGroupEntity>(g => g.SpaceId))
-                .Select(g => g.Id)
-                .ToHashSetAsync();
-
-            var userIds = users.Select(u => u.Id).ToList();
-            var grantScopes = await _dbContext.UserCapabilityGrants.AsNoTracking()
-                .Where(g => userIds.Contains(g.UserId))
-                .Select(g => new { g.UserId, g.SpaceId, g.CertificateAuthorityId })
-                .ToListAsync();
-            var roleScopes = await _dbContext.RoleAssignments.AsNoTracking()
-                .Where(r => r.UserId != null && r.GroupId == null && userIds.Contains(r.UserId!.Value))
-                .Select(r => new { UserId = r.UserId!.Value, r.SpaceId, r.CertificateAuthorityId })
-                .ToListAsync();
-            var scopes = grantScopes.Select(g => (g.UserId, g.SpaceId, g.CertificateAuthorityId))
-                .Concat(roleScopes.Select(r => (r.UserId, r.SpaceId, r.CertificateAuthorityId)))
-                .ToList();
-            var caIds = scopes.Where(s => s.CertificateAuthorityId != null).Select(s => s.CertificateAuthorityId!.Value).Distinct().ToList();
-            var caSpaces = await _dbContext.CertificateAuthorities.AsNoTracking()
-                .Where(ca => caIds.Contains(ca.Id))
-                .ToDictionaryAsync(ca => ca.Id, ca => ca.SpaceId);
-            var grantVisible = scopes
-                .Where(s => s.CertificateAuthorityId is Guid caId
-                    ? caSpaces.TryGetValue(caId, out var caSpace) && fence.Allows(caSpace)
-                    : fence.Allows(s.SpaceId))
-                .Select(s => s.UserId)
-                .ToHashSet();
-
+            var grantVisible = await UserDirectoryVisibility.VisibleThroughGrantsAsync(_dbContext, fence, users.Select(u => u.Id).ToList());
             var visible = new List<UserEntityDto>();
             foreach (var u in users)
             {
@@ -194,6 +271,30 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
                 visible.Add(u);
             }
             return visible;
+        }
+
+        /// <summary>
+        /// Clears the sign-in facts (temporary lockout end, failed sign-ins, second-factor
+        /// enrollment) of every account the caller may not administer
+        /// (<see cref="UserAdministrationAccess.AdministrableAsync"/>), their own excepted, and says
+        /// so in <see cref="UserEntityDto.SignInFactsShown"/>. A directory viewer sees who exists
+        /// and whether they are locked or disabled, not how close a guessed password is to a lockout
+        /// or which accounts have no second factor.
+        /// </summary>
+        private async Task WithholdSignInFactsAsync(List<UserEntityDto> users)
+        {
+            await _currentUser.EnsureLoadedAsync();
+            var shown = _currentUser.User == null
+                ? []
+                : await UserAdministrationAccess.AdministrableAsync(_dbContext, _groupAuth, _controlledUserSvc, _currentUser.User.Id, users.Select(u => u.Id).ToList());
+            foreach (var u in users)
+            {
+                u.SignInFactsShown = shown.Contains(u.Id);
+                if (u.SignInFactsShown) continue;
+                u.LockoutEndUtc = null;
+                u.FailedLoginAttempts = null;
+                u.MfaEnrolledAt = null;
+            }
         }
 
         /// <summary>
@@ -745,51 +846,10 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         }
 
         /// <summary>
-        /// Why the caller may not remove <paramref name="userId"/> from <paramref name="groupId"/>,
-        /// or null. An administrator below system scope may not remove the last thing an account
-        /// holds: the account would belong to no scope, and nobody below system scope, the caller
-        /// included, could see or administer it again. Taking someone out for good is a delete or
-        /// a disable, which the caller can do while the account is still in its scope; moving them
-        /// is an add to the new group first. A system administrator may leave an account with nothing.
-        /// </summary>
-        private async Task<string?> RefuseToStrandAsync(Guid userId, Guid groupId)
-        {
-            if (_currentUser.User == null) return null;
-            if (await UserAdministrationAccess.MayHandleUnscopedAccountsAsync(_groupAuth, _controlledUserSvc, _currentUser.User.Id))
-                return null;
-            if (!await _dbContext.CaGroupMembers.AsNoTracking().AnyAsync(m => m.UserId == userId && m.GroupId == groupId))
-                return null;
-            return (await UserAdministrationAccess.FootprintAsync(_dbContext, userId, exceptGroupId: groupId)).IsEmpty
-                ? "This is the last group the account is in. Removing it would leave the account in no scope, where only a "
-                  + "system administrator could reach it. Delete or disable the account instead, or add it to another group first."
-                : null;
-        }
-
-        /// <summary>
-        /// Authorization for membership writes: self-assignment is always refused (it would let a
-        /// user grant themselves into a higher tier), the account must be one the caller can see
-        /// (<see cref="IsVisibleToCallerAsync"/>; 404 otherwise, as for a missing id), then
-        /// <see cref="AuthorizeGroupAssignmentAsync"/> requires the right on the target group's own
-        /// scope. The right on one group never reaches another: it is read on the group named.
-        /// </summary>
-        private async Task<IActionResult?> AuthorizeUserGroupChangeAsync(Guid groupId, Guid targetUserId)
-        {
-            if (_currentUser.User == null) return Unauthorized();
-            if (targetUserId == _currentUser.User.Id)
-                return BadRequest(new { error = "You cannot modify your own group membership. Ask a system-super admin to do it." });
-            if (!await IsVisibleToCallerAsync(targetUserId))
-                return UserNotFound(targetUserId);
-
-            return await AuthorizeGroupAssignmentAsync(groupId);
-        }
-
-        /// <summary>
-        /// The scope check itself, without the self-modification guard, which is meaningless when
-        /// the target user does not exist yet; account creation runs it for every requested group.
-        /// The caller needs the right on the target group's own scope, read badge-aware from every
-        /// grant source (<see cref="GroupAssignmentAccess"/>): system-super for a system group,
-        /// <c>group.manage</c> on a CA group's CA or across a space-wide group's space, and a system
-        /// administrator for any other instance group. 404 for a missing group, 403 otherwise.
+        /// The group-scope check for the groups named at account creation, where the account does
+        /// not exist yet: a group outside the caller's <c>group.view</c> fence, or none, is 404 as on
+        /// the membership routes; then the caller needs the right on the group's own scope, read
+        /// badge-aware from every grant source (<see cref="GroupAssignmentAccess"/>), or it is 403.
         /// <para>
         /// Membership of an unrelated group never counts. Before this, any system group (a system
         /// auditor's included) read as system admin, so an auditor who operated one CA could create
@@ -800,7 +860,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         {
             if (_currentUser.User == null) return Unauthorized();
 
-            var group = await _dbContext.CaGroups.FindAsync(groupId);
+            var group = await Door().FindGroupAsync(groupId);
             if (group == null) return NotFound(new { error = "Group not found" });
 
             var refusal = await GroupAssignmentAccess.RefusalAsync(_groupAuth, _controlledUserSvc, _currentUser.User.Id, group);
@@ -808,11 +868,23 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         }
 
         /// <summary>
-        /// Adds a user to a CA group by group ID. Requires group.manage at some scope (the
-        /// <c>GroupMembershipAdministrator</c> gate) and step-up MFA verification; the action then
-        /// requires it on the group's own scope (403), and an account the caller can see (404).
-        /// A controlled membership added by a non-super opens a ceremony (202); 409 when the caller
-        /// reset the user's password or MFA in the last 30 days.
+        /// The membership rule both doors apply (<see cref="ModularCA.API.Controllers.v1.Admin.GroupMembershipDoor"/>),
+        /// for the caller. The SSH login name service is taken from the request's services, which this
+        /// controller does not otherwise need.
+        /// </summary>
+        private ModularCA.API.Controllers.v1.Admin.GroupMembershipDoor Door()
+            => new(_dbContext, _groupAuth, _controlledUserSvc, _cache, _audit,
+                HttpContext.RequestServices?.GetService(typeof(ISshLoginNameService)) as ISshLoginNameService,
+                HttpContext, _currentUser.User!);
+
+        /// <summary>
+        /// Adds a user to a CA group by group ID, by the rule of
+        /// <see cref="ModularCA.API.Controllers.v1.Admin.GroupMembershipDoor"/>, which
+        /// <c>POST /api/v1/admin/groups/{id}/members</c> applies too. Requires group.manage at some
+        /// scope (the <c>GroupMembershipAdministrator</c> gate) and step-up MFA verification; then
+        /// group.manage on the group's own scope (403). A group or account the caller cannot see is
+        /// 404. A controlled membership added by a non-super opens a ceremony (202); 409 when the
+        /// caller reset the user's password or MFA in the last 30 days.
         /// </summary>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpPost("{id:guid}/groups/{groupId:guid}")]
@@ -825,62 +897,18 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
             if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.AddGroupMember, id.ToString()))
                 return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
 
-            var tierCheck = await AuthorizeUserGroupChangeAsync(groupId, id);
-            if (tierCheck != null) return tierCheck;
-
-            // Controlled-user gate: adding to a privilege-controlled group promotes a controlled
-            // user — a non-super routes it through a ceremony (mirrors AdminGroupController.AddMember).
-            var addGroup = await _dbContext.CaGroups.FindAsync(groupId);
-            var addTier = addGroup != null ? await _controlledUserSvc.ClassifyGroupAsync(addGroup) : null;
-            if (addTier != null && !await _controlledUserSvc.IsSuperAsync(_currentUser.User!.Id))
-            {
-                var targetUsername = (await _dbContext.Users.FindAsync(id))?.Username;
-                Guid ceremonyId;
-                try
-                {
-                    ceremonyId = await _controlledUserSvc.InitiateChangeAsync(
-                        new ModularCA.Shared.Models.ControlledUserChangeParameters
-                        {
-                            ChangeType = "AddGroupMember",
-                            TargetUserId = id,
-                            TargetUsername = targetUsername,
-                            GroupId = groupId,
-                            CertificateAuthorityId = addGroup!.CertificateAuthorityId,
-                        },
-                        addTier.Value, _currentUser.User!.Id, _currentUser.User!.Username ?? string.Empty);
-                }
-                catch (ControlledUserInitiationRefusedException ex)
-                {
-                    return Conflict(new { error = ex.Message });
-                }
-                return Accepted(new
-                {
-                    ceremonyId,
-                    requiresCeremony = true,
-                    message = "Adding this member promotes a controlled user and requires a controlled-user ceremony. "
-                              + "Approve via /api/v1/admin/ceremonies/" + ceremonyId + "/approve."
-                });
-            }
-
-            if (await _userService.AddUserToGroup(id, groupId, _currentUser.User?.Id))
-            {
-                // Group change rotates stamp — drop the cached entry.
-                await TokenRevocationMiddleware.InvalidateUserStampCacheAsync(_cache, id);
-                await _audit.LogAsync(AuditActionType.GroupMemberAdded, _currentUser.User?.Id, _currentUser.User?.Username,
-                    "User", id.ToString(), new { GroupId = groupId },
-                    HttpContext.Connection.RemoteIpAddress?.ToString());
-                return Ok(new { message = $"User {id} added to group {groupId}" });
-            }
-            return BadRequest(new { message = $"Failed to add user {id} to group {groupId}" });
+            return ModularCA.API.Controllers.v1.Admin.GroupMembershipDoor.Respond(await Door().AddAsync(groupId, id, bulk: false), adding: true);
         }
 
         /// <summary>
-        /// Removes a user from a CA group by group ID. Requires group.manage at some scope (the
-        /// <c>GroupMembershipAdministrator</c> gate) and step-up MFA verification; the action then
-        /// requires it on the group's own scope (403), and an account the caller can see (404).
-        /// A controlled membership removed by a non-super opens a ceremony (202). An administrator
-        /// below system scope may not remove an account's last holding (409,
-        /// <see cref="RefuseToStrandAsync"/>).
+        /// Removes a user from a CA group by group ID, by the rule of
+        /// <see cref="ModularCA.API.Controllers.v1.Admin.GroupMembershipDoor"/>, which
+        /// <c>DELETE /api/v1/admin/groups/{id}/members/{userId}</c> applies too. Requires group.manage
+        /// at some scope (the <c>GroupMembershipAdministrator</c> gate) and step-up MFA verification;
+        /// then on the group's own scope (403). A group or account the caller cannot see, or a
+        /// non-member, is 404; an administrator below system scope may not remove an account's last
+        /// holding (409); the last controlled user of the scope is refused (400); a controlled
+        /// membership removed by a non-super opens a ceremony (202).
         /// </summary>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpDelete("{id:guid}/groups/{groupId:guid}")]
@@ -893,62 +921,22 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
             if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.RemoveGroupMember, id.ToString()))
                 return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
 
-            var tierCheck = await AuthorizeUserGroupChangeAsync(groupId, id);
-            if (tierCheck != null) return tierCheck;
-            if (await RefuseToStrandAsync(id, groupId) is { } stranded)
-                return Conflict(new { error = stranded });
-
-            // Controlled-user gate: removing from a privilege-controlled group demotes a controlled
-            // user — non-super routes it through a ceremony, with the last-controlled-user guard.
-            var remGroup = await _dbContext.CaGroups.FindAsync(groupId);
-            var remTier = remGroup != null ? await _controlledUserSvc.ClassifyGroupAsync(remGroup) : null;
-            if (remTier != null
-                && await _controlledUserSvc.CountDominatingControlledUsersAsync(remTier.Value, id, actorUserId: _currentUser.User!.Id) == 0)
-                return BadRequest(new { error = "Refusing to remove the last controlled user of this scope." });
-            if (remTier != null && !await _controlledUserSvc.IsSuperAsync(_currentUser.User!.Id))
-            {
-                var ceremonyId = await _controlledUserSvc.InitiateChangeAsync(
-                    new ModularCA.Shared.Models.ControlledUserChangeParameters
-                    {
-                        ChangeType = "RemoveGroupMember",
-                        TargetUserId = id,
-                        GroupId = groupId,
-                        CertificateAuthorityId = remGroup!.CertificateAuthorityId,
-                    },
-                    remTier.Value, _currentUser.User!.Id, _currentUser.User!.Username ?? string.Empty);
-                return Accepted(new
-                {
-                    ceremonyId,
-                    requiresCeremony = true,
-                    message = "Removing this member demotes a controlled user and requires a controlled-user ceremony. "
-                              + "Approve via /api/v1/admin/ceremonies/" + ceremonyId + "/approve."
-                });
-            }
-
-            if (await _userService.RemoveUserFromGroup(id, groupId))
-            {
-                // Group change rotates stamp — drop the cached entry.
-                await TokenRevocationMiddleware.InvalidateUserStampCacheAsync(_cache, id);
-                await _audit.LogAsync(AuditActionType.GroupMemberRemoved, _currentUser.User?.Id, _currentUser.User?.Username,
-                    "User", id.ToString(), new { GroupId = groupId },
-                    HttpContext.Connection.RemoteIpAddress?.ToString());
-                return Ok(new { message = $"User {id} removed from group {groupId}" });
-            }
-            return BadRequest(new { message = $"Failed to remove user {id} from group {groupId}" });
+            return ModularCA.API.Controllers.v1.Admin.GroupMembershipDoor.Respond(await Door().RemoveAsync(groupId, id, bulk: false), adding: false);
         }
 
         /// <summary>
         /// Bulk add/remove a user's group memberships in one step-up-gated batch. ONE
         /// <see cref="StepUpOps.UpdateUserGroups"/> token authorizes the whole change (adds + removes),
-        /// but each group is evaluated independently with the SAME per-group logic as
-        /// <see cref="AddUserToGroup"/> / <see cref="RemoveUserFromGroup"/> — tier guard, controlled-user
-        /// gate, and the last-controlled-user guard. A privileged add/remove spawns its OWN controlled-user
-        /// ceremony, so a batch can start several ceremonies (one per privileged group) while applying
-        /// uncontrolled changes directly. Never aborts on one group's failure; returns a per-group summary,
-        /// where a change the caller may not open, or whose ceremony nobody else could approve, is
-        /// <c>refused</c>. Requires group.manage at some scope (the
+        /// but each group is decided on its own by the rule of
+        /// <see cref="ModularCA.API.Controllers.v1.Admin.GroupMembershipDoor"/>, the single routes'
+        /// rule; a privileged add or remove opens its own ceremony. Never aborts on one group's
+        /// failure. Status per group: <c>added</c> or <c>removed</c>, <c>ceremony</c>,
+        /// <c>already_member</c>, <c>not_found</c> (no such group, one outside the caller's view, or
+        /// not a member), <c>denied</c>, <c>last_user</c>, or <c>refused</c> with <c>error</c>. At
+        /// most <see cref="ModularCA.API.Controllers.v1.Admin.GroupMembershipDoor.BatchLimit"/>
+        /// groups each to add and to remove (400 otherwise). Requires group.manage at some scope (the
         /// <c>GroupMembershipAdministrator</c> gate); an account the caller cannot see answers 404,
-        /// as a missing one does, and each group still needs the right on its own scope.
+        /// as a missing one does.
         /// </summary>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpPost("{id:guid}/groups/bulk")]
@@ -967,94 +955,28 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
             if (user == null || (id != _currentUser.User.Id && !await IsVisibleToCallerAsync(id)))
                 return NotFound(new { error = "User not found." });
 
-            var isSuper = await _controlledUserSvc.IsSuperAsync(_currentUser.User.Id);
+            var adds = (request.AddGroupIds ?? []).Distinct().ToList();
+            var removes = (request.RemoveGroupIds ?? []).Distinct().ToList();
+            var limit = ModularCA.API.Controllers.v1.Admin.GroupMembershipDoor.BatchLimit;
+            if (adds.Count > limit || removes.Count > limit)
+                return BadRequest(new { error = $"At most {limit} groups can be added and {limit} removed in one request." });
+
+            var door = Door();
             var results = new List<object>();
             int added = 0, removed = 0, ceremonies = 0, skipped = 0;
-
-            // ── adds ──
-            foreach (var groupId in (request.AddGroupIds ?? new List<Guid>()).Distinct())
+            foreach (var (groupId, adding) in adds.Select(g => (g, true)).Concat(removes.Select(g => (g, false))))
             {
-                if (await AuthorizeUserGroupChangeAsync(groupId, id) != null) { results.Add(new { groupId, action = "add", status = "denied" }); skipped++; continue; }
-                var grp = await _dbContext.CaGroups.FindAsync(groupId);
-                if (grp == null) { results.Add(new { groupId, action = "add", status = "not_found" }); skipped++; continue; }
-
-                var tier = await _controlledUserSvc.ClassifyGroupAsync(grp);
-                if (tier != null && !isSuper)
+                var r = adding ? await door.AddAsync(groupId, id, bulk: true) : await door.RemoveAsync(groupId, id, bulk: true);
+                var status = ModularCA.API.Controllers.v1.Admin.GroupMembershipDoor.BatchStatus(r);
+                if (status == "applied") { status = adding ? "added" : "removed"; if (adding) added++; else removed++; }
+                else if (status == "ceremony") ceremonies++;
+                else skipped++;
+                results.Add(new
                 {
-                    try
-                    {
-                        var ceremonyId = await _controlledUserSvc.InitiateChangeAsync(
-                            new ModularCA.Shared.Models.ControlledUserChangeParameters
-                            {
-                                ChangeType = "AddGroupMember", TargetUserId = id, TargetUsername = user.Username,
-                                GroupId = groupId, CertificateAuthorityId = grp.CertificateAuthorityId,
-                            },
-                            tier.Value, _currentUser.User!.Id, _currentUser.User!.Username ?? string.Empty);
-                        results.Add(new { groupId, action = "add", status = "ceremony", ceremonyId }); ceremonies++;
-                    }
-                    catch (ControlledUserInitiationRefusedException ex)
-                    {
-                        results.Add(new { groupId, action = "add", status = "refused", error = ex.Message }); skipped++;
-                    }
-                    catch (ModularCA.Shared.Errors.CeremonyQuorumUnreachableException ex)
-                    {
-                        results.Add(new { groupId, action = "add", status = "refused", error = ex.Message }); skipped++;
-                    }
-                    continue;
-                }
-
-                if (await _userService.AddUserToGroup(id, groupId, _currentUser.User?.Id))
-                {
-                    await _audit.LogAsync(AuditActionType.GroupMemberAdded, _currentUser.User?.Id, _currentUser.User?.Username,
-                        "User", id.ToString(), new { GroupId = groupId, Bulk = true }, HttpContext.Connection.RemoteIpAddress?.ToString());
-                    results.Add(new { groupId, action = "add", status = "added" }); added++;
-                }
-                else { results.Add(new { groupId, action = "add", status = "failed" }); skipped++; }
+                    groupId, action = adding ? "add" : "remove", status, ceremonyId = r.CeremonyId,
+                    error = ModularCA.API.Controllers.v1.Admin.GroupMembershipDoor.BatchError(r),
+                });
             }
-
-            // ── removes ──
-            foreach (var groupId in (request.RemoveGroupIds ?? new List<Guid>()).Distinct())
-            {
-                if (await AuthorizeUserGroupChangeAsync(groupId, id) != null) { results.Add(new { groupId, action = "remove", status = "denied" }); skipped++; continue; }
-                var grp = await _dbContext.CaGroups.FindAsync(groupId);
-                if (grp == null) { results.Add(new { groupId, action = "remove", status = "not_found" }); skipped++; continue; }
-
-                if (await RefuseToStrandAsync(id, groupId) is { } stranded)
-                { results.Add(new { groupId, action = "remove", status = "refused", error = stranded }); skipped++; continue; }
-
-                var tier = await _controlledUserSvc.ClassifyGroupAsync(grp);
-                if (tier != null && await _controlledUserSvc.CountDominatingControlledUsersAsync(tier.Value, id, actorUserId: _currentUser.User!.Id) == 0)
-                { results.Add(new { groupId, action = "remove", status = "last_user" }); skipped++; continue; }
-                if (tier != null && !isSuper)
-                {
-                    try
-                    {
-                        var ceremonyId = await _controlledUserSvc.InitiateChangeAsync(
-                            new ModularCA.Shared.Models.ControlledUserChangeParameters
-                            {
-                                ChangeType = "RemoveGroupMember", TargetUserId = id, GroupId = groupId, CertificateAuthorityId = grp.CertificateAuthorityId,
-                            },
-                            tier.Value, _currentUser.User!.Id, _currentUser.User!.Username ?? string.Empty);
-                        results.Add(new { groupId, action = "remove", status = "ceremony", ceremonyId }); ceremonies++;
-                    }
-                    catch (ModularCA.Shared.Errors.CeremonyQuorumUnreachableException ex)
-                    {
-                        results.Add(new { groupId, action = "remove", status = "refused", error = ex.Message }); skipped++;
-                    }
-                    continue;
-                }
-
-                if (await _userService.RemoveUserFromGroup(id, groupId))
-                {
-                    await _audit.LogAsync(AuditActionType.GroupMemberRemoved, _currentUser.User?.Id, _currentUser.User?.Username,
-                        "User", id.ToString(), new { GroupId = groupId, Bulk = true }, HttpContext.Connection.RemoteIpAddress?.ToString());
-                    results.Add(new { groupId, action = "remove", status = "removed" }); removed++;
-                }
-                else { results.Add(new { groupId, action = "remove", status = "failed" }); skipped++; }
-            }
-
-            if (added > 0 || removed > 0)
-                await TokenRevocationMiddleware.InvalidateUserStampCacheAsync(_cache, id);
 
             return Ok(new { added, removed, ceremonies, skipped, results });
         }

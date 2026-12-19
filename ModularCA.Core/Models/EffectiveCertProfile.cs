@@ -52,6 +52,13 @@ public class EffectiveCertProfile
     public string? ValidityPeriodMax { get; set; }
 
     /// <summary>
+    /// The validity a certificate gets when its request names none, in ISO 8601 duration format:
+    /// the profile's own, or its parent's when it sets none, held within the effective minimum and
+    /// maximum. Null means the maximum.
+    /// </summary>
+    public string? ValidityPeriodDefault { get; set; }
+
+    /// <summary>
     /// JSON array of allowed key algorithms (e.g., ["RSA", "ECDSA"]).
     /// </summary>
     public string AllowedKeyAlgorithms { get; set; } = "[]";

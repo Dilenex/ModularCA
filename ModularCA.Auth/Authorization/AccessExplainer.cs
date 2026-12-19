@@ -1,0 +1,264 @@
+using Microsoft.EntityFrameworkCore;
+using ModularCA.Database;
+using ModularCA.Shared.Authorization;
+using ModularCA.Shared.Entities;
+using ModularCA.Shared.Models.Management;
+
+namespace ModularCA.Auth.Authorization;
+
+/// <summary>
+/// What a group's members, or one account, can do and why, in plain words. It reads the grant
+/// sources through <see cref="GroupGrantSources"/>, which <see cref="CaGroupAuthorizationService"/>
+/// reads too, and places them at the scope the resolver applies them at: a group's grants and
+/// roles at the group's scope, whatever scope a group's role assignment records; a role or grant
+/// on the user at its own. Grants limited to one profile are listed with the profile, because
+/// the resolver reads them on that profile wherever the group is. No badge applies: this
+/// describes what the account holds, not what the caller's session may use.
+/// </summary>
+public static class AccessExplainer
+{
+    /// <summary>The source kinds of <see cref="CapabilitySourceDto.Kind"/>.</summary>
+    public const string BaseRole = "base-role", ExtraRole = "role", GroupGrant = "group-grant",
+        UserRole = "user-role", UserGrant = "user-grant";
+
+    /// <summary>
+    /// What membership of <paramref name="group"/> lets a member do. The names of the profiles a
+    /// grant is limited to are given only to a caller whose <paramref name="fence"/> is
+    /// instance-wide, since a profile may lie outside a narrower one; null means no fence applies.
+    /// </summary>
+    public static async Task<GroupAccessDto> ExplainGroupAsync(ModularCADbContext db, CaGroupEntity group, SpaceFence? fence = null)
+        => (await ExplainGroupsAsync(db, [group], fence)).Single();
+
+    /// <summary>
+    /// What membership of each group lets a member do, for several groups at once: the group's
+    /// base role (the built-in role of its template), its other roles, and every capability with
+    /// the roles or grants that give it. Profile names as for <see cref="ExplainGroupAsync"/>.
+    /// </summary>
+    public static async Task<List<GroupAccessDto>> ExplainGroupsAsync(ModularCADbContext db, IReadOnlyCollection<CaGroupEntity> groups, SpaceFence? fence = null)
+    {
+        var ids = groups.Select(g => g.Id).ToList();
+        var grants = await GroupGrantSources.ReadAsync(db, ids);
+        var assignments = await db.RoleAssignments.AsNoTracking()
+            .Where(ra => ra.GroupId != null && ids.Contains(ra.GroupId.Value))
+            .Select(ra => new { ra.Id, GroupId = ra.GroupId!.Value, ra.RoleId, ra.Role.Name, ra.Role.IsBuiltIn })
+            .ToListAsync();
+        var names = await NamesAsync(db, groups.Select(g => g.SpaceId), groups.Select(g => g.CertificateAuthorityId),
+            NamesProfiles(fence) ? grants.Select(g => (g.ResourceType, g.ResourceId)) : []);
+
+        var result = new List<GroupAccessDto>();
+        foreach (var group in groups)
+        {
+            var reach = GroupGrantSources.ReachOf(group.IsSystemGroup, group.CertificateAuthorityId, group.SpaceId);
+            var roles = assignments.Where(a => a.GroupId == group.Id)
+                .Select(a => new GroupRoleDto
+                {
+                    AssignmentId = a.Id, RoleId = a.RoleId, Name = a.Name, IsBuiltIn = a.IsBuiltIn,
+                    IsBase = a.IsBuiltIn && string.Equals(a.Name, group.TemplateName, StringComparison.Ordinal),
+                })
+                .OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var baseRole = roles.FirstOrDefault(r => r.IsBase);
+            var own = grants.Where(g => g.GroupId == group.Id).ToList();
+
+            // The template's grants are also written on the group itself; an unlimited one the
+            // base role already gives is the same grant twice, so it is shown once, as the role's.
+            var fromBase = own.Where(g => baseRole != null && g.RoleAssignmentId == baseRole.AssignmentId && g.ResourceType == null)
+                .Select(g => g.Capability).ToHashSet(StringComparer.Ordinal);
+            var sources = own
+                .Where(g => g.RoleAssignmentId != null || g.ResourceType != null || !fromBase.Contains(g.Capability))
+                .Select(g => (g.Capability, Source: new CapabilitySourceDto
+                {
+                    Kind = g.RoleAssignmentId == null ? GroupGrant : baseRole != null && g.RoleAssignmentId == baseRole.AssignmentId ? BaseRole : ExtraRole,
+                    RoleId = g.RoleId,
+                    RoleName = g.RoleName,
+                    ResourceType = g.ResourceType,
+                    ResourceId = g.ResourceId,
+                    ResourceName = g.ResourceId is Guid rid ? names.Profiles.GetValueOrDefault(rid) : null,
+                }));
+
+            result.Add(new GroupAccessDto
+            {
+                GroupId = group.Id,
+                Name = group.Name,
+                DisplayName = group.DisplayName ?? group.Name,
+                IsBuiltIn = group.IsAutoGenerated,
+                AppliesTo = Scope(reach, group.SpaceId, group.CertificateAuthorityId, names),
+                BaseRole = baseRole,
+                ExtraRoles = roles.Where(r => !r.IsBase).ToList(),
+                Everything = reach == GroupReach.Instance && own.Any(g => g.ResourceType == null && g.Capability == Capabilities.SystemManage),
+                Capabilities = Holdings(sources, reach == GroupReach.Instance),
+            });
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// What <paramref name="userId"/> can do, as a caller whose <c>group.view</c> fence is
+    /// <paramref name="fence"/> may see it: the groups inside the fence, and the roles and grants
+    /// on the user whose scope lies inside it (a CA's by the CA's space). Anything else is left
+    /// out without a trace.
+    /// </summary>
+    public static async Task<UserAccessDto> ExplainUserAsync(ModularCADbContext db, Guid userId, SpaceFence fence)
+    {
+        var visibleGroups = await UserDirectoryVisibility.VisibleGroupIdsAsync(db, fence);
+        var groups = await db.CaGroupMembers.AsNoTracking()
+            .Where(m => m.UserId == userId)
+            .Select(m => m.Group)
+            .ToListAsync();
+        groups = groups.Where(g => visibleGroups == null || visibleGroups.Contains(g.Id))
+            .OrderBy(g => g.DisplayName ?? g.Name, StringComparer.OrdinalIgnoreCase).ToList();
+
+        var roles = (await db.RoleAssignments.AsNoTracking()
+                .Include(ra => ra.Role).ThenInclude(r => r.Capabilities)
+                .Where(ra => ra.UserId == userId && ra.GroupId == null)
+                .ToListAsync())
+            .Select(ra => new
+            {
+                ra.Id, ra.RoleId, ra.Role.Name, ra.SpaceId, ra.CertificateAuthorityId,
+                Capabilities = ra.Role.Capabilities.Select(rc => new { rc.Capability, rc.ResourceType, rc.ResourceId }).ToList(),
+            })
+            .ToList();
+        var userGrants = await db.UserCapabilityGrants.AsNoTracking()
+            .Where(g => g.UserId == userId)
+            .Select(g => new { g.Id, g.Capability, g.SpaceId, g.CertificateAuthorityId, g.ResourceType, g.ResourceId })
+            .ToListAsync();
+
+        var caIds = roles.Select(r => r.CertificateAuthorityId).Concat(userGrants.Select(g => g.CertificateAuthorityId)).ToList();
+        var caSpaces = await UserDirectoryVisibility.CaSpacesAsync(db, caIds.OfType<Guid>().ToList());
+        bool Visible(Guid? spaceId, Guid? caId) => UserDirectoryVisibility.Allows(fence, spaceId, caId, caSpaces);
+
+        var resources = roles.SelectMany(r => r.Capabilities.Select(c => (c.ResourceType, c.ResourceId)))
+            .Concat(userGrants.Select(g => (g.ResourceType, g.ResourceId)));
+        var names = await NamesAsync(db,
+            roles.Select(r => r.SpaceId).Concat(userGrants.Select(g => g.SpaceId)).Concat(caSpaces.Values),
+            caIds, NamesProfiles(fence) ? resources : []);
+
+        GroupReach ReachOfUserScope(Guid? spaceId, Guid? caId) => caId != null ? GroupReach.Ca : spaceId != null ? GroupReach.Space : GroupReach.Instance;
+        Guid? SpaceOf(Guid? spaceId, Guid? caId) => caId is Guid ca ? caSpaces.GetValueOrDefault(ca) : spaceId;
+
+        return new UserAccessDto
+        {
+            UserId = userId,
+            Groups = await ExplainGroupsAsync(db, groups, fence),
+            DirectRoles = roles.Where(r => Visible(r.SpaceId, r.CertificateAuthorityId))
+                .OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
+                .Select(r =>
+                {
+                    var reach = ReachOfUserScope(r.SpaceId, r.CertificateAuthorityId);
+                    return new DirectRoleDto
+                    {
+                        AssignmentId = r.Id, RoleId = r.RoleId, Name = r.Name,
+                        AppliesTo = Scope(reach, SpaceOf(r.SpaceId, r.CertificateAuthorityId), r.CertificateAuthorityId, names),
+                        Capabilities = Holdings(r.Capabilities.Select(c => (c.Capability, Source: new CapabilitySourceDto
+                        {
+                            Kind = UserRole, RoleId = r.RoleId, RoleName = r.Name, ResourceType = c.ResourceType, ResourceId = c.ResourceId,
+                            ResourceName = c.ResourceId is Guid rid ? names.Profiles.GetValueOrDefault(rid) : null,
+                        })), reach == GroupReach.Instance),
+                    };
+                }).ToList(),
+            DirectGrants = userGrants.Where(g => Visible(g.SpaceId, g.CertificateAuthorityId))
+                .Select(g =>
+                {
+                    var reach = ReachOfUserScope(g.SpaceId, g.CertificateAuthorityId);
+                    var holding = Holdings([(g.Capability, new CapabilitySourceDto
+                    {
+                        Kind = UserGrant, ResourceType = g.ResourceType, ResourceId = g.ResourceId,
+                        ResourceName = g.ResourceId is Guid rid ? names.Profiles.GetValueOrDefault(rid) : null,
+                    })], reach == GroupReach.Instance).Single();
+                    return new DirectGrantDto
+                    {
+                        GrantId = g.Id,
+                        AppliesTo = Scope(reach, SpaceOf(g.SpaceId, g.CertificateAuthorityId), g.CertificateAuthorityId, names),
+                        Capability = holding,
+                    };
+                })
+                .OrderBy(g => Order(g.Capability.Capability)).ToList(),
+        };
+    }
+
+    /// <summary>Whether a caller behind <paramref name="fence"/> is told the names of the profiles a grant is limited to.</summary>
+    private static bool NamesProfiles(SpaceFence? fence) => fence == null || fence.InstanceWide;
+
+    /// <summary>The capability holdings of <paramref name="sources"/>, one per capability, in the catalog's order.</summary>
+    private static List<CapabilityHoldingDto> Holdings(IEnumerable<(string Capability, CapabilitySourceDto Source)> sources, bool atInstance)
+        => sources.GroupBy(s => s.Capability, StringComparer.Ordinal)
+            .Select(g =>
+            {
+                var entry = CapabilityCatalog.Describe(g.Key);
+                return new CapabilityHoldingDto
+                {
+                    Capability = g.Key,
+                    Area = entry?.Area ?? "Other",
+                    Label = entry == null ? g.Key : atInstance ? entry.Label : entry.BelowInstance ?? entry.Label,
+                    Unchecked = entry?.Unchecked ?? true,
+                    LimitedToProfiles = g.All(s => s.Source.ResourceType != null),
+                    Sources = g.Select(s => s.Source)
+                        .OrderBy(s => s.Kind switch { BaseRole => 0, ExtraRole => 1, GroupGrant => 2, UserRole => 3, _ => 4 })
+                        .ThenBy(s => s.RoleName, StringComparer.OrdinalIgnoreCase)
+                        .ToList(),
+                };
+            })
+            .OrderBy(h => Order(h.Capability))
+            .ToList();
+
+    /// <summary>A capability's place in the catalog; unknown values sort last.</summary>
+    private static int Order(string capability)
+    {
+        for (var i = 0; i < CapabilityCatalog.Entries.Count; i++)
+            if (string.Equals(CapabilityCatalog.Entries[i].Capability, capability, StringComparison.Ordinal))
+                return i;
+        return int.MaxValue;
+    }
+
+    /// <summary>The names <see cref="Scope"/> and the profile limits show.</summary>
+    private sealed record Names(Dictionary<Guid, string> Spaces, Dictionary<Guid, (string Name, Guid? SpaceId)> Cas, Dictionary<Guid, string> Profiles);
+
+    private static AccessScopeDto Scope(GroupReach reach, Guid? spaceId, Guid? caId, Names names)
+    {
+        switch (reach)
+        {
+            case GroupReach.Instance:
+                return new AccessScopeDto { Kind = "instance" };
+            case GroupReach.Ca:
+                var ca = caId is Guid id && names.Cas.TryGetValue(id, out var found) ? found : (Name: (string?)null, SpaceId: spaceId);
+                var caSpace = ca.SpaceId ?? spaceId;
+                return new AccessScopeDto
+                {
+                    Kind = "ca", CertificateAuthorityId = caId, CertificateAuthorityName = ca.Name,
+                    SpaceId = caSpace, SpaceName = caSpace is Guid cs ? names.Spaces.GetValueOrDefault(cs) : null,
+                };
+            case GroupReach.Space:
+                return new AccessScopeDto { Kind = "space", SpaceId = spaceId, SpaceName = spaceId is Guid s ? names.Spaces.GetValueOrDefault(s) : null };
+            default:
+                return new AccessScopeDto { Kind = "none" };
+        }
+    }
+
+    private static async Task<Names> NamesAsync(ModularCADbContext db, IEnumerable<Guid?> spaceIds, IEnumerable<Guid?> caIds,
+        IEnumerable<(string? ResourceType, Guid? ResourceId)> resources)
+    {
+        var cas = caIds.OfType<Guid>().Distinct().ToList();
+        var caRows = cas.Count == 0 ? [] : await db.CertificateAuthorities.AsNoTracking()
+            .Where(c => cas.Contains(c.Id)).Select(c => new { c.Id, c.Name, c.SpaceId }).ToListAsync();
+        var spaces = spaceIds.OfType<Guid>().Concat(caRows.Select(c => c.SpaceId).OfType<Guid>()).Distinct().ToList();
+        var spaceNames = spaces.Count == 0 ? new Dictionary<Guid, string>() : await db.Spaces.AsNoTracking()
+            .Where(s => spaces.Contains(s.Id)).ToDictionaryAsync(s => s.Id, s => s.Name);
+
+        var limited = resources.Where(r => r.ResourceId != null).ToList();
+        var profiles = new Dictionary<Guid, string>();
+        var certProfileIds = limited.Where(r => r.ResourceType == "CertProfile").Select(r => r.ResourceId!.Value).Distinct().ToList();
+        if (certProfileIds.Count > 0)
+            foreach (var p in await db.CertProfiles.AsNoTracking().Where(p => certProfileIds.Contains(p.Id)).Select(p => new { p.Id, p.Name }).ToListAsync())
+                profiles[p.Id] = p.Name;
+        var signingIds = limited.Where(r => r.ResourceType == "SigningProfile").Select(r => r.ResourceId!.Value).Distinct().ToList();
+        if (signingIds.Count > 0)
+            foreach (var p in await db.SigningProfiles.AsNoTracking().Where(p => signingIds.Contains(p.Id)).Select(p => new { p.Id, p.Name }).ToListAsync())
+                profiles[p.Id] = p.Name;
+        var requestIds = limited.Where(r => r.ResourceType == "RequestProfile").Select(r => r.ResourceId!.Value).Distinct().ToList();
+        if (requestIds.Count > 0)
+            foreach (var p in await db.RequestProfiles.AsNoTracking().Where(p => requestIds.Contains(p.Id)).Select(p => new { p.Id, p.Name }).ToListAsync())
+                profiles[p.Id] = p.Name;
+
+        return new Names(spaceNames, caRows.ToDictionary(c => c.Id, c => (c.Name, c.SpaceId)), profiles);
+    }
+}

@@ -15,6 +15,53 @@ export function crlRowName(row: Pick<CaCrlRow, 'caName' | 'keyGeneration'>): str
     return row.keyGeneration != null ? `${row.caName} (key ${row.keyGeneration})` : row.caName;
 }
 
+/** The full page of a row's CRL schedule, or null for a CA that has none. */
+export const crlSchedulePath = (row: Pick<CaCrlRow, 'scheduleId'>): string | null =>
+    row.scheduleId ? `/distribution/crl/${row.scheduleId}` : null;
+
+/**
+ * When a row's schedule runs next, as the schedule's own page says it: a date and time, '-' for
+ * no schedule or one that is off. The interval goes in its own column.
+ */
+export function crlNextRunText(row: Pick<CaCrlRow, 'scheduleId' | 'scheduleEnabled' | 'nextRunUtc'>, now: Date = new Date()): string {
+    if (row.scheduleId == null || !row.scheduleEnabled) return '-';
+    return listDate(row.nextRunUtc, now);
+}
+
+/**
+ * A date in the CRL table: on the reader's own today the time alone ("05:00 PM"), so the column
+ * does not repeat today's date on every row; any other day as listDate writes it. `title` is the
+ * full value, for the cell's title attribute.
+ */
+export function crlTableDate(value: string | null | undefined, now: Date = new Date()): { text: string; title?: string } {
+    const full = listDate(value, now);
+    if (!value || full === '-') return { text: full };
+    const d = new Date(value);
+    const today = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    return today ? { text: d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }), title: full } : { text: full };
+}
+
+const RUN_RESULT: Readonly<Record<string, string>> = { success: 'Succeeded', failed: 'Failed', cancelled: 'Cancelled', skipped: 'Skipped' };
+
+/**
+ * The schedule's last run in words, as the scheduler recorded it: "Succeeded Dec 18, 2026, 05:00 PM",
+ * or "Failed …" with its error; `tone` is crit for a failure. Null when it has not run.
+ */
+export function crlLastRun(row: Pick<CaCrlRow, 'lastRunUtc' | 'lastRunResult' | 'lastRunError'>, now: Date = new Date()): { text: string; error?: string; tone: 'ok' | 'crit' | 'muted' } | null {
+    if (!row.lastRunResult && !row.lastRunUtc) return null;
+    const result = row.lastRunResult ?? '';
+    const word = RUN_RESULT[result] ?? (result || 'Ran');
+    const when = row.lastRunUtc ? ` ${listDate(row.lastRunUtc, now)}` : '';
+    const tone = result === 'failed' ? 'crit' : result === 'success' ? 'ok' : 'muted';
+    return { text: `${word}${when}`, error: result === 'failed' && row.lastRunError ? row.lastRunError : undefined, tone };
+}
+
+/** The current delta CRL in words: "No. 12, valid until …"; null when none was published. */
+export function crlDeltaText(row: Pick<CaCrlRow, 'deltaCrlNumber' | 'deltaNextUpdate'>, now: Date = new Date()): string | null {
+    if (row.deltaCrlNumber == null) return null;
+    return row.deltaNextUpdate ? `No. ${row.deltaCrlNumber}, valid until ${listDate(row.deltaNextUpdate, now)}` : `No. ${row.deltaCrlNumber}`;
+}
+
 /** A finding about one CA's CRL: red once the published CRL has expired, amber before that. */
 export interface CrlFinding {
     key: string;

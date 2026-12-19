@@ -29,6 +29,8 @@ export interface ProtocolDefault {
      * default, so a new CA gets none; the row itself is unchanged. Null or absent otherwise.
      */
     setAsideRequestProfileName?: string | null;
+    /** The profile a new CA would get is the one the request profile designates, not the built-in rule's. */
+    certProfileFromRequestProfile?: boolean;
 }
 
 /** A certificate profile as the profile list reports it. */
@@ -93,11 +95,19 @@ export function sourceLine(source: ProtocolDefault['source'], spaceName: string 
     return 'Nothing is set: the built-in rule applies.';
 }
 
-/** The label of the "leave it to the built-in rule" choice, naming the profile that rule picks now. */
-export function builtInChoiceLabel(item: ProtocolDefault): string {
-    return !item.storedCertProfileId && item.certProfileName
-        ? `Built-in choice (${item.certProfileName})`
-        : 'Built-in choice';
+/**
+ * The label of the "leave it to the built-in rule" choice, naming the profile a new CA would get:
+ * the request profile's default when it leads, else the built-in rule's. `changedLead` is for a
+ * form whose request profile differs from the stored one: the name of that request profile's
+ * default (null when it has none the scope can use); left out, the server's answer is used.
+ */
+export function builtInChoiceLabel(item: ProtocolDefault, changedLead?: string | null): string {
+    if (changedLead !== undefined)
+        return changedLead ? `Built-in choice (${changedLead}, the request profile's default)` : 'Built-in choice';
+    if (item.storedCertProfileId || !item.certProfileName) return 'Built-in choice';
+    return item.certProfileFromRequestProfile
+        ? `Built-in choice (${item.certProfileName}, the request profile's default)`
+        : `Built-in choice (${item.certProfileName})`;
 }
 
 /** What the remove button says, or null when there is no row of the scope's own to remove. */
@@ -112,6 +122,12 @@ export interface DefaultableRequestProfile {
     id: string;
     name: string;
     certificateAuthorityId?: string | null;
+    /** Whether its requests wait for an approver; marked "(approval)" in the picker. */
+    requireApproval?: boolean | null;
+    /** Its default certificate profile, inheritance applied. */
+    effectiveDefaultCertProfileId?: string | null;
+    /** The certificate profiles it allows, inheritance applied, default first; empty when it allows any. */
+    designatedCertProfileIds?: string[] | null;
 }
 
 /**

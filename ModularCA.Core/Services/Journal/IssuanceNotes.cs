@@ -30,6 +30,7 @@ public static class IssuanceNotes
     {
         public List<IssuanceSpent> Spent { get; } = new();
         public Dictionary<Guid, RequestNote> Requests { get; } = new();
+        public Guid? UsedEnrollmentToken { get; set; }
     }
 
     private sealed record RequestNote(string? Protocol, IssuanceAnswers? Answers, string? Template);
@@ -46,6 +47,38 @@ public static class IssuanceNotes
         var notes = Table.GetOrCreateValue(db);
         lock (notes)
             notes.Spent.Add(new IssuanceSpent(kind, id, Math.Max(1, use)));
+    }
+
+    /// <summary>
+    /// Notes that this request was let in by the enrollment token or CMP shared-secret credential
+    /// <paramref name="tokenId"/>, limited in uses or not, so the request row it goes on to make
+    /// records which one (<see cref="TakeUsedEnrollmentTokenId"/>). Not part of the journal record.
+    /// </summary>
+    /// <param name="db">The request's database context.</param>
+    /// <param name="tokenId">The token's row id, never its value.</param>
+    public static void NoteEnrollmentTokenUsed(DbContext db, Guid tokenId)
+    {
+        var notes = Table.GetOrCreateValue(db);
+        lock (notes)
+            notes.UsedEnrollmentToken = tokenId;
+    }
+
+    /// <summary>
+    /// The row id of the enrollment token or CMP credential this request was let in by, or null
+    /// (<see cref="NoteEnrollmentTokenUsed"/>), and clears it, so a later request row made on the
+    /// same context does not take it too.
+    /// </summary>
+    /// <param name="db">The request's database context.</param>
+    public static Guid? TakeUsedEnrollmentTokenId(DbContext db)
+    {
+        if (!Table.TryGetValue(db, out var notes))
+            return null;
+        lock (notes)
+        {
+            var used = notes.UsedEnrollmentToken;
+            notes.UsedEnrollmentToken = null;
+            return used;
+        }
     }
 
     /// <summary>Notes the protocol a request row came in by, what it answers and the template it was made under.</summary>

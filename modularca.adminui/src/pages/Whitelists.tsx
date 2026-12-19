@@ -354,7 +354,7 @@ const Whitelists: React.FC = () => {
                     </div>
                 );
             } },
-        { key: 'updated', header: 'Updated', defaultWidth: 150, sortable: true, sortValue: (wl) => wl.updatedAt ? new Date(wl.updatedAt) : null, exportValue: (wl) => wl.updatedAt, render: (wl) => formatDate(wl.updatedAt) },
+        { key: 'updated', header: 'Updated', dateTime: true, defaultWidth: 150, sortable: true, sortValue: (wl) => wl.updatedAt ? new Date(wl.updatedAt) : null, exportValue: (wl) => wl.updatedAt, render: (wl) => formatDate(wl.updatedAt) },
     ];
 
     const renderExpanded = (wl: AccessRule) => (

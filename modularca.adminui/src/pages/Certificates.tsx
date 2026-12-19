@@ -1,6 +1,6 @@
 import { TourHeading } from '../components/tour/WalkthroughButton';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { displaySerial } from '@shared/serial';
+import { displaySerial, shortSerial } from '@shared/serial';
 import { COMPOSITE_FAMILY, algorithmDisplay, compositeDescription } from '@shared/compositeMlDsa';
 import { ML_KEM_FAMILY } from '@shared/mlKem';
 import type { NoticeInput } from '@shared/notifications/notice';
@@ -11,29 +11,31 @@ import type { RecordDescriptor } from '@shared/records';
 import { useScope } from '../context/ScopeContext';
 import { useToast } from '@shared/context/ToastContext';
 import { useStepUp } from '../components/StepUpMfaContext';
-import { StatusBadge } from '@shared/components/cards/StatusBadge';
+import { StatusBadge, Tag } from '@shared/components/cards/StatusBadge';
 import { DataTable, DataTableColumn } from '@shared/components/DataTable';
 import { useTableQuery } from '@shared/hooks/useTableQuery';
 import { formatSort, parseSort, viewQuery, type TableQueryValues } from '@shared/tableQuery';
 import { SavedViews } from '@shared/components/SavedViews';
 import { REVOCATION_REASONS, RevocationReasonHint } from './CertificateDetail';
-import { StepUpOps } from '@shared/generated';
+import { Capabilities, StepUpOps } from '@shared/generated';
 import { FieldHint } from '@shared/components/forms';
 import { FilterBar, FilterField, filterControlClass } from '@shared/components/FilterBar';
 import { Link } from 'react-router-dom';
 import { capitalize, expiryHandling, expiryPhrase, expiryState, isRestoredFromJournal, lifecycleTone, toneTextClass } from './certLifecycle';
 import { KindTabStrip, useKindTabs } from '../components/KindTabs';
 import { useAuth } from '../context/AuthContext';
-import { canUseSshTab } from '../authz';
-import { CERT_VIEW } from '../gates';
+import { can, canUseSshTab } from '../authz';
+import { AUTHORITIES, CERT_VIEW } from '../gates';
 import { SshCertificatesTab } from './SshCertificates';
 import { bulkRevokeToasts, revocableSerials, selectionScopeKey } from './certSelection';
-import { serviceRowsAmong } from './serviceCertRevocation';
+import { caServicePageHref, serviceRowsAmong } from './serviceCertRevocation';
+import { caServiceRoleLabel, type CaServiceUse } from './caDetailTabs';
+import { copyText } from '@shared/clipboard';
 import { BulkServiceRevocationWarning } from '../components/ServiceCertificateRevocation';
 import { commonNameOf, dnDisplayName, listDate, sha256Fingerprint } from './listDisplay';
 import { colonised } from './webTlsStatus';
 import { dayBoundParam, localDayFromNow } from './localDays';
-import { CERT_LIST_QUERY_DEFAULTS, certListViewValues, effectiveCertStatus, savedViewStatus, withStatusKept } from './certListQuery';
+import { CERT_LIST_QUERY_DEFAULTS, certListFiltered, certListTitle, certListUnfilteredQuery, certListViewValues, effectiveCertStatus, savedViewStatus, withStatusKept } from './certListQuery';
 import { sanLines } from './certListDisplay';
 
 function formatDate(d: string | null) {
@@ -91,6 +93,34 @@ function ExpiryCell({ cert }: { cert: any }) {
     );
 }
 
+/**
+ * The serial cell: the serial shortened (`shortSerial`) with the full value in its title, and a
+ * copy control for the full value. The press does not open the row.
+ */
+function SerialCell({ serial }: { serial: string }) {
+    const [copied, setCopied] = useState(false);
+    const full = displaySerial(serial);
+    const copy = async (e: React.MouseEvent) => {
+        e.stopPropagation();
+        if (await copyText(full)) { setCopied(true); setTimeout(() => setCopied(false), 1200); }
+    };
+    return (
+        <span className="inline-flex items-center gap-1.5 min-w-0">
+            <span className="data-mono text-ink-muted truncate" title={full}>{shortSerial(serial)}</span>
+            <button type="button" onClick={copy} title="Copy the full serial" aria-label={`Copy serial ${full}`}
+                className="text-[10px] px-1 rounded border border-line-strong text-ink-muted hover:text-ink flex-shrink-0">
+                {copied ? 'copied' : 'copy'}
+            </button>
+        </span>
+    );
+}
+
+/** What a service certificate is to its CA, for the Service tag's title and the quick view. */
+const serviceUseText = (use: CaServiceUse): string => `${caServiceRoleLabel(use.role)} of ${use.caName}`;
+
+/** Where a service certificate is reissued or revoked, said to whoever cannot do it from this list. */
+const SERVICE_ELSEWHERE = 'Reissue or revoke a service certificate on the CA’s page.';
+
 // Cross-page CSV: a fixed, complete field set (independent of which columns are visible/hidden).
 /** Key algorithm families the list can be narrowed to; the server matches a family or an exact name. */
 const KEY_ALGORITHM_FILTERS = ['RSA', 'ECDSA', 'Ed25519', 'Ed448', 'ML-DSA', 'SLH-DSA', COMPOSITE_FAMILY, ML_KEM_FAMILY];
@@ -138,6 +168,9 @@ const PAGE_SIZES = [20, 50, 100];
 const X509Certificates: React.FC = () => {
     const { showToast } = useToast();
     const { requireStepUp } = useStepUp();
+    const { capabilities } = useAuth();
+    // A CA's service certificate is revoked only with ca.manage on that CA, as the server asks.
+    const mayRevokeRow = (c: any): boolean => !c?.caServiceUse || can(capabilities, Capabilities.CaManage, c.caServiceUse.caId);
     // Page, sort and every filter live in the URL (see useTableQuery), so a filtered view is a
     // link and the back button walks through filter changes.
     const [q, setQ] = useTableQuery('certificates', QUERY_DEFAULTS);
@@ -188,7 +221,7 @@ const X509Certificates: React.FC = () => {
     }, [scopeLocked, scopeCaId]);
     const [authorities, setAuthorities] = useState<any[]>([]);
     const [showAdvanced, setShowAdvanced] = useState(() =>
-        ['serial', 'san', 'issuer', 'caId', 'keyAlgorithm', 'notAfterFrom', 'notAfterTo', 'issuedFrom', 'issuedTo'].some((k) => q[k]));
+        ['restored', 'serial', 'san', 'issuer', 'caId', 'keyAlgorithm', 'notAfterFrom', 'notAfterTo', 'issuedFrom', 'issuedTo'].some((k) => q[k]));
     const [totalPages, setTotalPages] = useState(1);
     const [totalCount, setTotalCount] = useState(0);
     const [certificates, setCertificates] = useState<any[]>([]);
@@ -283,12 +316,32 @@ const X509Certificates: React.FC = () => {
         return () => { cancelled = true; };
     }, [page, pageSize, buildParams, reloadKey]);
 
+    // The count of every certificate in the scope, for the title's "3 of 4": asked for only while a
+    // filter narrows the list, once per scope. Null when that request failed.
+    const filtered = certListFiltered(q, pinnedCaId);
+    const scopedQuery = caQuery();
+    const unfilteredQuery = certListUnfilteredQuery(pinnedCaId,
+        scopedQuery.startsWith('?spaceId=') ? decodeURIComponent(scopedQuery.slice('?spaceId='.length)) : null);
+    const [unfiltered, setUnfiltered] = useState<{ query: string; count: number | null } | null>(null);
+    useEffect(() => {
+        if (!filtered || unfiltered?.query === unfilteredQuery) return;
+        let cancelled = false;
+        apiGet<any>(`/api/v1/admin/certificates?${unfilteredQuery}`)
+            .then((data) => { if (!cancelled) setUnfiltered({ query: unfilteredQuery, count: typeof data?.total === 'number' ? data.total : null }); })
+            .catch(() => { if (!cancelled) setUnfiltered({ query: unfilteredQuery, count: null }); });
+        return () => { cancelled = true; };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [filtered, unfilteredQuery]);
+    const unfilteredCount = filtered && unfiltered?.query === unfilteredQuery && unfiltered.count != null ? unfiltered.count : undefined;
+
     // Bulk-revoke the explicitly-selected serials with one reason behind a single step-up prompt.
     // (Leaf certs only — the server skips CA certs, which need the RevokeCa op / a ceremony.)
     // Only serials listed under the current scope and filters are sent: the row cache is cleared
     // with the selection, so a key it does not hold was never shown in this scope.
     const revokeSerials = revocableSerials(selectedKeys, rowCache.current);
     const revokeServiceRows = revokeOpen ? serviceRowsAmong(revokeSerials.map((k) => rowCache.current.get(k))) : [];
+    // Ticked service certificates the reader may not revoke: Revoke is off while any is ticked, and the line above the table says where it is done.
+    const blockedServiceRows = serviceRowsAmong(Array.from(selectedKeys).map((k) => rowCache.current.get(k))).filter((r) => !mayRevokeRow(r));
     const runBulkRevoke = async () => {
         const serials = revocableSerials(selectedKeys, rowCache.current);
         if (serials.length === 0) return;
@@ -354,11 +407,18 @@ const X509Certificates: React.FC = () => {
         status: (c) => { const st = certStatus(c); return { label: st, tone: st === 'active' ? 'ok' : st === 'revoked' ? 'bad' : st === 'expired' ? (c.replaced ? 'neutral' : 'warn') : 'neutral' }; },
         columns: [
             { key: 'status', header: 'Status', card: 'status', defaultWidth: 100, truncate: false, exportValue: (c) => certStatus(c), render: (c) => <StatusChip cert={c} /> },
-            { key: 'serial', header: 'Serial', defaultWidth: 180, sortable: true, card: 'fact', exportValue: (c) => displaySerial(c.serialNumber), render: (c) => <span className="data-mono text-ink-muted truncate">{displaySerial(c.serialNumber)}{isRestoredFromJournal(c) && <span className="ml-2 font-sans text-[11px] text-info" title="Restored from the signer’s journal: no escrowed private key">restored</span>}</span> },
-            { key: 'subject', header: 'Subject', defaultWidth: 280, minWidth: 160, sortable: true, card: 'title', exportValue: (c) => c.subjectDN, render: (c) => <span className="text-sm text-ink truncate" title={c.subjectDN || undefined}>{dnDisplayName(c.subjectDN)}</span> },
+            // The subject leads; the Service tag marks a CA's own OCSP responder, TSA or CMP signer certificate.
+            { key: 'subject', header: 'Subject', defaultWidth: 280, minWidth: 160, sortable: true, card: 'title', truncate: false, exportValue: (c) => c.subjectDN, render: (c) => (
+                <span className="flex items-center gap-2 min-w-0">
+                    <span className="text-sm text-ink truncate" title={c.subjectDN || undefined}>{dnDisplayName(c.subjectDN)}</span>
+                    {c.caServiceUse && <span className="flex-shrink-0" title={serviceUseText(c.caServiceUse)}><Tag label="Service" /></span>}
+                    {isRestoredFromJournal(c) && <span className="flex-shrink-0 text-[11px] text-info" title="Restored from the signer’s journal: no escrowed private key">restored</span>}
+                </span>
+            ) },
+            { key: 'serial', header: 'Serial', defaultWidth: 170, sortable: true, card: 'fact', truncate: false, exportValue: (c) => displaySerial(c.serialNumber), render: (c) => <SerialCell serial={c.serialNumber} /> },
             { key: 'issuer', header: 'Issuer', defaultWidth: 200, minWidth: 120, sortable: true, exportValue: (c) => c.issuer || '', render: (c) => <span className="text-xs text-ink-muted truncate" title={c.issuer || undefined}>{dnDisplayName(c.issuer) || '-'}</span> },
             { key: 'keyAlg', header: 'Key Alg', defaultWidth: 110, exportValue: (c) => c.keyAlgorithm || '', render: (c) => <span className="text-xs text-ink-muted" title={c.keyAlgorithm || undefined}>{compositeDescription(c.keyAlgorithm || '') || '-'}</span> },
-            { key: 'notAfter', header: 'Expires', card: 'fact', defaultWidth: 240, minWidth: 140, sortable: true, truncate: false, exportValue: (c) => formatDate(c.notAfter), render: (c) => <ExpiryCell cert={c} /> },
+            { key: 'notAfter', header: 'Expires', dateTime: true, card: 'fact', defaultWidth: 240, minWidth: 140, sortable: true, truncate: false, exportValue: (c) => formatDate(c.notAfter), render: (c) => <ExpiryCell cert={c} /> },
         ],
         sections: [
             { fields: [
@@ -368,6 +428,12 @@ const X509Certificates: React.FC = () => {
                 { label: 'SHA-256 Fingerprint', value: (c) => { const fp = sha256Fingerprint(c.thumbprints); return fp ? colonised(fp) : null; }, mono: true, copyable: true },
                 { label: 'Key Algorithm', value: (c) => algorithmDisplay(c.keyAlgorithm) },
                 { label: 'Certificate Profile', value: (c) => c.certProfileName },
+                { label: 'Service', value: (c) => (c.caServiceUse ? (
+                    <span className="flex flex-col">
+                        <span>{serviceUseText(c.caServiceUse)}</span>
+                        {!mayRevokeRow(c) && <Link to={caServicePageHref(c.caServiceUse)} className="text-accent-ink hover:underline">{SERVICE_ELSEWHERE}</Link>}
+                    </span>
+                ) : null) },
                 { label: 'Restored', value: (c) => (isRestoredFromJournal(c) ? `From the signer’s journal on ${formatDate(c.journalRestoredAt)}; no escrowed private key` : null) },
             ] },
             { title: 'Validity', fields: [
@@ -396,7 +462,7 @@ const X509Certificates: React.FC = () => {
                 columns: [
                     { key: 'status', header: 'Status', defaultWidth: 90, truncate: false, render: (c) => <StatusBadge status={certStatus(c)} /> },
                     { key: 'serial', header: 'Serial', defaultWidth: 150, render: (c) => <span className="data-mono truncate">{displaySerial(c.serialNumber)}</span> },
-                    { key: 'notAfter', header: 'Expires', defaultWidth: 140, render: (c) => <span className="text-xs" title={formatDate(c.notAfter)}>{listDate(c.notAfter)}</span> },
+                    { key: 'notAfter', header: 'Expires', dateTime: true, defaultWidth: 140, render: (c) => <span className="text-xs" title={formatDate(c.notAfter)}>{listDate(c.notAfter)}</span> },
                 ],
                 sections: [],
                 page: { path: (c) => `/certificates/${c.serialNumber}` },
@@ -412,19 +478,19 @@ const X509Certificates: React.FC = () => {
     const expiringChoice = statusFilter === 'active' && !notAfterFrom
         ? (EXPIRING_DAYS.find((n) => expiringWithin(n).notAfterTo === notAfterTo) ?? '')
         : '';
-    const advancedActive = !!(serialFilter || sanFilter || issuerFilter || caIdFilter || keyAlgorithmFilter || notAfterFrom || notAfterTo || issuedFrom || issuedTo);
+    const advancedActive = !!(restoredFilter || serialFilter || sanFilter || issuerFilter || (caIdFilter && !scopeLocked) || keyAlgorithmFilter || notAfterFrom || notAfterTo || issuedFrom || issuedTo);
     const clearAdvanced = () => {
         setSerialFilter(''); setSanFilter(''); setIssuerFilter('');
-        setFilter({ serial: '', san: '', issuer: '', caId: scopeLocked && scopeCaId ? scopeCaId : '', keyAlgorithm: '', notAfterFrom: '', notAfterTo: '', issuedFrom: '', issuedTo: '' });
+        setFilter({ restored: '', serial: '', san: '', issuer: '', caId: scopeLocked && scopeCaId ? scopeCaId : '', keyAlgorithm: '', notAfterFrom: '', notAfterTo: '', issuedFrom: '', issuedTo: '' });
     };
 
     return (
         <div className="space-y-4 sm:space-y-6">
-            {/* Search and filters. The wrapper is what the page's walkthrough points at. */}
+            {/* Search and filters, packed left, with the saved views at the end of the row. The wrapper is what the page's walkthrough points at. */}
             <div data-tour="certificates-filters">
             <FilterBar>
-                <FilterField label="Search" grow>
-                    <input type="text" placeholder="Subject, serial, SAN or issuer" value={search} onChange={(e) => setSearch(e.target.value)} className={filterControlClass} />
+                <FilterField label="Search">
+                    <input type="text" placeholder="Subject, serial, SAN or issuer" value={search} onChange={(e) => setSearch(e.target.value)} className={`${filterControlClass} w-72 max-w-full`} />
                 </FilterField>
                 <FilterField label="Status">
                     <select value={statusFilter} onChange={(e) => setQ({ status: e.target.value })} className={filterControlClass}>
@@ -451,24 +517,28 @@ const X509Certificates: React.FC = () => {
                         <option value="no">Not replaced</option>
                     </select>
                 </FilterField>
-                <FilterField label="Origin">
-                    <select value={restoredFilter} onChange={(e) => setFilter({ restored: e.target.value })}
-                        title="Restored: written back from the signer’s journal after the database lost it" className={filterControlClass}>
-                        <option value="">Any</option>
-                        <option value="yes">Restored from journal</option>
-                        <option value="no">Not restored</option>
-                    </select>
-                </FilterField>
                 <button onClick={() => setShowAdvanced((v) => !v)}
                     className={`px-3 py-2 text-sm rounded border transition-colors ${advancedActive ? 'bg-accent-soft text-accent-ink border-accent/40' : 'bg-raised text-ink border-line hover:bg-hover'}`}>
                     {showAdvanced ? 'Fewer filters' : 'More filters'}{advancedActive ? ' •' : ''}
                 </button>
+                <div className="min-h-[38px] flex items-center">
+                    <SavedViews tableId="certificates" current={currentView} onApply={applyView} />
+                </div>
             </FilterBar>
             </div>
 
             {/* The rest of the filters. The issuing CA is offered only while the scope does not already name one. */}
             {showAdvanced && (
-                <div className="bg-raised border border-line rounded-lg p-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+                <div className="bg-raised border border-line rounded-lg p-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 max-w-5xl">
+                    <div>
+                        <label className={advLabel}>Origin</label>
+                        <select value={restoredFilter} onChange={(e) => setFilter({ restored: e.target.value })}
+                            title="Restored: written back from the signer’s journal after the database lost it" className={advInput}>
+                            <option value="">Any</option>
+                            <option value="yes">Restored from journal</option>
+                            <option value="no">Not restored</option>
+                        </select>
+                    </div>
                     <div><label className={advLabel}>Serial Number</label><input type="text" value={serialFilter} onChange={(e) => setSerialFilter(e.target.value)} placeholder="e.g. 01AB3F..." className={advInput} /></div>
                     <div><label className={advLabel}>Subject Alternative Name</label><input type="text" value={sanFilter} onChange={(e) => setSanFilter(e.target.value)} placeholder="e.g. *.example.com" className={advInput} /></div>
                     {!scopeLocked && (
@@ -476,7 +546,7 @@ const X509Certificates: React.FC = () => {
                             <label className={advLabel}>Issuing CA</label>
                             <select value={caIdFilter} onChange={(e) => setFilter({ caId: e.target.value })} className={advInput}>
                                 <option value="">All CAs</option>
-                                {authorities.map((ca) => <option key={ca.id} value={ca.id}>{ca.label || ca.name || ca.commonName || ca.subjectDN || ca.id}</option>)}
+                                {authorities.map((ca) => <option key={ca.id} value={ca.id}>{ca.name || ca.commonName || ca.subjectDN || ca.id}</option>)}
                             </select>
                         </div>
                     )}
@@ -511,13 +581,18 @@ const X509Certificates: React.FC = () => {
                 </div>
             )}
 
-            <SavedViews tableId="certificates" current={currentView} onApply={applyView} />
+            {blockedServiceRows.length > 0 && (
+                <FieldHint>
+                    Revoke is off: {blockedServiceRows.length === 1 ? 'a ticked certificate is a CA service certificate' : `${blockedServiceRows.length} ticked certificates are CA service certificates`}. {SERVICE_ELSEWHERE}
+                </FieldHint>
+            )}
 
             {/* A plain wrapper for the walkthrough to point at; the table inside is laid out as before. */}
             <div data-tour="certificates-table">
             <DataTable<any>
                 tableId="certificates"
-                title="Certificates"
+                title={certListTitle(filtered, unfilteredCount != null)}
+                unfilteredCount={unfilteredCount}
                 rows={certificates}
                 loading={loading}
                 error={error}
@@ -525,7 +600,7 @@ const X509Certificates: React.FC = () => {
                 {...recordTableProps(record)}
                 selectable
                 bulkActions={[
-                    { label: 'Revoke', variant: 'danger', onClick: () => { setRevokeReason('Unspecified'); setRevokeOpen(true); } },
+                    { label: 'Revoke', variant: 'danger', enabledFor: mayRevokeRow, onClick: () => { setRevokeReason('Unspecified'); setRevokeOpen(true); } },
                 ]}
                 exportFileName="certificates"
                 selectedKeys={selectedKeys}
@@ -568,7 +643,7 @@ const X509Certificates: React.FC = () => {
                         </div>
                         <div className="px-6 py-4 border-t border-line flex justify-end gap-3">
                             <button onClick={() => setRevokeOpen(false)} disabled={revokeBusy} className="px-4 py-2 text-sm bg-sunken text-ink rounded hover:bg-hover transition-colors disabled:opacity-50">Cancel</button>
-                            <button onClick={runBulkRevoke} disabled={revokeBusy || revokeSerials.length === 0} className="px-4 py-2 text-sm bg-crit text-on-accent rounded hover:bg-crit-hover transition-colors disabled:opacity-50">{revokeBusy ? 'Revoking…' : `Revoke ${revokeSerials.length}`}</button>
+                            <button onClick={runBulkRevoke} disabled={revokeBusy || revokeSerials.length === 0 || blockedServiceRows.length > 0} className="px-4 py-2 text-sm bg-crit text-on-accent rounded hover:bg-crit-hover transition-colors disabled:opacity-50">{revokeBusy ? 'Revoking…' : `Revoke ${revokeSerials.length}`}</button>
                         </div>
                     </div>
                 </div>
@@ -590,12 +665,10 @@ const Certificates: React.FC = () => {
     const { tabs, active, setActive } = useKindTabs({ x509: allows(CERT_VIEW), ssh: canUseSshTab(capabilities, 'certificates') });
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <TourHeading title="Leaf Certificates" tourId={active === 'X.509' ? 'admin-certificates' : null} />
+            <TourHeading title="Leaf Certificates" tourId={active === 'X.509' ? 'admin-certificates' : null}
+                subtitle={active === 'X.509' && <>CA certificates are not listed here.{allows(AUTHORITIES) && <> They are on <Link to="/authorities/manage" className="text-accent-ink hover:underline">Authorities</Link>.</>}</>} />
             <KindTabStrip tabs={tabs} active={active} onChange={setActive} />
-            {active === 'X.509' && (<>
-                <p className="text-xs text-ink-muted -mt-2">CA certificates are not listed here. They are on <Link to="/authorities/manage" className="text-accent-ink hover:underline">Authorities</Link>.</p>
-                <X509Certificates />
-            </>)}
+            {active === 'X.509' && <X509Certificates />}
             {active === 'SSH' && <SshCertificatesTab scope={scope} />}
         </div>
     );

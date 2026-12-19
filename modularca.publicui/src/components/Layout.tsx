@@ -1,7 +1,9 @@
 ﻿import React, { useState, useEffect } from 'react';
 import { Link, useLocation, Outlet } from 'react-router-dom';
 import { useTheme } from '@shared/context/ThemeContext';
-import { SourceNotice } from '@shared/components/SourceNotice';
+import PublicSourceNotice from './PublicSourceNotice';
+import { usePublicCas } from '../hooks/usePublicCas';
+import { brandInitials, brandLines, ownerName } from '../pages/publicCa';
 
 const navItems = [
     { name: 'Home', path: '/' },
@@ -13,6 +15,9 @@ const Layout: React.FC = () => {
     const location = useLocation();
     const { theme, toggleTheme } = useTheme();
     const [menuOpen, setMenuOpen] = useState(false);
+    const { cas } = usePublicCas();
+    const owner = ownerName(cas);
+    const brand = brandLines(owner);
 
     useEffect(() => {
         setMenuOpen(false);
@@ -24,15 +29,15 @@ const Layout: React.FC = () => {
                 button is always in reach on a small screen. */}
             <div className="sticky top-0 z-30">
             <header className="bg-raised border-b border-line">
-                <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between">
-                    <Link to="/" className="flex items-center gap-3">
-                        <div className="w-8 h-8 bg-accent rounded-lg flex items-center justify-center font-bold text-sm text-on-accent">CA</div>
-                        <div>
-                            <h1 className="text-lg font-bold text-ink leading-none">ModularCA</h1>
-                            <p className="text-[10px] text-ink-muted leading-none mt-0.5">Certificate Authority</p>
+                <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between gap-2">
+                    <Link to="/" className="flex items-center gap-2 sm:gap-3 min-w-0">
+                        <div aria-hidden="true" className="w-8 h-8 shrink-0 bg-accent rounded-lg flex items-center justify-center font-bold text-sm text-on-accent">{brandInitials(owner)}</div>
+                        <div className="min-w-0">
+                            <p className="text-base sm:text-lg font-bold text-ink leading-none truncate">{brand.title}</p>
+                            <p className="text-[10px] text-ink-muted leading-none mt-0.5 truncate">{brand.subtitle}</p>
                         </div>
                     </Link>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1 sm:gap-2 shrink-0">
                         <nav className="hidden md:flex gap-1 items-center">
                             {navItems.map((item) => {
                                 const active = item.path === '/'
@@ -55,7 +60,7 @@ const Layout: React.FC = () => {
                         </nav>
                         <button
                             onClick={toggleTheme}
-                            className="ml-2 p-1.5 rounded hover:bg-hover transition-colors text-ink-muted"
+                            className="sm:ml-2 p-1.5 rounded hover:bg-hover transition-colors text-ink-muted"
                             title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
                         >
                             {theme === 'dark' ? (
@@ -76,6 +81,14 @@ const Layout: React.FC = () => {
                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
                             </svg>
                         </button>
+                        {/* Apart from the public pages, at the far right and quieter: the self-service portal
+                            is a separate app, so a plain link, not a router Link. */}
+                        <a
+                            href="/user/"
+                            className="tap-target ml-1 sm:ml-2 pl-2 sm:pl-3 border-l border-line py-1.5 text-xs text-ink-muted hover:text-ink hover:underline transition-colors whitespace-nowrap"
+                        >
+                            Sign in
+                        </a>
                     </div>
                 </div>
             </header>
@@ -107,11 +120,10 @@ const Layout: React.FC = () => {
             {/* Footer */}
             <footer className="bg-raised border-t border-line py-6">
                 <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
-                    <span>ModularCA - Open Source Certificate Authority</span>
-                    {/* AGPL section 13. This is the unauthenticated surface, so this is the
-                        placement that actually satisfies "all users interacting with it
-                        remotely" — the copies in the authenticated SPAs are for completeness. */}
-                    <SourceNotice version={__APP_VERSION__} commit={__APP_COMMIT__} />
+                    <span>Runs on ModularCA, open source certificate authority software</span>
+                    {/* AGPL section 13 on the unauthenticated surface. No version or commit here:
+                        the signed-in consoles name the exact build. */}
+                    <PublicSourceNotice />
                 </div>
             </footer>
         </div>

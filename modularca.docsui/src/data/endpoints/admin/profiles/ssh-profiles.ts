@@ -32,7 +32,7 @@ export const adminSshProfiles: ApiEndpoint[] = [
         method: 'POST',
         path: '/api/v1/admin/ssh/profiles/signing',
         summary: 'Create a new SSH signing profile.',
-        auth: 'Authorize (CaOperator)',
+        auth: 'Authorize (ca.manage on the SSH CA key\'s CA)',
         category: 'Admin SSH Profiles',
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
@@ -44,7 +44,7 @@ export const adminSshProfiles: ApiEndpoint[] = [
         method: 'PUT',
         path: '/api/v1/admin/ssh/profiles/signing/{id}',
         summary: 'Update an SSH signing profile.',
-        auth: 'Authorize (CaOperator)',
+        auth: 'Authorize (CaAdmin)',
         category: 'Admin SSH Profiles',
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
@@ -55,7 +55,7 @@ export const adminSshProfiles: ApiEndpoint[] = [
         method: 'DELETE',
         path: '/api/v1/admin/ssh/profiles/signing/{id}',
         summary: 'Delete an SSH signing profile.',
-        auth: 'Authorize (CaOperator)',
+        auth: 'Authorize (CaAdmin)',
         category: 'Admin SSH Profiles',
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
@@ -94,7 +94,7 @@ export const adminSshProfiles: ApiEndpoint[] = [
         method: 'POST',
         path: '/api/v1/admin/ssh/profiles/cert',
         summary: 'Create a new SSH certificate profile.',
-        auth: 'Authorize (CaOperator)',
+        auth: 'Authorize (ca.manage on some CA)',
         category: 'Admin SSH Profiles',
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
@@ -106,7 +106,7 @@ export const adminSshProfiles: ApiEndpoint[] = [
         method: 'PUT',
         path: '/api/v1/admin/ssh/profiles/cert/{id}',
         summary: 'Update an SSH certificate profile.',
-        auth: 'Authorize (CaOperator)',
+        auth: 'Authorize (ca.manage on some CA)',
         category: 'Admin SSH Profiles',
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
@@ -118,7 +118,7 @@ export const adminSshProfiles: ApiEndpoint[] = [
         method: 'DELETE',
         path: '/api/v1/admin/ssh/profiles/cert/{id}',
         summary: 'Delete an SSH certificate profile.',
-        auth: 'Authorize (CaOperator)',
+        auth: 'Authorize (ca.manage on some CA)',
         category: 'Admin SSH Profiles',
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
@@ -157,19 +157,19 @@ export const adminSshProfiles: ApiEndpoint[] = [
         method: 'POST',
         path: '/api/v1/admin/ssh/profiles/request',
         summary: 'Create a new SSH request profile.',
-        auth: 'Authorize (CaOperator)',
+        auth: 'Authorize (ca.manage on the CA named in the body, or at system scope)',
         category: 'Admin SSH Profiles',
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: 'Created SSH request profile.',
-        notes: 'certificateType is user, host or either; omitted, either. Any other value is 400. The self-service request options and the self-service sign route take a request profile only when its type is user or it has none; the administration console offers a request profile only for a certificate of its type.',
+        notes: 'certificateType is user, host or either; omitted, either. Any other value is 400. The self-service request options and the self-service sign route take a request profile only when its type is user or it has none; the management console offers a request profile only for a certificate of its type.',
     },
     {
         method: 'PUT',
         path: '/api/v1/admin/ssh/profiles/request/{id}',
         summary: 'Update an SSH request profile.',
-        auth: 'Authorize (CaOperator)',
+        auth: 'Authorize (CaAdmin)',
         category: 'Admin SSH Profiles',
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
@@ -181,7 +181,7 @@ export const adminSshProfiles: ApiEndpoint[] = [
         method: 'DELETE',
         path: '/api/v1/admin/ssh/profiles/request/{id}',
         summary: 'Delete an SSH request profile.',
-        auth: 'Authorize (CaOperator)',
+        auth: 'Authorize (CaAdmin)',
         category: 'Admin SSH Profiles',
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },

@@ -213,7 +213,9 @@ public sealed class PqcOnlyEnforcementMatrixTests(PqcOnlyMatrixFixture fixture) 
 
         P.SetMode(PqcScope.Off);
         Assert.Equal(ErrorCodes.PqcOnlyKeyNotPostQuantum, otherProfile);
-        Assert.Equal(ErrorCodes.PqcOnlyKeyNotPostQuantum, ordinaryRequest);
+        // A request the system did not flag is refused under the Web TLS profile before PQC Only
+        // is asked at all: that profile is kept for the system's own certificates.
+        Assert.Equal(ErrorCodes.InfrastructureProfileAsDefault, ordinaryRequest);
         Assert.Equal(ErrorCodes.PqcOnlyKeyNotPostQuantum, reissue);
     }
 

@@ -29,10 +29,12 @@ import { profileTypeLabel } from './sshProfileType';
 import { certProfileInUse, certProfileUseText } from './infrastructureProfiles';
 import { CaScopeName } from '../components/CaScopeName';
 import { expiryAlertText, expiryWarningText } from './profiles/certProfile';
-import { DrawerUsedBy, ProfileDeleteModal } from './profiles/ProfileUsedBy';
-import { anyRowHas, keyFamiliesText, usagesText } from './profiles/profileColumns';
+import { DrawerUsedBy, UnusedTag, ProfileDeleteModal } from './profiles/ProfileUsedBy';
+import { PQC_ONLY_REFUSED, anyRowHas, certProfileUnderPqcOnly, keyFamiliesText, keyFamiliesUnderPqcOnly, keyFamiliesUnderPqcOnlyText, usagesText } from './profiles/profileColumns';
 import { hoursText } from './profiles/sshLifetime';
-import { usePqcOnlyState } from '../hooks/usePqcOnlyState';
+import { fittedKeyUsages, fittedKeyUsagesText } from './profiles/keyUsageFit';
+import { KeyUsageText } from './profiles/KeyUsageText';
+import { usePqcCaRows, usePqcOnlyState } from '../hooks/usePqcOnlyState';
 import { PQC_ONLY_W12, sshBlockedByPqcOnly } from './pqcOnly';
 
 /** How the three kinds of profile fit together, under the page's title. */
@@ -73,10 +75,14 @@ const CertProfilesTab: React.FC = () => {
     const [profiles, setProfiles] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
-    const { caQuery, scope } = useScope();
+    const { caQuery, scope, caId, spaceId } = useScope();
     const currentScope = scopeKey(scope);
     const { can } = useAuth();
-    const systemCertRevoke = can(Capabilities.CertRevoke);
+    const systemCertProfileManage = can(Capabilities.CaManage);
+    // PQC Only refuses a profile's classical keys where the viewer's scope is in the mode; those are dimmed and say so.
+    const { state: pqcOnly } = usePqcOnlyState();
+    const pqcCas = usePqcCaRows();
+    const underPqcOnly = (p: any) => certProfileUnderPqcOnly(pqcOnly, pqcCas, p, { caId, spaceId });
     const cpId = (p: any): string => p.id || p.certProfileId;
 
     // Only the newest load writes, so a slow answer for a scope already left is dropped.
@@ -105,9 +111,16 @@ const CertProfilesTab: React.FC = () => {
         return p ? p.name : id;
     };
 
-    const usages = (p: any) => usagesText(
-        canonicalizeUsages(parseListField(p.keyUsages), KEY_USAGE_OPTIONS).map(keyUsageLabel),
-        canonicalizeUsages(parseListField(p.extendedKeyUsages), ekuCatalog.options, ekuCatalog.aliases).map(ekuCatalog.label));
+    // A key usage none of the allowed keys can carry is left out; one only some can carry has an asterisk.
+    const fittedUsages = (p: any) => fittedKeyUsages(canonicalizeUsages(parseListField(p.keyUsages), KEY_USAGE_OPTIONS), p.allowedKeyAlgorithms, !!p.isCaProfile, keyUsageLabel);
+    const ekus = (p: any) => canonicalizeUsages(parseListField(p.extendedKeyUsages), ekuCatalog.options, ekuCatalog.aliases).map(ekuCatalog.label);
+    const usages = (p: any) => usagesText(fittedKeyUsagesText(fittedUsages(p)) ? [fittedKeyUsagesText(fittedUsages(p))] : [], ekus(p));
+    const usagesCell = (p: any) => {
+        const ku = fittedUsages(p);
+        const eku = ekus(p);
+        if (ku.length === 0 && eku.length === 0) return <>-</>;
+        return <><KeyUsageText usages={ku} />{ku.length > 0 && eku.length > 0 && ', '}{eku.join(', ')}</>;
+    };
 
     const columns: DataTableColumn<any>[] = [
         {
@@ -118,13 +131,27 @@ const CertProfilesTab: React.FC = () => {
                     {p.inheritanceEnabled && p.inheritsFromId && (
                         <span className="px-2 py-0.5 text-[10px] rounded bg-accent-soft text-accent-ink border border-accent/40 shrink-0">Inherits: {resolveParentName(p.inheritsFromId)}</span>
                     )}
-                    {certProfileInUse(p) && <span title={certProfileUseText(p)} className="shrink-0"><Tag label="In use" /></span>}
+                    <UnusedTag profile={p} />
                 </span>
             ),
         },
         { key: 'type', header: 'Type', defaultWidth: 100, truncate: false, exportValue: (p) => (p.isCaProfile ? 'CA' : 'Leaf'), render: (p) => <Tag label={p.isCaProfile ? 'CA' : 'Leaf'} /> },
-        { key: 'usages', header: 'Usages', defaultWidth: 220, exportValue: usages, render: (p) => { const t = usages(p); return <span className="text-xs text-ink-muted truncate" title={t}>{t}</span>; } },
-        { key: 'keys', header: 'Keys', defaultWidth: 160, exportValue: (p) => keyFamiliesText(p.allowedKeyAlgorithms), render: (p) => { const t = keyFamiliesText(p.allowedKeyAlgorithms); return <span className="text-xs text-ink-muted truncate" title={t}>{t}</span>; } },
+        // Usages and Keys wrap rather than cut off: a profile's whole list is the point of the column.
+        { key: 'usages', header: 'Usages', defaultWidth: 360, minWidth: 200, truncate: false, exportValue: usages, render: (p) => <span className="text-xs text-ink-muted">{usagesCell(p)}</span> },
+        {
+            key: 'keys', header: 'Keys', defaultWidth: 240, minWidth: 140, truncate: false,
+            exportValue: (p) => (underPqcOnly(p) ? keyFamiliesUnderPqcOnlyText(p.allowedKeyAlgorithms) : keyFamiliesText(p.allowedKeyAlgorithms)),
+            render: (p) => {
+                if (!underPqcOnly(p)) return <span className="text-xs text-ink-muted">{keyFamiliesText(p.allowedKeyAlgorithms)}</span>;
+                const { any, usable, refused } = keyFamiliesUnderPqcOnly(p.allowedKeyAlgorithms);
+                return (
+                    <span className="text-xs" title={keyFamiliesUnderPqcOnlyText(p.allowedKeyAlgorithms)}>
+                        <span className="text-ink-muted">{any ? 'Any post-quantum' : usable.length > 0 ? usable.join(', ') : 'No post-quantum key'}</span>
+                        {refused.length > 0 && <span className="block text-ink-faint">{refused.join(', ')} {PQC_ONLY_REFUSED}</span>}
+                    </span>
+                );
+            },
+        },
         // CT only while some profile submits to CT logs; a column of dashes says nothing.
         ...(anyRowHas(profiles, (p) => !!p.ctEnabled)
             ? [{ key: 'ct', header: 'CT', defaultWidth: 80, truncate: false, exportValue: (p: any) => (p.ctEnabled ? 'Yes' : 'No'), render: (p: any) => p.ctEnabled ? <Tag label="CT" /> : <span className="text-xs text-ink-muted">-</span> }]
@@ -133,7 +160,7 @@ const CertProfilesTab: React.FC = () => {
     ];
 
     const bulkActions: DataTableBulkAction<any>[] = [
-        { label: 'Delete', single: true, variant: 'danger', onClick: (rows) => del.ask(rows[0], cpId(rows[0])), enabledFor: (p) => mayChangeProfile(isInstanceWideCertProfile(p), systemCertRevoke) },
+        { label: 'Delete', single: true, variant: 'danger', onClick: (rows) => del.ask(rows[0], cpId(rows[0])), enabledFor: (p) => mayChangeProfile(isInstanceWideCertProfile(p), systemCertProfileManage) },
     ];
 
     const drawer = (p: any) => (
@@ -141,8 +168,8 @@ const CertProfilesTab: React.FC = () => {
             <DetailField label="Name" value={p.name} />
             <DetailField label="Description" value={p.description} />
             <DetailField label="Type" value={p.isCaProfile ? 'CA Profile' : 'Leaf Profile'} />
-            <DetailField label="Usages" value={usages(p)} />
-            <div className="py-1"><span className="text-xs text-ink-muted">Keys and signatures</span><KeyPolicySummary algorithms={p.allowedKeyAlgorithms} sizes={p.allowedKeySizes} signatures={p.allowedSignatureAlgorithms} /></div>
+            <DetailField label="Usages" value={usagesCell(p)} />
+            <div className="py-1"><span className="text-xs text-ink-muted">Keys and signatures</span><KeyPolicySummary algorithms={p.allowedKeyAlgorithms} sizes={p.allowedKeySizes} signatures={p.allowedSignatureAlgorithms} pqcOnly={underPqcOnly(p)} /></div>
             <DetailField label="Validity Min" value={periodText(p.validityPeriodMin)} />
             <DetailField label="Validity Max" value={periodText(p.validityPeriodMax)} />
             <DetailField label="CT Enabled" value={p.ctEnabled ? 'Yes' : 'No'} />
@@ -150,6 +177,7 @@ const CertProfilesTab: React.FC = () => {
             <DetailField label="Expiry Alert" value={expiryAlertText(p)} />
             {p.inheritsFromId && <DetailField label="Inherits From" value={`${resolveParentName(p.inheritsFromId)}${p.inheritanceEnabled ? '' : ' (inheritance off)'}`} />}
             <DetailField label="CA Scope" value={<CaScopeName caId={p.certificateAuthorityId} fallback="System-wide" />} />
+            {certProfileInUse(p) && <DetailField label="System Use" value={certProfileUseText(p)} />}
             <DrawerUsedBy type="cert" id={cpId(p)} />
             <p className="text-[11px] text-ink-muted pt-3">Open the full page to view all rules or edit.</p>
         </div>
@@ -241,6 +269,7 @@ const SigningProfilesTab: React.FC = () => {
                 <span className="flex items-center gap-2 min-w-0">
                     <span className="text-ink font-medium truncate">{p.name}</span>
                     {p.isDefault && <Tag label="Default" tone="accent" />}
+                    <UnusedTag profile={p} />
                 </span>
             ),
         },
@@ -601,8 +630,9 @@ const SshScoped: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     return sentence ? <SshScopeSentence text={sentence} /> : <>{children}</>;
 };
 
-const tabButton = (active: boolean) =>
-    `px-4 py-2 text-sm font-medium transition-colors border-b-2 whitespace-nowrap ${active ? 'text-accent-ink border-accent' : 'text-ink-muted border-transparent hover:text-ink'}`;
+/** The second tab row (Certificate, Signing, Request): smaller than the X.509 / SSH row above it, as a panel's own tabs are. */
+const subTabButton = (active: boolean) =>
+    `px-3 py-1.5 text-xs font-medium transition-colors border-b-2 -mb-px whitespace-nowrap ${active ? 'text-accent-ink border-accent' : 'text-ink-muted border-transparent hover:text-ink'}`;
 
 /* ─── Profiles Page ─── */
 /// <summary>
@@ -635,14 +665,16 @@ const ProfileManagement: React.FC = () => {
                 <p className="text-sm text-ink-muted max-w-3xl">{PROFILES_FIT_TOGETHER}</p>
             </div>
 
-            <KindTabStrip tabs={KIND_TABS} active={kind} onChange={(k) => show(k, tab)} />
-            {kind === 'SSH' && sshBlocked && <InlineNotice notice={PQC_ONLY_W12} severity="warning" />}
-
-            <div data-tour="profiles-tabs" className="tab-strip">
-                {PROFILE_KINDS.map((t) => (
-                    <button key={t} onClick={() => show(kind, t)} className={tabButton(tab === t)}>{t}</button>
-                ))}
+            {/* The kind tabs, and under them, indented and smaller, the profile tabs of that kind. */}
+            <div className="space-y-2">
+                <KindTabStrip tabs={KIND_TABS} active={kind} onChange={(k) => show(k, tab)} />
+                <div data-tour="profiles-tabs" role="tablist" aria-label="Profile type" className="tab-strip ml-4">
+                    {PROFILE_KINDS.map((t) => (
+                        <button key={t} type="button" role="tab" aria-selected={tab === t} onClick={() => show(kind, t)} className={subTabButton(tab === t)}>{t}</button>
+                    ))}
+                </div>
             </div>
+            {kind === 'SSH' && sshBlocked && <InlineNotice notice={PQC_ONLY_W12} severity="warning" />}
 
             {shown === 'cert' && <CertProfilesTab />}
             {shown === 'signing' && <SigningProfilesTab />}

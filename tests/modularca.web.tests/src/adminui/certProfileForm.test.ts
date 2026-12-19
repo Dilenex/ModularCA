@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { CreateCertProfileRequest, UpdateCertProfileRequest } from '@shared/generated';
 import {
     CT_LOGS_EMPTY_REASON, CT_LOGS_UNKNOWN_REASON, EXPIRY_ORDER_REASON, EXPIRY_PERCENT_REASON, EXPIRY_WINDOW_ORDER_REASON, EXPIRY_WINDOW_REASON,
-    INHERIT_NO_PARENT_REASON, emptyForm, expiryAlertText, expiryProblems, expiryWarningText, formFromProfile, formToCreateBody, formToUpdateBody, isoWindowMs, validate,
+    INHERIT_NO_PARENT_REASON, VALIDITY_DEFAULT_ABOVE_MAX_REASON, VALIDITY_DEFAULT_BELOW_MIN_REASON, VALIDITY_DEFAULT_CA_REASON,
+    VALIDITY_DEFAULT_FORMAT_REASON, emptyForm, expiryAlertText, expiryProblems, expiryWarningText, formFromProfile, formToCreateBody, formToUpdateBody, isoWindowMs, validate, validityDefaultProblems, validityDefaultText,
 } from '@adminui/pages/profiles/certProfile';
 import { NAME_REQUIRED_REASON } from '@adminui/pages/profiles/profileFormCore';
 import { bodyKeys, csv, dtoKeys, jsonList } from './profileFormKit';
@@ -16,7 +17,7 @@ import { bodyKeys, csv, dtoKeys, jsonList } from './profileFormKit';
 
 const CREATE_KEYS = dtoKeys<CreateCertProfileRequest>({
     name: true, description: true, isCaProfile: true, keyUsages: true, extendedKeyUsages: true,
-    validityPeriodMin: true, validityPeriodMax: true, allowedKeyAlgorithms: true, allowedKeySizes: true,
+    validityPeriodMin: true, validityPeriodMax: true, validityPeriodDefault: true, allowedKeyAlgorithms: true, allowedKeySizes: true,
     allowedSignatureAlgorithms: true, certificateAuthorityId: true, inheritsFromId: true,
     inheritanceEnabled: true, allowWildcard: true, ctEnabled: true, ctLogIds: true,
     expiryWarningPercent: true, expiryWarningMaxWindow: true, expiryAlertPercent: true, expiryAlertMaxWindow: true,
@@ -24,7 +25,7 @@ const CREATE_KEYS = dtoKeys<CreateCertProfileRequest>({
 });
 const UPDATE_KEYS = dtoKeys<UpdateCertProfileRequest>({
     name: true, description: true, isCaProfile: true, keyUsages: true, extendedKeyUsages: true,
-    validityPeriodMin: true, validityPeriodMax: true, allowedKeyAlgorithms: true, allowedKeySizes: true,
+    validityPeriodMin: true, validityPeriodMax: true, validityPeriodDefault: true, allowedKeyAlgorithms: true, allowedKeySizes: true,
     allowedSignatureAlgorithms: true, certificateAuthorityId: true, inheritsFromId: true,
     inheritanceEnabled: true, allowWildcard: true, ctEnabled: true, ctLogIds: true,
     expiryWarningPercent: true, expiryWarningMaxWindow: true, expiryAlertPercent: true, expiryAlertMaxWindow: true,
@@ -65,7 +66,7 @@ describe('certificate profile form: shape', () => {
         expect(bodyKeys(body)).toEqual(CREATE_KEYS);
         expect(body).toEqual({
             name: '', description: '', isCaProfile: false, keyUsages: '', extendedKeyUsages: '',
-            validityPeriodMin: null, validityPeriodMax: null,
+            validityPeriodMin: null, validityPeriodMax: null, validityPeriodDefault: null,
             allowedKeyAlgorithms: '[]', allowedKeySizes: '[]', allowedSignatureAlgorithms: '[]',
             certificateAuthorityId: null, inheritsFromId: null, inheritanceEnabled: false,
             allowWildcard: false, ctEnabled: false, ctLogIds: null,
@@ -191,6 +192,48 @@ describe('certificate profile form: expiry warning', () => {
         expect(expiryWarningText({ isCaProfile: true })).toBe('30 days before expiry (CA default)');
         expect(expiryAlertText({ isCaProfile: true })).toBe('7 days before expiry (CA default)');
         expect(expiryAlertText({ expiryNeverWarn: true })).toBe('Never: renewed automatically');
+    });
+});
+
+describe('certificate profile form: default validity', () => {
+    const leaf = { ...emptyForm(), name: 'P', validityPeriodMin: 'P1D', validityPeriodMax: 'P397D' };
+    const now = new Date(Date.UTC(2026, 11, 18));
+
+    it('round-trips the default and saves a blank one as null, the longest validity', () => {
+        const form = formFromProfile({ id: 'x', name: 'Leaf', validityPeriodDefault: 'P365D' });
+        expect(form.validityPeriodDefault).toBe('P365D');
+        expect(formToUpdateBody(form).validityPeriodDefault).toBe('P365D');
+        expect(formToCreateBody({ ...leaf, validityPeriodDefault: '  ' }).validityPeriodDefault).toBeNull();
+        expect(formToCreateBody({ ...leaf, validityPeriodDefault: ' P90D ' }).validityPeriodDefault).toBe('P90D');
+    });
+
+    it('accepts a default within the profile\'s limits, and an empty one', () => {
+        expect(validityDefaultProblems({ ...leaf, validityPeriodDefault: '' }, now)).toEqual([]);
+        expect(validityDefaultProblems({ ...leaf, validityPeriodDefault: 'P365D' }, now)).toEqual([]);
+        expect(validityDefaultProblems({ ...leaf, validityPeriodDefault: 'P397D' }, now)).toEqual([]);
+        expect(validityDefaultProblems({ ...leaf, validityPeriodDefault: 'P1D' }, now)).toEqual([]);
+        expect(validate({ ...leaf, validityPeriodDefault: 'P90D' }, 'create')).toEqual([]);
+    });
+
+    it('refuses what the server refuses (MCA-PRF-003), next to the field and on Save', () => {
+        expect(validityDefaultProblems({ ...leaf, validityPeriodDefault: 'P398D' }, now)).toEqual([VALIDITY_DEFAULT_ABOVE_MAX_REASON]);
+        expect(validityDefaultProblems({ ...leaf, validityPeriodMin: 'P30D', validityPeriodDefault: 'P7D' }, now)).toEqual([VALIDITY_DEFAULT_BELOW_MIN_REASON]);
+        expect(validityDefaultProblems({ ...leaf, validityPeriodDefault: '90 days' }, now)).toEqual([VALIDITY_DEFAULT_FORMAT_REASON]);
+        expect(validityDefaultProblems({ ...leaf, validityPeriodDefault: 'P0D' }, now)).toEqual([VALIDITY_DEFAULT_FORMAT_REASON]);
+        expect(validityDefaultProblems({ ...leaf, isCaProfile: true, validityPeriodDefault: 'P365D' }, now)).toEqual([VALIDITY_DEFAULT_CA_REASON]);
+        expect(validate({ ...leaf, validityPeriodDefault: 'P2Y' }, 'edit')).toEqual([VALIDITY_DEFAULT_ABOVE_MAX_REASON]);
+    });
+
+    it('holds a default to a year when no longest validity is set, unless the profile inherits one', () => {
+        const open = { ...emptyForm(), name: 'P' };
+        expect(validityDefaultProblems({ ...open, validityPeriodDefault: 'P365D' }, now)).toEqual([]);
+        expect(validityDefaultProblems({ ...open, validityPeriodDefault: 'P400D' }, now)).toEqual([VALIDITY_DEFAULT_ABOVE_MAX_REASON]);
+        expect(validityDefaultProblems({ ...open, inheritanceEnabled: true, inheritsFromId: 'parent', validityPeriodDefault: 'P400D' }, now)).toEqual([]);
+    });
+
+    it('says the longest validity applies when a profile names no default', () => {
+        expect(validityDefaultText(null)).toBe('The longest validity');
+        expect(validityDefaultText('P365D')).toBe('365 days');
     });
 });
 

@@ -35,6 +35,35 @@ public class BootstrapFirstSpaceTests
         }
     }
 
+    /// <summary>
+    /// The first space's four groups hold the built-in role of their template, as CA groups do,
+    /// with the template's capabilities as grants beside it, although bootstrap makes the space
+    /// before it seeds the roles.
+    /// </summary>
+    [Fact]
+    public void The_first_space_s_groups_hold_their_base_role_like_ca_groups()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var space = BootstrapModularCA.EnsureBootstrapSpaces(db, "Acme Corp", null);
+        BootstrapProfileSeeder.SeedBuiltInRoles(db);
+
+        Assert.Equal(4, db.Roles.Count(r => r.IsBuiltIn));
+        var groups = db.CaGroups.Where(g => g.SpaceId == space.Id).ToList();
+        Assert.Equal(4, groups.Count);
+        foreach (var group in groups)
+        {
+            var role = Assert.Single(db.RoleAssignments.Where(a => a.GroupId == group.Id).Select(a => a.Role).ToList());
+            Assert.True(role.IsBuiltIn);
+            Assert.Equal(group.TemplateName, role.Name);
+            var roleCaps = db.RoleCapabilities.Where(c => c.RoleId == role.Id).Select(c => c.Capability).ToHashSet();
+            var grants = db.CapabilityGrants.Where(c => c.GroupId == group.Id).Select(c => c.Capability).ToHashSet();
+            Assert.True(roleCaps.SetEquals(grants), $"{group.Name}: grants and role differ");
+        }
+        var assignment = db.RoleAssignments.Single(a => a.Group!.Name == "space-acme-corp-operator");
+        Assert.Equal(space.Id, assignment.SpaceId);
+        Assert.Null(assignment.CertificateAuthorityId);
+    }
+
     [Fact]
     public void Bootstrap_system_groups_and_instance_ca_groups_have_no_space()
     {

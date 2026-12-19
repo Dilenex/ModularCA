@@ -20,6 +20,7 @@ const ADMIN_ENDPOINTS: CertificateRequestEndpoints = {
     requestProfiles: '/api/v1/admin/request-profiles',
     signingProfiles: '/api/v1/admin/signing-profiles',
     certProfiles: '/api/v1/admin/cert-profiles?isCaProfile=false',
+    authorities: '/api/v1/admin/authorities/hierarchy',
     parseCsr: '/api/v1/admin/requests/parse-csr',
     validateAgainstProfile: '/api/v1/admin/requests/validate-against-profile',
     requestWithKey: '/api/v1/admin/certificates/issue-with-key',

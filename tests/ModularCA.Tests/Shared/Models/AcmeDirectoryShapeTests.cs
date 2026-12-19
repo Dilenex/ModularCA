@@ -117,7 +117,7 @@ public class AcmeDirectoryShapeTests
         var acme = new AcmeConfig();
 
         Assert.Null(acme.PublishedTermsOfServiceUrl);
-        Assert.Null(AcmeDirectoryMeta.For(acme));
+        Assert.Null(AcmeDirectoryMeta.For(acme, acme.ExternalAccountRequired));
     }
 
     [Fact]
@@ -125,7 +125,7 @@ public class AcmeDirectoryShapeTests
     {
         var acme = new AcmeConfig { TermsOfServiceUrl = "https://ca.example.test/terms" };
 
-        var json = Serialize(Directory(AcmeDirectoryMeta.For(acme)));
+        var json = Serialize(Directory(AcmeDirectoryMeta.For(acme, acme.ExternalAccountRequired)));
 
         Assert.True(json.TryGetProperty("meta", out var meta));
         Assert.Equal("https://ca.example.test/terms", meta.GetProperty("termsOfService").GetString());
@@ -139,7 +139,7 @@ public class AcmeDirectoryShapeTests
         var acme = new AcmeConfig { TermsOfServiceUrl = "   " };
 
         Assert.Null(acme.PublishedTermsOfServiceUrl);
-        Assert.Null(AcmeDirectoryMeta.For(acme));
+        Assert.Null(AcmeDirectoryMeta.For(acme, acme.ExternalAccountRequired));
     }
 
     [Theory]
@@ -154,7 +154,7 @@ public class AcmeDirectoryShapeTests
         var acme = new AcmeConfig { TermsOfServiceUrl = configured! };
 
         var enforced = acme.PublishedTermsOfServiceUrl != null;
-        var advertised = AcmeDirectoryMeta.For(acme)?.TermsOfService != null;
+        var advertised = AcmeDirectoryMeta.For(acme, acme.ExternalAccountRequired)?.TermsOfService != null;
 
         Assert.Equal(expected, enforced);
         Assert.Equal(enforced, advertised);
@@ -165,10 +165,24 @@ public class AcmeDirectoryShapeTests
     {
         var acme = new AcmeConfig { ExternalAccountRequired = true };
 
-        var json = Serialize(Directory(AcmeDirectoryMeta.For(acme)));
+        var json = Serialize(Directory(AcmeDirectoryMeta.For(acme, acme.ExternalAccountRequired)));
 
         Assert.True(json.TryGetProperty("meta", out var meta));
         Assert.True(meta.GetProperty("externalAccountRequired").GetBoolean());
         Assert.False(meta.TryGetProperty("termsOfService", out _));
+    }
+
+    /// <summary>
+    /// The requirement announced is the CA's, which the instance setting alone does not decide:
+    /// a CA that requires a binding of its own announces it with the instance setting off, and a
+    /// CA that requires none announces nothing.
+    /// </summary>
+    [Fact]
+    public void The_meta_announces_the_requirement_it_is_given_for_the_ca()
+    {
+        var acme = new AcmeConfig { ExternalAccountRequired = false };
+
+        Assert.True(AcmeDirectoryMeta.For(acme, externalAccountRequired: true)!.ExternalAccountRequired);
+        Assert.Null(AcmeDirectoryMeta.For(acme, externalAccountRequired: false));
     }
 }

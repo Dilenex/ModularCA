@@ -1,4 +1,4 @@
-import { can, canAnywhere, canInSpace, canOnCaInSpace, canSpaceWide, canUseSshTab, consoleCas, spacesOf, type EffectiveCapabilities } from './authz';
+import { can, canAnywhere, canInSpace, canOnCaInSpace, canSpaceWide, canUseSshTab, consoleCas, spacesOf, type CaCapabilities, type EffectiveCapabilities, type SpaceOption } from './authz';
 import type { Gate } from './gates';
 
 /**
@@ -7,8 +7,8 @@ import type { Gate } from './gates';
  *
  * Four kinds of value. `all` is every CA the caller may see, offered only to callers with a
  * system-scoped capability. `space` is every CA of one space. `ca` is one CA, named by its label
- * (labels are unique across the instance), whether it belongs to a space or is an instance CA
- * (no space), which the switcher groups under "Instance". `mine` is the self-service view (my certificates,
+ * (labels are unique across the instance) and shown by its display name, whether it belongs to a
+ * space or is an instance CA (no space), which the switcher groups under "Instance". `mine` is the self-service view (my certificates,
  * my requests), which is what the `/user` portal is.
  *
  * The scope lives in the URL, as `?space=<slug>`, `?space=<slug>&ca=<label>`, `?ca=<label>`
@@ -19,7 +19,7 @@ import type { Gate } from './gates';
 export type Scope =
     | { kind: 'all' }
     | { kind: 'space'; spaceId: string; slug: string; name: string }
-    | { kind: 'ca'; caId: string; label: string; spaceId: string | null; spaceSlug: string }
+    | { kind: 'ca'; caId: string; label: string; name?: string; spaceId: string | null; spaceSlug: string }
     | { kind: 'mine' };
 
 export const ALL_SCOPE: Scope = { kind: 'all' };
@@ -33,9 +33,31 @@ export const SCOPE_KIND_PARAM = 'scope';
 /** The key a space scope was carried in before 0.4.0. Remove in 0.5. */
 export const LEGACY_SCOPE_SPACE_PARAM = 'tenant';
 
-/** The CA scope for one administrable CA; an instance CA has a null space and an empty slug. */
-export function caScope(ca: { id: string; label: string; spaceId: string | null; spaceSlug: string }): Scope {
-    return { kind: 'ca', caId: ca.id, label: ca.label, spaceId: ca.spaceId ?? null, spaceSlug: ca.spaceId == null ? '' : ca.spaceSlug };
+/**
+ * The CA scope for one administrable CA; an instance CA has a null space and an empty slug. The
+ * display name, when the CA has one, is what the console shows; the label is what the URL carries.
+ */
+export function caScope(ca: { id: string; label: string; name?: string; spaceId: string | null; spaceSlug: string }): Scope {
+    return {
+        kind: 'ca', caId: ca.id, label: ca.label, ...(ca.name ? { name: ca.name } : {}),
+        spaceId: ca.spaceId ?? null, spaceSlug: ca.spaceId == null ? '' : ca.spaceSlug,
+    };
+}
+
+/** A CA as the console names it: its display name, or its label when it has none. */
+export function caDisplayName(ca: { label: string; name?: string }): string {
+    return ca.name || ca.label;
+}
+
+/**
+ * The one CA the viewer can see, when the scope control has nothing else to offer: no "all
+ * CAs", exactly one CA, and no space beyond that CA's own. The control then shows the CA's name
+ * as plain text. `null` when there is a choice to make.
+ */
+export function soleScopeCa(cas: CaCapabilities[], spaces: SpaceOption[], canScopeToAll: boolean): CaCapabilities | null {
+    if (canScopeToAll || cas.length !== 1) return null;
+    const only = cas[0];
+    return spaces.every((s) => s.id === only.spaceId) ? only : null;
 }
 
 /**
@@ -143,13 +165,13 @@ export function scopeCaId(scope: Scope): string | null {
     return scope.kind === 'ca' ? scope.caId : null;
 }
 
-/** A short label for the scope, for the switcher and page headers. */
+/** A short label for the scope, for the switcher and page headers: a CA by its display name. */
 export function scopeLabel(scope: Scope): string {
     switch (scope.kind) {
         case 'all': return 'All CAs';
         case 'mine': return 'Mine';
         case 'space': return scope.name;
-        case 'ca': return scope.label;
+        case 'ca': return caDisplayName(scope);
     }
 }
 
@@ -181,10 +203,12 @@ export function sameScope(a: Scope, b: Scope): boolean {
  * all CAs a scoped gate needs the capability on a CA there or at system scope, since the CA-scoped
  * list endpoints refuse a route naming no CA otherwise; a `spaceWide` gate also admits a
  * space-wide grant over a space with no CA yet. A gate with an `ssh` tab also admits, under any
- * console scope, whoever can use that tab.
+ * console scope, whoever can use that tab. A gate with `orRequires` also admits whoever passes
+ * it with that capability in place of `requires`.
  */
 export function gateAllows(caps: EffectiveCapabilities, gate: Gate | undefined, scope: Scope): boolean {
     if (!gate) return true;
+    if (gate.orRequires && gateAllows(caps, { ...gate, requires: gate.orRequires, orRequires: undefined }, scope)) return true;
     if (gate.ssh && scope.kind !== 'mine' && canUseSshTab(caps, gate.ssh)) return true;
     const capability = gate.requires;
     if (!gate.scoped) return can(caps, capability);

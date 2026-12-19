@@ -94,4 +94,26 @@ public class UserCreationPasswordPolicyTests
         Assert.Single(policy.Checked);
         Assert.True(await db.Users.AnyAsync(u => u.Username == "operator1"));
     }
+
+    /// <summary>
+    /// An administrator who sets a password may make the account change it at first sign-in (the
+    /// Users page's "Must change it at first sign-in", on by default), or not; the flag is stored as
+    /// sent, and an account created without it need not change its password.
+    /// </summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(null, false)]
+    public async Task A_set_password_must_be_changed_at_first_sign_in_when_the_request_says_so(bool? sent, bool stored)
+    {
+        using var db = BuildContext($"{nameof(A_set_password_must_be_changed_at_first_sign_in_when_the_request_says_so)}-{sent}");
+        var (service, _) = BuildService(db);
+        var request = Request("Correct-Horse-Battery");
+        request.PasswordChangeOnNextLogon = sent;
+
+        var (success, error) = await service.CreateUser(request);
+
+        Assert.True(success, error);
+        Assert.Equal(stored, (await db.Users.SingleAsync(u => u.Username == "operator1")).PasswordChangeOnNextLogon);
+    }
 }

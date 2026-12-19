@@ -46,20 +46,22 @@ public class ControlledTierDominanceTests
     {
         ["Super"] = All,
         ["Admin"] = All.Where(t => t != "Super").ToArray(),
-        ["SysOp"] = ["SysOp"],
+        // An operator tier dominates nothing, not even its own (the owner's decision, 2026-12-18):
+        // a change to an operator needs an administrator or a manager of its scope.
+        ["SysOp"] = [],
         ["OA(T1)"] = ["OA(T1)", "OO(T1)", "CA(X1|T1)", "CA(X2|T1)", "CO(X1|T1)", "CO(X2|T1)"],
         ["OA(T2)"] = ["OA(T2)", "OO(T2)", "CA(Y|T2)", "CO(Y|T2)"],
-        ["OO(T1)"] = ["OO(T1)"],
-        ["OO(T2)"] = ["OO(T2)"],
+        ["OO(T1)"] = [],
+        ["OO(T2)"] = [],
         // A CA admin dominates its own CA's operators; a CA operator only its own tier. A space
         // operator dominates neither: it approves key ceremonies, not who operates a CA.
         ["CA(X1|T1)"] = ["CA(X1|T1)", "CO(X1|T1)"],
         ["CA(X2|T1)"] = ["CA(X2|T1)", "CO(X2|T1)"],
         ["CA(Y|T2)"] = ["CA(Y|T2)", "CO(Y|T2)"],
         ["CA(I|null)"] = ["CA(I|null)"],
-        ["CO(X1|T1)"] = ["CO(X1|T1)"],
-        ["CO(X2|T1)"] = ["CO(X2|T1)"],
-        ["CO(Y|T2)"] = ["CO(Y|T2)"],
+        ["CO(X1|T1)"] = [],
+        ["CO(X2|T1)"] = [],
+        ["CO(Y|T2)"] = [],
         ["raw0"] = [],
         ["raw1"] = [],
         ["raw99"] = [],
@@ -79,6 +81,18 @@ public class ControlledTierDominanceTests
     public void Dominance_matches_the_table(string actor, string target)
     {
         Assert.Equal(Expected[actor].Contains(target), Tiers[actor].Dominates(Tiers[target]));
+    }
+
+    /// <summary>
+    /// Covers compares tiers, not people: a tier is at or above itself (an operator tier
+    /// included) and above what it dominates, and never at or above a tier of another scope.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Pairs))]
+    public void Covers_is_the_same_tier_or_dominance(string actor, string target)
+    {
+        var same = actor == target && !actor.StartsWith("raw", StringComparison.Ordinal);
+        Assert.Equal(same || Expected[actor].Contains(target), Tiers[actor].Covers(Tiers[target]));
     }
 
     [Fact]
@@ -102,8 +116,12 @@ public class ControlledTierDominanceTests
         // The CA operator tier of 0.4.4 is a new value: 1 stays reserved, so a stored ceremony
         // that carries it keeps failing closed.
         Assert.Equal(8, (int)ControlledTierLevel.CaOperator);
+        // The manager tiers of 0.4.7 (ca.manage) are appended.
+        Assert.Equal(9, (int)ControlledTierLevel.SystemManager);
+        Assert.Equal(10, (int)ControlledTierLevel.SpaceManager);
+        Assert.Equal(11, (int)ControlledTierLevel.CaManager);
         Assert.False(Enum.IsDefined(typeof(ControlledTierLevel), 1));
-        Assert.Equal(new[] { 2, 3, 4, 5, 6, 7, 8 }, Enum.GetValues<ControlledTierLevel>().Select(l => (int)l).OrderBy(v => v));
+        Assert.Equal(new[] { 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 }, Enum.GetValues<ControlledTierLevel>().Select(l => (int)l).OrderBy(v => v));
     }
 
     private static ControlledTier? Cover(params string[] names) => ControlledTier.Covering(names.Select(n => (ControlledTier?)Tiers[n]));

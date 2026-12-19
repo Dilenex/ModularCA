@@ -293,7 +293,6 @@ describe('profile lists narrowed by the server', () => {
             ['SSH Cert', profiles, '/api/v1/admin/ssh/profiles/cert'],
             ['SSH Request', profiles, '/api/v1/admin/ssh/profiles/request'],
             ['Request Profiles', page('RequestProfiles.tsx'), '/api/v1/admin/request-profiles'],
-            ['the Dashboard\'s signing profiles', page('Dashboard.tsx'), '/api/v1/admin/signing-profiles'],
         ])('%s sends the scope with its list', (_name, source, path) => {
             expect(source).toMatch(new RegExp('apiGet<any>\\(`' + path.replace(/\//g, '\\/') + '\\$\\{(caQuery\\(\\)|scoped)\\}`\\)'));
         });

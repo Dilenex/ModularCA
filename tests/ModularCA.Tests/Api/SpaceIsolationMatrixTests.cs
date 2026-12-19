@@ -65,9 +65,10 @@ public sealed class SpaceIsolationMatrixTests(ITestOutputHelper output)
         public Guid CaProfile { get; init; }
         public Guid Member { get; init; }
         public Guid Template { get; init; }
+        public Guid AcmeAccount { get; init; }
 
         public IEnumerable<Guid> Ids() => [SpaceId, CaId, CaCertId, SpaceProfile, BoundProfile, SigningProfile, RequestProfile, Csr, Cert,
-            Token, CrlSchedule, Ldap, Group, Ceremony, Whitelist, ServiceUrl, CaProfile, Member, Template];
+            Token, CrlSchedule, Ldap, Group, Ceremony, Whitelist, ServiceUrl, CaProfile, Member, Template, AcmeAccount];
     }
 
     /// <summary>The instance rows no space user may see.</summary>
@@ -85,9 +86,11 @@ public sealed class SpaceIsolationMatrixTests(ITestOutputHelper output)
         public Guid SshMember { get; init; }
         public Guid Root { get; init; }
         public Guid RootCert { get; init; }
+        public Guid AcmeAccount { get; init; }
+        public Guid UnboundAcmeAccount { get; init; }
 
         public IEnumerable<Guid> Ids() => [SshCa, SshKey, SshSigningProfile, SshRequestProfile, SshTemplate, BoundProfile, GlobalWhitelist, EabKey, SshCaGroup,
-            SshMember, Root, RootCert];
+            SshMember, Root, RootCert, AcmeAccount, UnboundAcmeAccount];
     }
 
     private sealed class CurrentUserStub(ModularCADbContext db, Guid id) : ModularCA.Auth.Interfaces.ICurrentUserService
@@ -221,6 +224,8 @@ public sealed class SpaceIsolationMatrixTests(ITestOutputHelper output)
             Db.CertProfiles.Add(caProfile);
             var template = new CertificateTemplateEntity { Id = Guid.NewGuid(), Name = $"{s}-template", CaId = ca.Id, CertProfileId = spaceProfile.Id, SigningProfileId = signing.Id, MsaeTemplateOid = $"1.3.6.1.4.1.66874.1.1.{(s == "a" ? 1 : 2)}" };
             Db.CertificateTemplates.Add(template);
+            var acmeAccount = new AcmeAccountEntity { Id = Guid.NewGuid(), JwkJson = "{}", JwkThumbprint = $"thumb-{s}", CertificateAuthorityId = ca.Id, CaLabel = ca.Label };
+            Db.AcmeAccounts.Add(acmeAccount);
             Db.SaveChanges();
             var member = User($"{s}-member", group);
             return new Space
@@ -228,7 +233,7 @@ public sealed class SpaceIsolationMatrixTests(ITestOutputHelper output)
                 SpaceId = space.Id, CaId = ca.Id, CaCertId = caCert.CertificateId, SpaceProfile = spaceProfile.Id, BoundProfile = boundProfile.Id,
                 SigningProfile = signing.Id, RequestProfile = request.Id, Csr = csr.Id, Cert = leaf.CertificateId, CertSerial = leaf.SerialNumber,
                 Token = token.Id, CrlSchedule = crl.TaskId, Ldap = ldap.Id, Group = group, Ceremony = ceremony.Id, Whitelist = whitelist.Id,
-                ServiceUrl = serviceUrl.Id, CaProfile = caProfile.Id, Member = member, Template = template.Id,
+                ServiceUrl = serviceUrl.Id, CaProfile = caProfile.Id, Member = member, Template = template.Id, AcmeAccount = acmeAccount.Id,
             };
         }
 
@@ -256,13 +261,16 @@ public sealed class SpaceIsolationMatrixTests(ITestOutputHelper output)
             var rootCert = Cert(true, null, null, "ops root");
             var root = new CertificateAuthorityEntity { Id = Guid.NewGuid(), Name = "ops root", Label = "ops-root", SpaceId = null, CertificateId = rootCert.CertificateId, Type = "Root", IsEnabled = true };
             Db.CertificateAuthorities.Add(root);
+            var acmeAccount = new AcmeAccountEntity { Id = Guid.NewGuid(), JwkJson = "{}", JwkThumbprint = "thumb-ops", CertificateAuthorityId = root.Id, CaLabel = root.Label };
+            var unboundAcmeAccount = new AcmeAccountEntity { Id = Guid.NewGuid(), JwkJson = "{}", JwkThumbprint = "thumb-unbound", CaLabel = "gone" };
+            Db.AcmeAccounts.AddRange(acmeAccount, unboundAcmeAccount);
             Db.SaveChanges();
             var sshMember = User("ssh-admin", sshGroup);
             return new InstanceRows
             {
                 SshCa = ssh.Id, SshKey = key.Id, SshSigningProfile = signing.Id, SshRequestProfile = request.Id, SshTemplate = template.Id,
                 BoundProfile = bound.Id, GlobalWhitelist = global.Id, EabKey = eab.Id, SshCaGroup = sshGroup, SshMember = sshMember,
-                Root = root.Id, RootCert = rootCert.CertificateId,
+                Root = root.Id, RootCert = rootCert.CertificateId, AcmeAccount = acmeAccount.Id, UnboundAcmeAccount = unboundAcmeAccount.Id,
             };
         }
     }
@@ -288,10 +296,13 @@ public sealed class SpaceIsolationMatrixTests(ITestOutputHelper output)
         Get("Admin.AdminCrlScheduleController", "GetAll", "/api/v1/admin/crl-schedules"),
         Get("Admin.AdminCrlScheduleController", "GetCurrent", "/api/v1/admin/crl-schedules/current"),
         Get("Admin.AdminLdapPublisherListController", "List", "/api/v1/admin/ldap-publishers"),
-        Get("Admin.AdminEnrollmentTokenController", "GetActiveTokens", "/api/v1/admin/enrollment-tokens"),
+        Get("Admin.AdminEnrollmentTokenController", "ListTokens", "/api/v1/admin/enrollment-tokens"),
+        Get("Admin.AdminEnrollmentTokenController", "ListTokens", "/api/v1/admin/enrollment-tokens", ("includeInactive", true)),
         Get("Admin.AdminGroupController", "GetAll", "/api/v1/admin/groups"),
         Get("Admin.AdminQuotaController", "GetAllQuotas", "/api/v1/admin/quotas"),
         Get("Admin.AdminKeyCeremonyController", "List", "/api/v1/admin/ceremonies"),
+        Get("Admin.AdminKeyCeremonyController", "List", "/api/v1/admin/ceremonies", ("view", "pending"), ("pageSize", 100)),
+        Get("Admin.AdminKeyCeremonyController", "Requirement", "/api/v1/admin/ceremonies/requirement"),
         Get("Admin.AdminCertificateController", "ListCertificates", "/api/v1/admin/certificates", ("page", 1), ("pageSize", 100)),
         Get("Admin.AdminCertificateController", "GetLifecycleSummary", "/api/v1/admin/certificates/lifecycle-summary"),
         Get("Admin.AdminCertificateController", "GetInventorySummary", "/api/v1/admin/certificates/inventory-summary"),
@@ -305,6 +316,9 @@ public sealed class SpaceIsolationMatrixTests(ITestOutputHelper output)
         Get("Admin.AdminSigningProfileController", "GetAll", "/api/v1/admin/signing-profiles"),
         Get("Admin.AdminRequestProfileController", "GetAll", "/api/v1/admin/request-profiles"),
         Get("Admin.AdminAcmeEabController", "ListEabKeys", "/api/v1/admin/acme/eab-keys"),
+        Get("Admin.AdminAcmeController", "ListAccounts", "/api/v1/admin/acme/accounts"),
+        Get("Admin.AdminAcmeController", "ListAccounts", "/api/v1/admin/acme/accounts", ("caId", w.B.CaId)),
+        Get("Admin.AdminAcmeController", "ListDirectories", "/api/v1/admin/acme/directories"),
         Get("Admin.Management.AdminUserManagerController", "GetUsers", "/api/v1/admin/users"),
         Get("User.UserCaController", "GetValidCaCertificates", "/api/v1/user/authorities", ("page", 1), ("pageSize", 100)),
         Get("User.UserCertificateController", "ListCertificates", "/api/v1/user/certificates", ("page", 1), ("pageSize", 100)),
@@ -319,11 +333,16 @@ public sealed class SpaceIsolationMatrixTests(ITestOutputHelper output)
         Get("Admin.AdminCertSignRequestController", "GetApprovals", $"/api/v1/admin/requests/{s.Csr}/approvals", ("id", s.Csr)),
         Get("Admin.AdminCrlScheduleController", "GetById", $"/api/v1/admin/crl-schedules/{s.CrlSchedule}", ("id", s.CrlSchedule)),
         Get("Admin.AdminGroupController", "GetById", $"/api/v1/admin/groups/{s.Group}", ("id", s.Group)),
+        Get("Admin.AdminGroupController", "GetAccess", $"/api/v1/admin/groups/{s.Group}/access", ("id", s.Group)),
         Get("Admin.AdminGroupController", "GetByCa", $"/api/v1/admin/groups/by-ca/{s.CaId}", ("caId", s.CaId)),
+        Get("Admin.Management.AdminUserManagerController", "GetUserAccess", $"/api/v1/admin/users/{s.Member}/access", ("id", s.Member)),
         Get("Admin.AdminLdapPublishersController", "List", $"/api/v1/admin/authorities/{s.CaId}/ldap-publishers", ("caId", s.CaId)),
         Get("Admin.AdminKeyCeremonyController", "GetById", $"/api/v1/admin/ceremonies/{s.Ceremony}", ("id", s.Ceremony)),
+        Get("Admin.AdminKeyCeremonyController", "Requirement", $"/api/v1/admin/ceremonies/requirement/{s.SpaceId}", ("spaceId", s.SpaceId)),
         Get("Admin.AdminWhitelistController", "GetById", $"/api/v1/admin/whitelists/{s.Whitelist}", ("id", s.Whitelist)),
         Get("Admin.AdminCertificateTemplateController", "GetById", $"/api/v1/admin/templates/{s.Template}", ("id", s.Template)),
+        Get("Admin.AdminEnrollmentTokenController", "ListRequests", $"/api/v1/admin/enrollment-tokens/{s.Token}/requests", ("id", s.Token)),
+        Get("Admin.AdminEnrollmentTokenController", "Defaults", $"/api/v1/admin/enrollment-tokens/by-ca/{s.CaId}/defaults", ("caId", s.CaId)),
         Get("Admin.AdminSigningProfileController", "GetById", $"/api/v1/admin/signing-profiles/{s.SigningProfile}", ("id", s.SigningProfile)),
         Get("Admin.AdminSigningProfileController", "GetUsage", $"/api/v1/admin/signing-profiles/{s.SigningProfile}/usage", ("id", s.SigningProfile)),
         Get("Admin.AdminCertProfileController", "GetUsage", $"/api/v1/admin/cert-profiles/{s.SpaceProfile}/usage", ("id", s.SpaceProfile)),
@@ -347,6 +366,8 @@ public sealed class SpaceIsolationMatrixTests(ITestOutputHelper output)
         Get("Admin.AdminSshProfileController", "GetSigningProfile", $"/api/v1/admin/ssh/profiles/signing/{w.Instance.SshSigningProfile}", ("id", w.Instance.SshSigningProfile)),
         Get("Admin.AdminSshProfileController", "GetRequestProfile", $"/api/v1/admin/ssh/profiles/request/{w.Instance.SshRequestProfile}", ("id", w.Instance.SshRequestProfile)),
         Get("Admin.AdminGroupController", "GetById", $"/api/v1/admin/groups/{w.Instance.SshCaGroup}", ("id", w.Instance.SshCaGroup)),
+        Get("Admin.AdminGroupController", "GetAccess", $"/api/v1/admin/groups/{w.Instance.SshCaGroup}/access", ("id", w.Instance.SshCaGroup)),
+        Get("Admin.Management.AdminUserManagerController", "GetUserAccess", $"/api/v1/admin/users/{w.Instance.SshMember}/access", ("id", w.Instance.SshMember)),
     ];
 
     public static TheoryData<string> UserKinds() => new() { "space admin", "space operator", "CA-X admin", "CA-X auditor", "user-level grant only" };
@@ -613,7 +634,7 @@ public sealed class SpaceIsolationMatrixTests(ITestOutputHelper output)
         var forbidden = w.B.Ids().Concat(w.Instance.Ids()).Concat([bSsh.Id, bKey.Id, bTemplate.Id]).Select(i => i.ToString()).ToList();
         Call[] operatorLists =
         [
-            Get("Admin.AdminEnrollmentTokenController", "GetActiveTokens", "/api/v1/admin/enrollment-tokens"),
+            Get("Admin.AdminEnrollmentTokenController", "ListTokens", "/api/v1/admin/enrollment-tokens"),
             Get("Admin.AdminWhitelistController", "GetAll", "/api/v1/admin/whitelists"),
             Get("Admin.AdminCrlScheduleController", "GetAll", "/api/v1/admin/crl-schedules"),
             Get("Admin.AdminCaServiceUrlController", "GetAll", "/api/v1/admin/ca-service-urls"),

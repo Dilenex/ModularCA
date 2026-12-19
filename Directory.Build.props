@@ -8,8 +8,9 @@
     <Version> here flows into AssemblyVersion / FileVersion / InformationalVersion of each assembly
     (including ModularCA.API, whose VersionController reports it at runtime).
 
-    The SAME VERSION file is read by the frontends' vite.config.ts (injected as __APP_VERSION__), so
-    the backend and the UI always report the identical version.
+    The SAME VERSION file is read by the setup wizard's and the documentation's vite.config.ts
+    (injected as __APP_VERSION__). The management console and the public pages carry no version: the
+    console reads it from /api/v1/version after sign-in, so it always reports the running backend's.
 
     To bump the version, edit ./VERSION ONLY. A value like "0.1.0-rc2" is parsed by MSBuild as
     VersionPrefix=0.1.0 + VersionSuffix=rc2: AssemblyVersion/FileVersion become 0.1.0.0 (numeric, as

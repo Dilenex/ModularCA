@@ -1,8 +1,8 @@
 /*
  * The pure parts of Certificate Inventory: the summary's address, the tiles and their links to the
- * certificate list, the key charts and the expiry timeline. No JSX, so the web tests can cover it.
+ * certificate list, the key charts and the serials. No JSX, so the web tests can cover it.
  */
-import type { CertificateExpiryMonthModel, CertificateInventoryByCaModel, CertificateInventorySummaryModel, CertificateKeyCountModel } from '@shared/generated';
+import type { CertificateInventoryByCaModel, CertificateInventorySummaryModel, CertificateKeyCountModel } from '@shared/generated';
 import { keyAlgorithmInfo } from './certReports';
 import { localDayFromNow } from './localDays';
 
@@ -30,31 +30,56 @@ export function certificateListLink(filter: { status: 'all' | 'active' | 'expire
     return `/certificates?${params.toString()}`;
 }
 
-/** One count at the top of the page and the list it opens. */
+/** The Expiry Calendar, which the Expiring tile links to for anything past 90 days. */
+export const EXPIRY_CALENDAR_PATH = '/certificates/expiry';
+
+/** One count of a tile that holds several, with the words that say what it counts and the list it opens. */
+export interface InventoryTilePart {
+    label: string;
+    value: number;
+    to: string;
+    /** Amber: certificates that expire within 30 days. */
+    warn?: boolean;
+}
+
+/** One tile at the top of the page: a count and the list it opens, or several counts side by side. */
 export interface InventoryTile {
+    key: string;
     label: string;
     value: number;
     sub?: string;
-    /** Amber: certificates that expire within 30 days. */
-    warn?: boolean;
-    to: string;
+    to?: string;
+    parts?: InventoryTilePart[];
 }
 
 /**
- * The seven tiles. The expiring bands are exclusive whole local days, as the server counted them
- * in the reader's zone, and each links to the list with the same days: band 0–30 from today
- * through the 30th day from today, both included.
+ * The five tiles: Total, Active, Expiring, Expired and Revoked. Total says under it how many of
+ * its certificates are a CA's service certificates (OCSP responder, TSA, CMP signer), when there
+ * are any: every count here includes them. Expiring holds the three bands side by side. The bands are exclusive whole local days, as the server counted them in the reader's
+ * zone, and each links to the list with the same days: band 0–30 from today through the 30th day
+ * from today, both included.
  */
 export function inventoryTiles(s: CertificateInventorySummaryModel, now: Date = new Date()): InventoryTile[] {
     const day = (n: number) => localDayFromNow(n, now);
+    const band = (label: string, value: number, from: number, to: number, warn = false): InventoryTilePart =>
+        ({ label, value, warn: warn && value > 0, to: certificateListLink({ status: 'active', notAfterFrom: day(from), notAfterTo: day(to) }) });
     return [
-        { label: 'Total', value: s.total, to: certificateListLink({ status: 'all' }) },
-        { label: 'Active', value: s.active, to: certificateListLink({ status: 'active' }) },
-        { label: 'Expiring 0–30 days', value: s.expiring0To30Days, sub: 'active, expires within 30 days', warn: s.expiring0To30Days > 0, to: certificateListLink({ status: 'active', notAfterFrom: day(0), notAfterTo: day(30) }) },
-        { label: 'Expiring 31–60 days', value: s.expiring31To60Days, sub: 'active, not counted above', to: certificateListLink({ status: 'active', notAfterFrom: day(31), notAfterTo: day(60) }) },
-        { label: 'Expiring 61–90 days', value: s.expiring61To90Days, sub: 'active, not counted above', to: certificateListLink({ status: 'active', notAfterFrom: day(61), notAfterTo: day(90) }) },
-        { label: 'Expired', value: s.expired, to: certificateListLink({ status: 'expired' }) },
-        { label: 'Revoked', value: s.revoked, to: certificateListLink({ status: 'revoked' }) },
+        {
+            key: 'total', label: 'Total', value: s.total, to: certificateListLink({ status: 'all' }),
+            ...(s.serviceCertificates > 0 ? { sub: `includes ${s.serviceCertificates} service certificate${s.serviceCertificates === 1 ? '' : 's'}` } : {}),
+        },
+        { key: 'active', label: 'Active', value: s.active, to: certificateListLink({ status: 'active' }) },
+        {
+            key: 'expiring', label: 'Expiring', value: s.expiring0To30Days + s.expiring31To60Days + s.expiring61To90Days,
+            sub: 'active certificates, by days from today',
+            parts: [
+                band('in 0–30 days', s.expiring0To30Days, 0, 30, true),
+                band('in 31–60', s.expiring31To60Days, 31, 60),
+                band('in 61–90', s.expiring61To90Days, 61, 90),
+            ],
+        },
+        { key: 'expired', label: 'Expired', value: s.expired, to: certificateListLink({ status: 'expired' }) },
+        { key: 'revoked', label: 'Revoked', value: s.revoked, to: certificateListLink({ status: 'revoked' }) },
     ];
 }
 
@@ -84,28 +109,6 @@ export function keyCharts(keys: readonly CertificateKeyCountModel[]): KeyCharts 
     return { algorithms: sorted(algorithms), keySizes, total, sizedTotal: keySizes.reduce((n, [, c]) => n + c, 0) };
 }
 
-/** One month of the expiry timeline as the page draws it. */
-export interface TimelineRow {
-    period: string;
-    label: string;
-    count: number;
-    /** The current month: red. */
-    current: boolean;
-    /** The next month: amber. */
-    next: boolean;
-}
-
-/** The server's months, the current one first, labeled "Dec 2026". */
-export function timelineRows(months: readonly CertificateExpiryMonthModel[]): TimelineRow[] {
-    return months.map((m, i) => ({
-        period: m.period,
-        label: new Date(m.year, m.month - 1, 1).toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
-        count: m.count,
-        current: i === 0,
-        next: i === 1,
-    }));
-}
-
 /** What a per-CA row is called: the CA's name, else its label; a row without a CA holds certificates whose issuer resolves to none. */
 export function caRowName(row: Pick<CertificateInventoryByCaModel, 'caId' | 'caName' | 'caLabel'>): string {
     if (!row.caId) return 'No linked CA';
@@ -116,3 +119,4 @@ export function caRowName(row: Pick<CertificateInventoryByCaModel, 'caId' | 'caN
 export function caPagePath(row: Pick<CertificateInventoryByCaModel, 'caId'>): string | null {
     return row.caId ? `/authorities/manage/${encodeURIComponent(row.caId)}` : null;
 }
+

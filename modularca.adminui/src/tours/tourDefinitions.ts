@@ -39,18 +39,19 @@ export const CRASH_COURSE_OFFER_LEAD = 'New to ModularCA?';
 export const CRASH_COURSE_OFFER_TEXT = 'The crash course points out the pages you will use most, a stop or two on each, and changes nothing. If you dismiss this, the Crash course button on this dashboard still starts it.';
 
 /**
- * The fields of step 1 of the request form, which is the same form on both sides of the console.
- * Each field also carries an (i) on the form, and a part's title and text are that explanation's
- * (fieldExplanations.ts): write a text there, never here, so the two cannot differ.
+ * The fields of step 1 of the request form, which is the same form on both sides of the console,
+ * in the form's order. Each field shows the same text as its hint line, and a part's title and
+ * text are that explanation's (fieldExplanations.ts): write a text there, never here, so the two
+ * cannot differ.
  */
 const REQUEST_PROFILE_PARTS: TourPart[] = [
     { target: 'request-field-ca', ...REQUEST_FIELD_EXPLANATIONS.ca },
     { target: 'request-field-request-profile', ...REQUEST_FIELD_EXPLANATIONS.requestProfile },
-    { target: 'request-field-signing-profile', ...REQUEST_FIELD_EXPLANATIONS.signingProfile },
     { target: 'request-field-cert-profile', ...REQUEST_FIELD_EXPLANATIONS.certProfile },
+    { target: 'request-field-signing-profile', ...REQUEST_FIELD_EXPLANATIONS.signingProfile },
 ];
 
-/** The three ways step 2 of the request form takes a key; the texts are those behind each option's (i), as above. */
+/** The three ways step 2 of the request form takes a key; the texts are the hint line each tab shows, as above. */
 const REQUEST_KEY_PARTS: TourPart[] = [
     { target: 'request-key-paste', ...REQUEST_FIELD_EXPLANATIONS.keyPaste },
     { target: 'request-key-upload', ...REQUEST_FIELD_EXPLANATIONS.keyUpload },
@@ -77,7 +78,7 @@ const CA_TAB_PARTS: TourPart[] = [
     {
         target: 'ca-tab-issued',
         title: 'Issued Certificates',
-        text: 'Issued Certificates is where everything this CA has issued is reissued in bulk, and where a serial it does not hold is revoked or a certificate it issued elsewhere is adopted.',
+        text: 'Issued Certificates counts what this CA has issued by state, each count a link to the list. Everything it issued is reissued in bulk here, and a serial it does not hold is revoked or adopted.',
     },
 ];
 
@@ -159,12 +160,12 @@ export const TOURS: Tour[] = [
             {
                 target: 'dashboard-health',
                 title: 'System Health',
-                text: 'The System Health strip sums up the instance in a few items: the database connection, and whether certificates in scope are expiring or have expired without a replacement. A system administrator also sees System Health\'s own headline, which opens it.',
+                text: 'The System Health strip sums up the instance: whether certificates in scope are expiring or expired without a replacement, and the database for whoever may read the readiness check. A system administrator also sees System Health\'s headline.',
             },
             {
                 target: 'dashboard-stats',
                 title: 'The counters',
-                text: 'The counters cover the certificates in the scope chosen in the top bar. Total Certs, Active, Expiring, Expired and Revoked each link to Leaf Certificates with that filter set; Pending CSRs counts requests awaiting approval.',
+                text: 'The counters cover the scope chosen in the top bar, and each opens its list; you see those whose page you can open. Expiring, Expired and Pending Requests lead to the lists to act on.',
             },
             {
                 target: 'dashboard-attention',
@@ -174,7 +175,7 @@ export const TOURS: Tour[] = [
             {
                 target: 'dashboard-cas',
                 title: 'CA Overview',
-                text: 'CA Overview lists up to eight of the certificate authorities in scope, each with its certificate count and whether it is enabled. View All leads to the Authorities page, where every CA is listed.',
+                text: 'CA Overview lists up to eight of the certificate authorities in scope, each with its certificate count and whether it is enabled; the internal system signing CA is left out. View All leads to the Authorities page.',
             },
             {
                 target: 'dashboard-activity',
@@ -233,7 +234,7 @@ export const TOURS: Tour[] = [
             {
                 target: 'request-submit',
                 title: 'Submitting',
-                text: 'The Request Certificate button at the bottom submits the request; nothing is sent before it is pressed. The request then appears under Pending Requests, to be approved where its profile requires that, and issued.',
+                text: 'The Request Certificate button at the bottom submits the request; nothing is sent before it is pressed. The request then appears under Certificate Requests, to be approved where its profile requires that, and issued.',
             },
         ],
     },
@@ -246,7 +247,7 @@ export const TOURS: Tour[] = [
             {
                 target: 'ca-summary',
                 title: 'Summary',
-                text: 'The summary identifies this certificate authority: its label, which is the short name used in its addresses, its space, its key and parent CA, and when its certificate expires. Problems that stop it working follow.',
+                text: 'The summary identifies this CA: its label (the short name in its addresses), space, key, parent CA and certificate expiry. What keeps it from working follows, then one line that opens the Services tab when a service needs attention.',
             },
             {
                 target: 'ca-tabs',

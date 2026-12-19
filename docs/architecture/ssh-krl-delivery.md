@@ -194,7 +194,7 @@ returns once the fetcher is taken up again.
   commands with the key's URL filled in, in the bootstrap order. The admin key list carries
   `krlVersion`, `krlRevokedCertificates` and `krlLastRevokedAt` for it.
 - **SSH certificate page**: when it was revoked.
-- **Docs site**: "Getting the revocation list to hosts" in the Admin UI guide, and the two KRL
+- **Docs site**: "Getting the revocation list to hosts" in the Management Console guide, and the two KRL
   endpoint entries. `packaging/README-DEPLOY.md` has the operator's page.
 
 ## Tests

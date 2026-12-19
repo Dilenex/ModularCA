@@ -15,11 +15,12 @@ import { algorithmDisplay, compositeDescription } from '@shared/compositeMlDsa';
 import { DataTable, DataTableColumn } from '@shared/components/DataTable';
 import { StepUpOps } from '@shared/generated';
 import { runWithOneStepUp } from '@shared-auth/api/stepUpBatch';
+import { useAuth } from '../context/AuthContext';
 import { useStepUp } from '../components/StepUpMfaContext';
 import type { ValidityCeilingPreflight } from '@shared/generated';
 import { describeValidUntilLimit, toDateInputValue, validityCeilingUrl, validUntilLimit, validUntilNotAfter } from './validUntil';
 import { dnDisplayName } from './listDisplay';
-import { issuedCertificatePath, issuedCertificateStatus } from './requestQueue';
+import { awaitsApproval, issuedCertificatePath, issuedCertificateStatus, mayDecide, mayIssueOrCancel } from './requestQueue';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -62,8 +63,7 @@ export function parseJsonSafe(val: string | null | undefined): string {
 
 /** Returns true if the CSR is in a state that allows approval. */
 export function canApprove(csr: any): boolean {
-    const s = (csr.status || '').toLowerCase();
-    return s === 'pending' || s === 'pendingapproval' || s === 'partiallyapproved';
+    return awaitsApproval(csr);
 }
 /** Returns true if the CSR is fully approved and ready for issuance. */
 export function canIssue(csr: any): boolean {
@@ -74,6 +74,7 @@ export function canCancel(csr: any): boolean {
     const s = (csr.status || '').toLowerCase();
     return (s === 'approved' || s === 'pending' || s === 'pendingapproval') && !csr.issuedCertificateId;
 }
+
 
 export interface ApprovalRecord {
     id: string;
@@ -88,9 +89,10 @@ const STATUS_FILTERS = ['All', 'Pending', 'Approved', 'Issued', 'Rejected', 'Can
 const filterLabel = (f: string) => (f === 'Cancelled' ? 'Canceled' : f);
 
 /**
- * Pending Requests: the certificate requests in the console's scope, by status, with approve,
- * deny and issue for the ticked rows, and approve and deny in a request's side panel too, through
- * the same dialogs and step-up. The server sends the whole list, so the find box searches all of it.
+ * Certificate Requests: the certificate requests in the console's scope, one tab per status and
+ * Pending first, with approve, deny and issue for the ticked rows, and approve and deny in a
+ * request's side panel too, through the same dialogs and step-up. The server sends the whole
+ * list, so the find box searches all of it.
  */
 const CertificateRequests: React.FC = () => {
     const { showToast } = useToast();
@@ -112,6 +114,9 @@ const CertificateRequests: React.FC = () => {
     const [issueCeilings, setIssueCeilings] = useState<Record<string, ValidityCeilingPreflight | null>>({});
 
     const { caId: scopeCaId, spaceId: scopeSpaceId, caQuery } = useScope();
+    const { capabilities } = useAuth();
+    const decidable = (c: any) => mayDecide(capabilities, c);
+    const issuable = (c: any) => canIssue(c) && mayIssueOrCancel(capabilities, c);
 
     // Only the newest load writes: a slow answer for a scope already left is dropped.
     const requestLoads = useLatestRequest();
@@ -245,7 +250,7 @@ const CertificateRequests: React.FC = () => {
             { key: 'ca', header: 'CA', defaultWidth: 170, sortable: true, exportValue: (c) => c.certificateAuthorityName || '', render: (c) => <span className="text-xs text-ink-muted truncate">{c.certificateAuthorityName || '-'}</span> },
             { key: 'algorithm', header: 'Algorithm', card: 'fact', defaultWidth: 110, sortable: true, exportValue: (c) => c.keyAlgorithm || '', render: (c) => <span className="text-xs text-ink-muted" title={c.keyAlgorithm || undefined}>{compositeDescription(c.keyAlgorithm || '')}</span> },
             { key: 'size', header: 'Size', defaultWidth: 80, defaultHidden: true, exportValue: (c) => (c.keySize ?? ''), render: (c) => <span className="text-xs text-ink-muted" title={c.keySize ? undefined : 'The algorithm fixes the key size'}>{c.keySize || '-'}</span> },
-            { key: 'submitted', header: 'Submitted', card: 'fact', defaultWidth: 160, sortable: true, sortValue: (c) => c.submittedAt ? new Date(c.submittedAt) : null, exportValue: (c) => formatDate(c.submittedAt), render: (c) => <span className="text-xs text-ink-muted">{formatDate(c.submittedAt)}</span> },
+            { key: 'submitted', header: 'Submitted', dateTime: true, card: 'fact', defaultWidth: 160, sortable: true, sortValue: (c) => c.submittedAt ? new Date(c.submittedAt) : null, exportValue: (c) => formatDate(c.submittedAt), render: (c) => <span className="text-xs text-ink-muted">{formatDate(c.submittedAt)}</span> },
         ],
         sections: [
             { fields: [
@@ -275,13 +280,14 @@ const CertificateRequests: React.FC = () => {
                 { label: 'Key Size', value: (c) => c.keySize },
                 { label: 'Signature Algorithm', value: (c) => c.signatureAlgorithm },
             ] },
-            { fields: [{ label: 'Next', value: (c) => matchesFilter(c, 'Pending') ? 'Approve or deny it above. Open the full page to cancel it.'
-                : matchesFilter(c, 'Approved') ? 'Open the full page to issue or cancel.' : null }] },
+            { fields: [{ label: 'Next', value: (c) => matchesFilter(c, 'Pending')
+                ? (decidable(c) ? 'Approve or deny it above. Open the full page to cancel it.' : 'It waits for an approver of its CA.')
+                : matchesFilter(c, 'Approved') && mayIssueOrCancel(capabilities, c) ? 'Open the full page to issue or cancel.' : null }] },
         ],
         // The row actions' dialogs and step-up, for the one request in the panel.
         actions: [
-            { label: 'Approve', tone: 'primary', enabled: canApprove, run: (c) => openBulk('approve', [c]) },
-            { label: 'Deny', tone: 'danger', enabled: canApprove, run: (c) => openBulk('deny', [c]) },
+            { label: 'Approve', tone: 'primary', enabled: decidable, run: (c) => openBulk('approve', [c]) },
+            { label: 'Deny', tone: 'danger', enabled: decidable, run: (c) => openBulk('deny', [c]) },
         ],
         audit: { tab: 'General', target: (c) => ({ type: 'CertificateRequest', id: csrId(c) }) },
         page: { path: (c) => `/certificates/requests/${csrId(c)}` },
@@ -289,29 +295,28 @@ const CertificateRequests: React.FC = () => {
 
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <div className="flex items-center justify-between flex-wrap gap-2">
-                <h1 className="text-xl font-semibold text-ink">{filterLabel(statusFilter)} Requests</h1>
-                {/* The six filters are wider than a phone: they scroll within their own row there,
-                    and the row wraps under the heading, so the page itself never scrolls sideways. */}
-                <div className="flex gap-2 items-center flex-wrap max-w-full min-w-0">
-                    <div className="flex rounded overflow-x-auto border border-line-strong max-w-full">
-                        {STATUS_FILTERS.map((f) => (
-                            <button key={f} onClick={() => setStatusFilter(f)} aria-pressed={statusFilter === f}
-                                className={`shrink-0 px-3 py-1.5 text-xs font-medium transition-colors ${statusFilter === f ? 'bg-accent text-on-accent' : 'bg-sunken text-ink hover:bg-hover'}`}>
-                                {filterLabel(f)}
-                            </button>
-                        ))}
-                    </div>
-                    <button onClick={loadRequests} className="px-3 py-1.5 text-xs bg-sunken text-ink rounded hover:bg-hover transition-colors">Refresh</button>
-                </div>
+            <h1 className="text-xl font-semibold text-ink">Certificate Requests</h1>
+
+            {/* One tab per status, directly above the table; the strip scrolls within itself on a phone. */}
+            <div>
+            <div className="tab-strip mb-4" role="tablist" aria-label="Request status">
+                {STATUS_FILTERS.map((f) => (
+                    <button key={f} type="button" role="tab" aria-selected={statusFilter === f} onClick={() => setStatusFilter(f)}
+                        className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 ${statusFilter === f
+                            ? 'text-accent-ink border-accent'
+                            : 'text-ink-muted border-transparent hover:text-ink'}`}>
+                        {filterLabel(f)}
+                    </button>
+                ))}
             </div>
 
             <DataTable<any>
                 tableId="certificate-requests"
-                title="Certificate Requests"
+                title={`${filterLabel(statusFilter)} requests`}
                 rows={filtered}
                 loading={loading}
                 error={error}
+                onRefresh={loadRequests}
                 empty={statusFilter === 'Pending' ? 'Nothing is waiting for approval.' : 'No request has this status.'}
                 {...recordTableProps(record)}
                 // The panel follows the list as it reloads, so an approval made from it shows there.
@@ -319,12 +324,13 @@ const CertificateRequests: React.FC = () => {
                 findable
                 selectable
                 bulkActions={[
-                    { label: 'Approve', variant: 'primary', enabledFor: canApprove, onClick: (rows) => openBulk('approve', rows) },
-                    { label: 'Deny', variant: 'danger', enabledFor: canApprove, onClick: (rows) => openBulk('deny', rows) },
-                    { label: 'Issue', variant: 'primary', enabledFor: canIssue, onClick: (rows) => openBulk('issue', rows) },
+                    { label: 'Approve', variant: 'primary', enabledFor: decidable, onClick: (rows) => openBulk('approve', rows) },
+                    { label: 'Deny', variant: 'danger', enabledFor: decidable, onClick: (rows) => openBulk('deny', rows) },
+                    { label: 'Issue', variant: 'primary', enabledFor: issuable, onClick: (rows) => openBulk('issue', rows) },
                 ]}
                 exportFileName="certificate-requests"
             />
+            </div>
 
             {/* Bulk approve / deny — one message for the whole batch */}
             {bulk && (

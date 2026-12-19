@@ -68,13 +68,13 @@ describe('the longest profile validity on a CA page', () => {
     it('says when the only profile with a maximum is one of the CA\'s own infrastructure profiles', () => {
         const rows = cryptoperiodRows({ certificateNotAfter: '2036-01-01T00:00:00Z', longestProfileValidityDays: 3650, longestProfileName: 'OCSP Responder', longestProfileIsInfrastructure: true });
         const row = rows.find((r) => r.label.startsWith('Longest validity'))!;
-        expect(row.label).toBe('Longest validity its profiles allow (infrastructure only)');
+        expect(row.label).toBe('Longest validity its service certificate profiles allow');
         expect(row.value).toContain('OCSP Responder');
     });
 
     it('is the end-entity profile otherwise', () => {
         const rows = cryptoperiodRows({ certificateNotAfter: '2036-01-01T00:00:00Z', longestProfileValidityDays: 397, longestProfileName: 'TLS Server' });
-        expect(rows.find((r) => r.label.startsWith('Longest validity'))!.label).toBe('Longest validity its profiles allow');
+        expect(rows.find((r) => r.label.startsWith('Longest validity'))!.label).toBe('Longest validity its end-entity profiles allow');
     });
 });
 

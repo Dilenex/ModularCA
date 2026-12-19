@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { InlineNotice } from '@shared/components/InlineNotice';
 import { errorNotice } from '@shared-auth/api/notices';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { apiGet, apiPostWithMfa, apiPutWithMfa, API_BASE } from '../api/client';
 import { useScope } from '../context/ScopeContext';
 import { scopeKey, scopeLabel } from '../scope';
@@ -12,6 +12,7 @@ import { useToast } from '@shared/context/ToastContext';
 import { useAuth } from '../context/AuthContext';
 import { Capabilities } from '@shared/generated';
 import { StatusBadge } from '@shared/components/cards/StatusBadge';
+import { DetailField } from '@shared/components/cards/DetailField';
 import ConfirmModal from '../components/ConfirmModal';
 import { DataTable, DataTableColumn, DataTableBulkAction } from '@shared/components/DataTable';
 import { NewButton } from '@shared/components/NewButton';
@@ -19,7 +20,9 @@ import { actionButton } from '@shared/components/actionButtons';
 import { LdapPublisherManager } from './LdapPublishers';
 import { StepUpOps } from '@shared/generated';
 import { listDate } from './listDisplay';
-import { type CaCrlRow, crlFindings, crlRowName, disableMessage, toTimeSpan } from './crlStatus';
+import { type CaCrlRow, crlDeltaText, crlFindings, crlLastRun, crlNextRunText, crlRowName, crlSchedulePath, crlTableDate, disableMessage, toTimeSpan } from './crlStatus';
+import { Switch } from '../components/SettingsFields';
+import { CopyValue } from '../components/CopyValue';
 import { CrlIntervalField, CrlOverlapField } from './crlScheduleFields';
 import { CronText } from './schedulerUi';
 import { publicBaseUrlProblem, publicBaseUrlWarning } from './serviceUrlRules';
@@ -32,14 +35,26 @@ const ScheduleBadge: React.FC<{ row: CaCrlRow }> = ({ row }) =>
         ? <span className="text-xs text-ink-muted">None</span>
         : <StatusBadge status={row.scheduleEnabled ? 'enabled' : 'disabled'} label={row.scheduleEnabled ? 'On' : 'Off'} />;
 
-/** The current CRL's expiry, in red once it has passed. */
-const ValidUntil: React.FC<{ row: CaCrlRow; now: Date }> = ({ row, now }) => {
-    if (!row.nextUpdate) return <span className="text-xs text-ink-muted">-</span>;
-    const past = new Date(row.nextUpdate).getTime() <= now.getTime();
-    return <span className={`text-xs ${past ? 'text-crit' : 'text-ink'}`} title={past ? 'Expired: relying parties that check revocation refuse this CA\'s certificates' : undefined}>{listDate(row.nextUpdate, now)}</span>;
+/** A date cell of the CRL table: the time alone for today, the full value in its title. */
+const TableDate: React.FC<{ value: string | null | undefined; now: Date; className?: string }> = ({ value, now, className = 'text-ink' }) => {
+    const { text, title } = crlTableDate(value, now);
+    return <span className={`text-xs ${text === '-' ? 'text-ink-muted' : className}`} title={title}>{text}</span>;
 };
 
-/** The CRL downloads a row has: the full CRL once one is published, the delta when one is configured. */
+/**
+ * The current CRL's expiry, in red once it has passed: the table's short form, or in the side
+ * panel (`full`) the whole date at the size of the fields around it.
+ */
+const ValidUntil: React.FC<{ row: CaCrlRow; now: Date; full?: boolean }> = ({ row, now, full }) => {
+    if (!row.nextUpdate) return <span className={`${full ? 'text-sm' : 'text-xs'} text-ink-muted`}>-</span>;
+    const past = new Date(row.nextUpdate).getTime() <= now.getTime();
+    const why = past ? 'Expired: relying parties that check revocation refuse this CA\'s certificates' : undefined;
+    if (full) return <span className={`text-sm ${past ? 'text-crit' : 'text-ink'}`} title={why}>{listDate(row.nextUpdate, now)}</span>;
+    const { text, title } = crlTableDate(row.nextUpdate, now);
+    return <span className={`text-xs ${past ? 'text-crit' : 'text-ink'}`} title={why ?? title}>{text}</span>;
+};
+
+/** The CRL downloads a row has: the full CRL once one is published, the delta once one is. */
 const Downloads: React.FC<{ row: CaCrlRow }> = ({ row }) => {
     const serial = row.caCertificateSerial;
     if (!serial || row.crlNumber == null) return <span className="text-xs text-ink-muted">-</span>;
@@ -47,8 +62,45 @@ const Downloads: React.FC<{ row: CaCrlRow }> = ({ row }) => {
     return (
         <span className="flex gap-3" onClick={(e) => e.stopPropagation()}>
             <a href={`${API_BASE}/crl/${serial}`} target="_blank" rel="noopener noreferrer" className={link}>Full</a>
-            {row.hasDelta && <a href={`${API_BASE}/crl/${serial}/delta`} target="_blank" rel="noopener noreferrer" className={link}>Delta</a>}
+            {row.deltaCrlNumber != null && <a href={`${API_BASE}/crl/${serial}/delta`} target="_blank" rel="noopener noreferrer" className={link}>Delta</a>}
         </span>
+    );
+};
+
+/**
+ * The side panel of a CRL row: what the row does not show (the delta CRL, the schedule's last
+ * run, the distribution point to copy), then the current CRL and its schedule in full.
+ */
+const CrlDrawer: React.FC<{ row: CaCrlRow; now: Date }> = ({ row, now }) => {
+    const lastRun = crlLastRun(row, now);
+    const delta = crlDeltaText(row, now);
+    return (
+        <div className="text-sm">
+            <DetailField label="Delta CRL" value={delta ?? (row.hasDelta ? 'Configured, none published yet' : 'None')} />
+            {row.scheduleId != null && (
+                <DetailField label="Last Run" value={lastRun ? (
+                    <span className="block">
+                        <span className={lastRun.tone === 'crit' ? 'text-crit' : 'text-ink'}>{lastRun.text}</span>
+                        {lastRun.error && <span className="block text-ink-muted [overflow-wrap:anywhere]">{lastRun.error}</span>}
+                    </span>
+                ) : 'Not run yet'} />
+            )}
+            <DetailField label="Distribution Point" value={row.distributionPointUrl
+                ? <CopyValue text={row.distributionPointUrl} label="distribution point address" />
+                : <span className="text-ink-muted">None: the CA has no public base URL (Service URLs tab)</span>} />
+            <DetailField label="Download" value={<Downloads row={row} />} />
+            <DetailField label="CRL No." value={row.crlNumber != null ? String(row.crlNumber) : '-'} />
+            <DetailField label="Entries" value={row.entryCount != null ? row.entryCount.toLocaleString('en-US') : '-'} />
+            <DetailField label="Published" value={listDate(row.thisUpdate, now)} />
+            <DetailField label="Valid Until" value={<ValidUntil row={row} now={now} full />} />
+            {row.scheduleId != null ? (<>
+                <DetailField label="Next Run" value={crlNextRunText(row, now)} />
+                <DetailField label="Interval" value={<CronText expression={row.updateInterval} at={row.nextRunUtc} hour12 />} />
+                <p className="text-[11px] text-ink-muted pt-3">Open the full page to edit the schedule.</p>
+            </>) : (
+                <p className="text-xs text-ink-muted pt-3">This CA has no CRL schedule. New CRL schedule, above the table, makes one.</p>
+            )}
+        </div>
     );
 };
 
@@ -56,8 +108,10 @@ const Downloads: React.FC<{ row: CaCrlRow }> = ({ row }) => {
 const CrlTab: React.FC = () => {
     const { showToast } = useToast();
     const { requireStepUp } = useStepUp();
-    const navigate = useNavigate();
     const { scope, inScope } = useScope();
+    const { can } = useAuth();
+    // Schedules being switched from their row, so a second click waits for the first.
+    const [switching, setSwitching] = useState<Set<string>>(new Set());
     const [rows, setRows] = useState<CaCrlRow[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
@@ -131,6 +185,15 @@ const CrlTab: React.FC = () => {
         }
     };
 
+    // A row's switch goes the same way as the bulk buttons: on at once, off through the same question.
+    const switchRow = async (row: CaCrlRow, on: boolean) => {
+        if (!on) { setConfirmDisable([row]); return; }
+        setSwitching((s) => new Set(s).add(row.caCertificateId));
+        try { await setEnabled([row], true); }
+        finally { setSwitching((s) => { const next = new Set(s); next.delete(row.caCertificateId); return next; }); }
+    };
+    const mayChange = (row: CaCrlRow) => row.scheduleId != null && can(Capabilities.CaManage, row.caId);
+
     const performDisable = async () => {
         if (!confirmDisable) return;
         setDisabling(true);
@@ -139,15 +202,24 @@ const CrlTab: React.FC = () => {
         setConfirmDisable(null);
     };
 
+    // Every column keeps its width (grow: false), so the table packs left instead of spreading its dates apart.
     const columns: DataTableColumn<CaCrlRow>[] = [
-        { key: 'ca', header: 'CA', defaultWidth: 220, minWidth: 140, card: 'title', exportValue: (r) => crlRowName(r), sortable: true, render: (r) => <span className="text-ink truncate">{crlRowName(r)}</span> },
-        { key: 'schedule', header: 'Schedule', defaultWidth: 90, truncate: false, card: 'status', exportValue: (r) => (r.scheduleId == null ? 'none' : r.scheduleEnabled ? 'on' : 'off'), render: (r) => <ScheduleBadge row={r} /> },
-        { key: 'number', header: 'CRL Number', defaultWidth: 100, align: 'right', exportValue: (r) => r.crlNumber ?? '', sortValue: (r) => r.crlNumber ?? -1, render: (r) => <span className="data-mono text-ink">{r.crlNumber ?? '-'}</span> },
-        { key: 'entries', header: 'Entries', defaultWidth: 80, align: 'right', exportValue: (r) => r.entryCount ?? '', render: (r) => <span className="data-mono text-ink">{r.entryCount != null ? r.entryCount.toLocaleString('en-US') : '-'}</span> },
-        { key: 'published', header: 'Published', defaultWidth: 170, exportValue: (r) => r.thisUpdate ?? '', render: (r) => <span className="text-xs text-ink">{listDate(r.thisUpdate, now)}</span> },
-        { key: 'validUntil', header: 'Valid Until', defaultWidth: 170, card: 'fact', exportValue: (r) => r.nextUpdate ?? '', render: (r) => <ValidUntil row={r} now={now} /> },
-        { key: 'nextRun', header: 'Next Run', defaultWidth: 200, headerTitle: 'In your time zone. Hover for the schedule in UTC and its cron expression.', exportValue: (r) => r.nextRunUtc ?? '', render: (r) => (r.scheduleEnabled ? <CronText expression={r.updateInterval} at={r.nextRunUtc} hour12 className="truncate" /> : <span className="text-xs text-ink-muted">-</span>) },
-        { key: 'download', header: 'Download', defaultWidth: 110, truncate: false, hideable: false, exportValue: () => '', render: (r) => <Downloads row={r} /> },
+        { key: 'ca', header: 'CA', defaultWidth: 200, minWidth: 140, grow: false, card: 'title', exportValue: (r) => crlRowName(r), sortable: true, render: (r) => <span className="text-ink truncate">{crlRowName(r)}</span> },
+        {
+            key: 'schedule', header: 'Schedule', defaultWidth: 90, grow: false, truncate: false, card: 'status',
+            headerTitle: 'Whether the CA\'s CRL schedule is on. Where you may change it, the switch turns it on or off.',
+            exportValue: (r) => (r.scheduleId == null ? 'none' : r.scheduleEnabled ? 'on' : 'off'),
+            render: (r) => mayChange(r)
+                ? <Switch checked={!!r.scheduleEnabled} disabled={switching.has(r.caCertificateId)} onChange={(on) => switchRow(r, on)} label={`CRL schedule of ${crlRowName(r)}`} />
+                : <ScheduleBadge row={r} />,
+        },
+        { key: 'number', header: 'CRL no.', defaultWidth: 80, grow: false, align: 'right', headerTitle: 'The number of the current full CRL.', exportValue: (r) => r.crlNumber ?? '', sortValue: (r) => r.crlNumber ?? -1, render: (r) => <span className="data-mono text-ink">{r.crlNumber ?? '-'}</span> },
+        { key: 'entries', header: 'Entries', defaultWidth: 75, grow: false, align: 'right', exportValue: (r) => r.entryCount ?? '', render: (r) => <span className="data-mono text-ink">{r.entryCount != null ? r.entryCount.toLocaleString('en-US') : '-'}</span> },
+        { key: 'published', header: 'Published', dateTime: true, defaultWidth: 160, grow: false, exportValue: (r) => r.thisUpdate ?? '', render: (r) => <TableDate value={r.thisUpdate} now={now} /> },
+        { key: 'validUntil', header: 'Valid Until', dateTime: true, defaultWidth: 160, grow: false, card: 'fact', exportValue: (r) => r.nextUpdate ?? '', render: (r) => <ValidUntil row={r} now={now} /> },
+        { key: 'nextRun', header: 'Next Run', dateTime: true, defaultWidth: 160, grow: false, headerTitle: 'In your time zone.', exportValue: (r) => (r.scheduleEnabled ? r.nextRunUtc ?? '' : ''), sortValue: (r) => (r.scheduleEnabled ? r.nextRunUtc ?? '' : ''), sortable: true, render: (r) => (crlNextRunText(r, now) === '-' ? <span className="text-xs text-ink-muted">-</span> : <TableDate value={r.nextRunUtc} now={now} />) },
+        { key: 'interval', header: 'Interval', defaultWidth: 150, grow: false, headerTitle: 'How often the schedule signs a CRL. Hover for the schedule in UTC and its cron expression.', exportValue: (r) => r.updateInterval ?? '', render: (r) => (r.scheduleId != null && r.updateInterval ? <CronText expression={r.updateInterval} at={r.nextRunUtc} hour12 className="text-xs truncate" /> : <span className="text-xs text-ink-muted">-</span>) },
+        { key: 'download', header: 'Download', defaultWidth: 110, grow: false, truncate: false, hideable: false, exportValue: () => '', render: (r) => <Downloads row={r} /> },
     ];
 
     const bulkActions: DataTableBulkAction<CaCrlRow>[] = [
@@ -195,7 +267,7 @@ const CrlTab: React.FC = () => {
                 </ul>
             )}
             {duplicates.map((r) => (
-                <InlineNotice key={`dup-${r.caCertificateId}`} severity="warning" notice={
+                <InlineNotice key={`dup-${r.caCertificateId}`} severity="warning" className="max-w-3xl" notice={
                     `${crlRowName(r)} has ${r.fullScheduleCount} full CRL schedules, from before a second was refused. CRLs are signed under ${r.scheduleName ?? 'one'}: an enabled one first, then the highest CRL number.`} />
             ))}
 
@@ -213,7 +285,10 @@ const CrlTab: React.FC = () => {
                 rowSelectable={(r) => r.scheduleId != null}
                 bulkActions={bulkActions}
                 exportFileName="crls"
-                onRowClick={(r) => (r.scheduleId ? navigate(`/distribution/crl/${r.scheduleId}`) : openCreate(r))}
+                findable
+                renderDrawer={(r) => <CrlDrawer row={r} now={now} />}
+                drawerTitle={(r) => crlRowName(r)}
+                detailPath={crlSchedulePath}
             />
 
             <ConfirmModal

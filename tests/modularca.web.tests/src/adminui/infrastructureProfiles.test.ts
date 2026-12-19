@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-    DEFAULT_CHOICE, certProfileInUse, certProfileUseText, changedRoles, choicesFor, otherDefaultNames, roleConstraintGroups, roleLabel,
+    DEFAULT_CHOICE, certProfileInUse, certProfileUseText, changedRoles, choicesFor, fitsCmpSigner, otherDefaultNames, roleConstraintGroups, roleLabel,
     savedChoices, sharedConstraintGroup,
     toRequest, type InfrastructureCandidate, type InfrastructureRole,
 } from '@adminui/pages/infrastructureProfiles';
@@ -25,6 +25,18 @@ describe('a role picker', () => {
     it('offers the profiles that suit the role, without the default profile itself', () => {
         expect(choicesFor(tsa, candidates).map((c) => c.id)).toEqual(['p-tsa']);
         expect(choicesFor(cmp, candidates).map((c) => c.id)).toEqual(['d-tsa', 'p-tsa', 'p-tls']);
+    });
+
+    it('offers a CMP signer only profiles with no extended key usage but a CMC or CMP one, though the server takes any with digitalSignature', () => {
+        const signing: InfrastructureCandidate[] = [
+            { id: 'p-plain', name: 'Plain signer', suits: ['cmpSigner'], extendedKeyUsages: [] },
+            { id: 'p-ra', name: 'CMC RA', suits: ['cmpSigner'], extendedKeyUsages: [{ value: '1.3.6.1.5.5.7.3.28', name: 'cmcRA' }] },
+            { id: 'p-tls', name: 'TLS Server', suits: ['cmpSigner'], extendedKeyUsages: [{ value: '1.3.6.1.5.5.7.3.1', name: 'Server Authentication' }] },
+            { id: 'p-code', name: 'Code Signing', suits: ['cmpSigner'], extendedKeyUsages: [{ value: '1.3.6.1.5.5.7.3.3', name: 'Code Signing' }] },
+        ];
+        expect(choicesFor(cmp, signing).map((c) => c.id)).toEqual(['p-plain', 'p-ra']);
+        expect(choicesFor(role('cmpSigner', 'CMP Signer Certificate Profile', 'p-tls'), signing).map((c) => c.id)).toEqual(['p-plain', 'p-ra', 'p-tls']);
+        expect(fitsCmpSigner({ id: 'x', name: 'x', suits: [] })).toBe(true);
     });
 
     it('keeps the profile the CA names even when it no longer suits', () => {

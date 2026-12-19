@@ -3,10 +3,11 @@ import { displaySerial } from '@shared/serial';
 import { useNavigate } from 'react-router-dom';
 import { apiGet } from '../api/client';
 import { useScope } from '../context/ScopeContext';
-import { accountNavItems, navSections } from '../nav';
-import { CA_MANAGE, CERT_VIEW, GROUP_MANAGE, USER_MANAGE } from '../gates';
+import { accountNavItems, navSections, visibleNavSections } from '../nav';
+import { GROUP_MANAGE } from '../gates';
 import { PORTAL } from '../portal';
-import { searchPages, type PageHit } from '../search';
+import { caDisplayName } from '../scope';
+import { recordSearches, searchPages, searchPlaceholder, type PageHit } from '../search';
 
 /**
  * The top bar's search box: one line per page, with up to a few matching records on it.
@@ -65,8 +66,8 @@ const GlobalSearch: React.FC = () => {
 
     // Pages the caller may open, as the search sees them.
     const pages = useMemo(() => {
-        const items = [...navSections.flatMap(s => s.items.map(i => ({ ...i, section: s.title }))), ...accountNavItems.map(i => ({ ...i, section: 'Account' }))];
-        return items.filter(i => allows(i.gate));
+        const shown = visibleNavSections(navSections, i => allows(i.gate));
+        return [...shown.flatMap(s => s.items.map(i => ({ ...i, section: s.title }))), ...accountNavItems.map(i => ({ ...i, section: 'Account' })).filter(i => allows(i.gate))];
     }, [allows]);
 
     const pageHits: PageHit[] = useMemo(() => searchPages(pages, query), [pages, query]);
@@ -80,15 +81,16 @@ const GlobalSearch: React.FC = () => {
         const t = setTimeout(async () => {
             const found: Record<RecordKind, RecordHit[]> = { certificate: [], ca: [], user: [], group: [] };
             const lq = q.toLowerCase();
-            if (allows(CA_MANAGE)) {
+            const has = recordSearches(allows);
+            if (has.cas) {
                 for (const ca of cas) {
                     if (!inScope(ca.id)) continue;
                     if (ca.label.toLowerCase().includes(lq) || ca.name.toLowerCase().includes(lq))
-                        found.ca.push({ key: `ca:${ca.id}`, title: ca.label || ca.name, subtitle: ca.spaceName, path: `/authorities/manage/${ca.id}` });
+                        found.ca.push({ key: `ca:${ca.id}`, title: caDisplayName(ca), subtitle: ca.spaceName, path: `/authorities/manage/${ca.id}` });
                 }
             }
             const jobs: Promise<void>[] = [];
-            if (allows(CERT_VIEW)) {
+            if (has.certificates) {
                 jobs.push(apiGet<any>(`/api/v1/admin/certificates?search=${encodeURIComponent(q)}&pageSize=${RECORD_FETCH}`).then((r) => {
                     for (const c of (r?.items ?? [])) {
                         const cn = (c.subjectDN || '').match(/CN=([^,]+)/)?.[1];
@@ -97,7 +99,7 @@ const GlobalSearch: React.FC = () => {
                     if (typeof r?.total === 'number') found.certificate.length = Math.min(found.certificate.length, RECORD_FETCH);
                 }).catch(() => { /* a failed lookup just yields no record hits */ }));
             }
-            if (allows(USER_MANAGE)) {
+            if (has.users) {
                 jobs.push(apiGet<any>('/api/v1/admin/users').then((r) => {
                     const users: any[] = Array.isArray(r) ? r : (r?.items ?? []);
                     for (const u of users.filter(u => (u.username || '').toLowerCase().includes(lq) || (u.email || '').toLowerCase().includes(lq)).slice(0, RECORD_FETCH)) {
@@ -109,7 +111,7 @@ const GlobalSearch: React.FC = () => {
                 jobs.push(apiGet<any>('/api/v1/admin/groups').then((r) => {
                     const groups: any[] = Array.isArray(r) ? r : (r?.items ?? r?.groups ?? []);
                     for (const g of groups.filter(g => inScope(g.certificateAuthorityId || g.caId) || g.isSystemGroup).filter(g => (g.displayName || g.name || '').toLowerCase().includes(lq)).slice(0, RECORD_FETCH)) {
-                        found.group.push({ key: `group:${g.id}`, title: g.displayName || g.name, subtitle: g.caLabel || (g.isSystemGroup ? 'System' : undefined), path: `/groups/${g.id}` });
+                        found.group.push({ key: `group:${g.id}`, title: g.displayName || g.name, subtitle: g.caName || g.caLabel || (g.isSystemGroup ? 'System' : undefined), path: `/groups/${g.id}` });
                     }
                 }).catch(() => { }));
             }
@@ -193,7 +195,7 @@ const GlobalSearch: React.FC = () => {
                 ref={inputRef}
                 type="search"
                 value={query}
-                placeholder={PORTAL === 'admin' ? 'Search pages, certificates, CAs, users…  (Ctrl+K)' : 'Search pages…  (Ctrl+K)'}
+                placeholder={searchPlaceholder(PORTAL === 'admin' ? recordSearches(allows) : { certificates: false, cas: false, users: false })}
                 autoComplete="off"
                 onChange={(e) => { setQuery(e.target.value); setOpen(true); }}
                 onFocus={() => setOpen(true)}

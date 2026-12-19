@@ -263,7 +263,7 @@ const MyX509Certificates: React.FC = () => {
             render: (c) => <span className="text-xs text-ink-muted" title={c.keyAlgorithm || undefined}>{compositeDescription(c.keyAlgorithm || '') || '-'} {c.keySize || ''}</span>,
         },
         {
-            key: 'expires', header: 'Expires', card: 'fact', defaultWidth: 210, minWidth: 120, truncate: false,
+            key: 'expires', header: 'Expires', dateTime: true, card: 'fact', defaultWidth: 210, minWidth: 120, truncate: false,
             exportValue: (c) => formatDate(c.notAfter),
             render: (c) => {
                 const now = new Date();
@@ -390,6 +390,7 @@ const MyX509Certificates: React.FC = () => {
                 tableId="my-certificates"
                 title="Certificates"
                 rows={filtered}
+                unfilteredCount={certificates.length}
                 rowKey={(c) => c.serialNumber}
                 loading={loading}
                 error={error}

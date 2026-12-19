@@ -13,6 +13,11 @@ public enum MsaeReadinessState
     Skip,
     /// <summary>Information for the operator, not a check: what the clients are given. Never counts towards or against readiness.</summary>
     Info,
+    /// <summary>
+    /// Not met, and not a step to take on the readiness page: a condition set elsewhere (PQC Only)
+    /// stops enrollment while it holds. Counts against readiness as <see cref="Fail"/> does.
+    /// </summary>
+    Blocked,
 }
 
 /// <summary>Where the operator goes to fix a step: a console path, with the scope preset when the page is scope-filtered.</summary>
@@ -67,8 +72,8 @@ public sealed class MsaeReadiness
     public Guid? SpaceId { get; set; }
 
     /// <summary>
-    /// True when no step fails: every check passes, warns or is skipped. A step in
-    /// <see cref="MsaeReadinessState.Info"/> is not a check and does not count.
+    /// True when no step fails and none is blocked: every check passes, warns or is skipped. A
+    /// step in <see cref="MsaeReadinessState.Info"/> is not a check and does not count.
     /// </summary>
     public bool Ready { get; set; }
 

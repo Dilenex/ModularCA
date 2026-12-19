@@ -49,13 +49,14 @@ export const CheckboxRow: React.FC<{
 }> = ({ option: o, checked, onChange, disabled }) => {
     const off = disabled || o.disabled;
     return (
-        <label className={`flex items-start gap-2 ${off ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}`} title={o.disabled ? o.disabledReason : undefined}>
+        <label className={`flex items-start gap-2 ${off ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}`} title={o.disabled ? (o.disabledReason ?? o.title) : o.title}>
             <input type="checkbox" className={checkboxInputClass} checked={checked} disabled={off}
                 onChange={(e) => onChange(e.target.checked)} />
             <span className="min-w-0">
                 <span className={`text-sm ${o.tone === 'warn' ? 'text-warn' : 'text-ink'}`}>{o.label}</span>
                 {o.badge && <span className={`ml-1.5 inline-block px-1.5 py-px rounded border text-[10px] font-semibold align-middle ${BADGE_CLASS[o.badge.tone]}`}>{o.badge.label}</span>}
                 {o.detail && <span className="ml-1.5 font-mono text-[11px] text-ink-muted">{o.detail}</span>}
+                {o.title && <span className="sr-only"> ({o.title})</span>}
                 {o.description && <span className="block text-xs text-ink-muted">{o.description}</span>}
                 {o.disabled && o.disabledReason && <span className="sr-only"> ({o.disabledReason})</span>}
             </span>

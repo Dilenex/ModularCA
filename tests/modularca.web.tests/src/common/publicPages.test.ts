@@ -20,17 +20,40 @@ afterEach(() => vi.unstubAllGlobals());
 describe('the public home page', () => {
     const landing = read('modularca.publicui/src/pages/Landing.tsx');
 
-    it('says the one agreed sentence and names no protocol', () => {
-        expect(flat(landing)).toContain('> An open source Certificate Authority providing automated certificate management. <');
+    it('leads with whose CA this is, says what the pages are for, and names no protocol', () => {
+        expect(landing).toContain('{owner ?? FALLBACK_HEADING}');
+        expect(flat(landing)).toContain('> Get the CA certificate your devices need to trust, and check whether a certificate has been revoked. <');
+        expect(landing).not.toContain('An open source Certificate Authority');
         for (const word of ['ACME', 'EST', 'SCEP', 'CMP', 'MSAE', 'OCSP', 'Supported Protocols', 'autoenrollment'])
             expect(landing, word).not.toContain(word);
     });
 
-    it('links to CA Certificates and CRL Downloads and nothing else, and reads nothing from the API', () => {
+    it('links to CA Certificates and CRL Downloads and nothing else, and reads only the shared CA list', () => {
         const paths = [...landing.matchAll(/path: '([^']+)'/g)].map((m) => m[1]);
         expect(paths).toEqual(['/certificates', '/crl']);
+        expect(landing).toContain('usePublicCas()');
         expect(landing).not.toContain('apiGet');
         expect(landing).not.toContain('/api/');
+    });
+
+    it('links each published CA to its entry on CA Certificates', () => {
+        expect(landing).toContain('<Link to={caEntryLink(ca)}');
+        expect(landing).toContain('{caDisplayName(ca)}');
+        expect(landing).not.toContain("names.join(', ')");
+    });
+
+    it('makes each card visibly a link: the whole card, an arrow, hover and focus states', () => {
+        const card = landing.slice(landing.indexOf('key={card.path}'), landing.indexOf('</Link>', landing.indexOf('key={card.path}')));
+        for (const cls of ['group', 'hover:border-accent', 'hover:bg-hover', 'focus-visible:border-accent'])
+            expect(card, cls).toContain(cls);
+        expect(card).toContain('aria-hidden="true"');
+        expect(card).toContain('M5 12h14M13 6l6 6-6 6');
+        expect(card).toContain('group-hover:translate-x-1');
+    });
+
+    it('draws no stray glyph for an icon', () => {
+        expect(landing).not.toMatch(/icon:/);
+        expect(landing).not.toMatch(/[\u2300-\u27BF]/);
     });
 });
 
@@ -64,13 +87,127 @@ describe('the public pages as a whole', () => {
         expect(layout.indexOf('id="public-menu"')).toBeLessThan(layout.indexOf('<main'));
     });
 
-    it('still render the source notice', () => {
-        expect(read('modularca.publicui/src/components/Layout.tsx')).toContain('<SourceNotice');
+    it('still render the source offer, with ModularCA as a product credit in the footer only', () => {
+        const layout = read('modularca.publicui/src/components/Layout.tsx');
+        expect(layout).toContain('<PublicSourceNotice />');
+        const header = layout.slice(layout.indexOf('<header'), layout.indexOf('</header>'));
+        const footer = layout.slice(layout.indexOf('<footer'), layout.indexOf('</footer>'));
+        expect(header).not.toContain('ModularCA');
+        expect(footer).toContain('Runs on ModularCA');
+    });
+
+    it('have a quiet Sign in link in the header to the self-service portal, at every width, apart at the far right', () => {
+        const layout = read('modularca.publicui/src/components/Layout.tsx');
+        const header = layout.slice(layout.indexOf('<header'), layout.indexOf('</header>'));
+        const link = /<a\s+href="\/user\/"\s+className="([^"]+)"\s*>\s*Sign in\s*<\/a>/.exec(header);
+        expect(link).not.toBeNull();
+        expect(link![1]).toContain('text-ink-muted');
+        expect(link![1]).toContain('text-xs');
+        expect(link![1]).toContain('border-l');
+        expect(link![1]).not.toMatch(/\bhidden\b|bg-accent|text-sm/);
+        // After the public navigation, the theme switch and the phone menu button: the last control.
+        expect(header.indexOf('href="/user/"')).toBeGreaterThan(header.indexOf('aria-label="Menu"'));
+        expect(header.indexOf('<a', header.indexOf('aria-label="Menu"'))).toBe(header.lastIndexOf('<a'));
+    });
+
+    it('carry whose CA this is in the header brand, with Certificate Authority as the small line', () => {
+        const layout = read('modularca.publicui/src/components/Layout.tsx');
+        expect(layout).toContain('const brand = brandLines(owner);');
+        expect(layout).toContain('{brandInitials(owner)}</div>');
+        expect(layout).toContain('leading-none mt-0.5 truncate">{brand.subtitle}</p>');
+    });
+
+    it('let the header shrink to a phone: the name truncates and the controls do not shrink', () => {
+        const layout = read('modularca.publicui/src/components/Layout.tsx');
+        expect(layout).toContain('<Link to="/" className="flex items-center gap-2 sm:gap-3 min-w-0">');
+        expect(layout).toMatch(/font-bold text-ink leading-none truncate">\{brand\.title\}</);
+        expect(layout).toContain('<div className="flex items-center gap-1 sm:gap-2 shrink-0">');
+    });
+
+    it('render no version or commit in the footer, and the build gives them none to render', () => {
+        const layout = read('modularca.publicui/src/components/Layout.tsx');
+        const footer = layout.slice(layout.indexOf('<footer'), layout.indexOf('</footer>'));
+        expect(footer).not.toContain('<SourceNotice');
+        const notice = read('modularca.publicui/src/components/PublicSourceNotice.tsx');
+        for (const said of ['Source code', 'Third-party notices', '{links.license}', '{links.sourceHref}', '{links.noticesHref}'])
+            expect(notice, said).toContain(said);
+        for (const file of ['components/Layout.tsx', 'components/PublicSourceNotice.tsx', 'components/publicSource.ts', 'vite-env.d.ts']) {
+            const source = read('modularca.publicui/src', file);
+            expect(source, file).not.toMatch(/__APP_VERSION__|__APP_COMMIT__|__APP_BUILD_TIME__/);
+        }
+        expect(notice.slice(notice.indexOf('return ('))).not.toMatch(/version|commit|\{v/i);
+        expect(read('modularca.publicui/vite.config.ts')).not.toMatch(/__APP_VERSION__|__APP_COMMIT__|rev-parse/);
+    });
+
+    it('title each tab with its page heading', () => {
+        const manager = read('modularca.publicui/src/components/TitleManager.tsx');
+        expect(manager).toContain('document.title = tabTitle(pathname, owner);');
+        for (const [file, heading] of [['pages/CaCertificates.tsx', 'CA Certificates'], ['pages/CrlDownload.tsx', 'CRL Downloads']]) {
+            const source = read('modularca.publicui/src', file);
+            expect(source, file).toMatch(new RegExp(`<h1 [^>]*>${heading}</h1>`));
+        }
+    });
+});
+
+describe('the public CRL Downloads page', () => {
+    const page = read('modularca.publicui/src/pages/CrlDownload.tsx');
+
+    it('offers the delta CRL only where the list says a current one exists', () => {
+        const at = page.indexOf('/delta');
+        expect(at).toBeGreaterThan(-1);
+        expect(page.lastIndexOf('{offersDeltaCrl(ca) && (', at)).toBeGreaterThan(page.lastIndexOf('Download full CRL (DER)', at));
+        expect(page).toContain('Download delta CRL (DER)');
+        // Several CAs on one page: no download is the filled teal button.
+        expect(page).not.toContain('bg-accent');
+        expect(page).not.toMatch(/>\s*Full CRL\s*</);
+    });
+
+    it('shows the CRL number, when it was issued, until when it is valid and how often it is refreshed, in amber when past due', () => {
+        for (const said of ['CRL number', 'Issued', 'Valid until', 'ca.crlNumber', 'ca.crlThisUpdate', 'ca.crlNextUpdate', 'refreshText(ca.crlIntervalMinutes)'])
+            expect(page, said).toContain(said);
+        expect(page).toContain("ca.crlStale ? 'text-warn font-medium' : 'text-ink'");
+        expect(page).toContain('text-warn bg-warn-soft border border-warn/40');
+        expect(page).not.toContain('Next update due');
+        expect(page).not.toContain('Last generated');
+        // Public times keep their zone.
+        expect(page).toContain("timeZoneName: 'short'");
+    });
+
+    it('counts the certificates the current CRL lists, and offers no serial lookup', () => {
+        expect(page).toContain('revokedText(ca.crlEntryCount)');
+        expect(page).not.toMatch(/<input/);
+    });
+
+    it('gives each CA\'s distribution point and OCSP addresses with Copy, and one line under the intro about them', () => {
+        expect(page).toContain('<CopyAddress label="CRL distribution point" url={cdp} />');
+        expect(page).toContain('<CopyAddress label="OCSP responder" url={ocsp} />');
+        expect(page).toContain('{anyAddress');
+        expect(page).not.toContain('Revocation checking');
+        expect(page.indexOf('{anyAddress')).toBeLessThan(page.indexOf('{cas.map('));
+        expect(page).not.toContain('point to these CRL URLs');
+    });
+
+    it('names each CA as a link to its entry on CA Certificates, which keeps the subject and serial', () => {
+        expect(page).toContain('<Link to={caEntryLink(ca)}');
+        expect(page).toContain('{caDisplayName(ca)}');
+        expect(page).not.toContain('Subject:');
+        expect(page).not.toContain('Serial:');
     });
 });
 
 describe('the public CA Certificates page', () => {
     const page = read('modularca.publicui/src/pages/CaCertificates.tsx');
+
+    it('leads with the common name and shows the full subject in the details', () => {
+        expect(page).toContain('const friendlyName = caDisplayName(ca);');
+        expect(page).not.toContain('{ca.subjectDN || ca.name}');
+        expect(page).toContain('Subject:</span> <span className="text-ink">{ca.subjectDN || \'-\'}</span>');
+    });
+
+    it('gives the distribution point and OCSP addresses with Copy', () => {
+        expect(page).toContain('<CopyAddress label="CRL distribution point" url={cdp} />');
+        expect(page).toContain('<CopyAddress label="OCSP responder" url={ocsp} />');
+    });
 
     it('shows the SHA-256 fingerprint the list carries, grouped as the signed-in Trusted CAs page groups it', () => {
         expect(page).toContain('ca.sha256Fingerprint');
@@ -78,6 +215,26 @@ describe('the public CA Certificates page', () => {
         const grouping = "hex.match(/.{2}/g)?.join(':')";
         expect(page).toContain(grouping);
         expect(read('modularca.adminui/src/pages/self/CaInformation.tsx')).toContain(grouping);
+    });
+
+    it('copies the SHA-256 fingerprint as it copies the addresses', () => {
+        expect(page).toContain('<CopyButton text={colonised(fingerprint)} label="SHA-256 fingerprint" />');
+        expect(read('modularca.publicui/src/components/CopyAddress.tsx')).toContain('<CopyButton text={url} label={label} />');
+    });
+
+    it('offers PEM and DER as two equal outlined buttons, with which file to pick directly under them', () => {
+        expect(page).not.toContain('bg-accent');
+        expect(page.match(/className=\{OUTLINED\}/g)).toHaveLength(2);
+        const der = page.indexOf('Download DER');
+        const hint = page.indexOf('Which file:');
+        expect(hint).toBeGreaterThan(der);
+        expect(page.indexOf('<CopyAddress', der)).toBeGreaterThan(hint);
+    });
+
+    it('explains intermediates in the intro only when one is listed, and opens the only CA or the one the address names', () => {
+        expect(page).toContain('{listsIntermediate(cas) && \'');
+        expect(page).toContain('toggled[id] ?? startsExpanded(ca, cas.length, hash)');
+        expect(page).toContain('id={anchor}');
     });
 
     it('says which file to pick in one short line', () => {

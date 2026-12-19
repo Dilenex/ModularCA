@@ -35,10 +35,25 @@ namespace ModularCA.Core.Services;
 /// to a CA now, and a new CA is not that CA), so a new CA gets none; null otherwise. The row
 /// itself is left as it is.
 /// </param>
+/// <param name="CertProfileFromRequestProfile">
+/// True when the deciding row names no usable certificate profile and the certificate profile is
+/// the one its request profile designates (<see cref="ProtocolDefaults.RequestProfileLeadAsync(ModularCADbContext, Guid, IReadOnlyList{CertProfileEntity})"/>)
+/// rather than the built-in rule's.
+/// </param>
+/// <param name="RequestProfileLeadNotFollowed">
+/// True when the request profile designates certificate profiles but a new CA here can use none
+/// of them, so the built-in profile is used: a pair the request profile does not allow. Issuance
+/// still works; the creator of the CA is told.
+/// </param>
 public sealed record ProtocolDefault(
     string Protocol, bool Enabled, Guid? CertProfileId, string? CertProfileName, string Source, Guid? StoredCertProfileId,
     string? SetAsideCertProfileName = null, Guid? RequestProfileId = null, string? RequestProfileName = null,
-    string? SetAsideRequestProfileName = null);
+    string? SetAsideRequestProfileName = null, bool CertProfileFromRequestProfile = false, bool RequestProfileLeadNotFollowed = false);
+
+/// <summary>The certificate profile a request profile leads a protocol to (<see cref="ProtocolDefaults.RequestProfileLeadAsync(ModularCADbContext, Guid, IReadOnlyList{CertProfileEntity})"/>).</summary>
+/// <param name="Profile">The profile, or null when the caller keeps its own choice.</param>
+/// <param name="CannotFollow">True when the request profile designates profiles but the CA can use none of them.</param>
+public sealed record RequestProfileLead(CertProfileEntity? Profile, bool CannotFollow);
 
 /// <summary>
 /// What each protocol starts with on a CA created at run time
@@ -125,9 +140,25 @@ public static class ProtocolDefaults
     /// </summary>
     public static async Task<CertProfileEntity?> BuiltInLeafProfileAsync(
         ModularCADbContext db, Guid caId, Guid? spaceId, CancellationToken cancellationToken = default)
+        => (await UsableLeafProfilesAsync(db, caId, spaceId, cancellationToken)).FirstOrDefault();
+
+    /// <summary>
+    /// The leaf profiles the built-in rule may give a new CA <paramref name="caId"/> of
+    /// <paramref name="spaceId"/>, in the order it prefers them (<see cref="BuiltInLeafProfileAsync"/>
+    /// takes the first): those <c>CertProfileScope</c> admits for it, leaving out the profiles the
+    /// application finds by name and the infrastructure profiles.
+    /// </summary>
+    /// <param name="db">The database.</param>
+    /// <param name="caId">The CA's id, so a profile bound to it counts; empty when there is no CA yet.</param>
+    /// <param name="spaceId">The CA's space, or null.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <param name="noTracking">Reads the profiles without tracking them, for a caller that needs only their ids or names.</param>
+    public static async Task<List<CertProfileEntity>> UsableLeafProfilesAsync(
+        ModularCADbContext db, Guid caId, Guid? spaceId, CancellationToken cancellationToken = default, bool noTracking = false)
     {
         var reserved = SystemCertProfiles.Names.ToArray();
-        var candidates = await db.CertProfiles
+        var profiles = noTracking ? db.CertProfiles.AsNoTracking() : db.CertProfiles;
+        var candidates = await profiles
             .Where(cp => !cp.IsCaProfile
                 && !reserved.Contains(cp.Name)
                 && ((cp.SpaceId == null && cp.CertificateAuthorityId == null)
@@ -135,15 +166,66 @@ public static class ProtocolDefaults
             .OrderBy(cp => cp.Name == PreferredLeafProfileName ? 0 : 1).ThenBy(cp => cp.Name).ThenBy(cp => cp.Id)
             .ToListAsync(cancellationToken);
         var infrastructure = await InfrastructureCertProfiles.InfrastructureIdsAsync(db, candidates, cancellationToken);
-        return candidates.FirstOrDefault(cp => !infrastructure.Contains(cp.Id));
+        return candidates.Where(cp => !infrastructure.Contains(cp.Id)).ToList();
     }
+
+    /// <summary>
+    /// Whether the request profile of <paramref name="protocol"/> leads its certificate profile:
+    /// ACME, EST, SCEP and CMP. A row that names no certificate profile takes the one its request
+    /// profile designates (<see cref="RequestProfileLeadAsync(ModularCADbContext, Guid, IReadOnlyList{CertProfileEntity})"/>),
+    /// and a pair the request profile does not allow is refused when it is saved. MSAE is left
+    /// out: a Windows template names its own pair. OCSP issues nothing.
+    /// </summary>
+    /// <param name="protocol">The protocol, in any case.</param>
+    public static bool RequestProfileLeads(string protocol)
+        => protocol.Trim().ToUpperInvariant() is "ACME" or "EST" or "SCEP" or "CMP";
+
+    /// <summary>
+    /// The certificate profile the request profile <paramref name="requestProfileId"/> leads a
+    /// protocol to: of the profiles it designates with its inheritance applied, its default first
+    /// (<see cref="ModularCA.Core.Helpers.RequestProfileCertProfiles.DesignationAsync"/>), the
+    /// first that is among <paramref name="usable"/>. <see cref="RequestProfileLead.Profile"/> is
+    /// null when it designates none, does not exist, or none of its profiles can be used, and the
+    /// caller keeps its own choice; <see cref="RequestProfileLead.CannotFollow"/> says it was the
+    /// last, so the pair the caller stores is one the request profile does not allow.
+    /// </summary>
+    /// <param name="db">The database.</param>
+    /// <param name="requestProfileId">The request profile.</param>
+    /// <param name="usable">The profiles the CA may be given (<see cref="UsableLeafProfilesAsync"/>).</param>
+    public static async Task<RequestProfileLead> RequestProfileLeadAsync(ModularCADbContext db, Guid requestProfileId, IReadOnlyList<CertProfileEntity> usable)
+    {
+        if (await ModularCA.Core.Helpers.RequestProfileCertProfiles.DesignationAsync(db, requestProfileId) is not { } designation
+            || designation.Designated.Count == 0)
+            return new RequestProfileLead(null, false);
+        foreach (var id in designation.Designated)
+            if (usable.FirstOrDefault(cp => cp.Id == id) is { } profile)
+                return new RequestProfileLead(profile, false);
+        return new RequestProfileLead(null, true);
+    }
+
+    /// <summary>
+    /// <see cref="RequestProfileLeadAsync(ModularCADbContext, Guid, IReadOnlyList{CertProfileEntity})"/>
+    /// for the CA <paramref name="caId"/> of <paramref name="spaceId"/>, with the profiles
+    /// <see cref="UsableLeafProfilesAsync"/> gives it.
+    /// </summary>
+    /// <param name="db">The database.</param>
+    /// <param name="requestProfileId">The request profile.</param>
+    /// <param name="caId">The CA.</param>
+    /// <param name="spaceId">The CA's space, or null.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    public static async Task<RequestProfileLead> RequestProfileLeadAsync(
+        ModularCADbContext db, Guid requestProfileId, Guid caId, Guid? spaceId, CancellationToken cancellationToken = default)
+        => await RequestProfileLeadAsync(db, requestProfileId, await UsableLeafProfilesAsync(db, caId, spaceId, cancellationToken));
 
     /// <summary>
     /// What each protocol starts with on a CA created in <paramref name="spaceId"/> (null: an
     /// instance CA): for each of <see cref="Protocols"/>, the space's row when it has one, else
-    /// the instance's, else on under the built-in profile with no request profile. A row whose
+    /// the instance's, else on under the built-in profile with no request profile. A row that
+    /// names no certificate profile takes, for a protocol whose request profile leads
+    /// (<see cref="RequestProfileLeads"/>), the one its request profile designates when the CA can
+    /// use it, else the built-in profile. A row whose
     /// profile is gone, or can no longer be a default for the scope (<see cref="WhyNotDefaultAsync"/>),
-    /// keeps its switch and takes the built-in profile; the profile it names is reported as set
+    /// keeps its switch and is treated as naming none; the profile it names is reported as set
     /// aside, and the row is not changed. A row's request profile that is bound to a CA now
     /// (<see cref="MayBeRequestProfileDefault"/>) is set aside the same way, leaving none.
     /// </summary>
@@ -159,7 +241,8 @@ public static class ProtocolDefaults
             .Include(d => d.RequestProfile)
             .Where(d => d.SpaceId == null || d.SpaceId == spaceId)
             .ToListAsync(cancellationToken);
-        var builtIn = await BuiltInLeafProfileAsync(db, caId, spaceId, cancellationToken);
+        var usable = await UsableLeafProfilesAsync(db, caId, spaceId, cancellationToken);
+        var builtIn = usable.FirstOrDefault();
         var infrastructure = await InfrastructureCertProfiles.InfrastructureIdsAsync(
             db, rows.Where(d => d.CertProfile != null).Select(d => d.CertProfile!).DistinctBy(p => p.Id).ToList(), cancellationToken);
 
@@ -171,12 +254,16 @@ public static class ProtocolDefaults
             var source = row == null ? SourceBuiltIn : row.SpaceId == null ? SourceInstance : SourceSpace;
             var named = row?.CertProfile != null && TakesProfile(protocol) ? row.CertProfile : null;
             var stored = named != null && MayBeDefault(named, spaceId) && !infrastructure.Contains(named.Id) ? named : null;
-            var profile = stored ?? builtIn;
             var namedRequest = row?.RequestProfile != null && TakesProfile(protocol) ? row.RequestProfile : null;
             var request = namedRequest != null && MayBeRequestProfileDefault(namedRequest.CertificateAuthorityId) ? namedRequest : null;
+            var lead = stored == null && request != null && RequestProfileLeads(protocol)
+                ? await RequestProfileLeadAsync(db, request.Id, usable)
+                : new RequestProfileLead(null, false);
+            var profile = stored ?? lead.Profile ?? builtIn;
             resolved.Add(new ProtocolDefault(protocol, row?.IsEnabled ?? true, profile?.Id, profile?.Name, source, stored?.Id,
                 named != null && stored == null ? named.Name : null,
-                request?.Id, request?.Name, namedRequest != null && request == null ? namedRequest.Name : null));
+                request?.Id, request?.Name, namedRequest != null && request == null ? namedRequest.Name : null,
+                CertProfileFromRequestProfile: lead.Profile != null, RequestProfileLeadNotFollowed: lead.CannotFollow && profile != null));
         }
         return resolved;
     }

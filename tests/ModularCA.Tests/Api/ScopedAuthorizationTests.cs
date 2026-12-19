@@ -58,6 +58,14 @@ public sealed class ScopedAuthorizationTests
 
     private static IDistributedCache NewCache() => new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions()));
 
+    /// <summary>A member of a custom system group holding ca.manage alone: what the SystemOperator policy asks.</summary>
+    private static Guid SystemCaManager(ControlledUserWorld w)
+    {
+        var group = w.Group("system-ca-managers", null, null, null, system: true);
+        w.Db.CapabilityGrants.Add(new CapabilityGrantEntity { GroupId = group.Id, Capability = Capabilities.CaManage });
+        return w.User("system-ca-manager", group);
+    }
+
     private static string StepUp(IDistributedCache cache, Guid actor, string op, Guid? target = null)
     {
         var token = Guid.NewGuid().ToString("N");
@@ -354,8 +362,9 @@ public sealed class ScopedAuthorizationTests
 
     /// <summary>
     /// The OID catalog is read by anyone who can view certificates, because the profile editor
-    /// is built from it, and written only by a system operator. A policy on the class used to
-    /// stack on the read, so only a system operator could read it either.
+    /// is built from it, and written only with ca.manage at system scope. A policy on the class used to
+    /// stack on the read, so only a system operator could read it either. Since 0.4.7 the Operator
+    /// role holds no ca.manage, so the system-operator group reads the catalog but does not change it.
     /// </summary>
     [Fact]
     public async Task The_oid_catalog_is_read_by_auditors_and_written_only_at_system_scope()
@@ -363,6 +372,7 @@ public sealed class ScopedAuthorizationTests
         var w = new ControlledUserWorld();
         var caAuditor = w.User("oid-auditor", w.Group("a1-oid-auditor", w.SpaceA, w.CaA1, "Auditor"));
         var nobody = w.User("oid-nobody");
+        var systemManager = SystemCaManager(w);
         await w.Db.SaveChangesAsync();
 
         foreach (var reader in new[] { caAuditor, w.A1AdminUser, w.Auditor, w.Operator, w.SystemAdmin })
@@ -371,7 +381,8 @@ public sealed class ScopedAuthorizationTests
 
         foreach (var write in new[] { "Create", "Delete" })
         {
-            Assert.True(await PolicyAllows(w, w.Operator, "AdminOidController", write));
+            Assert.True(await PolicyAllows(w, systemManager, "AdminOidController", write));
+            Assert.False(await PolicyAllows(w, w.Operator, "AdminOidController", write));
             Assert.True(await PolicyAllows(w, w.SystemAdmin, "AdminOidController", write));
             Assert.False(await PolicyAllows(w, caAuditor, "AdminOidController", write));
             Assert.False(await PolicyAllows(w, w.A1AdminUser, "AdminOidController", write));
@@ -491,14 +502,17 @@ public sealed class ScopedAuthorizationTests
     }
 
     /// <summary>
-    /// The notification page's email summary stays readable by a system operator, without any
-    /// credential, while the full configuration does not.
+    /// The notification page's email summary stays readable by a holder of ca.manage at system scope
+    /// (the SystemOperator policy), without any credential, while the full configuration does not.
+    /// Since 0.4.7 the built-in system-operator group holds no ca.manage and does not reach it.
     /// </summary>
     [Fact]
     public async Task A_system_operator_reads_the_email_summary_without_credentials()
     {
         var w = new ControlledUserWorld();
-        Assert.True(await PolicyAllows(w, w.Operator, "AdminNotificationController", "GetDelivery"));
+        var systemManager = SystemCaManager(w);
+        Assert.True(await PolicyAllows(w, systemManager, "AdminNotificationController", "GetDelivery"));
+        Assert.False(await PolicyAllows(w, w.Operator, "AdminNotificationController", "GetDelivery"));
         Assert.False(await PolicyAllows(w, w.A1AdminUser, "AdminNotificationController", "GetDelivery"));
 
         var config = new SystemConfig();
@@ -506,7 +520,7 @@ public sealed class ScopedAuthorizationTests
         config.Email.Password = "smtp-secret";
         config.Email.OAuth2ClientSecret = "oauth-secret";
         config.Webhook.Endpoints = [new WebhookEndpoint { Url = "https://hooks.example/private-path?t=1", Secret = "whsec-value", Events = ["CertRevoked"] }];
-        var controller = New(Ns + "AdminNotificationController", w.Operator, w.Db, null, null, config);
+        var controller = New(Ns + "AdminNotificationController", systemManager, w.Db, null, null, config);
         var ok = Assert.IsType<OkObjectResult>(controller.GetType().GetMethod("GetDelivery")!.Invoke(controller, null));
         var json = JsonSerializer.Serialize(ok.Value);
         Assert.Contains("smtp.example", json);
@@ -908,6 +922,6 @@ public sealed class ScopedAuthorizationTests
         OpenCeremony(w, $"{{\"ChangeType\":\"AssignRole\",\"RoleId\":\"{role.Id}\",\"SpaceId\":");
         var tiers = await w.Controlled.TiersConferredByRoleAsync(role.Id, new[] { Capabilities.SystemManage, Capabilities.CaManage });
         Assert.Contains(new ControlledTier(ControlledTierLevel.SystemAdmin, null), tiers);
-        Assert.Contains(new ControlledTier(ControlledTierLevel.SystemOperator, null), tiers);
+        Assert.Contains(new ControlledTier(ControlledTierLevel.SystemManager, null), tiers);
     }
 }

@@ -17,6 +17,7 @@ import { CronText } from './schedulerUi';
 import { listDate } from './listDisplay';
 import { type CaCrlRow, crlRowName, disableMessage, overlapText, toTimeSpan } from './crlStatus';
 import { CrlIntervalField, CrlOverlapField } from './crlScheduleFields';
+import { crlScheduleTabTitle, useRecordTitle } from '../hooks/useRecordTitle';
 
 /// <summary>
 /// One CRL schedule: its CA's current CRL and the schedule. Edit changes the intervals, the overlap
@@ -73,6 +74,7 @@ const CrlScheduleDetail: React.FC = () => {
     }, [id, refresh]);
 
     const dirty = JSON.stringify(form) !== JSON.stringify(initialForm);
+    useRecordTitle(crlScheduleTabTitle(current ? crlRowName(current) : schedule?.caName));
 
     const handleSave = async () => {
         if (!schedule) return;

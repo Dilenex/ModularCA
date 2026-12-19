@@ -17,7 +17,7 @@ namespace ModularCA.Shared.Interfaces
         /// </summary>
         /// <param name="csrId">The approved CSR to issue against.</param>
         /// <param name="notBefore">Optional explicit start; defaults to now, backdated for clock skew.</param>
-        /// <param name="notAfter">Optional explicit expiry; defaults to the cert profile's maximum.</param>
+        /// <param name="notAfter">Optional explicit expiry; defaults to the cert profile's default validity, or its maximum for a service certificate.</param>
         /// <param name="ceilingEnforcement">
         /// Whether this call site lets the space's <c>ValidityCeilingBehavior</c> refuse an
         /// over-reaching request. Leave at the default on any path whose caller cannot see or

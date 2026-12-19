@@ -1,33 +1,19 @@
 import { useEffect } from 'react';
-import { useLocation, matchPath } from 'react-router-dom';
+import { useLocation } from 'react-router-dom';
+import { usePublicCas } from '../hooks/usePublicCas';
+import { ownerName, tabTitle } from '../pages/publicCa';
 
 /**
- * Sets the browser tab title per route. Mounted once inside the Router; on navigation it resolves the
- * current path to a friendly name and sets document.title to "<Page> · ModularCA". Ordered
- * most-specific → least-specific (first match wins); matchPath uses end:true so list routes don't
- * swallow deeper paths.
+ * Sets the browser tab title per route, mounted once inside the Router: the page's heading,
+ * followed by whose CA this is once the CA list says (see `tabTitle`).
  */
-const SUFFIX = 'ModularCA';
-
-const ROUTE_TITLES: Array<[string, string]> = [
-    ['/certificates', 'CA Certificates'],
-    ['/crl', 'CRL'],
-    ['/', 'Home'],
-];
-
-function titleForPath(pathname: string): string | null {
-    for (const [pattern, title] of ROUTE_TITLES) {
-        if (matchPath(pattern, pathname)) return title;
-    }
-    return null;
-}
-
 const TitleManager: React.FC = () => {
     const { pathname } = useLocation();
+    const { cas } = usePublicCas();
+    const owner = ownerName(cas);
     useEffect(() => {
-        const t = titleForPath(pathname);
-        document.title = t ? `${t} · ${SUFFIX}` : SUFFIX;
-    }, [pathname]);
+        document.title = tabTitle(pathname, owner);
+    }, [pathname, owner]);
     return null;
 };
 

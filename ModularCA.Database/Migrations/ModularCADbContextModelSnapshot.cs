@@ -232,6 +232,9 @@ namespace ModularCA.Database.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("CertificateAuthorityId")
+                        .HasColumnType("uuid");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -243,8 +246,11 @@ namespace ModularCA.Database.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("HmacKey")
-                        .IsRequired()
                         .HasColumnType("text");
+
+                    b.Property<string>("HmacKeyWrapped")
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
 
                     b.Property<bool>("IsUsed")
                         .HasColumnType("boolean");
@@ -261,6 +267,8 @@ namespace ModularCA.Database.Migrations
                         .HasColumnType("uuid");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("CertificateAuthorityId");
 
                     b.HasIndex("KeyId")
                         .IsUnique();
@@ -1186,6 +1194,10 @@ namespace ModularCA.Database.Migrations
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("ValidityPeriodDefault")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
                     b.Property<string>("ValidityPeriodMax")
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
@@ -1241,6 +1253,9 @@ namespace ModularCA.Database.Migrations
 
                     b.Property<string>("EncryptionCertSerialNumber")
                         .HasColumnType("text");
+
+                    b.Property<Guid?>("EnrollmentTokenId")
+                        .HasColumnType("uuid");
 
                     b.Property<DateTime?>("HeldKeyDeliveredAt")
                         .HasColumnType("timestamp with time zone");
@@ -1334,6 +1349,8 @@ namespace ModularCA.Database.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("CertProfileId");
+
+                    b.HasIndex("EnrollmentTokenId");
 
                     b.HasIndex("Id")
                         .HasDatabaseName("IX_CertificateRequests_StoredKeyAwaitingRewrap")
@@ -2074,12 +2091,22 @@ namespace ModularCA.Database.Migrations
                     b.Property<int>("MaxUses")
                         .HasColumnType("integer");
 
+                    b.Property<string>("Name")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<bool>("NamedTarget")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("Protocol")
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
                     b.Property<Guid?>("RequestProfileId")
                         .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("RevokedAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("SANRestriction")
                         .HasMaxLength(500)
@@ -4849,6 +4876,14 @@ namespace ModularCA.Database.Migrations
                         .IsRequired();
 
                     b.Navigation("Authorization");
+                });
+
+            modelBuilder.Entity("ModularCA.Shared.Entities.AcmeEabKeyEntity", b =>
+                {
+                    b.HasOne("ModularCA.Shared.Entities.CertificateAuthorityEntity", null)
+                        .WithMany()
+                        .HasForeignKey("CertificateAuthorityId")
+                        .OnDelete(DeleteBehavior.Cascade);
                 });
 
             modelBuilder.Entity("ModularCA.Shared.Entities.AcmeOrderEntity", b =>

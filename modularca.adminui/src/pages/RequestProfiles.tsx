@@ -6,7 +6,7 @@ import { useStepUp } from '../components/StepUpMfaContext';
 import { useToast } from '@shared/context/ToastContext';
 import { Tag } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
-import { DrawerUsedBy, ProfileDeleteModal } from './profiles/ProfileUsedBy';
+import { DrawerUsedBy, UnusedTag, ProfileDeleteModal } from './profiles/ProfileUsedBy';
 import { requestCertProfileText } from './profiles/profileColumns';
 import { DataTable, DataTableColumn, DataTableBulkAction } from '@shared/components/DataTable';
 import { Capabilities, StepUpOps } from '@shared/generated';
@@ -45,7 +45,7 @@ const RequestProfiles: React.FC = () => {
     const { requireStepUp } = useStepUp();
     const { showToast } = useToast();
     const { can } = useAuth();
-    const systemCertRevoke = can(Capabilities.CertRevoke);
+    const systemCaManage = can(Capabilities.CaManage);
     const [profiles, setProfiles] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
@@ -133,6 +133,7 @@ const RequestProfiles: React.FC = () => {
                     {p.inheritanceEnabled && p.inheritsFromId && (
                         <span className="px-2 py-0.5 text-[10px] rounded bg-accent-soft text-accent-ink border border-accent/40 shrink-0">Inherits: {resolveParentName(p.inheritsFromId)}</span>
                     )}
+                    <UnusedTag profile={p} />
                 </span>
             ),
         },
@@ -143,7 +144,7 @@ const RequestProfiles: React.FC = () => {
     ];
 
     const bulkActions: DataTableBulkAction<any>[] = [
-        { label: 'Delete', single: true, variant: 'danger', onClick: (rows) => setConfirmDelete(rows[0]), enabledFor: (p) => mayChangeProfile(isUnboundRequestProfile(p), systemCertRevoke) },
+        { label: 'Delete', single: true, variant: 'danger', onClick: (rows) => setConfirmDelete(rows[0]), enabledFor: (p) => mayChangeProfile(isUnboundRequestProfile(p), systemCaManage) },
     ];
 
     return (

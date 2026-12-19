@@ -95,6 +95,104 @@ export function systemProfileFindings(hierarchy: any[]): SystemProfileFinding[] 
     return found.sort((a, b) => a.caName.localeCompare(b.caName) || a.protocol.localeCompare(b.protocol));
 }
 
+/**
+ * The one severity of a protocol that is switched on but cannot run on its CA, read by every page
+ * that says so: System Health and the Dashboard's Needs attention (`tone`), the notices on the CA
+ * page and in the protocol drawer (`severity`), and the Protocol Configuration, ACME and CA
+ * Services tables (`badge`, `textClass`). A warning, amber: the CA and every other protocol keep
+ * working, and the readiness check does not count it.
+ */
+export const PROTOCOL_CANNOT_RUN = {
+    tone: 'warn',
+    severity: 'warning',
+    badge: 'held',
+    textClass: 'text-warn',
+} as const;
+
+/**
+ * The one severity of a protocol that runs but is set up so that some clients or requests are
+ * not served as intended: one issuing under a system profile, CMP with no CMP signer on a CA
+ * whose certificate cannot sign its responses, and a certificate profile its request profile
+ * does not allow. A warning, amber, on System Health and the Dashboard's Needs attention.
+ */
+export const PROTOCOL_MISCONFIGURED = { tone: 'warn', severity: 'warning' } as const;
+
+/** An enabled CMP configuration on a CA with no CMP signing certificate. */
+export interface CmpSignerFinding {
+    caId: string;
+    caName: string;
+}
+
+/**
+ * Every enabled CMP configuration on an enabled CA with no CMP signing certificate whose own
+ * certificate does not carry digitalSignature (or cannot be read): signature-protected responses
+ * are then signed with a certificate OpenSSL-based clients reject. The server says the same at
+ * start ("[CMP WARNING]"); the CMP settings call it a warning on the same terms
+ * (`cmpSignerNotice`). From the hierarchy feed, children included, ordered by CA name.
+ */
+export function cmpSignerFindings(hierarchy: any[]): CmpSignerFinding[] {
+    const found: CmpSignerFinding[] = [];
+    const walk = (cas: any[]) => {
+        for (const ca of cas || []) {
+            const cmpOn = (ca?.protocolConfigs || []).some((c: any) => c?.enabled && String(c?.protocol || '').toUpperCase() === 'CMP');
+            if (cmpOn && ca?.isEnabled !== false && !ca?.cmpSigningCertificateId && ca?.certificate?.carriesDigitalSignature !== true)
+                found.push({ caId: ca.id, caName: ca.name || ca.label || ca.id });
+            walk(ca?.children);
+        }
+    };
+    walk(hierarchy);
+    return found.sort((a, b) => a.caName.localeCompare(b.caName));
+}
+
+/** An enabled protocol whose request profile does not allow its certificate profile. */
+export interface ProfileNotAllowedFinding {
+    caId: string;
+    caName: string;
+    protocol: string;
+    /** The server's sentence (MCA-CFG-022), naming the profiles it allows. */
+    message: string;
+}
+
+/**
+ * Every enabled protocol configuration whose request profile does not allow its certificate
+ * profile (`certProfileNotAllowed` in the hierarchy feed): the protocol still issues under it,
+ * but the two disagree. Children included, ordered by CA name and protocol.
+ */
+export function profileNotAllowedFindings(hierarchy: any[]): ProfileNotAllowedFinding[] {
+    const found: ProfileNotAllowedFinding[] = [];
+    const walk = (cas: any[]) => {
+        for (const ca of cas || []) {
+            for (const config of ca?.protocolConfigs || []) {
+                if (!config?.enabled || typeof config?.certProfileNotAllowed !== 'string' || !config.certProfileNotAllowed) continue;
+                found.push({ caId: ca.id, caName: ca.name || ca.label || ca.id, protocol: String(config.protocol).toUpperCase(), message: config.certProfileNotAllowed });
+            }
+            walk(ca?.children);
+        }
+    };
+    walk(hierarchy);
+    return found.sort((a, b) => a.caName.localeCompare(b.caName) || a.protocol.localeCompare(b.protocol));
+}
+
+/**
+ * The catalog code (MCA-...) of the refusal a request meets for each advisory reason that has
+ * one. The other reasons are internal identifiers, so a notice shows no code for them.
+ */
+const ADVISORY_CATALOG_CODES: Record<string, string> = {
+    CaDisabled: 'MCA-CFG-015',
+    CaCertificateRevoked: 'MCA-CFG-004',
+    CaCertificateOutsideValidity: 'MCA-CFG-014',
+    PqcOnlyCaStopped: 'MCA-POL-003',
+    PqcOnlyScepUnavailable: 'MCA-POL-004',
+    ProtocolIssuesUnderSystemProfile: 'MCA-CFG-025',
+};
+
+/** The code a notice shows for an advisory: its catalog code, a reason already in that form, or none. */
+export function advisoryCode(reason: string | null | undefined): string | undefined {
+    if (!reason) return undefined;
+    if (/^MCA-[A-Z]{3}-\d{3}$/.test(reason)) return reason;
+    return ADVISORY_CATALOG_CODES[reason];
+}
+
 /** The advisories the server attached to one protocol configuration; empty when there are none. */
 export function advisoriesOf(config: any): ProtocolAdvisory[] {
     return Array.isArray(config?.advisories) ? (config.advisories as ProtocolAdvisory[]) : [];

@@ -198,7 +198,7 @@ export default function SpaceModelDiagram() {
                 <div className="bg-sunken rounded p-4 data-mono mb-4">
                     system-super&nbsp;&nbsp;&nbsp;&nbsp;-- Full access to everything (superuser)<br />
                     system-admin&nbsp;&nbsp;&nbsp;&nbsp;-- Full platform administration<br />
-                    system-operator -- Manage all CAs and certificates<br />
+                    system-operator -- Approve, issue and revoke certificates on all CAs, and approve their key ceremonies<br />
                     system-auditor&nbsp;&nbsp;-- Read-only access to all audit data
                 </div>
                 <div className="border-l-4 border-warn bg-warn-soft p-4 rounded-r mb-4">
@@ -230,7 +230,7 @@ export default function SpaceModelDiagram() {
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">Operator</td>
                             <td className="py-2 pr-4 data-mono">1</td>
-                            <td className="py-2">Operational: issue/revoke certificates, approve requests, generate CRLs</td>
+                            <td className="py-2">Operational: approve, issue and revoke certificates, enrollment credentials; across a space or the instance, approve key ceremonies. No CA settings</td>
                         </tr>
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">Auditor</td>
@@ -375,7 +375,7 @@ export default function SpaceModelDiagram() {
                     <li>A capability held at system scope (system operator, system auditor and the like) opens every space for that capability only: a system auditor who also operates one CA sees the audit views of every space, and operator configuration only in the space of that CA</li>
                     <li>CA labels and names are unique across the instance, so a label in a URL names one CA</li>
                     <li>A certificate profile is used only by a CA of its own scope, whatever the protocol</li>
-                    <li>The Admin UI's scope switcher narrows what a caller may see; it never widens it</li>
+                    <li>The Management Console's scope switcher narrows what a caller may see; it never widens it</li>
                 </ul>
                 <Diagram
                     label="How a signed-in request is fenced: the fence is resolved from the caller's groups, grants and roles, narrowed to the capability the endpoint asks for, and opens every space only when that capability is held at system scope."

@@ -52,7 +52,7 @@ public sealed class PublicDisclosureEndpointTests
     }
 
     /// <summary>Seeds an enabled CA with its certificate, and an ACME row when <paramref name="acme"/> is set.</summary>
-    private static (CertificateAuthorityEntity Ca, X509Certificate2 Cert) SeedCa(
+    internal static (CertificateAuthorityEntity Ca, X509Certificate2 Cert) SeedCa(
         ModularCADbContext db, string name, string? label, Guid? space, bool? acme, bool enabled = true, bool ssh = false)
     {
         var cert = SelfSignedCa($"CN={name}");
@@ -116,10 +116,10 @@ public sealed class PublicDisclosureEndpointTests
 
     // ---- /api/v1/public/ca -----------------------------------------------------------------
 
-    private static async Task<JsonElement> PublicCaListAsync(ModularCADbContext db)
+    internal static async Task<JsonElement> PublicCaListAsync(ModularCADbContext db, IFeatureFlagService? flags = null)
     {
         var type = ApiAssembly.TypeNamed(Ns + "Public.PublicCaCertController");
-        var controller = (ControllerBase)Activator.CreateInstance(type, new CertificateStore(db), db, new CaServiceUrlService(db))!;
+        var controller = (ControllerBase)Activator.CreateInstance(type, new CertificateStore(db), db, new CaServiceUrlService(db), flags ?? new FlagStub("OCSP.Enabled"))!;
         controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
         var result = await (Task<IActionResult>)type.GetMethod("ListCAs")!.Invoke(controller, null)!;
         return Json(Assert.IsType<OkObjectResult>(result).Value);
@@ -135,7 +135,8 @@ public sealed class PublicDisclosureEndpointTests
 
         Assert.Equal(
             [
-                "caIssuerUrls", "cdpUrls", "isDefault", "isRoot", "issuer", "keyAlgorithm", "keySize", "label",
+                "caIssuerUrls", "cdpUrls", "crlEntryCount", "crlIntervalMinutes", "crlNextUpdate", "crlNumber", "crlStale", "crlThisUpdate",
+                "deltaCrlAvailable", "isDefault", "isRoot", "issuer", "keyAlgorithm", "keySize", "label",
                 "lastCrlGenerated", "name", "notAfter", "notBefore", "ocspUrls", "serialNumber",
                 "sha256Fingerprint", "signatureAlgorithm", "subjectDN", "type",
             ],
@@ -157,6 +158,259 @@ public sealed class PublicDisclosureEndpointTests
         Assert.Equal(expected, row.GetProperty("sha256Fingerprint").GetString());
         Assert.Equal(cert.GetCertHashString(HashAlgorithmName.SHA256), row.GetProperty("sha256Fingerprint").GetString());
         Assert.Matches("^[0-9A-F]{64}$", expected);
+    }
+
+    /// <summary>Gives <paramref name="ca"/> a full CRL schedule and, when <paramref name="deltaNextUpdate"/> is set, a delta CRL.</summary>
+    internal static void SeedCrls(ModularCADbContext db, CertificateAuthorityEntity ca, long number, DateTime thisUpdate, DateTime nextUpdate, DateTime? deltaNextUpdate = null)
+    {
+        var full = new CrlConfigurationEntity { Name = $"{ca.Name} full", CaCertificateId = ca.CertificateId!.Value, IssuerDN = ca.Certificate!.SubjectDN };
+        db.CrlConfigurations.Add(full);
+        // An older full CRL, which the list must not report.
+        db.Crls.Add(new CrlEntity { Id = Guid.NewGuid(), TaskId = full.TaskId, IssuerName = ca.Certificate.SubjectDN!, CrlNumber = number - 1, ThisUpdate = thisUpdate.AddHours(-1), NextUpdate = nextUpdate.AddHours(-1), RawData = [1] });
+        db.Crls.Add(new CrlEntity { Id = Guid.NewGuid(), TaskId = full.TaskId, IssuerName = ca.Certificate.SubjectDN!, CrlNumber = number, ThisUpdate = thisUpdate, NextUpdate = nextUpdate, GeneratedAt = thisUpdate, RawData = [1] });
+        if (deltaNextUpdate is DateTime dn)
+        {
+            var delta = new CrlConfigurationEntity { Name = $"{ca.Name} delta", CaCertificateId = ca.CertificateId!.Value, IssuerDN = ca.Certificate.SubjectDN, IsDelta = true };
+            db.CrlConfigurations.Add(delta);
+            db.Crls.Add(new CrlEntity { Id = Guid.NewGuid(), TaskId = delta.TaskId, IssuerName = ca.Certificate.SubjectDN!, CrlNumber = number + 1, IsDelta = true, BaseCrlNumber = number, ThisUpdate = dn.AddMinutes(-30), NextUpdate = dn, RawData = [1] });
+        }
+        db.SaveChanges();
+    }
+
+    internal static JsonElement Row(JsonElement list, string name)
+        => list.EnumerateArray().Single(r => r.GetProperty("name").GetString() == name);
+
+    [Fact]
+    public async Task The_anonymous_ca_list_gives_the_latest_full_crl_number_and_dates_and_flags_one_past_its_next_update()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var now = DateTime.UtcNow;
+        var (fresh, _) = SeedCa(db, "Fresh", "fresh", space: null, acme: null);
+        var (stale, _) = SeedCa(db, "Stale", "stale", space: null, acme: null);
+        SeedCa(db, "None", "none", space: null, acme: null);
+        SeedCrls(db, fresh, 42, now.AddMinutes(-10), now.AddMinutes(50));
+        SeedCrls(db, stale, 7, now.AddDays(-2), now.AddDays(-1));
+
+        var list = await PublicCaListAsync(db);
+
+        var f = Row(list, "Fresh");
+        Assert.Equal(42, f.GetProperty("crlNumber").GetInt64());
+        Assert.Equal(now.AddMinutes(-10), f.GetProperty("crlThisUpdate").GetDateTime().ToUniversalTime(), TimeSpan.FromSeconds(1));
+        Assert.Equal(now.AddMinutes(50), f.GetProperty("crlNextUpdate").GetDateTime().ToUniversalTime(), TimeSpan.FromSeconds(1));
+        Assert.EndsWith("Z", f.GetProperty("crlNextUpdate").GetString());
+        Assert.False(f.GetProperty("crlStale").GetBoolean());
+
+        var s = Row(list, "Stale");
+        Assert.Equal(7, s.GetProperty("crlNumber").GetInt64());
+        Assert.True(s.GetProperty("crlStale").GetBoolean());
+
+        var n = Row(list, "None");
+        Assert.Equal(JsonValueKind.Null, n.GetProperty("crlNumber").ValueKind);
+        Assert.Equal(JsonValueKind.Null, n.GetProperty("crlNextUpdate").ValueKind);
+        Assert.False(n.GetProperty("crlStale").GetBoolean());
+    }
+
+    [Fact]
+    public async Task The_anonymous_ca_list_offers_a_delta_crl_only_when_a_current_one_exists()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var now = DateTime.UtcNow;
+        var (current, _) = SeedCa(db, "Current Delta", "current", space: null, acme: null);
+        var (expired, _) = SeedCa(db, "Expired Delta", "expired", space: null, acme: null);
+        var (noDelta, _) = SeedCa(db, "No Delta", "no-delta", space: null, acme: null);
+        var (retired, _) = SeedCa(db, "Retired Key", "retired", space: null, acme: null);
+        SeedCrls(db, current, 10, now.AddMinutes(-10), now.AddHours(1), deltaNextUpdate: now.AddMinutes(20));
+        SeedCrls(db, expired, 10, now.AddMinutes(-10), now.AddHours(1), deltaNextUpdate: now.AddMinutes(-5));
+        SeedCrls(db, noDelta, 10, now.AddMinutes(-10), now.AddHours(1));
+        SeedCrls(db, retired, 10, now.AddMinutes(-10), now.AddHours(1), deltaNextUpdate: now.AddMinutes(20));
+        db.CaKeyGenerations.Add(new CaKeyGenerationEntity { CertificateAuthorityId = retired.Id, HeadCertificateId = retired.CertificateId!.Value, Generation = 1, State = CaKeyGenerationEntity.StateRetired });
+        db.SaveChanges();
+
+        var list = await PublicCaListAsync(db);
+
+        Assert.True(Row(list, "Current Delta").GetProperty("deltaCrlAvailable").GetBoolean());
+        Assert.False(Row(list, "Expired Delta").GetProperty("deltaCrlAvailable").GetBoolean());
+        Assert.False(Row(list, "No Delta").GetProperty("deltaCrlAvailable").GetBoolean());
+        Assert.False(Row(list, "Retired Key").GetProperty("deltaCrlAvailable").GetBoolean());
+        // The delta's own number is not the CRL number the list reports.
+        Assert.Equal(10, Row(list, "Current Delta").GetProperty("crlNumber").GetInt64());
+    }
+
+    [Fact]
+    public async Task The_anonymous_ca_list_gives_the_distribution_point_and_ocsp_addresses_certificates_carry_and_no_ocsp_where_none_answers()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var (on, _) = SeedCa(db, "Ocsp On", "ocsp-on", space: null, acme: null);
+        var (off, _) = SeedCa(db, "Ocsp Off", "ocsp-off", space: null, acme: null);
+        var (bare, _) = SeedCa(db, "No Base", "no-base", space: null, acme: null);
+        db.CaServiceUrls.Add(new CaServiceUrlEntity { CaCertificateId = on.CertificateId!.Value, PublicBaseUrl = "http://pki.example.test" });
+        db.CaServiceUrls.Add(new CaServiceUrlEntity { CaCertificateId = off.CertificateId!.Value, PublicBaseUrl = "http://pki.example.test" });
+        db.CaProtocolConfigs.Add(new CaProtocolConfigEntity { CaId = off.Id, Protocol = "OCSP", IsEnabled = false });
+        db.SaveChanges();
+
+        var list = await PublicCaListAsync(db);
+
+        var o = Row(list, "Ocsp On");
+        Assert.Equal(["http://pki.example.test/crl/ocsp-on"], o.GetProperty("cdpUrls").EnumerateArray().Select(e => e.GetString()!).ToArray());
+        Assert.Equal(["http://pki.example.test/ocsp"], o.GetProperty("ocspUrls").EnumerateArray().Select(e => e.GetString()!).ToArray());
+        var f = Row(list, "Ocsp Off");
+        Assert.Equal(["http://pki.example.test/crl/ocsp-off"], f.GetProperty("cdpUrls").EnumerateArray().Select(e => e.GetString()!).ToArray());
+        Assert.Empty(f.GetProperty("ocspUrls").EnumerateArray());
+        Assert.Empty(Row(list, "No Base").GetProperty("cdpUrls").EnumerateArray());
+        Assert.Empty(Row(list, "No Base").GetProperty("ocspUrls").EnumerateArray());
+
+        // With the OCSP feature off, no CA gives an OCSP address.
+        var flagOff = await PublicCaListAsync(db, new FlagStub());
+        Assert.Empty(Row(flagOff, "Ocsp On").GetProperty("ocspUrls").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task The_anonymous_ca_list_says_nothing_of_a_ca_it_does_not_list()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var now = DateTime.UtcNow;
+        var (listed, _) = SeedCa(db, "Listed", "listed", space: Guid.NewGuid(), acme: null);
+        var (disabled, _) = SeedCa(db, "Hidden Disabled", "hidden-disabled", space: null, acme: null, enabled: false);
+        var (signing, _) = SeedCa(db, "System Signing CA", "system-signing-ca", space: null, acme: null);
+        SeedCrls(db, listed, 5, now.AddMinutes(-10), now.AddHours(1));
+        SeedCrls(db, disabled, 900, now.AddMinutes(-10), now.AddHours(1), deltaNextUpdate: now.AddMinutes(20));
+        SeedCrls(db, signing, 901, now.AddMinutes(-10), now.AddHours(1), deltaNextUpdate: now.AddMinutes(20));
+        db.CaServiceUrls.Add(new CaServiceUrlEntity { CaCertificateId = disabled.CertificateId!.Value, PublicBaseUrl = "http://hidden.example.test" });
+        db.CaServiceUrls.Add(new CaServiceUrlEntity { CaCertificateId = signing.CertificateId!.Value, PublicBaseUrl = "http://signing.example.test" });
+        db.SaveChanges();
+
+        var list = await PublicCaListAsync(db);
+
+        var row = Assert.Single(list.EnumerateArray().ToList());
+        Assert.Equal("Listed", row.GetProperty("name").GetString());
+        Assert.Equal(5, row.GetProperty("crlNumber").GetInt64());
+        Assert.False(row.GetProperty("deltaCrlAvailable").GetBoolean());
+        var text = list.GetRawText();
+        foreach (var unseen in new[] { "Hidden", "Signing", "hidden.example.test", "signing.example.test", listed.SpaceId!.Value.ToString(), listed.Id.ToString() })
+            Assert.DoesNotContain(unseen, text, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>A DER full CRL signed by a throwaway CA, listing <paramref name="entries"/> revoked serials.</summary>
+    internal static byte[] SignedCrl(int entries)
+    {
+        var issuer = TestCaMaterial.CreateCa("CN=Counted CA, O=Example");
+        var gen = new Org.BouncyCastle.X509.X509V2CrlGenerator();
+        gen.SetIssuerDN(issuer.Certificate.SubjectDN);
+        gen.SetThisUpdate(DateTime.UtcNow);
+        gen.SetNextUpdate(DateTime.UtcNow.AddHours(6));
+        for (var i = 1; i <= entries; i++)
+            gen.AddCrlEntry(Org.BouncyCastle.Math.BigInteger.ValueOf(1000 + i), DateTime.UtcNow, Org.BouncyCastle.Asn1.X509.CrlReason.KeyCompromise);
+        return gen.Generate(new Org.BouncyCastle.Crypto.Operators.Asn1SignatureFactory("SHA256WITHRSA", issuer.KeyPair.Private)).GetEncoded();
+    }
+
+    [Fact]
+    public async Task The_anonymous_ca_list_gives_the_entry_count_of_the_latest_full_crl()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var now = DateTime.UtcNow;
+        var (counted, _) = SeedCa(db, "Counted", "counted", space: null, acme: null);
+        var (empty, _) = SeedCa(db, "Empty", "empty", space: null, acme: null);
+        var (unreadable, _) = SeedCa(db, "Unreadable", "unreadable", space: null, acme: null);
+        SeedCa(db, "Unpublished", "unpublished", space: null, acme: null);
+        SeedCrls(db, counted, 12, now.AddMinutes(-10), now.AddHours(1), deltaNextUpdate: now.AddMinutes(20));
+        SeedCrls(db, empty, 3, now.AddMinutes(-10), now.AddHours(1));
+        SeedCrls(db, unreadable, 4, now.AddMinutes(-10), now.AddHours(1));
+        // The latest full CRL lists two; the older one five and the delta seven, neither of which counts.
+        foreach (var crl in db.Crls.Where(c => c.Task!.CaCertificateId == counted.CertificateId))
+            crl.RawData = crl.IsDelta ? SignedCrl(7) : crl.CrlNumber == 12 ? SignedCrl(2) : SignedCrl(5);
+        foreach (var crl in db.Crls.Where(c => c.Task!.CaCertificateId == empty.CertificateId))
+            crl.RawData = SignedCrl(0);
+        db.SaveChanges();
+
+        var list = await PublicCaListAsync(db);
+
+        Assert.Equal(2, Row(list, "Counted").GetProperty("crlEntryCount").GetInt32());
+        Assert.Equal(0, Row(list, "Empty").GetProperty("crlEntryCount").GetInt32());
+        Assert.Equal(JsonValueKind.Null, Row(list, "Unreadable").GetProperty("crlEntryCount").ValueKind);
+        Assert.Equal(JsonValueKind.Null, Row(list, "Unpublished").GetProperty("crlEntryCount").ValueKind);
+        // A second read answers the same from the remembered count.
+        Assert.Equal(2, Row(await PublicCaListAsync(db), "Counted").GetProperty("crlEntryCount").GetInt32());
+    }
+
+    [Fact]
+    public async Task The_anonymous_ca_list_gives_the_fixed_interval_of_an_enabled_full_crl_schedule_only()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var cases = new (string Name, string Cron, bool Enabled, int? Expected)[]
+        {
+            ("Half Hourly", "*/30 * * * *", true, 30),
+            ("Six Hourly", "0 */6 * * *", true, 360),
+            ("Daily", "0 5 * * *", true, 1440),
+            ("Weekly", "0 5 * * 1", true, 10080),
+            ("Weekdays", "0 5 * * 1-5", true, null),
+            ("Monthly", "0 5 1 * *", true, null),
+            ("Uneven", "*/7 * * * *", true, null),
+            ("Switched Off", "*/30 * * * *", false, null),
+            ("Not Cron", "every hour", true, null),
+        };
+        foreach (var (name, cron, enabled, _) in cases)
+        {
+            var (ca, _) = SeedCa(db, name, name.ToLowerInvariant().Replace(' ', '-'), space: null, acme: null);
+            db.CrlConfigurations.Add(new CrlConfigurationEntity { Name = name, CaCertificateId = ca.CertificateId!.Value, UpdateInterval = cron, Enabled = enabled });
+        }
+        // A delta schedule is not the full schedule, and a CA with none has no interval.
+        var (deltaOnly, _) = SeedCa(db, "Delta Only", "delta-only", space: null, acme: null);
+        db.CrlConfigurations.Add(new CrlConfigurationEntity { Name = "delta", CaCertificateId = deltaOnly.CertificateId!.Value, UpdateInterval = "*/30 * * * *", IsDelta = true });
+        SeedCa(db, "Unscheduled", "unscheduled", space: null, acme: null);
+        db.SaveChanges();
+
+        var list = await PublicCaListAsync(db);
+
+        foreach (var (name, _, _, expected) in cases.Append(("Delta Only", "", true, null)).Append(("Unscheduled", "", true, null)))
+        {
+            var value = Row(list, name).GetProperty("crlIntervalMinutes");
+            if (expected is int minutes)
+                Assert.Equal(minutes, value.GetInt32());
+            else
+                Assert.True(value.ValueKind == JsonValueKind.Null, $"{name} gave an interval: {value}");
+        }
+    }
+
+    [Fact]
+    public async Task The_anonymous_ca_list_says_nothing_of_the_crl_of_a_ca_whose_crl_download_is_off()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var now = DateTime.UtcNow;
+        var (served, _) = SeedCa(db, "Served", "served", space: null, acme: null);
+        var (offByCa, _) = SeedCa(db, "Off By Ca", "off-by-ca", space: null, acme: null);
+        var (offByCert, _) = SeedCa(db, "Off By Cert", "off-by-cert", space: null, acme: null);
+        var (certWins, _) = SeedCa(db, "Cert Row Wins", "cert-row-wins", space: null, acme: null);
+        foreach (var ca in new[] { served, offByCa, offByCert, certWins })
+        {
+            SeedCrls(db, ca, 20, now.AddMinutes(-10), now.AddHours(1), deltaNextUpdate: now.AddMinutes(20));
+            db.CrlConfigurations.First(c => c.CaCertificateId == ca.CertificateId && !c.IsDelta).UpdateInterval = "*/30 * * * *";
+            db.Crls.First(c => c.Task!.CaCertificateId == ca.CertificateId && !c.IsDelta && c.CrlNumber == 20).RawData = SignedCrl(3);
+        }
+        // The download's rule: a CRL row under the certificate's id wins over one under the CA's.
+        db.CaProtocolConfigs.Add(new CaProtocolConfigEntity { CaId = offByCa.Id, Protocol = "CRL", IsEnabled = false });
+        db.CaProtocolConfigs.Add(new CaProtocolConfigEntity { CaId = offByCert.CertificateId!.Value, Protocol = "CRL", IsEnabled = false });
+        db.CaProtocolConfigs.Add(new CaProtocolConfigEntity { CaId = certWins.Id, Protocol = "CRL", IsEnabled = false });
+        db.CaProtocolConfigs.Add(new CaProtocolConfigEntity { CaId = certWins.CertificateId!.Value, Protocol = "CRL", IsEnabled = true });
+        db.SaveChanges();
+
+        var list = await PublicCaListAsync(db);
+
+        foreach (var name in new[] { "Served", "Cert Row Wins" })
+        {
+            var on = Row(list, name);
+            Assert.Equal(20, on.GetProperty("crlNumber").GetInt64());
+            Assert.Equal(3, on.GetProperty("crlEntryCount").GetInt32());
+            Assert.Equal(30, on.GetProperty("crlIntervalMinutes").GetInt32());
+            Assert.True(on.GetProperty("deltaCrlAvailable").GetBoolean());
+        }
+        foreach (var name in new[] { "Off By Ca", "Off By Cert" })
+        {
+            var off = Row(list, name);
+            foreach (var field in new[] { "crlNumber", "crlEntryCount", "crlIntervalMinutes", "crlThisUpdate", "crlNextUpdate", "lastCrlGenerated" })
+                Assert.True(off.GetProperty(field).ValueKind == JsonValueKind.Null, $"{name} gave {field}");
+            Assert.False(off.GetProperty("crlStale").GetBoolean());
+            Assert.False(off.GetProperty("deltaCrlAvailable").GetBoolean());
+        }
     }
 
     // ---- /api/v1/user/acme -----------------------------------------------------------------

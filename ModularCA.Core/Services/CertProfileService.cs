@@ -1,4 +1,5 @@
 ﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using ModularCA.Core.Helpers;
 using ModularCA.Database;
 using ModularCA.Shared.Entities;
@@ -67,6 +68,9 @@ namespace ModularCA.Core.Services
         /// <see cref="ErrorCodes.KeyUsageUnusableForKey"/>). In a scope in PQC Only mode, a classical
         /// key or signature algorithm, or an empty key list on a profile that inherits nothing, is
         /// refused (<see cref="PqcOnly.PqcOnlyProfileRule"/>, <see cref="ErrorCodes.PqcOnlyProfileClassical"/>).
+        /// A default validity that is not a positive duration, lies outside the effective minimum
+        /// and maximum, or is set on a CA profile or a profile the application finds by name is
+        /// refused (<see cref="EnsureValidityDefaultValidAsync"/>, <see cref="ErrorCodes.ValidityDefaultInvalid"/>).
         /// </summary>
         public async Task<CertProfileDto> CreateAsync(CreateCertProfileRequest request, Guid? spaceId = null, Func<Guid?, Guid?, bool>? parentAllowed = null)
         {
@@ -86,6 +90,7 @@ namespace ModularCA.Core.Services
                 CtLogIds = request.CtLogIds,
                 ValidityPeriodMin = request.ValidityPeriodMin,
                 ValidityPeriodMax = request.ValidityPeriodMax,
+                ValidityPeriodDefault = Blank(request.ValidityPeriodDefault),
                 AllowedKeyAlgorithms = request.AllowedKeyAlgorithms,
                 AllowedKeySizes = request.AllowedKeySizes,
                 AllowedSignatureAlgorithms = request.AllowedSignatureAlgorithms,
@@ -95,6 +100,7 @@ namespace ModularCA.Core.Services
                 InheritanceEnabled = request.InheritanceEnabled
             };
             ApplyExpiryWarnings(profile, request);
+            await EnsureValidityDefaultValidAsync(profile);
             if (await CertProfileKeyUsageCheck.RefusalAsync(_db, profile) is { } unusable)
                 throw unusable;
 
@@ -121,6 +127,9 @@ namespace ModularCA.Core.Services
         /// PQC Only mode, an update that adds a classical key or signature algorithm, or that binds a
         /// profile with classical entries to a CA of such a scope, is refused
         /// (<see cref="PqcOnly.PqcOnlyProfileRule"/>, <see cref="ErrorCodes.PqcOnlyProfileClassical"/>).
+        /// A default validity is refused as on create (<see cref="EnsureValidityDefaultValidAsync"/>,
+        /// <see cref="ErrorCodes.ValidityDefaultInvalid"/>), judged against the limits the update leaves;
+        /// a body without <c>validityPeriodDefault</c> keeps the stored one, which is judged too.
         /// </summary>
         /// <returns>How many certificates had their expiry warning instants re-computed.</returns>
         public async Task<int> UpdateAsync(Guid id, UpdateCertProfileRequest request, Func<Guid?, Guid?, bool>? parentAllowed = null)
@@ -134,6 +143,19 @@ namespace ModularCA.Core.Services
             EnsureExpiryWarningsValid(request);
             await EnsureUsagesInCatalogAsync(request, profile);
             await EnsureKeyUsagesUsableAsync(profile, request);
+            await EnsureValidityDefaultValidAsync(new CertProfileEntity
+            {
+                Id = profile.Id,
+                Name = request.Name,
+                IsCaProfile = request.IsCaProfile,
+                ValidityPeriodMin = request.ValidityPeriodMin,
+                ValidityPeriodMax = request.ValidityPeriodMax,
+                ValidityPeriodDefault = KeptOrGiven(profile, request),
+                CertificateAuthorityId = request.CertificateAuthorityId,
+                SpaceId = profile.SpaceId,
+                InheritsFromId = request.InheritsFromId,
+                InheritanceEnabled = request.InheritanceEnabled,
+            });
             var before = ExpiryInputs(profile);
 
             profile.Name = request.Name;
@@ -146,6 +168,7 @@ namespace ModularCA.Core.Services
             profile.CtLogIds = request.CtLogIds;
             profile.ValidityPeriodMin = request.ValidityPeriodMin;
             profile.ValidityPeriodMax = request.ValidityPeriodMax;
+            profile.ValidityPeriodDefault = KeptOrGiven(profile, request);
             profile.AllowedKeyAlgorithms = request.AllowedKeyAlgorithms;
             profile.AllowedKeySizes = request.AllowedKeySizes;
             profile.AllowedSignatureAlgorithms = request.AllowedSignatureAlgorithms;
@@ -174,6 +197,37 @@ namespace ModularCA.Core.Services
                     request.ExpiryAlertPercent, Blank(request.ExpiryAlertMaxWindow)) is string problem)
                 throw new ConfigurationValidationException(problem, ErrorCodes.ExpiryWarningSettingsInvalid,
                     "Use percents from 1 to 100 with the alert no larger than the warning, and windows such as P30D or PT6H.");
+        }
+
+        /// <summary>
+        /// Refuses a default validity <see cref="ValidityDefaultRule.Problem"/> finds fault with,
+        /// judged against <paramref name="candidate"/>'s limits after inheritance, as issuance reads
+        /// them (<see cref="ConfigurationValidationException"/>, <see cref="ErrorCodes.ValidityDefaultInvalid"/>).
+        /// A child's default is bounded by its own effective limits, not by its parent's default.
+        /// </summary>
+        /// <param name="candidate">The profile as it would be saved.</param>
+        private async Task EnsureValidityDefaultValidAsync(CertProfileEntity candidate)
+        {
+            if (await ValidityDefaultProblemAsync(_db, candidate) is string problem)
+                throw new ConfigurationValidationException(problem, ErrorCodes.ValidityDefaultInvalid,
+                    "Leave the default validity empty to use the longest validity, or choose one between the shortest and the longest.");
+        }
+
+        /// <summary>
+        /// What <see cref="ValidityDefaultRule.Problem"/> finds wrong with <paramref name="candidate"/>'s
+        /// default validity against its limits after inheritance, or null. The console's save and the
+        /// policy sync both ask it.
+        /// </summary>
+        /// <param name="db">The database, for the inheritance chain.</param>
+        /// <param name="candidate">The profile as it would be saved.</param>
+        internal static async Task<string?> ValidityDefaultProblemAsync(ModularCADbContext db, CertProfileEntity candidate)
+        {
+            if (string.IsNullOrWhiteSpace(candidate.ValidityPeriodDefault))
+                return null;
+            var resolver = new ProfileResolutionService(db, NullLogger<ProfileResolutionService>.Instance);
+            var effective = resolver.ResolveLoaded(candidate, await resolver.EffectiveParentOfAsync(candidate));
+            return ValidityDefaultRule.Problem(candidate.ValidityPeriodDefault, candidate.Name, candidate.IsCaProfile,
+                effective.ValidityPeriodMin, effective.ValidityPeriodMax);
         }
 
         /// <summary>
@@ -261,6 +315,13 @@ namespace ModularCA.Core.Services
         }
 
         private static string? Blank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+        /// <summary>
+        /// The default validity an update leaves on <paramref name="profile"/>: the one the body
+        /// carries (blank clears it), or the stored one when the body has no such key.
+        /// </summary>
+        private static string? KeptOrGiven(CertProfileEntity profile, UpdateCertProfileRequest request)
+            => request.ValidityPeriodDefaultGiven ? Blank(request.ValidityPeriodDefault) : profile.ValidityPeriodDefault;
 
         /// <summary>
         /// Refuses an inheritance parent the caller may not see: one that does not exist, is the
@@ -498,6 +559,7 @@ namespace ModularCA.Core.Services
             ExtendedKeyUsageNames = ekuFriendlyNames,
             ValidityPeriodMin = profile.ValidityPeriodMin,
             ValidityPeriodMax = profile.ValidityPeriodMax,
+            ValidityPeriodDefault = profile.ValidityPeriodDefault,
             AllowedKeyAlgorithms = profile.AllowedKeyAlgorithms,
             AllowedKeySizes = profile.AllowedKeySizes,
             AllowedSignatureAlgorithms = profile.AllowedSignatureAlgorithms,

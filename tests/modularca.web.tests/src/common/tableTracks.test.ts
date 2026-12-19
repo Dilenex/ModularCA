@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { SPACER_TRACK, columnGrows, columnTrack, growLimit, tableColumnTracks, type TrackColumn } from '@shared/tableTracks';
+import { DATE_TIME_WIDTH, SPACER_TRACK, columnGrows, columnTrack, defaultColumnWidth, growLimit, tableColumnTracks, type TrackColumn } from '@shared/tableTracks';
 import { gridFloor, resolveGrid } from './gridArithmetic';
 
 /**
@@ -28,6 +28,18 @@ describe('table column tracks', () => {
     it('keeps a width the user set, exactly', () => {
         expect(columnTrack(280, 500)).toBe('500px');
         expect(columnTrack(280, 90)).toBe('90px');
+    });
+
+    it('gives a date-and-time column room for the whole value, and never grows it', () => {
+        // "Dec 18, 2026, 04:59 PM": 22 characters at 14px are about 165px, plus 24px of cell padding.
+        expect(DATE_TIME_WIDTH).toBeGreaterThanOrEqual(189);
+        expect(defaultColumnWidth({ defaultWidth: 140, dateTime: true })).toBe(DATE_TIME_WIDTH);
+        expect(defaultColumnWidth({ defaultWidth: 240, dateTime: true })).toBe(240);
+        expect(defaultColumnWidth({ defaultWidth: 140 })).toBe(140);
+        expect(tableColumnTracks([{ defaultWidth: 140, dateTime: true }, { defaultWidth: 200 }]))
+            .toEqual([`${DATE_TIME_WIDTH}px`, 'minmax(200px, 320px)', SPACER_TRACK]);
+        // A width the reader set is still theirs.
+        expect(tableColumnTracks([{ defaultWidth: 140, dateTime: true }], () => 150)).toEqual(['150px', SPACER_TRACK]);
     });
 
     it('never makes a column narrower than its default, so nothing scrolls sooner than before', () => {
@@ -166,13 +178,13 @@ describe('no table in the consoles has a flexible column', () => {
 describe('the recent-certificate tables are laid out as the certificates page is', () => {
     const source = (file: string) => readFileSync(fileURLToPath(new URL(`../../../../modularca.adminui/src/${file}`, import.meta.url)), 'utf8');
     const SUBJECT = "{ key: 'subject', header: 'Subject', defaultWidth: 280, minWidth: 160, sortable: true,";
-    // Wider than the certificates page's 180: here the serial is shown whole, and 32 digits need about 274px.
-    const SERIAL = "{ key: 'serial', header: 'Serial', defaultWidth: 280,";
+    // The serial shows its first 8 and last 4 digits (shortSerial), the whole value on hover: about 13 characters.
+    const SERIAL = "{ key: 'serial', header: 'Serial', defaultWidth: 130, grow: false,";
 
     it('the certificates page sets the subject at 280 with a floor of 160', () => {
         const page = source('pages/Certificates.tsx');
         expect(page).toContain(SUBJECT);
-        expect(page).toContain("{ key: 'serial', header: 'Serial', defaultWidth: 180, sortable: true,");
+        expect(page).toContain("{ key: 'serial', header: 'Serial', defaultWidth: 170, sortable: true,");
     });
 
     it('Certificate Inventory declares both of its tables the same way', () => {

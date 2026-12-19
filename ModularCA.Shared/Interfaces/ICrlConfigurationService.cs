@@ -47,10 +47,16 @@ namespace ModularCA.Shared.Interfaces
 
         /// <summary>
         /// The current full CRL of every X.509 CA in <paramref name="caIds"/> (every CA when null),
-        /// with the schedule that signs it: one row per CA, and one more for each earlier key of a
-        /// CA that still publishes CRLs after a re-key. Read from the stored rows; nothing is signed.
+        /// with the schedule that signs it, that schedule's last run, the current delta CRL and the
+        /// distribution point address: one row per CA, and one more for each earlier key of a CA
+        /// that still publishes CRLs after a re-key. Read from the stored rows; nothing is signed.
+        /// The last run's error text is a server message: it is filled in only for a CA
+        /// <paramref name="mayReadRunError"/> admits (a caller who manages it), and left null for
+        /// every CA when that is null; the result is given either way.
         /// </summary>
-        Task<List<CaCrlStatusDto>> GetCurrentAsync(IReadOnlyCollection<Guid>? caIds);
+        /// <param name="caIds">The CAs to list; null for every CA.</param>
+        /// <param name="mayReadRunError">Whether the caller may read the last run's error of a CA, by its id.</param>
+        Task<List<CaCrlStatusDto>> GetCurrentAsync(IReadOnlyCollection<Guid>? caIds, Func<Guid, bool>? mayReadRunError = null);
     }
 
 }

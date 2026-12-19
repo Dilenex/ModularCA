@@ -112,7 +112,7 @@ namespace ModularCA.Core.Services
         /// </summary>
         /// <param name="csrId">The ID of the approved CSR.</param>
         /// <param name="notBefore">Optional explicit NotBefore date (defaults to now).</param>
-        /// <param name="notAfter">Optional explicit NotAfter date (defaults to profile max).</param>
+        /// <param name="notAfter">Optional explicit NotAfter date (defaults to the profile's default validity, or its maximum for a service certificate).</param>
         /// <returns>The PEM-encoded certificate with intermediate chain and any issuance warnings.</returns>
         /// <inheritdoc />
         public Task<IssuanceResult> IssueCertificateAsync(Guid csrId, DateTime? notBefore, DateTime? notAfter,
@@ -204,7 +204,9 @@ namespace ModularCA.Core.Services
         /// lengthen the certificate. The key is read through <see cref="CertificateRequestKey"/>:
         /// a PKCS#10 verified against its own key, a CMP request's key, or the public key of a
         /// request for an ML-KEM key (<see cref="KeyEstablishmentKeyOf"/>), whose subject is the
-        /// one the row records.
+        /// one the row records. A request not flagged <c>IsInfrastructureCert</c> under a profile
+        /// the system keeps for its own certificates is refused
+        /// (<see cref="InfrastructureCertProfiles.EnsureRequestableAsync"/>, <see cref="ErrorCodes.InfrastructureProfileAsDefault"/>).
         /// </summary>
         /// <param name="allowCaProfile">
         /// Whether a cert profile carrying <c>IsCaProfile</c> may be used. False on every public
@@ -332,6 +334,15 @@ namespace ModularCA.Core.Services
                     "CA certificates are created through the CA creation workflow.", ErrorCodes.CaProfileOnLeafIssuance);
             }
 
+            // A profile the system keeps for its own certificates (a CA's OCSP responder, TSA or CMP
+            // signer, the Web TLS certificate, or one listing OCSP signing or time stamping) issues
+            // only a request the system itself made and flagged. Every other path (a person, an
+            // integration key, a protocol, a token, a renewal) is refused here, whatever let the
+            // request row be written: the gates in front of those paths are the first line, this
+            // is the backstop.
+            if (!csrEntity.IsInfrastructureCert && !allowCaProfile)
+                await InfrastructureCertProfiles.EnsureRequestableAsync(_db, csrEntity.CertProfileId, cancellationToken);
+
             // Measured from the requested start, not from now: an explicit notBefore is honoured
             // as given below, so measuring from now let a backdated start stretch the lifetime.
             if (!_validation.NotBeyondMaximumDate(notBefore, notAfter, effectiveCertProfile))
@@ -410,9 +421,10 @@ namespace ModularCA.Core.Services
             }
 
             var now = DateTime.UtcNow;
-            // The default expiry is the profile maximum from the requested start (from now when
-            // none was requested), so a backdated start without an expiry cannot outlive it either.
-            var timeMax = _validation.MaximumNotAfter(notBefore, effectiveCertProfile);
+            // The default expiry is measured from the requested start (from now when none was
+            // requested), so a backdated start without an expiry cannot outlive the profile either.
+            var timeDefault = DefaultExpiry(notBefore, effectiveCertProfile,
+                useMaximum: csrEntity.IsInfrastructureCert || allowCaProfile || effectiveCertProfile.IsCaProfile);
 
             // Backdate an auto-generated start time so the certificate is valid on verifiers whose
             // clocks trail ours. An explicitly requested notBefore is honoured as given.
@@ -420,7 +432,7 @@ namespace ModularCA.Core.Services
             // DateTimeKind.Unspecified, and every comparison, clamp and audit record below should
             // see the same instant the certificate will carry. See CertificateValidityUtil.AsUtc.
             var validFrom = CertificateValidityUtil.AsUtc(notBefore) ?? CertificateValidityUtil.DefaultNotBefore();
-            var validTo = CertificateValidityUtil.AsUtc(notAfter) ?? timeMax;
+            var validTo = CertificateValidityUtil.AsUtc(notAfter) ?? timeDefault;
 
             // The space ceiling is applied before the issuing CA's own expiry so that a
             // certificate limited by both reports both reasons rather than only the tighter one.
@@ -709,7 +721,9 @@ namespace ModularCA.Core.Services
         /// The reissue behind <see cref="ReissueCertificateAsync"/> and <see cref="ReissueAsync"/>.
         /// The key is read through <see cref="CertificateRequestKey"/>: a stored PKCS#10, or the
         /// stored public key of a request for an ML-KEM key, which the link row carries on. A CMP
-        /// request's key is refused, as it always was, by the PKCS#10 parse.
+        /// request's key is refused, as it always was, by the PKCS#10 parse. A request not flagged
+        /// <c>IsInfrastructureCert</c> under a profile the system keeps for its own certificates is
+        /// refused before the predecessor is touched (<see cref="InfrastructureCertProfiles.EnsureRequestableAsync"/>).
         /// </summary>
         private async Task<ReissueOutcome> ReissueCoreAsync(Guid? certId, string? certSN, Guid? csrId, DateTime? notBefore, DateTime? notAfter, string? newSubjectDn, List<string>? newSans,
             ValidityCeilingEnforcement ceilingEnforcement, ReissueOptions options)
@@ -842,6 +856,11 @@ namespace ModularCA.Core.Services
                 }
             }
 
+            // As on issuance: a profile the system keeps for its own certificates is reissued only
+            // for a request the system flagged, and refused before the predecessor is touched.
+            if (!csrEntity.IsInfrastructureCert)
+                await InfrastructureCertProfiles.EnsureRequestableAsync(_db, csrEntity.CertProfileId);
+
             // The issuing CA is judged before the predecessor is auto-revoked below, so a reissue
             // the CA can never sign does not take the predecessor out of service first.
             var (caMatch, refCACert) = await ResolveCaAsync(signingProfile);
@@ -958,9 +977,10 @@ namespace ModularCA.Core.Services
                 await EnforceQuotaAsync(signingProfile, readOnly: options.DryRun);
 
             var now = DateTime.UtcNow;
-            // The default expiry is the profile maximum from the requested start (from now when
-            // none was requested), so a backdated start without an expiry cannot outlive it either.
-            var timeMax = _validation.MaximumNotAfter(notBefore, effectiveCertProfile);
+            // As on issuance: the default expiry from the requested start (from now when none was
+            // requested). A reissue does not copy its predecessor's length.
+            var timeDefault = DefaultExpiry(notBefore, effectiveCertProfile,
+                useMaximum: csrEntity.IsInfrastructureCert || effectiveCertProfile.IsCaProfile);
 
             // Backdate an auto-generated start time so the certificate is valid on verifiers whose
             // clocks trail ours. An explicitly requested notBefore is honoured as given.
@@ -968,7 +988,7 @@ namespace ModularCA.Core.Services
             // DateTimeKind.Unspecified, and every comparison, clamp and audit record below should
             // see the same instant the certificate will carry. See CertificateValidityUtil.AsUtc.
             var validFrom = CertificateValidityUtil.AsUtc(notBefore) ?? CertificateValidityUtil.DefaultNotBefore();
-            var validTo = CertificateValidityUtil.AsUtc(notAfter) ?? timeMax;
+            var validTo = CertificateValidityUtil.AsUtc(notAfter) ?? timeDefault;
 
             // The space ceiling is applied before the issuing CA's own expiry so that a
             // certificate limited by both reports both reasons rather than only the tighter one.
@@ -1684,6 +1704,20 @@ namespace ModularCA.Core.Services
             if (!scope.IsEnabled)
                 throw new ConfigurationValidationException("Certificate issuance is blocked — the space is disabled.", ErrorCodes.SpaceDisabled);
         }
+
+        /// <summary>
+        /// The expiry a certificate gets when its request names none: the profile's default validity
+        /// (<see cref="IssuanceValidationService.DefaultNotAfter"/>), or its maximum
+        /// (<see cref="IssuanceValidationService.MaximumNotAfter"/>) when <paramref name="useMaximum"/>
+        /// says the certificate is a CA certificate or a service certificate the system issues for
+        /// itself (a CA's TSA, OCSP responder or CMP signer, the console's Web TLS certificate).
+        /// Either way it is never later than the maximum.
+        /// </summary>
+        /// <param name="notBefore">The requested start, or null when issuance chooses it.</param>
+        /// <param name="profile">The effective certificate profile.</param>
+        /// <param name="useMaximum">True for a CA or service certificate.</param>
+        private DateTime DefaultExpiry(DateTime? notBefore, EffectiveCertProfile profile, bool useMaximum)
+            => useMaximum ? _validation.MaximumNotAfter(notBefore, profile) : _validation.DefaultNotAfter(notBefore, profile);
 
         /// <summary>
         /// Applies the owning space's validity ceiling to a certificate's expiry: shortens it and

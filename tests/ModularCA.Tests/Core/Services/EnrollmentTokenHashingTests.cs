@@ -170,6 +170,80 @@ public class EnrollmentTokenHashingTests
         Assert.Empty(db.EnrollmentTokens);
     }
 
+    [Fact]
+    public async Task An_expired_or_revoked_cmp_credential_does_not_hold_its_reference_value()
+    {
+        // Only a usable credential holds a reference value. One that expired or was revoked used
+        // to block the value for good, and the list hid it, so it could not even be revoked.
+        using var db = InMemoryDbContextFactory.Create();
+        var service = new EnrollmentTokenService(db, NewSigner(ModularCA.Tests.Signer.SignerTestWorld.Create()));
+
+        var (first, _) = await service.GenerateCmpSharedSecretAsync(Guid.NewGuid(), "printer-fleet", TimeSpan.FromHours(1), 0, null, null);
+        var conflict = await Assert.ThrowsAsync<ModularCA.Shared.Errors.ResourceConflictException>(
+            () => service.GenerateCmpSharedSecretAsync(Guid.NewGuid(), "printer-fleet", TimeSpan.FromHours(1), 0, null, null));
+        Assert.Equal("MCA-RES-025", conflict.Code);
+
+        first.ExpiresAt = DateTime.UtcNow.AddMinutes(-1);
+        await db.SaveChangesAsync();
+        var (second, secret) = await service.GenerateCmpSharedSecretAsync(Guid.NewGuid(), "printer-fleet", TimeSpan.FromHours(1), 0, null, null, "Printers");
+        Assert.Equal("Printers", second.Name);
+        Assert.True(second.NamedTarget);
+
+        // The lookup answers with the usable one, never the expired one beside it.
+        var found = await service.ValidateAndConsumeCmpSecretAsync("printer-fleet", Encoding.UTF8.GetBytes(secret));
+        Assert.Equal(second.Id, found?.Id);
+
+        Assert.True(await service.RevokeTokenAsync(second.Id));
+        var (third, _) = await service.GenerateCmpSharedSecretAsync(Guid.NewGuid(), "printer-fleet", TimeSpan.FromHours(1), 0, null, null);
+        Assert.NotEqual(second.Id, third.Id);
+        Assert.NotNull((await service.GetByIdAsync(second.Id))!.RevokedAt);
+    }
+
+    [Fact]
+    public async Task A_cmp_reference_value_is_held_per_CA_and_each_usable_credential_is_tried()
+    {
+        // Another CA's credential neither blocks the value (no 409 to learn it from) nor answers
+        // for it; two usable ones at one CA are each tried, newest first.
+        using var db = InMemoryDbContextFactory.Create();
+        var service = new EnrollmentTokenService(db, NewSigner(ModularCA.Tests.Signer.SignerTestWorld.Create()));
+        Guid caA = Guid.NewGuid(), caB = Guid.NewGuid();
+
+        var (atA, secretA) = await service.GenerateCmpSharedSecretAsync(Guid.NewGuid(), "fleet", TimeSpan.FromHours(1), 0, caA, null);
+        var (atB, _) = await service.GenerateCmpSharedSecretAsync(Guid.NewGuid(), "fleet", TimeSpan.FromHours(1), 0, caB, null);
+        Assert.NotEqual(atA.Id, atB.Id);
+        await Assert.ThrowsAsync<ModularCA.Shared.Errors.ResourceConflictException>(
+            () => service.GenerateCmpSharedSecretAsync(Guid.NewGuid(), "fleet", TimeSpan.FromHours(1), 0, caA, null));
+
+        // A second usable credential at A, as two made at the same moment would leave.
+        var (_, newerSecret) = await new EnrollmentTokenService(db, NewSigner(ModularCA.Tests.Signer.SignerTestWorld.Create()))
+            .GenerateCmpSharedSecretAsync(Guid.NewGuid(), "fleet-later", TimeSpan.FromHours(1), 0, caA, null);
+        var newer = await db.EnrollmentTokens.SingleAsync(t => t.CmpReferenceValue == "fleet-later");
+        newer.CmpReferenceValue = "fleet";
+        newer.CreatedAt = DateTime.UtcNow.AddMinutes(1);
+        await db.SaveChangesAsync();
+
+        Assert.Equal(atA.Id, (await service.ValidateAndConsumeCmpSecretAsync("fleet", Encoding.UTF8.GetBytes(secretA)))?.Id);
+        Assert.Equal(newer.Id, (await service.ValidateAndConsumeCmpSecretAsync("fleet", Encoding.UTF8.GetBytes(newerSecret)))?.Id);
+    }
+
+    /// <summary>
+    /// An unlimited token is noted too, though it spends nothing. A limited one is noted on the same
+    /// path after its update, which the in-memory provider cannot run.
+    /// </summary>
+    [Fact]
+    public async Task A_spent_token_is_noted_once_for_the_request_row_it_lets_in()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var token = new EnrollmentTokenEntity { Token = "hash", MaxUses = 0, UsesRemaining = 0, ExpiresAt = DateTime.UtcNow.AddHours(1) };
+        db.EnrollmentTokens.Add(token);
+        await db.SaveChangesAsync();
+
+        Assert.True(await EnrollmentTokenService.TryConsumeUseAsync(db, token));
+
+        Assert.Equal(token.Id, ModularCA.Core.Services.Journal.IssuanceNotes.TakeUsedEnrollmentTokenId(db));
+        Assert.Null(ModularCA.Core.Services.Journal.IssuanceNotes.TakeUsedEnrollmentTokenId(db));
+    }
+
     /// <summary>An in-process signer over a throwaway keystore world, for the wrap the CMP credential needs.</summary>
     private static ModularCA.Shared.Signing.ISigningService NewSigner(ModularCA.Tests.Signer.SignerTestWorld world)
         => new ModularCA.Keystore.Signing.InProcessSigningService(

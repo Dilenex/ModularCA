@@ -12,11 +12,11 @@ import { DataTable, type DataTableColumn } from '@shared/components/DataTable';
 import { Capabilities } from '@shared/generated';
 import { StatusBadge, Tag } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
-import { ThumbprintFields } from '../components/ThumbprintFields';
+import { CopyValue } from '../components/CopyValue';
 import { COMPOSITE_EXPERIMENTAL_LABEL, algorithmDisplay, isCompositeMlDsa } from '@shared/compositeMlDsa';
 import { DetailPage, DetailSection } from '../components/DetailPage';
 import { OCSP_DIRECT_SIGNING, OCSP_NOT_SERVED_REASON, ocspStatus } from './ocspReadiness';
-import { advisoriesOf, openEnrollmentNotice } from './protocolAdvisories';
+import { PROTOCOL_CANNOT_RUN, advisoriesOf, advisoryCode, openEnrollmentNotice } from './protocolAdvisories';
 import { keyAdvisoriesOf } from './tighterDefaults';
 import { advisoryNoticeSeverity, advisoryTitle, cryptoperiodRows } from './caLifecycle';
 import { parentCaDisplay } from './caParentDisplay';
@@ -26,10 +26,12 @@ import MissingFromCrlPanel from '../components/MissingFromCrlPanel';
 import CaCertificateRenewal from '../components/CaCertificateRenewal';
 import CaKeysPanel from '../components/CaKeysPanel';
 import BulkReissuePanel from '../components/BulkReissuePanel';
+import CaIssuedCertificates from '../components/CaIssuedCertificates';
 import { TEXT as BULK_REISSUE_TEXT } from './bulkReissue';
 import { useAuth } from '../context/AuthContext';
-import { CA_DETAIL_TABS, caDetailTab, type CaDetailTab } from './caDetailTabs';
-import { localDay } from './listDisplay';
+import { CA_DETAIL_TABS, caDetailTab, colonThumbprint, protocolStateOf, servicesAttentionText, type CaDetailTab } from './caDetailTabs';
+import { localDay, thumbprintRows } from './listDisplay';
+import { caTabTitle, useRecordTitle } from '../hooks/useRecordTitle';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -57,11 +59,14 @@ function flattenCas(cas: any[]): any[] {
 /// <summary>
 /// Read-only detail page for a single certificate authority. A summary on top (label, space,
 /// default, key, parent, expiry), then what keeps the CA from working (key advisories, PQC Only
-/// stops, OCSP refusing, protocols that cannot run), then four tabs kept in the address as
-/// `?tab=`: Overview (lifetime, certificate, service URLs), Keys & Renewal (certificate history
-/// and renewal, keys, cross-certificates), Services (protocols, OCSP status, and the CA's own
-/// OCSP responder, TSA and CMP signer certificates with their profiles and Reissue) and Issued
-/// Certificates (bulk reissue, adopting or revoking a serial the CA does not hold). The tabs stay
+/// stops) and one line counting what needs attention on the Services tab, then four tabs kept in
+/// the address as `?tab=`: Overview (lifetime, certificate with colon-separated thumbprints to
+/// copy, service URLs), Keys & Renewal (certificate history and renewal, keys,
+/// cross-certificates), Services (OCSP refusing and protocols that cannot run or are open, the
+/// protocols with one state and their request, certificate and signing profiles, OCSP status,
+/// and the CA's own OCSP responder, TSA and CMP signer certificates with their profiles and Reissue) and Issued
+/// Certificates (the count of what it issued by state, linked to Leaf Certificates, then bulk
+/// reissue, adopting or revoking a serial the CA does not hold). The tabs stay
 /// mounted, so a panel keeps what it shows when another tab is opened. CAs are not edited in
 /// place (creation lives on the CA Management page). After a panel's action the CA is read again
 /// in place: only the first read of a CA replaces the page with "Loading…".
@@ -119,6 +124,8 @@ const CaDetail: React.FC = () => {
         return () => { cancelled = true; };
     }, [id, reload]);
 
+    useRecordTitle(caTabTitle(ca));
+
     if (loading) return <div className="p-6 text-sm text-ink-muted">Loading…</div>;
     if (error && !ca) return <InlineNotice notice={error} />;
     if (!ca) return (
@@ -139,6 +146,15 @@ const CaDetail: React.FC = () => {
     const pqcStops = pqcVerdict?.kind === 'ownKey' || pqcVerdict?.kind === 'chain';
     const protocols: any[] = ca.protocolConfigs ?? [];
     const reloadCa = () => setReload((n) => n + 1);
+    // What the Services tab warns of: OCSP refusing, protocols that cannot run, SCEP open to anyone.
+    // Above the tabs only a count and the way there; the notices themselves are on the tab.
+    const protocolNotices = protocols.flatMap((pc: any) => [
+        ...advisoriesOf(pc).map((a) => ({ key: `${pc.protocol}-${a.reason}`, severity: PROTOCOL_CANNOT_RUN.severity, notice: { title: `${pc.protocol} cannot run on this CA`, detail: a.message, code: advisoryCode(a.reason) } })),
+        ...[openEnrollmentNotice(pc, true)].filter((o): o is NonNullable<typeof o> => !!o)
+            .map((o) => ({ key: `${pc.protocol}-${o.reason}`, severity: 'warning' as const, notice: { title: 'SCEP is open to anyone who can reach it', detail: o.message, code: advisoryCode(o.reason) } })),
+    ]);
+    const servicesAttention = servicesAttentionText(protocolNotices.length + (ca.ocspResponder?.problem ? 1 : 0));
+    const thumbprints = cert ? thumbprintRows(cert.thumbprints) : null;
 
     let keyUsages = '';
     try { keyUsages = JSON.parse(cert?.keyUsagesJson || '[]').join(', '); } catch { }
@@ -162,7 +178,6 @@ const CaDetail: React.FC = () => {
             breadcrumbs={[{ label: 'Authorities', to: '/authorities/manage' }, { label: ca.name || ca.subjectDN }]}
             title={ca.name || ca.subjectDN}
             status={<span className="flex items-center gap-2"><Tag label={typeBadge.label} /><StatusBadge status={enabled ? 'enabled' : 'disabled'} label={enabled ? 'Enabled' : 'Disabled'} /></span>}
-            subtitle={ca.label ? <span className="font-mono">{ca.label}</span> : undefined}
             backTo="/authorities/manage"
             // The plain data-tour wrappers in the body are what this walkthrough points at.
             actions={<span className="flex items-center gap-3">
@@ -173,9 +188,10 @@ const CaDetail: React.FC = () => {
             {() => (<>
                 {error && <InlineNotice notice={error} className="mb-3" />}
 
-                <div data-tour="ca-summary">
+                {/* Six short facts: two columns in a card that stops at about half a wide screen. */}
+                <div data-tour="ca-summary" className="max-w-4xl">
                 <DetailSection>
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-x-8">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
                         <DetailField label="Label" value={ca.label} mono />
                         {ca.spaceName && <DetailField label="Space" value={ca.spaceName} />}
                         <DetailField label="Default" value={ca.isDefault ? 'Yes' : 'No'} />
@@ -211,29 +227,11 @@ const CaDetail: React.FC = () => {
                     />
                 ))}
                 {pqcStops && <InlineNotice severity="warning" notice={pqcOnlyW7(pqcVerdict?.kind === 'chain')} />}
-                {ca.ocspResponder?.problem && (
-                    <InlineNotice severity="error" notice={{
-                        title: 'OCSP is refusing requests for this CA',
-                        detail: `${ca.ocspResponder.problem} Every OCSP request for a certificate it issued is answered unauthorized. Reissue the OCSP responder on the Services tab.`,
-                    }} />
+                {servicesAttention && tab !== 'services' && (
+                    <p role="status" className={`text-sm ${ca.ocspResponder?.problem ? 'text-crit' : 'text-warn'}`}>
+                        <button type="button" onClick={() => selectTab('services')} className="underline hover:no-underline">{servicesAttention}</button>
+                    </p>
                 )}
-                {protocols.flatMap((pc: any) => advisoriesOf(pc).map((a) => (
-                    <InlineNotice
-                        key={`${pc.protocol}-${a.reason}`}
-                        severity="warning"
-                        notice={{ title: `${pc.protocol} cannot run on this CA`, detail: a.message, code: a.reason }}
-                    />
-                )))}
-                {protocols.map((pc: any) => {
-                    const open = openEnrollmentNotice(pc, true);
-                    return open && (
-                        <InlineNotice
-                            key={`${pc.protocol}-${open.reason}`}
-                            severity="warning"
-                            notice={{ title: 'SCEP is open to anyone who can reach it', detail: open.message, code: open.reason }}
-                        />
-                    );
-                })}
 
                 <div data-tour="ca-tabs" className="tab-strip" role="tablist">
                     <span data-tour="ca-tab-overview">{tabButton('overview')}</span>
@@ -276,7 +274,9 @@ const CaDetail: React.FC = () => {
                                 <DetailField label="Revoked" value={cert.revoked ? `Yes (${cert.revocationReason})` : 'No'} />
                                 {keyUsages && <DetailField label="Key Usages" value={keyUsages} />}
                                 {ekuUsages && <DetailField label="Extended Key Usages" value={ekuUsages} />}
-                                <ThumbprintFields thumbprints={cert.thumbprints} />
+                                {thumbprints
+                                    ? thumbprints.map((t) => <DetailField key={t.hash} label={`Thumbprint (${t.hash})`} value={<CopyValue text={colonThumbprint(t.value)} label={`${t.hash} thumbprint`} />} />)
+                                    : <DetailField label="Thumbprints" value={cert.thumbprints ? String(cert.thumbprints) : null} mono />}
                             </div>
                         )}
                     </DetailSection>
@@ -317,10 +317,21 @@ const CaDetail: React.FC = () => {
                 </div>
 
                 <div hidden={tab !== 'services'} className="space-y-4 sm:space-y-6">
+                    {ca.ocspResponder?.problem && (
+                        <InlineNotice severity="error" notice={{
+                            title: 'OCSP is refusing requests for this CA',
+                            detail: `${ca.ocspResponder.problem} Every OCSP request for a certificate it issued is answered unauthorized. Reissue the OCSP responder below.`,
+                        }} />
+                    )}
                     <DetailSection title="Protocol Configurations">
                         <p className="mb-2 text-xs text-ink-muted">
                             Setting this CA up for Windows clients? <Link to={`/authorities/windows/${ca.id}`} className="text-accent-ink hover:underline">Windows Autoenrollment</Link> checks every prerequisite in order and links to each.
                         </p>
+                        {protocolNotices.length > 0 && (
+                            <div className="mb-3 space-y-2 max-w-3xl">
+                                {protocolNotices.map((n) => <InlineNotice key={n.key} severity={n.severity} notice={n.notice} />)}
+                            </div>
+                        )}
                         <div className="overflow-x-auto">
                             <DataTable<any>
                                 tableId="ca-protocols"
@@ -329,15 +340,18 @@ const CaDetail: React.FC = () => {
                                 empty="No protocol configuration"
                                 disableExport
                                 columns={[
-                                    { key: 'protocol', header: 'Protocol', defaultWidth: 260, minWidth: 120, truncate: false, sortable: true, exportValue: (pc: any) => pc.protocol || pc.name, render: (pc: any) => (
+                                    { key: 'protocol', header: 'Protocol', defaultWidth: 200, minWidth: 120, grow: false, truncate: false, sortable: true, exportValue: (pc: any) => pc.protocol || pc.name, render: (pc: any) => (
                                         <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
                                             <span className="text-ink">{pc.protocol || pc.name}</span>
-                                            {advisoriesOf(pc).length > 0 && <span className="text-xs font-medium text-warn whitespace-nowrap">Cannot run on this CA</span>}
                                             {openEnrollmentNotice(pc, true) && <span className="text-xs font-medium text-warn whitespace-nowrap">No challenge password</span>}
                                         </span>
                                     ) },
-                                    { key: 'enabled', header: 'Enabled', defaultWidth: 100, truncate: false, sortable: true, sortValue: (pc: any) => !!pc.enabled, exportValue: (pc: any) => (pc.enabled ? 'Yes' : 'No'), render: (pc: any) => <StatusBadge status={pc.enabled ? 'enabled' : 'disabled'} /> },
-                                    { key: 'profile', header: 'Profile', defaultWidth: 320, minWidth: 160, exportValue: (pc: any) => pc.signingProfileName || pc.signingProfile || pc.certProfile || '', render: (pc: any) => <span className="text-ink-muted truncate">{pc.signingProfileName || pc.signingProfile || pc.certProfile || '-'}</span> },
+                                    // One state per protocol: an enabled protocol that cannot run says so in place of Enabled.
+                                    { key: 'enabled', header: 'State', defaultWidth: 120, grow: false, truncate: false, sortable: true, sortValue: (pc: any) => protocolStateOf(!!pc.enabled, advisoriesOf(pc).length > 0).label, exportValue: (pc: any) => protocolStateOf(!!pc.enabled, advisoriesOf(pc).length > 0).label, render: (pc: any) => { const s = protocolStateOf(!!pc.enabled, advisoriesOf(pc).length > 0); return <StatusBadge status={s.status} label={s.label} />; } },
+                                    // The request profile leads: it decides what a requester may ask for, then the certificate and signing profiles.
+                                    { key: 'requestProfile', header: 'Request profile', defaultWidth: 200, minWidth: 120, grow: false, exportValue: (pc: any) => pc.requestProfileName || '', render: (pc: any) => <span className="text-ink-muted truncate" title={pc.requestProfileName || undefined}>{pc.requestProfileName || '-'}</span> },
+                                    { key: 'certProfile', header: 'Certificate profile', defaultWidth: 200, minWidth: 120, grow: false, exportValue: (pc: any) => pc.certProfileName || '', render: (pc: any) => <span className="text-ink-muted truncate" title={pc.certProfileName || undefined}>{pc.certProfileName || '-'}</span> },
+                                    { key: 'profile', header: 'Signing profile', defaultWidth: 200, minWidth: 120, grow: false, exportValue: (pc: any) => pc.signingProfileName || '', render: (pc: any) => <span className="text-ink-muted truncate" title={pc.signingProfileName || undefined}>{pc.signingProfileName || '-'}</span> },
                                 ] as DataTableColumn<any>[]}
                             />
                         </div>
@@ -368,6 +382,15 @@ const CaDetail: React.FC = () => {
 
                 <div hidden={tab !== 'issued'} className="space-y-4 sm:space-y-6">
                     <div data-tour="ca-issued" className="space-y-4 sm:space-y-6">
+                    {/* What this CA issued, by state, with the way to the list of them. */}
+                    {cert && ca.id && !ca.isSshCa && can(Capabilities.CertView, ca.id) && (
+                        <div className="max-w-3xl">
+                        <DetailSection title="Certificates This CA Issued">
+                            <CaIssuedCertificates caId={ca.id} refresh={reload} />
+                        </DetailSection>
+                        </div>
+                    )}
+
                     {/* The bulk reissue of what this CA issued: a plan first, then its run. The panel
                         says so itself where the CA has nothing to reissue or the reader may not. */}
                     {ca.id && (

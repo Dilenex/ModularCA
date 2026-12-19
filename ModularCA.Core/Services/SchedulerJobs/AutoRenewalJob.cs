@@ -204,7 +204,9 @@ public class AutoRenewalJob : SingletonCronJob, ISignerDependentJob
     /// is enabled and the profile does not require approval, issues the certificate immediately.
     /// A renewal with the same key carries the original's key, PKCS#10 or ML-KEM public key
     /// (<see cref="CertificateRequestKey.CarryTo"/>); one with a new key skips an ML-KEM
-    /// certificate and audits <see cref="KemRotationSkippedAction"/> with the reason.
+    /// certificate and audits <see cref="KemRotationSkippedAction"/> with the reason. A certificate
+    /// under a profile the system keeps for its own certificates that the system did not issue is
+    /// not renewed and no row is written (<see cref="RefuseServiceProfileOnceAsync"/>).
     /// </summary>
     /// <param name="cert">The certificate entity approaching expiration.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
@@ -227,6 +229,16 @@ public class AutoRenewalJob : SingletonCronJob, ISignerDependentJob
                 _logger.LogWarning(
                     "AutoRenewalJob: skipping cert {Serial} — cannot determine cert or signing profile",
                     cert.SerialNumber);
+                return;
+            }
+
+            // A certificate under a profile the system keeps for its own certificates, which the
+            // system did not issue, is not renewed: issuance would refuse it. Said once per expiry,
+            // and no request row is written, so the next run does not try again.
+            if (originalRequest?.IsInfrastructureCert != true
+                && await InfrastructureCertProfiles.RequestRefusalAsync(_db, certProfileId, cancellationToken) is string serviceProfile)
+            {
+                await RefuseServiceProfileOnceAsync(cert, serviceProfile, cancellationToken);
                 return;
             }
 
@@ -301,7 +313,10 @@ public class AutoRenewalJob : SingletonCronJob, ISignerDependentJob
                     Status = "Pending",
                     CertProfileId = certProfileId.Value,
                     SigningProfileId = signingProfileId.Value,
-                    RenewalOfCertificateId = cert.CertificateId
+                    RenewalOfCertificateId = cert.CertificateId,
+                    // As the new-key branch does: a certificate the system issued for itself is
+                    // renewed as the system's, and one it did not is renewed as a subscriber's.
+                    IsInfrastructureCert = originalRequest?.IsInfrastructureCert ?? false,
                 };
                 // The same key again: the CSR, or the public key of an ML-KEM request.
                 CertificateRequestKey.CarryTo(originalRequest, renewalRequest);
@@ -385,6 +400,66 @@ public class AutoRenewalJob : SingletonCronJob, ISignerDependentJob
                 targetEntityId: cert.SerialNumber,
                 success: false,
                 errorMessage: ex.Message);
+        }
+    }
+
+    /// <summary>The audit action of a certificate not renewed because its profile is one the system keeps for its own certificates.</summary>
+    public const string ServiceProfileRefusedAction = "AutoRenewal.RefusedServiceProfile";
+
+    /// <summary>The notification log event that records <see cref="ServiceProfileRefusedAction"/> once per certificate and expiry day.</summary>
+    public const string ServiceProfileRefusedEvent = "AutoRenewalServiceProfileRefused";
+
+    /// <summary>
+    /// Records once, keyed by the certificate and its expiry day as <see cref="NoticeOnceAsync"/>
+    /// is, that <paramref name="cert"/> is not renewed because its profile is one the system keeps
+    /// for its own certificates: a warning in the log, a failed <see cref="ServiceProfileRefusedAction"/>
+    /// audit row with <paramref name="reason"/>, and an expiry notice. Later runs say nothing more.
+    /// </summary>
+    private async Task RefuseServiceProfileOnceAsync(CertificateEntity cert, string reason, CancellationToken cancellationToken)
+    {
+        var target = cert.CertificateId.ToString();
+        var day = DateTime.SpecifyKind(cert.NotAfter.Date, DateTimeKind.Utc);
+        if (await _db.NotificationLogs.AsNoTracking().AnyAsync(
+                n => n.EventType == ServiceProfileRefusedEvent && n.TargetEntityId == target && n.NotificationDate == day, cancellationToken))
+            return;
+        var row = new NotificationLogEntity
+        {
+            EventType = ServiceProfileRefusedEvent,
+            TargetEntityId = target,
+            NotificationDate = day,
+            CreatedAtUtc = TimeProvider.GetUtcNow().UtcDateTime,
+        };
+        _db.NotificationLogs.Add(row);
+        try
+        {
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex)
+        {
+            _db.Entry(row).State = EntityState.Detached;
+            if (!PostgresErrorUtil.IsUniqueViolation(ex))
+                _logger.LogWarning(ex, "AutoRenewalJob: the refusal of certificate {Serial} could not be recorded; it is said again next run", cert.SerialNumber);
+            return;
+        }
+
+        _logger.LogWarning("AutoRenewalJob: certificate {Serial} is not renewed: {Reason}", cert.SerialNumber, reason);
+        await _audit.LogAsync(
+            ServiceProfileRefusedAction,
+            actorUserId: null,
+            actorUsername: "system/auto-renewal",
+            targetEntityType: "Certificate",
+            targetEntityId: cert.SerialNumber,
+            details: new { OriginalSerial = cert.SerialNumber, cert.SubjectDN, cert.CertProfileId, Reason = reason },
+            success: false,
+            errorMessage: reason);
+        try
+        {
+            await _notifications.NotifyAsync("CertExpiring",
+                $"The certificate {cert.SubjectDN} (serial {cert.SerialNumber}) expires on {cert.NotAfter:yyyy-MM-dd} UTC and is not renewed automatically. {reason}");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "AutoRenewalJob: the notice about certificate {Serial} could not be sent", cert.SerialNumber);
         }
     }
 

@@ -179,6 +179,94 @@ public sealed class CrlScheduleRulesTests
         Assert.Equal([published.Id], narrowed.Select(r => r.CaId));
     }
 
+    /// <summary>
+    /// A row also says what its list does not: the current delta CRL, the schedule's last run as
+    /// the scheduler recorded it, and the distribution point address from the public base URL.
+    /// </summary>
+    [Fact]
+    public async Task A_row_names_the_delta_crl_the_last_run_and_the_distribution_point()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var (_, cert) = SeedCa(db, "Delta CA");
+        var (_, bareCert) = SeedCa(db, "Bare CA");
+        var schedule = new CrlConfigurationEntity { Name = "full", CaCertificateId = cert.CertificateId, UpdateInterval = "0 */6 * * *", DeltaInterval = "0 * * * *" };
+        db.CrlConfigurations.Add(schedule);
+        var deltaNext = DateTime.UtcNow.AddHours(1);
+        db.Crls.Add(new CrlEntity { Id = Guid.NewGuid(), TaskId = schedule.TaskId, CrlNumber = 4, IssuerName = cert.SubjectDN, RawData = SignedCrl(0), ThisUpdate = DateTime.UtcNow, NextUpdate = DateTime.UtcNow.AddHours(6) });
+        db.Crls.Add(new CrlEntity { Id = Guid.NewGuid(), TaskId = schedule.TaskId, CrlNumber = 3, IsDelta = true, BaseCrlNumber = 2, IssuerName = cert.SubjectDN, RawData = SignedCrl(0), ThisUpdate = DateTime.UtcNow, NextUpdate = deltaNext.AddHours(-1) });
+        db.Crls.Add(new CrlEntity { Id = Guid.NewGuid(), TaskId = schedule.TaskId, CrlNumber = 5, IsDelta = true, BaseCrlNumber = 4, IssuerName = cert.SubjectDN, RawData = SignedCrl(0), ThisUpdate = DateTime.UtcNow, NextUpdate = deltaNext });
+        var ran = DateTime.UtcNow.AddMinutes(-5);
+        db.SchedulerJobStates.Add(new SchedulerJobStateEntity { JobName = $"CrlExport:{schedule.TaskId}", LastRunUtc = ran, LastResult = "failed", LastError = "The key could not be reached." });
+        db.CaServiceUrls.Add(new CaServiceUrlEntity { CaCertificateId = cert.CertificateId, PublicBaseUrl = "http://pki.example.com/" });
+        await db.SaveChangesAsync();
+
+        var rows = await new CrlConfigurationService(db).GetCurrentAsync(null, _ => true);
+
+        var row = Assert.Single(rows, r => r.CaCertificateId == cert.CertificateId);
+        Assert.Equal(5L, row.DeltaCrlNumber);
+        Assert.Equal(deltaNext, row.DeltaNextUpdate!.Value, TimeSpan.FromSeconds(1));
+        Assert.Equal(4L, row.CrlNumber);
+        Assert.Equal(("failed", "The key could not be reached."), (row.LastRunResult, row.LastRunError));
+        Assert.Equal(ran, row.LastRunUtc!.Value, TimeSpan.FromSeconds(1));
+        Assert.Equal(DateTimeKind.Utc, row.LastRunUtc!.Value.Kind);
+        Assert.Equal("http://pki.example.com/crl/delta-ca", row.DistributionPointUrl);
+
+        var bare = Assert.Single(rows, r => r.CaCertificateId == bareCert.CertificateId);
+        Assert.Null(bare.DeltaCrlNumber);
+        Assert.Null(bare.LastRunResult);
+        Assert.Null(bare.DistributionPointUrl);
+
+        // Without the right to read it (no predicate, or one that refuses the CA) the error text is
+        // withheld; the result still says the run failed.
+        foreach (var refused in new[] { await new CrlConfigurationService(db).GetCurrentAsync(null), await new CrlConfigurationService(db).GetCurrentAsync(null, _ => false) })
+        {
+            var withheld = Assert.Single(refused, r => r.CaCertificateId == cert.CertificateId);
+            Assert.Equal("failed", withheld.LastRunResult);
+            Assert.Null(withheld.LastRunError);
+        }
+    }
+
+    /// <summary>
+    /// The latest delta CRL and the distribution point are read for the whole list at once, and
+    /// say what reading them one CA at a time said: the highest delta number of each CA across its
+    /// schedules, and the address CaServiceUrlService gives, a later key's label included.
+    /// </summary>
+    [Fact]
+    public async Task Two_cas_with_several_delta_crls_each_get_their_latest_delta_and_their_own_address()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var (a, aCert) = SeedCa(db, "Alpha CA");
+        var (b, bCert) = SeedCa(db, "Beta CA");
+        var aFull = new CrlConfigurationEntity { Name = "alpha full", CaCertificateId = aCert.CertificateId, UpdateInterval = "0 */6 * * *", DeltaInterval = "0 * * * *" };
+        var aDelta = new CrlConfigurationEntity { Name = "alpha delta", CaCertificateId = aCert.CertificateId, UpdateInterval = "0 * * * *", IsDelta = true };
+        var bFull = new CrlConfigurationEntity { Name = "beta full", CaCertificateId = bCert.CertificateId, UpdateInterval = "0 */6 * * *", DeltaInterval = "0 * * * *" };
+        db.CrlConfigurations.AddRange(aFull, aDelta, bFull);
+        var now = DateTime.UtcNow;
+        void Delta(CrlConfigurationEntity task, long number, CertificateEntity issuer) => db.Crls.Add(new CrlEntity
+        {
+            Id = Guid.NewGuid(), TaskId = task.TaskId, CrlNumber = number, IsDelta = true, BaseCrlNumber = number - 1,
+            IssuerName = issuer.SubjectDN, RawData = SignedCrl(0), ThisUpdate = now, NextUpdate = now.AddMinutes(number),
+        });
+        Delta(aFull, 3, aCert); Delta(aDelta, 9, aCert); Delta(aFull, 7, aCert); Delta(aDelta, 5, aCert);
+        Delta(bFull, 2, bCert); Delta(bFull, 12, bCert); Delta(bFull, 4, bCert);
+        db.CaServiceUrls.Add(new CaServiceUrlEntity { CaCertificateId = aCert.CertificateId, PublicBaseUrl = "http://pki.example.com" });
+        db.CaServiceUrls.Add(new CaServiceUrlEntity { CaCertificateId = bCert.CertificateId, PublicBaseUrl = "https://host.example.com/pki/" });
+        db.CaKeyGenerations.Add(new CaKeyGenerationEntity { CertificateAuthorityId = b.Id, Generation = 2, State = CaKeyGenerationEntity.StateActive, HeadCertificateId = bCert.CertificateId, KeyId = "k", KeyAlgorithm = "ML-DSA-65" });
+        await db.SaveChangesAsync();
+
+        var rows = await new CrlConfigurationService(db).GetCurrentAsync(null);
+
+        var alpha = Assert.Single(rows, r => r.CaId == a.Id);
+        var beta = Assert.Single(rows, r => r.CaId == b.Id);
+        Assert.Equal((9L, now.AddMinutes(9)), (alpha.DeltaCrlNumber!.Value, alpha.DeltaNextUpdate!.Value));
+        Assert.Equal((12L, now.AddMinutes(12)), (beta.DeltaCrlNumber!.Value, beta.DeltaNextUpdate!.Value));
+        var one = new CaServiceUrlService(db);
+        Assert.Equal((await one.ResolveForCaAsync(aCert.CertificateId)).CdpUrls.Single(), alpha.DistributionPointUrl);
+        Assert.Equal((await one.ResolveForCaAsync(bCert.CertificateId)).CdpUrls.Single(), beta.DistributionPointUrl);
+        Assert.Equal("http://pki.example.com/crl/alpha-ca", alpha.DistributionPointUrl);
+        Assert.Equal("https://host.example.com/pki/crl/beta-ca.g2", beta.DistributionPointUrl);
+    }
+
     [Fact]
     public async Task An_overlap_out_of_range_is_refused_on_create_and_on_update()
     {

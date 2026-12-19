@@ -462,6 +462,115 @@ public class AcmeEndpointScopeTests
     }
 
     /// <summary>
+    /// A client's deactivation cancels what the account had pending (RFC 8555 section 7.3.6):
+    /// its pending and ready orders, their pending authorizations and challenges become invalid.
+    /// A valid order and its valid authorization are left as they are, and the account reads as
+    /// deactivated, not revoked, which is the status of a deactivation by an administrator.
+    /// </summary>
+    [Fact]
+    public async Task A_client_deactivation_cancels_the_accounts_pending_orders()
+    {
+        var w = Seed();
+        var (jwk, thumb) = NewKey();
+        var account = new AcmeAccountEntity { JwkJson = jwk, JwkThumbprint = thumb, CertificateAuthorityId = w.Strict.Id };
+        w.Db.AcmeAccounts.Add(account);
+        var work = AcmeDeactivationWork.Seed(w.Db, account.Id);
+        await w.Db.SaveChangesAsync();
+
+        var result = await InvokeAsync(w, "AcmeAccountController", "UpdateAccount",
+            new AcmeJwsPayload { AccountId = account.Id, Payload = """{"status":"deactivated"}""" }, w.Strict, null, account.Id);
+
+        Assert.Equal("deactivated", Assert.IsType<AcmeAccountDto>(Assert.IsType<OkObjectResult>(result).Value).Status);
+        work.AssertCancelled(w.Db);
+    }
+
+    /// <summary>
+    /// A client deactivation that loses to another, here an administrator's that already changed
+    /// the account, is answered as a request signed by a deactivated account is, and writes no
+    /// audit row: only the deactivation that took effect is recorded.
+    /// </summary>
+    [Fact]
+    public async Task A_client_deactivation_that_loses_a_race_is_refused_and_not_audited()
+    {
+        var w = Seed();
+        var (jwk, thumb) = NewKey();
+        var account = new AcmeAccountEntity { JwkJson = jwk, JwkThumbprint = thumb, CertificateAuthorityId = w.Strict.Id, Status = "Revoked" };
+        w.Db.AcmeAccounts.Add(account);
+        await w.Db.SaveChangesAsync();
+
+        var result = await InvokeAsync(w, "AcmeAccountController", "UpdateAccount",
+            new AcmeJwsPayload { AccountId = account.Id, Payload = """{"status":"deactivated"}""" }, w.Strict, null, account.Id);
+
+        Assert.Equal(403, StatusOf(result));
+        Assert.Equal("urn:ietf:params:acme:error:unauthorized", Assert.IsType<AcmeErrorResponse>(Assert.IsType<ObjectResult>(result).Value).Type);
+        Assert.Empty(w.Audit.Rows);
+        Assert.Equal("Revoked", (await w.Db.AcmeAccounts.AsNoTracking().SingleAsync()).Status);
+    }
+
+    /// <summary>
+    /// RFC 8555 section 7.3.1: new-account with a key that already has an account returns that
+    /// account. At a CA that requires external account binding an account already bound there is
+    /// returned without a fresh key, with or without <c>onlyReturnExisting</c>; a key offered
+    /// with it is not spent. A key that has no account still needs a binding, and a deactivated
+    /// account is still refused.
+    /// </summary>
+    [Fact]
+    public async Task An_existing_bound_account_is_returned_without_a_fresh_binding()
+    {
+        var w = Seed();
+        var (jwk, thumb) = NewKey();
+        var account = new AcmeAccountEntity { JwkJson = jwk, JwkThumbprint = thumb, CertificateAuthorityId = w.Strict.Id, CaLabel = "strict" };
+        w.Db.AcmeAccounts.Add(account);
+        await w.Db.SaveChangesAsync();
+
+        var plain = await InvokeAsync(w, "AcmeAccountController", "NewAccount", NewAccountJws(null, jwk, thumb, new { termsOfServiceAgreed = true }), w.Strict);
+        Assert.Equal(200, StatusOf(plain));
+        Assert.Equal(account.Id, Assert.IsType<AcmeAccountDto>(Assert.IsType<ObjectResult>(plain).Value).Id);
+
+        var lookup = await InvokeAsync(w, "AcmeAccountController", "NewAccount", NewAccountJws(null, jwk, thumb, new { onlyReturnExisting = true }), w.Strict);
+        Assert.Equal(200, StatusOf(lookup));
+
+        var offered = Eab(w.Db, jwk, "eab-offered");
+        var withKey = await InvokeAsync(w, "AcmeAccountController", "NewAccount",
+            NewAccountJws(null, jwk, thumb, new { termsOfServiceAgreed = true, externalAccountBinding = offered }), w.Strict);
+        Assert.Equal(200, StatusOf(withKey));
+        Assert.False((await w.Db.AcmeEabKeys.AsNoTracking().SingleAsync()).IsUsed);
+        Assert.Single(await w.Db.AcmeAccounts.AsNoTracking().ToListAsync());
+
+        var (newJwk, newThumb) = NewKey();
+        var fresh = await InvokeAsync(w, "AcmeAccountController", "NewAccount", NewAccountJws(null, newJwk, newThumb, new { termsOfServiceAgreed = true }), w.Strict);
+        Assert.Equal(400, StatusOf(fresh));
+        Assert.Equal("urn:ietf:params:acme:error:externalAccountRequired", Assert.IsType<AcmeErrorResponse>(Assert.IsType<ObjectResult>(fresh).Value).Type);
+        Assert.Single(await w.Db.AcmeAccounts.AsNoTracking().ToListAsync());
+
+        (await w.Db.AcmeAccounts.SingleAsync()).Status = "Deactivated";
+        await w.Db.SaveChangesAsync();
+        var refused = await InvokeAsync(w, "AcmeAccountController", "NewAccount", NewAccountJws(null, jwk, thumb, new { onlyReturnExisting = true }), w.Strict);
+        Assert.Equal(403, StatusOf(refused));
+    }
+
+    /// <summary>
+    /// The directory announces the CA's own requirement of an external account binding: a CA that
+    /// requires one says so while the instance-wide setting is off, and a CA that does not says
+    /// nothing; with the instance-wide setting on, every CA says so.
+    /// </summary>
+    [Fact]
+    public async Task The_directory_announces_the_cas_own_external_account_requirement()
+    {
+        var w = Seed();
+
+        AcmeDirectoryMeta? MetaOf(IActionResult result)
+            => Assert.IsType<AcmeDirectoryResponse>(Assert.IsType<OkObjectResult>(result).Value).Meta;
+
+        Assert.True(MetaOf(await InvokeAsync(w, "AcmeDirectoryController", "GetDirectory", new AcmeJwsPayload(), w.Strict, null, "strict"))?.ExternalAccountRequired);
+        Assert.Null(MetaOf(await InvokeAsync(w, "AcmeDirectoryController", "GetDirectory", new AcmeJwsPayload(), w.Open, null, "open")));
+
+        var everywhere = MetaOf(await InvokeAsync(w, "AcmeDirectoryController", "GetDirectory", new AcmeJwsPayload(), w.Open,
+            services => ((SystemConfig)services.GetService(typeof(SystemConfig))!).Acme.ExternalAccountRequired = true, "open"));
+        Assert.True(everywhere?.ExternalAccountRequired);
+    }
+
+    /// <summary>
     /// Replacing an account's key replaces its only credential, and left no record anywhere. A
     /// rollover is in the main audit log and on the ACME tab, under the account's CA; a refused
     /// one is a <c>KeyChangeRefused</c> row and changes nothing.

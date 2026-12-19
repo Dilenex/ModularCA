@@ -8,6 +8,7 @@ import { apiGet, apiPutWithMfa } from '../api/client';
 import { useStepUp } from './StepUpMfaContext';
 import { ConfigInput, ConfigToggle, SaveButton, SectionHeader, SettingsMetaContext, cardClass, useSettingsMeta } from './SettingsFields';
 import { PAGE_CARD_FIELDS } from '../pages/settingsMeta';
+import { instanceEabSummary } from '../pages/acmePage';
 
 interface AcmePolicies {
     externalAccountRequired?: boolean;
@@ -19,7 +20,9 @@ interface AcmePolicies {
  * ACME page: the instance's ACME policies (external account binding, CAA, terms of service URL).
  * Read from GET /api/v1/admin/config and saved with PUT /api/v1/admin/config/acme-policies, the
  * endpoints the Settings page used for them; both need a system administrator, so the page shows
- * this card only to one.
+ * this card only to one. It is the only section of the ACME page's Settings tab, so it starts open.
+ * The external account setting only ever adds a requirement: on, every CA requires an account key;
+ * off, each CA's own setting under Protocol Config decides, which the summary says rather than "Off".
  */
 export const AcmePoliciesCard: React.FC = () => {
     const { requireStepUp } = useStepUp();
@@ -27,7 +30,7 @@ export const AcmePoliciesCard: React.FC = () => {
     const meta = useSettingsMeta();
     const [acme, setAcme] = useState<AcmePolicies | null>(null);
     const [error, setError] = useState<NoticeInput | null>(null);
-    const [expanded, setExpanded] = useState(false);
+    const [expanded, setExpanded] = useState(true);
     const [saving, setSaving] = useState(false);
 
     const load = () => {
@@ -57,7 +60,7 @@ export const AcmePoliciesCard: React.FC = () => {
         <SettingsMetaContext.Provider value={meta}>
             <div className={cardClass}>
                 <SectionHeader fields={PAGE_CARD_FIELDS.acme} title="ACME Policies" expanded={expanded} onToggle={() => setExpanded(!expanded)}
-                    description={acme ? `EAB: ${acme.externalAccountRequired ? 'Required' : 'Off'}, CAA: ${acme.enforceCaa ? 'On' : 'Off'}, ToS: ${acme.termsOfServiceUrl ? 'Published' : 'None'}` : 'Loading...'} tag="live" />
+                    description={acme ? `${instanceEabSummary(acme.externalAccountRequired === true)}, CAA: ${acme.enforceCaa ? 'On' : 'Off'}, ToS: ${acme.termsOfServiceUrl ? 'Published' : 'None'}` : 'Loading...'} tag="live" />
                 {expanded && (
                     <div className="p-4 border-t border-line space-y-4">
                         {error && <InlineNotice notice={error} />}
@@ -65,7 +68,7 @@ export const AcmePoliciesCard: React.FC = () => {
                             <>
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                                     <ConfigToggle label="External Account Required" checked={acme.externalAccountRequired ?? false} path="acme.externalAccountRequired" onChange={(v) => update('externalAccountRequired', v)}
-                                        hint="New ACME accounts must carry an externalAccountBinding signed with a pre-shared key issued here. Clients without one cannot register, which is how you keep the directory from being open to anyone who can reach it." />
+                                        hint="On, every CA requires an account key (EAB) for a new ACME account, whatever its own setting. Off, this setting requires nothing, and each CA's own setting under Protocol Config decides." />
                                     <ConfigToggle label="Enforce CAA" checked={acme.enforceCaa ?? false} path="acme.enforceCaa" onChange={(v) => update('enforceCaa', v)}
                                         hint="Before issuing, the DNS CAA records for each requested name are checked; a record that does not name this CA blocks issuance. Needs working DNS resolution from this host." />
                                 </div>

@@ -36,7 +36,8 @@ public class UserRequestProfileController(
     /// and the rule is the same for a system administrator. Each row names, in
     /// <c>CertProfiles</c>, the leaf certificate profiles it designates that such a signing
     /// profile's CA admits; a designated profile of another CA or space is left out, since a
-    /// submission naming it is refused. A row may name none: the form says so.
+    /// submission naming it is refused, and so is one the system keeps for its own certificates
+    /// (<see cref="InfrastructureCertProfiles.EnsureRequestableAsync"/>). A row may name none: the form says so.
     /// <para>
     /// A row's <c>CertificateAuthorityId</c> is the CA it is bound to, null when unbound, and each
     /// entry of <c>CertProfiles</c> carries the certificate profile's own scope
@@ -82,10 +83,14 @@ public class UserRequestProfileController(
             effective.TryGetValue(p.Id, out var d) ? d.DefaultCertProfileId : p.DefaultCertProfileId,
             effective.TryGetValue(p.Id, out var a) ? a.AllowedCertProfileIds : p.AllowedCertProfileIds));
         var designatedIds = designated.Values.SelectMany(ids => ids).Distinct().ToList();
-        var certProfiles = await _db.CertProfiles.AsNoTracking()
+        var leafRows = await _db.CertProfiles.AsNoTracking()
             .Where(c => designatedIds.Contains(c.Id) && !c.IsCaProfile)
+            .ToListAsync();
+        var infrastructure = await InfrastructureCertProfiles.InfrastructureIdsAsync(_db, leafRows, HttpContext.RequestAborted);
+        var certProfiles = leafRows
+            .Where(c => !infrastructure.Contains(c.Id))
             .Select(c => new { c.Id, c.Name, c.SpaceId, c.CertificateAuthorityId })
-            .ToDictionaryAsync(c => c.Id);
+            .ToDictionary(c => c.Id);
 
         return Ok(profiles.Select(p => new
         {

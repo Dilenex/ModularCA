@@ -16,10 +16,13 @@ using ModularCA.API.Startup;
 namespace ModularCA.API.Controllers.v1.Admin;
 
 /// <summary>
-/// Admin endpoints for managing CA-scoped authorization groups and their memberships. Deleting a
-/// group, or removing a member, revokes through <see cref="ISshLoginNameService"/> the SSH
-/// certificates that carried a login name held through the group, and those of a member who
-/// could request from an SSH CA only through it.
+/// Admin endpoints for managing CA-scoped authorization groups and their memberships. Creating,
+/// changing and deleting a group is for system administrators; a membership needs
+/// <c>group.manage</c> on the group's own scope (<see cref="GroupAssignmentAccess"/>), the rule the
+/// membership routes under <c>/api/v1/admin/users</c> apply too, with the same account visibility
+/// and last-holding checks. Deleting a group, or removing a member, revokes through
+/// <see cref="ISshLoginNameService"/> the SSH certificates that carried a login name held through
+/// the group, and those of a member who could request from an SSH CA only through it.
 /// </summary>
 [ApiController]
 [Route("api/v1/admin/groups")]
@@ -49,7 +52,8 @@ public class AdminGroupController(
     /// The caller sees the groups inside their <see cref="SpaceFence"/>; an instance-wide caller sees all.
     /// <c>isControlled</c> is true for a group membership in which confers a privileged tier
     /// (<see cref="ControlledTierResolver.ClassifyGroupAsync"/>), as the controlled-user ceremonies
-    /// and LDAP mapping validation judge it.
+    /// and LDAP mapping validation judge it. A CA's group carries the CA's display name
+    /// (<c>caName</c>) and its internal label (<c>caLabel</c>); both are null for any other group.
     /// </summary>
     [HttpGet]
     [Authorize(Policy = "CaDirectoryViewer")]
@@ -71,6 +75,10 @@ public class AdminGroupController(
 
         var groups = await query.OrderBy(g => g.Name).ToListAsync();
         var tiers = await ControlledTierResolver.ClassifyGroupsAsync(_db, groups);
+        var caIds = groups.Where(g => g.CertificateAuthorityId != null).Select(g => g.CertificateAuthorityId!.Value).Distinct().ToList();
+        var cas = await _db.CertificateAuthorities.AsNoTracking()
+            .Where(c => caIds.Contains(c.Id))
+            .ToDictionaryAsync(c => c.Id, c => new { c.Name, c.Label });
 
         return Ok(groups.Select(g => new
         {
@@ -80,6 +88,8 @@ public class AdminGroupController(
             g.SpaceId,
             IsInstance = g.SpaceId == null,
             g.CertificateAuthorityId,
+            CaName = g.CertificateAuthorityId is Guid caId && cas.TryGetValue(caId, out var ca) ? ca.Name : null,
+            CaLabel = g.CertificateAuthorityId is Guid labelCaId && cas.TryGetValue(labelCaId, out var labelled) ? labelled.Label : null,
             g.TemplateName,
             g.IsSystemGroup,
             g.IsSystemTierSuper,
@@ -93,8 +103,13 @@ public class AdminGroupController(
     }
 
     /// <summary>
-    /// Returns detailed information about a group including its members.
-    /// Verifies the requesting user has access to the group's space before returning data.
+    /// Returns detailed information about a group including its members, with each member's
+    /// first and last name, email, state and last sign-in, as the user list shows them; a temporary lockout's end only
+    /// for a member the caller may administer (<see cref="UserAdministrationAccess.AdministrableAsync"/>). Verifies the requesting user has access to the group's
+    /// space before returning data. <c>isControlled</c> is true when membership confers a
+    /// privileged tier, so a change opens a ceremony for anyone but a system-super. <c>canEdit</c> says whether the caller may rename, change or
+    /// delete the group (a system administrator), and <c>membershipRefusal</c> why the caller may
+    /// not change its members, or null when they may (<see cref="GroupAssignmentAccess"/>).
     /// </summary>
     [HttpGet("{id:guid}")]
     [Authorize(Policy = "CaDirectoryViewer")]
@@ -112,27 +127,65 @@ public class AdminGroupController(
         if (!SpaceFence.From(HttpContext, Capabilities.GroupView).Allows(group.SpaceId))
             return NotFound(new { error = $"Group with ID {id} not found" });
 
+        await _currentUser.EnsureLoadedAsync();
+        var membershipRefusal = _currentUser.User == null
+            ? "Sign in again."
+            : await GroupAssignmentAccess.RefusalAsync(_groupAuth, _controlledUserSvc, _currentUser.User.Id, group);
+        var administrable = _currentUser.User == null
+            ? []
+            : await UserAdministrationAccess.AdministrableAsync(_db, _groupAuth, _controlledUserSvc, _currentUser.User.Id,
+                group.Members.Select(m => m.UserId).ToList());
+
         return Ok(new
         {
             group.Id,
             group.Name,
             group.DisplayName,
+            group.SpaceId,
             group.CertificateAuthorityId,
             group.TemplateName,
             group.IsSystemGroup,
+            group.IsSystemTierSuper,
             group.IsAutoGenerated,
+            IsControlled = await _controlledUserSvc.ClassifyGroupAsync(group) != null,
             group.RequiredQuorum,
             group.MtlsSigningCaId,
             group.CreatedAt,
-            Members = group.Members.Select(m => new
+            CanEdit = HttpContext.Items["IsSystemAdmin"] is true,
+            MembershipRefusal = membershipRefusal,
+            Members = group.Members.Where(m => m.User != null).Select(m => new
             {
                 m.UserId,
-                Username = m.User?.Username,
-                DisplayName = m.User?.DisplayName,
+                m.User!.Username,
+                m.User.DisplayName,
+                m.User.FirstName,
+                m.User.LastName,
+                m.User.Email,
+                m.User.IsActive,
+                m.User.IsLocked,
+                LockoutEndUtc = administrable.Contains(m.UserId) ? m.User.LockoutEndUtc : null,
+                m.User.LastLoginAt,
                 m.AddedAt,
                 m.AddedByUserId
             })
         });
+    }
+
+    /// <summary>
+    /// What membership of the group lets a member do (<see cref="AccessExplainer"/>): its base
+    /// role, its other roles, and every capability in plain words with the role or grant that
+    /// gives it, at the group's scope. Fenced as <see cref="GetById"/>: a group outside the
+    /// caller's <c>group.view</c> fence is 404.
+    /// </summary>
+    [HttpGet("{id:guid}/access")]
+    [Authorize(Policy = "CaDirectoryViewer")]
+    public async Task<IActionResult> GetAccess(Guid id)
+    {
+        var group = await _db.CaGroups.AsNoTracking().FirstOrDefaultAsync(g => g.Id == id);
+        var fence = SpaceFence.From(HttpContext, Capabilities.GroupView);
+        if (group == null || !fence.Allows(group.SpaceId))
+            return NotFound(new { error = $"Group with ID {id} not found" });
+        return Ok(await AccessExplainer.ExplainGroupAsync(_db, group, fence));
     }
 
     /// <summary>
@@ -315,6 +368,9 @@ public class AdminGroupController(
     /// <summary>
     /// Updates a group's display name, quorum setting, or mTLS signing CA. Requires step-up MFA
     /// because group rename and quorum changes can shift effective authorization for every member.
+    /// A built-in (auto-generated) group keeps its name: a display name that differs from the
+    /// current one is refused (400, <see cref="ModularCA.Shared.Errors.ErrorCodes.RequestInvalid"/>)
+    /// before anything changes; the same name, or none, is accepted with its other fields.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id:guid}")]
@@ -331,6 +387,13 @@ public class AdminGroupController(
         // Space fence before mutation.
         var fence = EnsureGroupInAccessibleSpace(group);
         if (fence != null) return fence;
+
+        if (request.DisplayName != null && group.IsAutoGenerated && request.DisplayName != group.DisplayName)
+            return BadRequest(new
+            {
+                error = "This is a built-in group: it keeps its name, so that every instance is set up alike. Its mTLS signing CA can be changed.",
+                code = ModularCA.Shared.Errors.ErrorCodes.RequestInvalid,
+            });
 
         if (request.DisplayName != null)
             group.DisplayName = request.DisplayName;
@@ -427,207 +490,57 @@ public class AdminGroupController(
         return Ok(new { message = $"Group {group.Name} deleted" });
     }
 
-    /// <summary>
-    /// Authorization for membership writes. Self-assignment is refused unconditionally; otherwise
-    /// the caller needs the right on the group's own scope, read badge-aware from every grant
-    /// source (<see cref="GroupAssignmentAccess"/>): system-super for a system group,
-    /// <c>group.manage</c> on a CA group's CA or across a space-wide group's space, and a system
-    /// administrator for any other instance group (403 otherwise).
-    /// </summary>
-    private async Task<IActionResult?> AuthorizeGroupMembershipChangeAsync(Shared.Entities.CaGroupEntity group, Guid targetUserId)
-    {
-        if (_currentUser.User == null)
-            return Unauthorized();
-
-        if (targetUserId == _currentUser.User.Id)
-            return BadRequest(new { error = "You cannot modify your own group membership. Ask a system-super admin to do it." });
-
-        var refusal = await GroupAssignmentAccess.RefusalAsync(_groupAuth, _controlledUserSvc, _currentUser.User.Id, group);
-        return refusal == null ? null : StatusCode(403, new { error = refusal });
-    }
+    /// <summary>The membership rule both doors apply (<see cref="GroupMembershipDoor"/>), for the caller.</summary>
+    private GroupMembershipDoor Door()
+        => new(_db, _groupAuth, _controlledUserSvc, _cache, _audit, sshLoginNames, HttpContext, _currentUser.User!);
 
     /// <summary>
-    /// Adds a user to a group by user ID. Requires step-up MFA because group membership grants
-    /// every capability and role assignment attached to the group. A controlled membership added by
-    /// a non-super opens a ceremony (202); 409 when the caller reset the user's password or MFA in
-    /// the last 30 days. 401, with nothing changed, when the caller's account cannot be loaded.
+    /// Adds a user to a group by user ID, by the rule of <see cref="GroupMembershipDoor"/>, which
+    /// <c>POST /api/v1/admin/users/{id}/groups/{groupId}</c> applies too. Requires step-up MFA
+    /// because group membership grants every capability and role assignment attached to the group,
+    /// and <c>group.manage</c> at some scope (the <c>GroupMembershipAdministrator</c> gate), then
+    /// on the group's own scope (403). A group or account the caller cannot see is 404. A
+    /// controlled membership added by a non-super opens a ceremony (202); 409 when the caller reset
+    /// the user's password or MFA in the last 30 days. 401, with nothing changed, when the caller's
+    /// account cannot be loaded.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("{id:guid}/members")]
-    [Authorize(Policy = "SystemAdmin")]
+    [Authorize(Policy = "GroupMembershipAdministrator")]
     [RequireStepUp(StepUpOps.AddGroupMember, "id")]
     public async Task<IActionResult> AddMember(Guid id, [FromBody] AddGroupMemberRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
-        // The controlled-user gate below is decided by the caller; without one it cannot be.
         if (_currentUser.User == null) return Unauthorized();
-
-        var group = await _db.CaGroups.FindAsync(id);
-        if (group == null)
-            return NotFound(new { error = $"Group with ID {id} not found" });
-
-        // Space fence — prevent cross-space membership writes.
-        var fenceMember = EnsureGroupInAccessibleSpace(group);
-        if (fenceMember != null) return fenceMember;
-
-        // Tiered promotion + self-assign guards.
-        var tierCheck = await AuthorizeGroupMembershipChangeAsync(group, request.UserId);
-        if (tierCheck != null) return tierCheck;
-
-        var user = await _db.Users.FindAsync(request.UserId);
-        if (user == null)
-            return NotFound(new { error = $"User with ID {request.UserId} not found" });
-
-        var alreadyMember = await _db.CaGroupMembers
-            .AnyAsync(m => m.GroupId == id && m.UserId == request.UserId);
-        if (alreadyMember)
-            return Conflict(new { error = "User is already a member of this group" });
-
-        // Controlled-user gate: adding a member to a privilege-controlled group (e.g. a CA
-        // Administrator group) promotes a controlled user. A non-super who is otherwise authorized
-        // by the tier check above must route it through a ControlledUserChange ceremony. (System
-        // groups are already super-only via AuthorizeGroupMembershipChangeAsync, so only super
-        // reaches here for those and applies directly.)
-        var groupTier = await _controlledUserSvc.ClassifyGroupAsync(group);
-        if (groupTier != null && !await _controlledUserSvc.IsSuperAsync(_currentUser.User.Id))
-        {
-            Guid ceremonyId;
-            try
-            {
-                ceremonyId = await _controlledUserSvc.InitiateChangeAsync(
-                    new Shared.Models.ControlledUserChangeParameters
-                    {
-                        ChangeType = "AddGroupMember",
-                        TargetUserId = request.UserId,
-                        TargetUsername = user.Username,
-                        GroupId = id,
-                        CertificateAuthorityId = group.CertificateAuthorityId,
-                    },
-                    groupTier.Value,
-                    _currentUser.User.Id,
-                    _currentUser.User.Username ?? string.Empty);
-            }
-            catch (ControlledUserInitiationRefusedException ex)
-            {
-                return Conflict(new { error = ex.Message });
-            }
-
-            return Accepted(new
-            {
-                ceremonyId,
-                requiresCeremony = true,
-                message = "Adding this member promotes a controlled user and requires a controlled-user ceremony. "
-                          + "Approve via /api/v1/admin/ceremonies/" + ceremonyId + "/approve."
-            });
-        }
-
-        var membership = new Shared.Entities.CaGroupMemberEntity
-        {
-            GroupId = id,
-            UserId = request.UserId,
-            AddedByUserId = _currentUser.User?.Id
-        };
-
-        _db.CaGroupMembers.Add(membership);
-        await _db.SaveChangesAsync();
-
-        await _audit.LogAsync(AuditActionType.GroupMemberAdded, _currentUser.User?.Id, _currentUser.User?.Username,
-            "CaGroup", id.ToString(),
-            new { MemberUserId = request.UserId, MemberUsername = user.Username, TargetGroup = group.Name, IsSystemGroup = group.IsSystemGroup },
-            HttpContext.Connection.RemoteIpAddress?.ToString());
-
-        return Ok(new { message = $"User {user.Username} added to group {group.Name}" });
+        return GroupMembershipDoor.Respond(await Door().AddAsync(id, request.UserId, bulk: false), adding: true);
     }
 
     /// <summary>
     /// Adds several users to a group in one step-up-gated request. The single <c>add-group-member</c>
     /// token authorizes the whole batch (so a multi-user add prompts for MFA once), but each user is
-    /// evaluated independently with the SAME per-user logic as <see cref="AddMember"/> — space fence,
-    /// tier guard, duplicate check, and the controlled-user gate. Crucially, promoting a controlled
-    /// user starts its OWN ceremony, so a batch can spawn one ceremony PER controlled user while adding
-    /// uncontrolled users directly. Returns a per-user result summary; never aborts the batch on a
-    /// single user's failure. A promotion the caller may not open, or that nobody else could
-    /// approve, is reported as <c>refused</c>. 401, with nothing changed, when the caller's
-    /// account cannot be loaded.
+    /// decided on their own by <see cref="AddMember"/>'s rule, and promoting a controlled user opens
+    /// its own ceremony. Never aborts the batch on one user's failure. Status per user:
+    /// <c>added</c>, <c>ceremony</c>, <c>already_member</c>, <c>not_found</c> (no such account, or
+    /// one the caller cannot see), <c>denied</c>, or <c>refused</c> with <c>error</c>. At most
+    /// <see cref="GroupMembershipDoor.BatchLimit"/> users (400 otherwise). 401, with nothing
+    /// changed, when the caller's account cannot be loaded.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("{id:guid}/members/bulk")]
-    [Authorize(Policy = "SystemAdmin")]
+    [Authorize(Policy = "GroupMembershipAdministrator")]
     [RequireStepUp(StepUpOps.AddGroupMember, "id")]
     public async Task<IActionResult> AddMembersBulk(Guid id, [FromBody] AddGroupMembersBulkRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
-        // The controlled-user gate below is decided by the caller; without one it cannot be.
         if (_currentUser.User == null) return Unauthorized();
-
-        var group = await _db.CaGroups.FindAsync(id);
-        if (group == null)
-            return NotFound(new { error = $"Group with ID {id} not found" });
-
-        // Space fence — same as the single add.
-        var fence = EnsureGroupInAccessibleSpace(group);
-        if (fence != null) return fence;
-
-        if (request.UserIds == null || request.UserIds.Count == 0)
-            return BadRequest(new { error = "At least one userId is required." });
-
-        var actor = _currentUser.User;
-        var groupTier = await _controlledUserSvc.ClassifyGroupAsync(group);
-        var callerIsSuper = await _controlledUserSvc.IsSuperAsync(actor.Id);
+        var door = Door();
+        var group = await door.FindGroupAsync(id);
+        if (group == null) return GroupMembershipDoor.Respond(new MembershipResult(MembershipOutcome.GroupNotFound), adding: true);
+        if (BatchProblem(request.UserIds) is { } problem) return problem;
 
         var results = new List<BulkMemberResult>();
         foreach (var userId in request.UserIds.Distinct())
-        {
-            // Tiered promotion + self-assign guard (per user).
-            var tierCheck = await AuthorizeGroupMembershipChangeAsync(group, userId);
-            if (tierCheck != null) { results.Add(new BulkMemberResult { UserId = userId, Status = "denied" }); continue; }
-
-            var user = await _db.Users.FindAsync(userId);
-            if (user == null) { results.Add(new BulkMemberResult { UserId = userId, Status = "not_found" }); continue; }
-
-            var alreadyMember = await _db.CaGroupMembers.AnyAsync(m => m.GroupId == id && m.UserId == userId);
-            if (alreadyMember) { results.Add(new BulkMemberResult { UserId = userId, Username = user.Username, Status = "already_member" }); continue; }
-
-            // Controlled-user gate → a ceremony PER controlled user.
-            if (groupTier != null && !callerIsSuper)
-            {
-                try
-                {
-                    var ceremonyId = await _controlledUserSvc.InitiateChangeAsync(
-                        new Shared.Models.ControlledUserChangeParameters
-                        {
-                            ChangeType = "AddGroupMember",
-                            TargetUserId = userId,
-                            TargetUsername = user.Username,
-                            GroupId = id,
-                            CertificateAuthorityId = group.CertificateAuthorityId,
-                        },
-                        groupTier.Value,
-                        actor.Id,
-                        actor.Username ?? string.Empty);
-                    results.Add(new BulkMemberResult { UserId = userId, Username = user.Username, Status = "ceremony", CeremonyId = ceremonyId });
-                }
-                catch (ControlledUserInitiationRefusedException ex)
-                {
-                    results.Add(new BulkMemberResult { UserId = userId, Username = user.Username, Status = "refused", Error = ex.Message });
-                }
-                catch (ModularCA.Shared.Errors.CeremonyQuorumUnreachableException ex)
-                {
-                    results.Add(new BulkMemberResult { UserId = userId, Username = user.Username, Status = "refused", Error = ex.Message });
-                }
-                continue;
-            }
-
-            // Uncontrolled (or super caller) → direct add.
-            _db.CaGroupMembers.Add(new Shared.Entities.CaGroupMemberEntity { GroupId = id, UserId = userId, AddedByUserId = _currentUser.User?.Id });
-            await _db.SaveChangesAsync();
-            await _audit.LogAsync(AuditActionType.GroupMemberAdded, _currentUser.User?.Id, _currentUser.User?.Username,
-                "CaGroup", id.ToString(),
-                new { MemberUserId = userId, MemberUsername = user.Username, TargetGroup = group.Name, IsSystemGroup = group.IsSystemGroup, Bulk = true },
-                HttpContext.Connection.RemoteIpAddress?.ToString());
-            results.Add(new BulkMemberResult { UserId = userId, Username = user.Username, Status = "added" });
-        }
-
+            results.Add(Bulk(userId, await door.AddAsync(group.Id, userId, bulk: true), "added"));
         return Ok(new
         {
             added = results.Count(r => r.Status == "added"),
@@ -638,180 +551,82 @@ public class AdminGroupController(
     }
 
     /// <summary>
-    /// Removes a user from a group. Requires step-up MFA because membership removal can revoke
-    /// the caller's or another admin's effective authorization. Removing a member of a controlled
-    /// group is refused (400) for every caller, super included, when no user other than the caller
-    /// and the member would still dominate the group's tier; otherwise non-super opens a ceremony.
-    /// A removal made here revokes the SSH certificates that carried a login name the member held
-    /// through the group, and all of the member's on an SSH CA they could request from only
-    /// through it. 401, with nothing changed, when the caller's account cannot be loaded.
+    /// Removes a user from a group, by the rule of <see cref="GroupMembershipDoor"/>, which
+    /// <c>DELETE /api/v1/admin/users/{id}/groups/{groupId}</c> applies too. Requires step-up MFA
+    /// because membership removal can revoke another admin's effective authorization. A group or
+    /// account the caller cannot see, or a non-member, is 404; an administrator below system scope
+    /// may not remove an account's last holding (409); removing the last controlled user of the
+    /// scope is refused for every caller (400); otherwise a non-super removing from a controlled
+    /// group opens a ceremony (202). A removal revokes the SSH certificates that carried a login
+    /// name the member held through the group, and all of the member's on an SSH CA they could
+    /// request from only through it. 401, with nothing changed, when the caller's account cannot
+    /// be loaded.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{id:guid}/members/{userId:guid}")]
-    [Authorize(Policy = "SystemAdmin")]
+    [Authorize(Policy = "GroupMembershipAdministrator")]
     [RequireStepUp(StepUpOps.RemoveGroupMember, "id")]
     public async Task<IActionResult> RemoveMember(Guid id, Guid userId)
     {
         await _currentUser.EnsureLoadedAsync();
-        // The controlled-user gate below is decided by the caller; without one it cannot be.
         if (_currentUser.User == null) return Unauthorized();
-
-        // Space fence — resolve the group first so we can verify
-        // the caller has access to it before removing the membership.
-        var group = await _db.CaGroups.FindAsync(id);
-        if (group == null)
-            return NotFound(new { error = "Group not found" });
-        var fenceRemove = EnsureGroupInAccessibleSpace(group);
-        if (fenceRemove != null) return fenceRemove;
-
-        // Same tier + self-assign guards as AddMember.
-        var tierCheck = await AuthorizeGroupMembershipChangeAsync(group, userId);
-        if (tierCheck != null) return tierCheck;
-
-        var membership = await _db.CaGroupMembers
-            .FirstOrDefaultAsync(m => m.GroupId == id && m.UserId == userId);
-
-        if (membership == null)
-            return NotFound(new { error = "Membership not found" });
-
-        // Controlled-user gate (demote): removing a member from a controlled group demotes a
-        // controlled user — refused for anyone when it removes the last dominating user other than
-        // the actor; otherwise a non-super routes it through a ceremony.
-        var demoteTier = await _controlledUserSvc.ClassifyGroupAsync(group);
-        if (demoteTier != null
-            && await _controlledUserSvc.CountDominatingControlledUsersAsync(demoteTier.Value, userId, actorUserId: _currentUser.User.Id) == 0)
-            return BadRequest(new { error = "Refusing to remove the last controlled user of this scope." });
-        if (demoteTier != null && !await _controlledUserSvc.IsSuperAsync(_currentUser.User.Id))
-        {
-            var ceremonyId = await _controlledUserSvc.InitiateChangeAsync(
-                new Shared.Models.ControlledUserChangeParameters
-                {
-                    ChangeType = "RemoveGroupMember",
-                    TargetUserId = userId,
-                    GroupId = id,
-                    CertificateAuthorityId = group.CertificateAuthorityId,
-                },
-                demoteTier.Value,
-                _currentUser.User.Id,
-                _currentUser.User.Username ?? string.Empty);
-
-            return Accepted(new
-            {
-                ceremonyId,
-                requiresCeremony = true,
-                message = "Removing this member demotes a controlled user and requires a controlled-user ceremony. "
-                          + "Approve via /api/v1/admin/ceremonies/" + ceremonyId + "/approve."
-            });
-        }
-
-        _db.CaGroupMembers.Remove(membership);
-        await _db.SaveChangesAsync();
-        if (sshLoginNames != null)
-            await sshLoginNames.ReconcileUsersAsync([userId], "the user left a group", SshActor());
-
-        await _audit.LogAsync(AuditActionType.GroupMemberRemoved, _currentUser.User?.Id, _currentUser.User?.Username,
-            "CaGroup", id.ToString(),
-            new { MemberUserId = userId, TargetGroup = group.Name, IsSystemGroup = group.IsSystemGroup },
-            HttpContext.Connection.RemoteIpAddress?.ToString());
-
-        return Ok(new { message = "Member removed from group" });
+        return GroupMembershipDoor.Respond(await Door().RemoveAsync(id, userId, bulk: false), adding: false);
     }
 
     /// <summary>
-    /// Removes several users from a group in one step-up-gated request. The single
-    /// <c>remove-group-member</c> token authorizes the whole batch (one MFA prompt), but each user is
-    /// evaluated independently with the SAME per-user logic as <see cref="RemoveMember"/> — space
-    /// fence, tier guard, membership check, the controlled-user demote gate, and the last-controlled-user
-    /// guard. Demoting a controlled user starts its OWN ceremony, so a batch can spawn one ceremony PER
-    /// controlled user while removing uncontrolled users directly. A user that would be the last
-    /// controlled user of its scope is refused individually (status <c>last_user</c>) without aborting
-    /// the rest, as is one whose ceremony nobody else could approve (status <c>refused</c>).
-    /// Each removal made here revokes the SSH certificates that carried a login name the member
-    /// held through the group, and all of the member's on an SSH CA they could request from only
-    /// through it. Returns a per-user result summary; 401, with nothing changed, when the
-    /// caller's account cannot be loaded.
+    /// Removes several users from a group in one step-up-gated request: one <c>remove-group-member</c>
+    /// token for the batch, each user decided on their own by <see cref="RemoveMember"/>'s rule.
+    /// Status per user: <c>removed</c>, <c>ceremony</c>, <c>last_user</c>, <c>refused</c> with
+    /// <c>error</c> (the account's last holding, or a ceremony nobody else could approve),
+    /// <c>not_found</c> (not a member, or an account the caller cannot see), or <c>denied</c>. At
+    /// most <see cref="GroupMembershipDoor.BatchLimit"/> users (400 otherwise). 401, with nothing
+    /// changed, when the caller's account cannot be loaded.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("{id:guid}/members/bulk-remove")]
-    [Authorize(Policy = "SystemAdmin")]
+    [Authorize(Policy = "GroupMembershipAdministrator")]
     [RequireStepUp(StepUpOps.RemoveGroupMember, "id")]
     public async Task<IActionResult> RemoveMembersBulk(Guid id, [FromBody] RemoveGroupMembersBulkRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
-        // The controlled-user gate below is decided by the caller; without one it cannot be.
         if (_currentUser.User == null) return Unauthorized();
-
-        var group = await _db.CaGroups.FindAsync(id);
-        if (group == null)
-            return NotFound(new { error = "Group not found" });
-        var fence = EnsureGroupInAccessibleSpace(group);
-        if (fence != null) return fence;
-
-        if (request.UserIds == null || request.UserIds.Count == 0)
-            return BadRequest(new { error = "At least one userId is required." });
-
-        var actor = _currentUser.User;
-        var demoteTier = await _controlledUserSvc.ClassifyGroupAsync(group);
-        var callerIsSuper = await _controlledUserSvc.IsSuperAsync(actor.Id);
+        var door = Door();
+        var group = await door.FindGroupAsync(id);
+        if (group == null) return GroupMembershipDoor.Respond(new MembershipResult(MembershipOutcome.GroupNotFound), adding: false);
+        if (BatchProblem(request.UserIds) is { } problem) return problem;
 
         var results = new List<BulkMemberResult>();
         foreach (var userId in request.UserIds.Distinct())
-        {
-            var tierCheck = await AuthorizeGroupMembershipChangeAsync(group, userId);
-            if (tierCheck != null) { results.Add(new BulkMemberResult { UserId = userId, Status = "denied" }); continue; }
-
-            var membership = await _db.CaGroupMembers.FirstOrDefaultAsync(m => m.GroupId == id && m.UserId == userId);
-            if (membership == null) { results.Add(new BulkMemberResult { UserId = userId, Status = "not_found" }); continue; }
-
-            // Last-user guard applies to every caller, super included.
-            if (demoteTier != null
-                && await _controlledUserSvc.CountDominatingControlledUsersAsync(demoteTier.Value, userId, actorUserId: actor.Id) == 0)
-            { results.Add(new BulkMemberResult { UserId = userId, Status = "last_user" }); continue; }
-
-            // Controlled-user demote gate → a ceremony PER controlled user.
-            if (demoteTier != null && !callerIsSuper)
-            {
-                try
-                {
-                    var ceremonyId = await _controlledUserSvc.InitiateChangeAsync(
-                        new Shared.Models.ControlledUserChangeParameters
-                        {
-                            ChangeType = "RemoveGroupMember",
-                            TargetUserId = userId,
-                            GroupId = id,
-                            CertificateAuthorityId = group.CertificateAuthorityId,
-                        },
-                        demoteTier.Value,
-                        actor.Id,
-                        actor.Username ?? string.Empty);
-                    results.Add(new BulkMemberResult { UserId = userId, Status = "ceremony", CeremonyId = ceremonyId });
-                }
-                catch (ModularCA.Shared.Errors.CeremonyQuorumUnreachableException ex)
-                {
-                    results.Add(new BulkMemberResult { UserId = userId, Status = "refused", Error = ex.Message });
-                }
-                continue;
-            }
-
-            _db.CaGroupMembers.Remove(membership);
-            await _db.SaveChangesAsync();
-            if (sshLoginNames != null)
-                await sshLoginNames.ReconcileUsersAsync([userId], "the user left a group", SshActor());
-            await _audit.LogAsync(AuditActionType.GroupMemberRemoved, _currentUser.User?.Id, _currentUser.User?.Username,
-                "CaGroup", id.ToString(),
-                new { MemberUserId = userId, TargetGroup = group.Name, IsSystemGroup = group.IsSystemGroup, Bulk = true },
-                HttpContext.Connection.RemoteIpAddress?.ToString());
-            results.Add(new BulkMemberResult { UserId = userId, Status = "removed" });
-        }
-
+            results.Add(Bulk(userId, await door.RemoveAsync(group.Id, userId, bulk: true), "removed"));
         return Ok(new
         {
             removed = results.Count(r => r.Status == "removed"),
             ceremonies = results.Count(r => r.Status == "ceremony"),
             refused = results.Count(r => r.Status is "last_user" or "refused"),
-            skipped = results.Count(r => r.Status is "not_found" or "denied"),
+            skipped = results.Count(r => r.Status is "not_found" or "denied" or "already_member"),
             results,
         });
+    }
+
+    /// <summary>400 for an empty batch or one over <see cref="GroupMembershipDoor.BatchLimit"/>, else null.</summary>
+    private IActionResult? BatchProblem(List<Guid>? userIds)
+    {
+        if (userIds == null || userIds.Count == 0)
+            return BadRequest(new { error = "At least one userId is required." });
+        if (userIds.Distinct().Count() > GroupMembershipDoor.BatchLimit)
+            return BadRequest(new { error = $"At most {GroupMembershipDoor.BatchLimit} users can be changed in one request." });
+        return null;
+    }
+
+    /// <summary>One user's line of a batch answer.</summary>
+    private static BulkMemberResult Bulk(Guid userId, MembershipResult r, string applied)
+    {
+        var status = GroupMembershipDoor.BatchStatus(r);
+        return new BulkMemberResult
+        {
+            UserId = userId, Username = r.Username, Status = status == "applied" ? applied : status,
+            CeremonyId = r.CeremonyId, Error = GroupMembershipDoor.BatchError(r),
+        };
     }
 }
 
@@ -901,8 +716,8 @@ public class BulkMemberResult
     public string? Username { get; set; }
 
     /// <summary>
-    /// One of: <c>added</c>, <c>ceremony</c>, <c>already_member</c>, <c>not_found</c>, <c>denied</c>,
-    /// <c>refused</c> (the caller may not open this promotion; see <see cref="Error"/>).
+    /// One of: <c>added</c> or <c>removed</c>, <c>ceremony</c>, <c>already_member</c>, <c>not_found</c>,
+    /// <c>denied</c>, <c>last_user</c>, or <c>refused</c> (see <see cref="Error"/>).
     /// </summary>
     public string Status { get; set; } = string.Empty;
 

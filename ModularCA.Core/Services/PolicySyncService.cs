@@ -107,6 +107,9 @@ public class PolicySyncService : IPolicySyncService
     /// (<see cref="KeyUsageProblemAsync"/>, <c>MCA-CFG-024</c>). So is an entry that PQC Only's
     /// save rule refuses in a scope in the mode (<see cref="PqcOnlyProblemAsync"/>, <c>MCA-POL-006</c>):
     /// one that adds a classical key or signature algorithm, or creates a profile with no key algorithm.
+    /// So is one whose default validity the console would refuse
+    /// (<see cref="CertProfileService.ValidityDefaultProblemAsync"/>, <c>MCA-PRF-003</c>); an entry
+    /// without <c>validityPeriodDefault</c> keeps the profile's current default.
     /// </summary>
     private async Task<PolicySyncResult> SyncCertProfilesAsync(string yamlContent)
     {
@@ -151,6 +154,25 @@ public class PolicySyncService : IPolicySyncService
                     string.Equals(p.Name, yamlProfile.Name, StringComparison.OrdinalIgnoreCase));
 
                 var expiry = ExpiryOf(yamlProfile, existing);
+                var validityDefault = yamlProfile.Has(nameof(CertProfileYamlEntry.ValidityPeriodDefault))
+                    ? (string.IsNullOrWhiteSpace(yamlProfile.ValidityPeriodDefault) ? null : yamlProfile.ValidityPeriodDefault.Trim())
+                    : existing?.ValidityPeriodDefault;
+                if (await CertProfileService.ValidityDefaultProblemAsync(_db, new CertProfileEntity
+                    {
+                        Id = existing?.Id ?? Guid.Empty,
+                        Name = existing?.Name ?? yamlProfile.Name,
+                        IsCaProfile = yamlProfile.IsCaProfile,
+                        ValidityPeriodMin = yamlProfile.ValidityPeriodMin,
+                        ValidityPeriodMax = yamlProfile.ValidityPeriodMax,
+                        ValidityPeriodDefault = validityDefault,
+                        SpaceId = existing?.SpaceId,
+                        InheritsFromId = existing?.InheritsFromId,
+                        InheritanceEnabled = existing?.InheritanceEnabled ?? false,
+                    }) is string defaultProblem)
+                {
+                    result.Errors.Add($"Cert profile '{yamlProfile.Name}' was not synced: {defaultProblem} ({ErrorCodes.ValidityDefaultInvalid})");
+                    continue;
+                }
                 if (ExpiryWarningRule.Problem(expiry.WarningPercent, expiry.WarningMaxWindow,
                         expiry.AlertPercent, expiry.AlertMaxWindow) is string expiryProblem)
                 {
@@ -177,6 +199,7 @@ public class PolicySyncService : IPolicySyncService
                         AllowedSignatureAlgorithms = yamlProfile.AllowedSignatureAlgorithms ?? "[]",
                         ValidityPeriodMin = yamlProfile.ValidityPeriodMin,
                         ValidityPeriodMax = yamlProfile.ValidityPeriodMax,
+                        ValidityPeriodDefault = validityDefault,
                         CtEnabled = yamlProfile.CtEnabled
                     };
                     ApplyExpiryWarnings(entity, expiry);
@@ -195,7 +218,7 @@ public class PolicySyncService : IPolicySyncService
                     result.Created++;
                     _logger.LogInformation("Creating cert profile: {Name}", yamlProfile.Name);
                 }
-                else if (HasCertProfileChanged(existing, yamlProfile, expiry))
+                else if (HasCertProfileChanged(existing, yamlProfile, expiry, validityDefault))
                 {
                     // The same guards as an edit in the console: a profile the application finds by
                     // name keeps its kind, and one a CA issues its own certificates from keeps the usage.
@@ -247,6 +270,7 @@ public class PolicySyncService : IPolicySyncService
                     existing.AllowedSignatureAlgorithms = yamlProfile.AllowedSignatureAlgorithms ?? "[]";
                     existing.ValidityPeriodMin = yamlProfile.ValidityPeriodMin;
                     existing.ValidityPeriodMax = yamlProfile.ValidityPeriodMax;
+                    existing.ValidityPeriodDefault = validityDefault;
                     existing.CtEnabled = yamlProfile.CtEnabled;
                     if (ExpiryValues.Of(existing) != expiry)
                         expiryChanged.Add(existing.Id);
@@ -621,9 +645,10 @@ public class PolicySyncService : IPolicySyncService
 
     /// <summary>
     /// Compares an existing cert profile entity to a YAML definition, whose expiry warning settings
-    /// are <paramref name="expiry"/> (<see cref="ExpiryOf"/>), to detect changes.
+    /// are <paramref name="expiry"/> (<see cref="ExpiryOf"/>) and whose default validity is
+    /// <paramref name="validityDefault"/>, to detect changes.
     /// </summary>
-    private static bool HasCertProfileChanged(CertProfileEntity existing, CertProfileYamlEntry yaml, ExpiryValues expiry)
+    private static bool HasCertProfileChanged(CertProfileEntity existing, CertProfileYamlEntry yaml, ExpiryValues expiry, string? validityDefault)
     {
         return existing.Description != (yaml.Description ?? string.Empty)
             || existing.IsCaProfile != yaml.IsCaProfile
@@ -634,6 +659,7 @@ public class PolicySyncService : IPolicySyncService
             || existing.AllowedSignatureAlgorithms != (yaml.AllowedSignatureAlgorithms ?? "[]")
             || existing.ValidityPeriodMin != yaml.ValidityPeriodMin
             || existing.ValidityPeriodMax != yaml.ValidityPeriodMax
+            || existing.ValidityPeriodDefault != validityDefault
             || existing.CtEnabled != yaml.CtEnabled
             || ExpiryValues.Of(existing) != expiry;
     }
@@ -694,7 +720,7 @@ public class PolicySyncService : IPolicySyncService
     {
         private readonly HashSet<string> _present = [];
         private int? _expiryWarningPercent, _expiryAlertPercent;
-        private string? _expiryWarningMaxWindow, _expiryAlertMaxWindow;
+        private string? _expiryWarningMaxWindow, _expiryAlertMaxWindow, _validityPeriodDefault;
 
         /// <summary>Whether the entry carries the property <paramref name="name"/>, even as null.</summary>
         public bool Has(string name) => _present.Contains(name);
@@ -709,6 +735,12 @@ public class PolicySyncService : IPolicySyncService
         public string? AllowedSignatureAlgorithms { get; set; }
         public string? ValidityPeriodMin { get; set; }
         public string? ValidityPeriodMax { get; set; }
+        /// <summary>The validity a request that names none gets, ISO 8601; null or empty for the maximum, absent to keep the current value.</summary>
+        public string? ValidityPeriodDefault
+        {
+            get => _validityPeriodDefault;
+            set { _validityPeriodDefault = value; _present.Add(nameof(ValidityPeriodDefault)); }
+        }
         public bool CtEnabled { get; set; }
         /// <summary>Soft expiry warning percent of the lifetime (1-100); null for the default, absent to keep the current value.</summary>
         public int? ExpiryWarningPercent

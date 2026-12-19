@@ -169,19 +169,28 @@ public class ControlledUserBypassGuardTests
         Assert.Empty(await svc.GetUserTiersAsync(w.Auditor));
         Assert.Null(await svc.GetDeletionTierAsync(w.Auditor));
 
-        // ca.manage at instance scope from a direct grant or a role on the account is the same tier.
-        var viaGrant = w.User("global-ca-manage");
-        w.Db.UserCapabilityGrants.Add(new UserCapabilityGrantEntity { UserId = viaGrant, Capability = Capabilities.CaManage });
-        var viaRole = w.User("global-ca-manage-role");
-        w.Db.RoleAssignments.Add(new RoleAssignmentEntity { RoleId = w.Role(Capabilities.CaManage).Id, UserId = viaRole });
+        // ca.approve at instance scope from a direct grant or a role on the account is the same tier;
+        // ca.manage is the system-manager tier above it (since 0.4.7).
+        var sysManager = new ControlledTier(ControlledTierLevel.SystemManager, null);
+        var viaGrant = w.User("global-ca-approve");
+        w.Db.UserCapabilityGrants.Add(new UserCapabilityGrantEntity { UserId = viaGrant, Capability = Capabilities.CaApprove });
+        var viaRole = w.User("global-ca-approve-role");
+        w.Db.RoleAssignments.Add(new RoleAssignmentEntity { RoleId = w.Role(Capabilities.CaApprove).Id, UserId = viaRole });
+        var managerGrant = w.User("global-ca-manage");
+        w.Db.UserCapabilityGrants.Add(new UserCapabilityGrantEntity { UserId = managerGrant, Capability = Capabilities.CaManage });
         w.Db.SaveChanges();
         Assert.Equal(sysOp, Assert.Single(await svc.GetUserTiersAsync(viaGrant)));
         Assert.Equal(sysOp, Assert.Single(await svc.GetUserTiersAsync(viaRole)));
-        Assert.Equal(sysOp, svc.ClassifyCapabilityGrant(Capabilities.CaManage, null));
-        // On one CA it is that CA's operator tier, minted without the CA's space.
-        Assert.Equal(new ControlledTier(ControlledTierLevel.CaOperator, w.CaA1), svc.ClassifyCapabilityGrant(Capabilities.CaManage, w.CaA1));
+        Assert.Equal(sysManager, Assert.Single(await svc.GetUserTiersAsync(managerGrant)));
+        Assert.Equal(sysOp, svc.ClassifyCapabilityGrant(Capabilities.CaApprove, null));
+        Assert.Equal(sysManager, svc.ClassifyCapabilityGrant(Capabilities.CaManage, null));
+        // On one CA it is that CA's operator or manager tier, minted without the CA's space.
+        Assert.Equal(new ControlledTier(ControlledTierLevel.CaOperator, w.CaA1), svc.ClassifyCapabilityGrant(Capabilities.CaApprove, w.CaA1));
+        Assert.Equal(new ControlledTier(ControlledTierLevel.CaManager, w.CaA1), svc.ClassifyCapabilityGrant(Capabilities.CaManage, w.CaA1));
         Assert.False(await svc.CanAdministerAccountAsync(w.A1AdminUser, viaGrant));
         Assert.True(await svc.CanAdministerAccountAsync(w.SystemAdmin, viaGrant));
+        Assert.False(await svc.CanAdministerAccountAsync(w.Operator, managerGrant));
+        Assert.True(await svc.CanAdministerAccountAsync(managerGrant, viaGrant));
 
         foreach (var actor in new[] { w.Operator, w.Auditor })
         {
@@ -241,7 +250,7 @@ public class ControlledUserBypassGuardTests
         w.Db.SaveChanges();
 
         Assert.Equal(new ControlledTier(ControlledTierLevel.CaAdmin, w.CaA1) { SpaceId = w.SpaceA }, await w.Controlled.ClassifyGroupAsync(custom));
-        Assert.Equal(new ControlledTier(ControlledTierLevel.SpaceOperator, null) { SpaceId = w.SpaceA }, await w.Controlled.ClassifyGroupAsync(spaceWide));
+        Assert.Equal(new ControlledTier(ControlledTierLevel.SpaceManager, null) { SpaceId = w.SpaceA }, await w.Controlled.ClassifyGroupAsync(spaceWide));
         Assert.Equal(ControlledTierLevel.CaAdmin, (await w.Controlled.ClassifyRoleAssignmentAsync(role.Id, null, null, custom.Id))!.Value.Level);
 
         // Its members now hold the tier, and neither LDAP sync nor a new mapping can reach it.
@@ -340,10 +349,10 @@ public class ControlledUserBypassGuardTests
 
         // A CA admin of A1 who is also a space operator of B spans two scopes.
         var crossSpace = w.User("cross-space", w.A1Admin);
-        w.Db.UserCapabilityGrants.Add(new UserCapabilityGrantEntity { UserId = crossSpace, Capability = Capabilities.CaManage, SpaceId = w.SpaceB });
+        w.Db.UserCapabilityGrants.Add(new UserCapabilityGrantEntity { UserId = crossSpace, Capability = Capabilities.CaApprove, SpaceId = w.SpaceB });
         // Same space, but a CA tier and a space-wide operator tier: neither covers the other.
         var caAndOperator = w.User("ca-and-operator", w.A1Admin);
-        w.Db.UserCapabilityGrants.Add(new UserCapabilityGrantEntity { UserId = caAndOperator, Capability = Capabilities.CaManage, SpaceId = w.SpaceA });
+        w.Db.UserCapabilityGrants.Add(new UserCapabilityGrantEntity { UserId = caAndOperator, Capability = Capabilities.CaApprove, SpaceId = w.SpaceA });
         w.Db.SaveChanges();
 
         Assert.Equal(systemAdmin, await svc.GetDeletionTierAsync(crossSpace));
@@ -399,7 +408,7 @@ public class ControlledUserBypassGuardTests
     private static Guid SpaceOperator(ControlledUserWorld w, string name)
     {
         var id = w.User(name);
-        w.Db.UserCapabilityGrants.Add(new UserCapabilityGrantEntity { UserId = id, Capability = Capabilities.CaManage, SpaceId = w.SpaceA });
+        w.Db.UserCapabilityGrants.Add(new UserCapabilityGrantEntity { UserId = id, Capability = Capabilities.CaApprove, SpaceId = w.SpaceA });
         w.Db.SaveChanges();
         return id;
     }
@@ -410,7 +419,7 @@ public class ControlledUserBypassGuardTests
         var w = new ControlledUserWorld();
         var initiator = SpaceOperator(w, "op-initiator");
         var approver = SpaceOperator(w, "op-approver");
-        var role = w.Role(Capabilities.CaManage);
+        var role = w.Role(Capabilities.CaApprove);
         var minted = new ControlledTier(ControlledTierLevel.SpaceOperator, null) { SpaceId = w.SpaceA };
         var p = new ControlledUserChangeParameters { ChangeType = "AssignRole", TargetUserId = w.Plain, RoleId = role.Id, SpaceId = w.SpaceA };
 
@@ -430,12 +439,64 @@ public class ControlledUserBypassGuardTests
     }
 
     [Fact]
-    public async Task An_unchanged_approved_assignment_applies()
+    public async Task A_role_ceremony_onto_a_built_in_group_or_off_its_base_role_expires_at_execute()
     {
         var w = new ControlledUserWorld();
         var initiator = SpaceOperator(w, "op-initiator");
         var approver = SpaceOperator(w, "op-approver");
-        var role = w.Role(Capabilities.CaManage);
+        var minted = new ControlledTier(ControlledTierLevel.SpaceOperator, null) { SpaceId = w.SpaceA };
+        var builtIn = w.Group("a1-operators", w.SpaceA, w.CaA1, "Operator", autoGenerated: true);
+        var role = w.Role(Capabilities.CaApprove);
+
+        // Opened before built-in groups were closed to further roles.
+        var assign = await ApprovedCeremonyAsync(w, new ControlledUserChangeParameters
+        {
+            ChangeType = "AssignRole", RoleId = role.Id, GroupId = builtIn.Id, SpaceId = w.SpaceA, CertificateAuthorityId = w.CaA1,
+        }, minted, initiator, approver);
+        var refused = await Assert.ThrowsAsync<ControlledUserChangeRefusedException>(() => w.Controlled.ApplyApprovedAsync(assign.Id));
+        Assert.Contains("built-in", refused.Message);
+        Assert.Equal("Expired", w.Db.KeyCeremonies.Single(c => c.Id == assign.Id).Status);
+        Assert.False(w.Db.RoleAssignments.Any(ra => ra.RoleId == role.Id));
+
+        var baseRole = new RoleEntity { Name = "Operator", IsBuiltIn = true };
+        w.Db.Roles.Add(baseRole);
+        w.Db.RoleCapabilities.Add(new RoleCapabilityEntity { RoleId = baseRole.Id, Capability = Capabilities.CaApprove });
+        var held = new RoleAssignmentEntity { RoleId = baseRole.Id, GroupId = builtIn.Id, SpaceId = w.SpaceA, CertificateAuthorityId = w.CaA1 };
+        w.Db.RoleAssignments.Add(held);
+        w.Db.SaveChanges();
+        var unassign = await ApprovedCeremonyAsync(w, new ControlledUserChangeParameters
+        {
+            ChangeType = "UnassignRole", RecordId = held.Id, RoleId = baseRole.Id, GroupId = builtIn.Id, SpaceId = w.SpaceA, CertificateAuthorityId = w.CaA1,
+        }, minted, initiator, approver);
+        var kept = await Assert.ThrowsAsync<ControlledUserChangeRefusedException>(() => w.Controlled.ApplyApprovedAsync(unassign.Id));
+        Assert.Contains("base role", kept.Message);
+        Assert.True(w.Db.RoleAssignments.Any(ra => ra.Id == held.Id));
+    }
+
+    [Fact]
+    public async Task A_ceremony_adding_a_service_identity_to_a_system_group_expires_at_execute()
+    {
+        var w = new ControlledUserWorld();
+        var service = w.User("svc-identity");
+        w.Db.Users.Single(u => u.Id == service).IsServiceIdentity = true;
+        w.Db.SaveChanges();
+        var ceremony = await ApprovedCeremonyAsync(w, new ControlledUserChangeParameters
+        {
+            ChangeType = "AddGroupMember", TargetUserId = service, GroupId = w.SystemOperatorGroup.Id,
+        }, new ControlledTier(ControlledTierLevel.SystemOperator, null), w.SystemAdmin, w.Super);
+
+        var refused = await Assert.ThrowsAsync<ControlledUserChangeRefusedException>(() => w.Controlled.ApplyApprovedAsync(ceremony.Id));
+        Assert.Contains("service identity", refused.Message);
+        Assert.False(w.Db.CaGroupMembers.Any(m => m.UserId == service));
+    }
+
+    [Fact]
+    public async Task An_unchanged_approved_assignment_applies()
+    {
+        var w = new ControlledUserWorld();
+        var initiator = w.User("admin-initiator", w.SpaceAdminA);
+        var approver = w.User("admin-approver", w.SpaceAdminA);
+        var role = w.Role(Capabilities.CaApprove);
         var minted = new ControlledTier(ControlledTierLevel.SpaceOperator, null) { SpaceId = w.SpaceA };
         var ceremony = await ApprovedCeremonyAsync(w, new ControlledUserChangeParameters
         {
@@ -452,7 +513,7 @@ public class ControlledUserBypassGuardTests
         var w = new ControlledUserWorld();
         var initiator = SpaceOperator(w, "op-initiator");
         var approver = SpaceOperator(w, "op-approver");
-        var role = w.Role(Capabilities.CaManage);
+        var role = w.Role(Capabilities.CaApprove);
         var spaceOperator = new ControlledTier(ControlledTierLevel.SpaceOperator, null) { SpaceId = w.SpaceA };
         var caAdmin = new ControlledTier(ControlledTierLevel.CaAdmin, w.CaA1) { SpaceId = w.SpaceA };
         var a1Approver = w.User("a1-approver", w.A1Admin);
@@ -517,14 +578,14 @@ public class ControlledUserBypassGuardTests
         var approver = SpaceOperator(w, "op-approver");
         var minted = new ControlledTier(ControlledTierLevel.SpaceOperator, null) { SpaceId = w.SpaceA };
         var spaceOps = w.Group("space-a-operators", w.SpaceA, null, null);
-        w.Db.RoleAssignments.Add(new RoleAssignmentEntity { RoleId = w.Role(Capabilities.CaManage).Id, GroupId = spaceOps.Id });
+        w.Db.RoleAssignments.Add(new RoleAssignmentEntity { RoleId = w.Role(Capabilities.CaApprove).Id, GroupId = spaceOps.Id });
         w.Db.SaveChanges();
-        var role = w.Role(Capabilities.CaManage);
+        var role = w.Role(Capabilities.CaApprove);
         var target = w.User("leaver", w.A1Requester);
 
         var grant = await ApprovedCeremonyAsync(w, new ControlledUserChangeParameters
         {
-            ChangeType = "GrantCapability", TargetUserId = target, Capability = Capabilities.CaManage, SpaceId = w.SpaceA,
+            ChangeType = "GrantCapability", TargetUserId = target, Capability = Capabilities.CaApprove, SpaceId = w.SpaceA,
         }, minted, initiator, approver);
         var assign = await ApprovedCeremonyAsync(w, new ControlledUserChangeParameters
         {
@@ -574,7 +635,7 @@ public class ControlledUserBypassGuardTests
         var minted = new ControlledTier(ControlledTierLevel.SpaceOperator, null) { SpaceId = w.SpaceA };
         ControlledUserChangeParameters Grant() => new()
         {
-            ChangeType = "GrantCapability", TargetUserId = w.Plain, Capability = Capabilities.CaManage, SpaceId = w.SpaceA,
+            ChangeType = "GrantCapability", TargetUserId = w.Plain, Capability = Capabilities.CaApprove, SpaceId = w.SpaceA,
         };
 
         var first = await ApprovedCeremonyAsync(w, Grant(), minted, initiator, approver);
@@ -594,7 +655,7 @@ public class ControlledUserBypassGuardTests
     {
         var w = new ControlledUserWorld();
         var spaceOps = w.Group("space-a-operators", w.SpaceA, null, null);
-        w.Db.RoleAssignments.Add(new RoleAssignmentEntity { RoleId = w.Role(Capabilities.CaManage).Id, GroupId = spaceOps.Id });
+        w.Db.RoleAssignments.Add(new RoleAssignmentEntity { RoleId = w.Role(Capabilities.CaApprove).Id, GroupId = spaceOps.Id });
         w.Db.SaveChanges();
         var initiator = SpaceOperator(w, "op-initiator");
         var approver = SpaceOperator(w, "op-approver");
@@ -731,9 +792,11 @@ public class ControlledUserBypassGuardTests
     {
         ["Super"] = ["Super"],
         ["Admin"] = ["Super", "Admin"],
-        ["SysOp"] = ["Super", "Admin", "SysOp"],
+        // An operator approves no change to an operator, its own tier included (the owner's
+        // decision, 2026-12-18): an administrator or manager of the scope does.
+        ["SysOp"] = ["Super", "Admin"],
         ["OA"] = ["Super", "Admin", "OA"],
-        ["OO"] = ["Super", "Admin", "OA", "OO"],
+        ["OO"] = ["Super", "Admin", "OA"],
         ["CaAdmin"] = ["Super", "Admin", "OA", "CaAdmin"],
     };
 
@@ -791,32 +854,61 @@ public class ControlledUserBypassGuardTests
         w.Db.SaveChanges();
         var ceremonies = new KeyCeremonyService(w.Db, new RecordingAuditService());
         var svc = new ControlledUserCeremonyService(w.Db, ceremonies, null!, NullLogger<ControlledUserCeremonyService>.Instance);
-        var minted = svc.ClassifyCapabilityGrant(Capabilities.CaManage, null)!.Value;
+        var minted = svc.ClassifyCapabilityGrant(Capabilities.CaApprove, null)!.Value;
 
-        var id = await svc.InitiateCapabilityGrantAsync(w.Plain, "plain", Capabilities.CaManage, null, null, null, null, minted, w.Operator, "sysoperator");
+        // Two approvals are needed and, besides the initiator, only the super and system operators
+        // could have given one; operators no longer count, so it is refused up front.
+        var peers = new[] { w.User("sysoperator-3", w.SystemOperatorGroup), w.User("sysoperator-4", w.SystemOperatorGroup) };
+        var unreachable = await Assert.ThrowsAsync<ModularCA.Shared.Errors.CeremonyQuorumUnreachableException>(() =>
+            svc.InitiateCapabilityGrantAsync(w.Plain, "plain", Capabilities.CaApprove, null, null, null, null, minted, w.SystemAdmin, "sysadmin"));
+        Assert.Contains("only 1 other administrator", unreachable.Message);
+        Assert.Empty(w.Db.KeyCeremonies);
+
+        w.User("sysadmin-2", w.SystemAdminGroup);
+        var id = await svc.InitiateCapabilityGrantAsync(w.Plain, "plain", Capabilities.CaApprove, null, null, null, null, minted, w.SystemAdmin, "sysadmin");
         var ceremony = w.Db.KeyCeremonies.Single(c => c.Id == id);
         Assert.Equal(2, ceremony.RequiredApprovals);
         Assert.Null(ceremony.SpaceId);
         Assert.EndsWith("(instance)", ceremony.Description);
 
-        // The initiator never counts; a peer system operator may approve.
-        await Assert.ThrowsAsync<InvalidOperationException>(() => ceremonies.ApproveAsync(id, w.Operator, "sysoperator"));
-        Assert.True(await svc.CanApproveAsync(w.User("sysoperator-2", w.SystemOperatorGroup), ceremony));
+        // The initiator never counts; no system operator approves a change to a system operator
+        // (the owner's decision, 2026-12-18), and an administrator does.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => ceremonies.ApproveAsync(id, w.SystemAdmin, "sysadmin"));
+        var peer = w.User("sysoperator-2", w.SystemOperatorGroup);
+        Assert.False(await svc.CanApproveAsync(peer, ceremony));
+        Assert.False(await svc.CanApproveAsync(w.Operator, ceremony));
+        Assert.True(await svc.CanApproveAsync(w.Super, ceremony));
         Assert.False(await svc.CanApproveAsync(w.A1AdminUser, ceremony));
+
+        // A grant of ca.manage at instance scope mints a system manager, which no operator approves;
+        // an administrator or another system manager does.
+        var sysManager = w.User("sysmanager");
+        w.Db.UserCapabilityGrants.Add(new UserCapabilityGrantEntity { UserId = sysManager, Capability = Capabilities.CaManage });
+        w.Db.SaveChanges();
+        var managerId = await svc.InitiateCapabilityGrantAsync(w.Plain, "plain", Capabilities.CaManage, null, null, null, null,
+            svc.ClassifyCapabilityGrant(Capabilities.CaManage, null)!.Value, w.Super, "super");
+        var managerCeremony = w.Db.KeyCeremonies.Single(c => c.Id == managerId);
+        Assert.False(await svc.CanApproveAsync(peer, managerCeremony));
+        Assert.False(await svc.CanApproveAsync(w.Operator, managerCeremony));
+        Assert.True(await svc.CanApproveAsync(w.SystemAdmin, managerCeremony));
+        Assert.True(await svc.CanApproveAsync(sysManager, managerCeremony));
 
         var onCa = await svc.InitiateCapabilityGrantAsync(w.Plain, "plain", Capabilities.SystemManage, null, w.CaA1, null, null,
             svc.ClassifyCapabilityGrant(Capabilities.SystemManage, w.CaA1)!.Value, w.SystemAdmin, "sysadmin");
         Assert.EndsWith("on CA a1", w.Db.KeyCeremonies.Single(c => c.Id == onCa).Description);
-        var inSpace = await svc.InitiateCapabilityGrantAsync(w.Plain, "plain", Capabilities.CaManage, w.SpaceA, null, null, null,
-            svc.ClassifyCapabilityGrant(Capabilities.CaManage, null, w.SpaceA)!.Value, w.SystemAdmin, "sysadmin");
+        var inSpace = await svc.InitiateCapabilityGrantAsync(w.Plain, "plain", Capabilities.CaApprove, w.SpaceA, null, null, null,
+            svc.ClassifyCapabilityGrant(Capabilities.CaApprove, null, w.SpaceA)!.Value, w.SystemAdmin, "sysadmin");
         Assert.EndsWith("in space A", w.Db.KeyCeremonies.Single(c => c.Id == inSpace).Description);
     }
 
+    /// <summary>
+    /// For the administrator tiers, a peer counts as a dominator. Operators are not in it: no
+    /// operator dominates any tier, so the last dominator of an operator tier is an administrator
+    /// or manager (<see cref="The_last_dominator_guard_tells_managers_from_operators"/>).
+    /// </summary>
     [Theory]
     [InlineData("Admin")]
-    [InlineData("SysOp")]
     [InlineData("OA")]
-    [InlineData("OO")]
     [InlineData("CaAdmin")]
     public async Task The_last_dominator_of_each_tier_is_not_removed_by_a_peer(string tier)
     {
@@ -860,9 +952,10 @@ public class ControlledUserBypassGuardTests
         Assert.False(await narrow.CanApproveAsync(w.Operator, ceremony));
         Assert.False(await narrow.CanInitiateAsync(w.Operator, sysOp));
 
+        // Wearing the system operator group changes nothing: an operator tier dominates none.
         var full = Wearing(w.SystemOperatorGroup.Id);
-        Assert.True(await full.CanApproveAsync(w.Operator, ceremony));
-        Assert.True(await full.CanInitiateAsync(w.Operator, sysOp));
+        Assert.False(await full.CanApproveAsync(w.Operator, ceremony));
+        Assert.False(await full.CanInitiateAsync(w.Operator, sysOp));
     }
 
     private const string PascalParameters =
@@ -1169,4 +1262,151 @@ public class ControlledUserBypassGuardTests
         await svc.DeleteAsync(w.Super, created.Id);
         Assert.False(w.Db.Users.Any(u => u.Id == created.Id));
     }
+
+    // ---- 0.4.7: the manager tier ca.manage confers ----------------------------------------------
+
+    /// <summary>
+    /// Which tier dominates which, at each scope: an administrator dominates the manager and the
+    /// operator of its scope, a manager its own tier and the operator's, an operator none, not even
+    /// its own (the owner's decision, 2026-12-18), though it is the same tier as itself.
+    /// </summary>
+    [Fact]
+    public void A_manager_sits_between_the_administrator_and_the_operator_of_its_scope()
+    {
+        var space = Guid.NewGuid();
+        var ca = Guid.NewGuid();
+        var levels = new (ControlledTier Admin, ControlledTier Manager, ControlledTier Operator)[]
+        {
+            (new(ControlledTierLevel.SystemAdmin, null), new(ControlledTierLevel.SystemManager, null), new(ControlledTierLevel.SystemOperator, null)),
+            (new(ControlledTierLevel.SpaceAdmin, null) { SpaceId = space }, new(ControlledTierLevel.SpaceManager, null) { SpaceId = space },
+                new(ControlledTierLevel.SpaceOperator, null) { SpaceId = space }),
+            (new(ControlledTierLevel.CaAdmin, ca) { SpaceId = space }, new(ControlledTierLevel.CaManager, ca) { SpaceId = space },
+                new(ControlledTierLevel.CaOperator, ca) { SpaceId = space }),
+        };
+        foreach (var (admin, manager, op) in levels)
+        {
+            Assert.True(admin.Dominates(manager));
+            Assert.True(admin.Dominates(op));
+            Assert.True(manager.Dominates(manager));
+            Assert.True(manager.Dominates(op));
+            Assert.False(manager.Dominates(admin));
+            Assert.False(op.Dominates(manager));
+            Assert.False(op.Dominates(op));
+            Assert.True(op.Covers(op));
+            Assert.True(manager.Covers(op));
+            Assert.False(op.Covers(manager));
+        }
+        // The space admin also dominates the managers of the space's CAs; another space's tiers are out of reach.
+        Assert.True(levels[1].Admin.Dominates(levels[2].Manager));
+        Assert.False(levels[1].Manager.Dominates(new ControlledTier(ControlledTierLevel.SpaceManager, null) { SpaceId = Guid.NewGuid() }));
+        Assert.False(new ControlledTier(ControlledTierLevel.CaManager, Guid.NewGuid()).Dominates(levels[2].Operator));
+    }
+
+    /// <summary>
+    /// An operator (ca.approve) neither starts, approves nor executes a change that gives
+    /// ca.manage, by any path: a user grant, a role on the user or a group, a capability added to
+    /// a role, membership of a group holding ca.manage, an LDAP mapping to such a group, and under
+    /// a badge. An administrator of the scope and a holder of ca.manage there do.
+    /// </summary>
+    [Fact]
+    public async Task An_operator_never_starts_approves_or_executes_a_grant_of_ca_manage()
+    {
+        var w = new ControlledUserWorld();
+        var svc = w.Controlled;
+        var a1Operators = w.Group("org_a1_operator", w.SpaceA, w.CaA1, "Operator", autoGenerated: true);
+        var spaceOperators = w.Group("space-a-operators", w.SpaceA, null, "Operator");
+        var a1Operator = w.User("a1-operator", a1Operators);
+        var spaceOperator = w.User("space-a-operator", spaceOperators);
+        var a1Manager = w.User("a1-manager");
+        w.Db.UserCapabilityGrants.Add(new UserCapabilityGrantEntity { UserId = a1Manager, Capability = Capabilities.CaManage, CertificateAuthorityId = w.CaA1 });
+        var managerRole = w.Role(Capabilities.CaManage);
+        var runners = w.Group("space-a-ca-runners", w.SpaceA, null, null);
+        w.Db.RoleAssignments.Add(new RoleAssignmentEntity { RoleId = managerRole.Id, GroupId = runners.Id, SpaceId = w.SpaceA });
+        w.Db.SaveChanges();
+
+        var caManager = new ControlledTier(ControlledTierLevel.CaManager, w.CaA1) { SpaceId = w.SpaceA };
+        var spaceManager = new ControlledTier(ControlledTierLevel.SpaceManager, null) { SpaceId = w.SpaceA };
+        var systemManager = new ControlledTier(ControlledTierLevel.SystemManager, null);
+        Assert.Equal(caManager with { SpaceId = null }, svc.ClassifyCapabilityGrant(Capabilities.CaManage, w.CaA1));
+        Assert.Equal(spaceManager, svc.ClassifyCapabilityGrant(Capabilities.CaManage, null, w.SpaceA));
+        Assert.Equal(systemManager, svc.ClassifyCapabilityGrant(Capabilities.CaManage, null));
+        Assert.Equal(caManager with { SpaceId = null }, await svc.ClassifyRoleAssignmentAsync(managerRole.Id, w.CaA1));
+        Assert.Equal(spaceManager, await svc.ClassifyRoleAssignmentAsync(managerRole.Id, null, w.SpaceA));
+        Assert.Contains(spaceManager, await svc.TiersConferredByRoleAsync(managerRole.Id, [Capabilities.CaManage]));
+        Assert.Equal(spaceManager, await svc.ClassifyGroupAsync(runners));
+        Assert.NotNull(await Sync(w.Db).ValidateMappingsAsync($"{{\"CN=x\":\"{runners.Name}\"}}"));
+
+        var minted = new[] { caManager, spaceManager, systemManager };
+        foreach (var tier in minted)
+        {
+            foreach (var op in new[] { a1Operator, spaceOperator, w.Operator })
+                Assert.False(await svc.CanInitiateAsync(op, tier), $"{op} starts {tier}");
+            var ceremony = ApprovedAsStored(w, new ControlledUserChangeParameters
+            {
+                ChangeType = "GrantCapability", TargetUserId = w.Plain, Capability = Capabilities.CaManage,
+                CertificateAuthorityId = tier.CaId, SpaceId = tier.CaId == null ? tier.SpaceId : null,
+            }, tier, w.SystemAdmin);
+            ceremony.Status = "Pending";
+            w.Db.SaveChanges();
+            foreach (var op in new[] { a1Operator, spaceOperator, w.Operator })
+            {
+                Assert.False(await svc.CanApproveAsync(op, ceremony), $"{op} approves {tier}");
+                Assert.False(await svc.HoldsApprovingTierAsync(op, ceremony), $"{op} reaches {tier}");
+            }
+            Assert.DoesNotContain(a1Operator, await new CeremonyQuorumGuard(w.Db).EligibleApproversAsync(
+                "ControlledUserChange", ceremony.SpaceId, ceremony.ParametersJson, w.SystemAdmin));
+            Assert.Contains(w.Super, await new CeremonyQuorumGuard(w.Db).EligibleApproversAsync(
+                "ControlledUserChange", ceremony.SpaceId, ceremony.ParametersJson, w.SystemAdmin));
+        }
+        Assert.True(await svc.CanInitiateAsync(w.A1AdminUser, caManager));
+        Assert.True(await svc.CanInitiateAsync(a1Manager, caManager));
+        Assert.False(await svc.CanInitiateAsync(a1Manager, spaceManager));
+
+        // Under a badge that keeps only the operator group, the operator holds the operator tier and nothing above.
+        var badge = new AccessBadgeEntity { UserId = a1Operator, Name = "operate" };
+        badge.Sources.Add(new AccessBadgeSourceEntity { BadgeId = badge.Id, Kind = AccessBadgeSourceKind.Group, SourceId = a1Operators.Id });
+        w.Db.AccessBadges.Add(badge);
+        w.Db.SaveChanges();
+        var worn = await ModularCA.Core.Authorization.ControlledTierResolver.GetActorTiersAsync(w.Db, a1Operator,
+            new ModularCA.Core.Authorization.ControlledSourceFilter([a1Operators.Id], [], []));
+        Assert.DoesNotContain(worn, t => t.Dominates(caManager));
+    }
+
+    /// <summary>
+    /// The last-holder guards tell a manager from an operator: operators do not count as the
+    /// dominators of a manager, nor of an operator (no operator tier dominates any), so the last
+    /// holder of ca.manage in a space left with operators is the last; managers do count for an
+    /// operator, so removing an operator while a manager stays is not refused, and with no manager
+    /// or administrator left it is.
+    /// </summary>
+    [Fact]
+    public async Task The_last_dominator_guard_tells_managers_from_operators()
+    {
+        var w = new ControlledUserWorld();
+        var svc = w.Controlled;
+        var manager = w.User("space-a-manager");
+        w.Db.UserCapabilityGrants.Add(new UserCapabilityGrantEntity { UserId = manager, Capability = Capabilities.CaManage, SpaceId = w.SpaceA });
+        var operators = w.Group("space-a-operators", w.SpaceA, null, "Operator");
+        var op1 = w.User("space-a-op-1", operators);
+        var op2 = w.User("space-a-op-2", operators);
+        // Only the space's own accounts are left to count.
+        foreach (var admin in new[] { w.Super, w.SystemAdmin })
+            w.Db.Users.Single(u => u.Id == admin).IsActive = false;
+        w.Db.SaveChanges();
+
+        var spaceManager = new ControlledTier(ControlledTierLevel.SpaceManager, null) { SpaceId = w.SpaceA };
+        var spaceOperator = new ControlledTier(ControlledTierLevel.SpaceOperator, null) { SpaceId = w.SpaceA };
+        Assert.Equal(0, await svc.CountDominatingControlledUsersAsync(spaceManager, manager));
+        // The manager is the one dominator of the operator tier; the other operators are not.
+        Assert.Equal(0, await svc.CountDominatingControlledUsersAsync(spaceOperator, manager));
+        Assert.Equal(1, await svc.CountDominatingControlledUsersAsync(spaceOperator, op1));
+
+        w.Db.CaGroupMembers.RemoveRange(w.Db.CaGroupMembers.Where(m => m.UserId == op2));
+        w.Db.SaveChanges();
+        Assert.Equal(1, await svc.CountDominatingControlledUsersAsync(spaceOperator, op1));
+        w.Db.UserCapabilityGrants.RemoveRange(w.Db.UserCapabilityGrants.Where(g => g.UserId == manager));
+        w.Db.SaveChanges();
+        Assert.Equal(0, await svc.CountDominatingControlledUsersAsync(spaceOperator, op1));
+    }
 }
+

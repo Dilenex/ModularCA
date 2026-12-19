@@ -340,7 +340,11 @@ public sealed class ControlledAccountTakeoverTests
         var originalHash = h.User(target).PasswordHash;
         var id = CeremonyId(await h.ResetPassword(h.W.SystemAdmin, target));
         Assert.Equal(new ControlledTier(ControlledTierLevel.SystemOperator, null), h.Controlled().DescribeCeremony(h.Ceremony(id)).Minted);
-        Assert.Equal(200, Status(await h.Approve(h.W.Operator, id)));
+        // A peer system operator may not approve a system operator's password reset (the owner's
+        // decision, 2026-12-18); another administrator does.
+        Assert.Equal(403, Status(await h.Approve(h.W.Operator, id)));
+        Assert.Equal("Pending", h.Ceremony(id).Status);
+        Assert.Equal(200, Status(await h.Approve(h.W.User("sysadmin-2", h.W.SystemAdminGroup), id)));
 
         h.W.Db.CaGroupMembers.Add(new CaGroupMemberEntity { GroupId = h.W.SystemAdminGroup.Id, UserId = target });
         h.W.Db.SaveChanges();
@@ -866,7 +870,7 @@ public sealed class ControlledAccountTakeoverTests
                 break;
             case "SpaceOperator":
                 target = h.W.User("org-operator");
-                h.W.Db.UserCapabilityGrants.Add(new UserCapabilityGrantEntity { UserId = target, Capability = Capabilities.CaManage, SpaceId = h.W.SpaceA });
+                h.W.Db.UserCapabilityGrants.Add(new UserCapabilityGrantEntity { UserId = target, Capability = Capabilities.CaApprove, SpaceId = h.W.SpaceA });
                 h.W.Db.SaveChanges();
                 expected = new ControlledTier(ControlledTierLevel.SpaceOperator, null) { SpaceId = h.W.SpaceA };
                 break;

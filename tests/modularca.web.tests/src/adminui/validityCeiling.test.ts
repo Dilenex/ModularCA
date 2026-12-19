@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ValidityCeilingPreflight } from '@shared/generated';
 import {
-    describeCeiling, exceedsCeiling, formatIso8601Duration, isoDurationMs, suggestedNotAfter, toDatetimeLocalValue,
+    describeCeiling, exceedsCeiling, formatIso8601Duration, isoDurationMs, suggestedNotAfter, suggestedNotBefore, toDatetimeLocalValue,
 } from '@adminui/pages/validityCeiling';
 
 /**
@@ -308,9 +308,38 @@ describe('suggestedNotAfter', () => {
         expect(exceedsCeiling(value, p)).toBe(false);
     });
 
+    it('starts from the profile\'s default validity, held to the maximum and the ceilings', () => {
+        expect(suggestedNotAfter(notBefore, 'P397D', null, now, 'P365D')).toBe(after(365 * DAY));
+        expect(suggestedNotAfter(notBefore, 'P90D', null, now, 'P365D')).toBe(after(90 * DAY));
+        expect(suggestedNotAfter(notBefore, null, null, now, 'P30D')).toBe(after(30 * DAY));
+        expect(suggestedNotAfter(notBefore, 'P397D', null, now, null)).toBe(after(397 * DAY));
+        const space = { ...far, spaceMaxValidityDays: 200, spaceCeilingApplies: true };
+        expect(suggestedNotAfter(notBefore, 'P397D', space, now, 'P365D')).toBe(after(200 * DAY));
+    });
+
+    it('ignores a default it cannot read, and still waits while the maximum is unknown', () => {
+        expect(suggestedNotAfter(notBefore, 'P90D', null, now, 'ninety days')).toBe(after(90 * DAY));
+        expect(suggestedNotAfter(notBefore, undefined, null, now, 'P30D')).toBeNull();
+    });
+
     it('gives nothing when no end is later than Not Before', () => {
         const expired = { ...far, issuingCaNotAfter: new Date(start.getTime() - DAY).toISOString() };
         expect(suggestedNotAfter(notBefore, 'P1Y', expired, now)).toBeNull();
         expect(suggestedNotAfter(notBefore, 'PT0.5H', null, now)).toBeNull();
+    });
+});
+
+describe('suggestedNotBefore', () => {
+    const now = new Date(2026, 5, 15, 9, 30, 42);
+
+    it('stays empty until a signing and a certificate profile are chosen, as Not After does', () => {
+        expect(suggestedNotBefore(false, '', now)).toBe('');
+        expect(suggestedNotBefore(false, '2026-06-15T09:30', now)).toBe('');
+    });
+
+    it('then takes the current minute in local time, or keeps what it holds', () => {
+        expect(suggestedNotBefore(true, '', now)).toBe(toDatetimeLocalValue(now));
+        expect(suggestedNotBefore(true, '', now)).toBe('2026-06-15T09:30');
+        expect(suggestedNotBefore(true, '2026-07-01T08:00', now)).toBe('2026-07-01T08:00');
     });
 });

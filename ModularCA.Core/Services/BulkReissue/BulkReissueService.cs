@@ -669,6 +669,7 @@ public sealed class BulkReissueService
                     case ErrorCodes.AlreadyReissued:
                         return BulkReissueReasons.AlreadyReissued;
                     case ErrorCodes.CaProfileOnLeafIssuance:
+                    case ErrorCodes.InfrastructureProfileAsDefault:
                         return BulkReissueReasons.CaOrInfrastructure;
                     case ErrorCodes.CertProfileOutOfScope:
                         var profileSpace = certProfileId == null ? null : await _db.CertProfiles.AsNoTracking()

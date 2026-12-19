@@ -42,9 +42,10 @@ public static class AcmeCaPolicy
     /// CA (<paramref name="requiredInstanceWide"/>, the <c>Acme.ExternalAccountRequired</c>
     /// setting), or when the CA's own ACME configuration does
     /// (<see cref="CaProtocolConfigEntity.AcmeRequireEab"/>; a CA with no ACME row requires
-    /// nothing of its own). This is the one rule: new-account enforces it and
-    /// <c>GET /api/v1/user/acme</c> reports it, so what a person is told cannot differ from what
-    /// their client meets.
+    /// nothing of its own). This is the one rule: new-account enforces it, the CA's directory
+    /// announces it (<c>meta.externalAccountRequired</c>), and <c>GET /api/v1/user/acme</c> and
+    /// <c>GET /api/v1/admin/acme/directories</c> report it, so what a person or a client is told
+    /// cannot differ from what the client meets.
     /// </summary>
     /// <param name="db">The application database.</param>
     /// <param name="requiredInstanceWide">The instance-wide setting, which requires a binding at every CA when true.</param>
@@ -60,6 +61,14 @@ public static class AcmeCaPolicy
             .Select(c => c.AcmeRequireEab)
             .FirstOrDefaultAsync(ct);
     }
+
+    /// <summary>
+    /// Whether EAB key <paramref name="eabKey"/> is accepted at CA <paramref name="caId"/>: a key
+    /// bound to no CA (every key created before keys were bound) is accepted at every CA, a bound
+    /// key only at its own. New-account answers a key presented at another CA as an unknown key.
+    /// </summary>
+    public static bool EabKeyAccepted(AcmeEabKeyEntity eabKey, Guid caId)
+        => eabKey.CertificateAuthorityId == null || eabKey.CertificateAuthorityId == caId;
 
     /// <summary>
     /// The path, after the public base URL, under which the resources of an order placed at the

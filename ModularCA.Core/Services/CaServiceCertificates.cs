@@ -155,6 +155,18 @@ public static class CaServiceCertificates
                 $"It is replaced with that key: see Keys & Renewal on the page of {use.CaName}.");
     }
 
+    /// <summary>
+    /// The refusal of a person's approval, issuance, rejection or cancellation of a request the
+    /// system wrote for one of its own certificates (<see cref="CertRequestEntity.IsInfrastructureCert"/>):
+    /// 409, <see cref="ErrorCodes.CaServiceCertificateReissue"/>. Such a request is issued by the
+    /// path that wrote it (a CA's page, Web TLS, CA creation), which may still be trying it; one a
+    /// failed attempt left behind is removed by the protocol cleanup.
+    /// </summary>
+    public static ResourceConflictException ServiceRequestRefusal()
+        => new("This request was written by the system for one of its own certificates, so it is not approved, issued, rejected or canceled from here; nothing was changed.",
+            ErrorCodes.CaServiceCertificateReissue,
+            "Service certificates are issued on the CA's page: Authorities, the CA, Services tab. The console's own certificate is reissued under Web TLS Certificate.");
+
     /// <summary>The certificates an OCSP responder, TSA and CMP signer id name, each with its role, in that order.</summary>
     private static IEnumerable<(Guid Id, string Role)> Named(Guid? ocspResponder, Guid? tsa, Guid? cmpSigner)
     {

@@ -1,6 +1,6 @@
 import React from 'react';
 import { useScope } from '../context/ScopeContext';
-import { ALL_SCOPE, caScope, scopeLabel, type Scope } from '../scope';
+import { ALL_SCOPE, caDisplayName, caScope, scopeLabel, soleScopeCa, type Scope } from '../scope';
 import { PORTAL } from '../portal';
 
 /**
@@ -10,8 +10,10 @@ import { PORTAL } from '../portal';
  * CA in it; above the groups, "All CAs" for system-scoped callers; below them, "Instance"
  * with the instance's own CAs (no space: the system signing CA, SSH CAs). When the caller
  * administers only one space the group heading still names it, so the value reads as "where
- * am I" at a glance. Only the console has a scope; the self-service portal is its own view,
- * reached through the portal switch beside this control.
+ * am I" at a glance. A CA is shown by its display name, never its internal label. Someone who can
+ * see exactly one CA has nothing to choose: the control is then that CA's name as plain text,
+ * and the scope itself is whatever it was. Only the console has a scope; the self-service portal
+ * is its own view, reached through the portal switch beside this control.
  */
 const ALL_VALUE = 'all';
 const spaceValue = (id: string) => `space:${id}`;
@@ -23,6 +25,7 @@ const ScopeSwitcher: React.FC = () => {
     if (PORTAL !== 'admin') return null;
     if (cas.length === 0 && spaces.length === 0 && !canScopeToAll) return null;
     const instance = cas.filter(c => c.spaceId == null);
+    const sole = soleScopeCa(cas, spaces, canScopeToAll);
 
     const value = scope.kind === 'ca' ? caValue(scope.caId)
         : scope.kind === 'space' ? spaceValue(scope.spaceId)
@@ -43,6 +46,16 @@ const ScopeSwitcher: React.FC = () => {
         }
     };
 
+    if (sole) {
+        const name = `${caDisplayName(sole)}${sole.isSshCa ? ' (SSH)' : ''}`;
+        return (
+            <span className="flex items-center gap-1.5 text-xs text-ink-muted min-w-0 max-lg:flex-1" title={`Scope: ${name}`}>
+                <span className="hidden md:inline label-caps">Scope</span>
+                <span data-scope-sole className="min-w-0 truncate font-medium text-ink">{name}</span>
+            </span>
+        );
+    }
+
     return (
         <label className="flex items-center gap-1.5 text-xs text-ink-muted min-w-0 max-lg:flex-1" title={`Scope: ${scopeLabel(scope)}`}>
             <span className="hidden md:inline label-caps">Scope</span>
@@ -58,14 +71,14 @@ const ScopeSwitcher: React.FC = () => {
                     <optgroup key={t.id} label={t.name}>
                         <option value={spaceValue(t.id)}>{t.name} · all CAs</option>
                         {cas.filter(c => c.spaceId === t.id).map(ca => (
-                            <option key={ca.id} value={caValue(ca.id)}>{t.name} / {ca.label || ca.name}{ca.isSshCa ? ' (SSH)' : ''}</option>
+                            <option key={ca.id} value={caValue(ca.id)}>{t.name} / {caDisplayName(ca)}{ca.isSshCa ? ' (SSH)' : ''}</option>
                         ))}
                     </optgroup>
                 ))}
                 {instance.length > 0 && (
                     <optgroup label="Instance">
                         {instance.map(ca => (
-                            <option key={ca.id} value={caValue(ca.id)}>Instance / {ca.label || ca.name}{ca.isSshCa ? ' (SSH)' : ''}</option>
+                            <option key={ca.id} value={caValue(ca.id)}>Instance / {caDisplayName(ca)}{ca.isSshCa ? ' (SSH)' : ''}</option>
                         ))}
                     </optgroup>
                 )}

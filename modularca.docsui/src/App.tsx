@@ -1,7 +1,8 @@
 ﻿import { lazy, Suspense, useEffect, useState } from 'react';
 import ErrorBoundary from './components/ErrorBoundary';
 import { ThemeProvider } from '@shared/context/ThemeContext';
-import { SourceNotice } from '@shared/components/SourceNotice';
+import DocsSourceNotice from './components/DocsSourceNotice';
+import { readRunningVersion, setRunningVersion } from './runningVersion';
 import { createAuthClient } from '@shared-auth/api/createClient';
 import { isApiError } from '@shared-auth/api/problem';
 import { createSessionGate, type VerifyResult } from './sessionGate';
@@ -104,6 +105,16 @@ function Shell() {
 
     useEffect(() => sessionGate.watch(window, document), []);
 
+    // The running version, read once the session is verified: the shell's files carry none.
+    useEffect(() => {
+        if (authState !== 'ok' || DEV_AUDIENCES) return;
+        let cancelled = false;
+        authClient.apiGet<unknown>('/api/v1/version', { toast: false })
+            .then((body) => { if (!cancelled) setRunningVersion(readRunningVersion(body)); })
+            .catch(() => { if (!cancelled) setRunningVersion(null); });
+        return () => { cancelled = true; };
+    }, [authState]);
+
     // A renewed ticket can carry different audiences (a role was granted or taken away).
     useEffect(() => {
         const apply = (ticket: { audiences: string[] }) => setAudiences((previous) =>
@@ -145,8 +156,9 @@ function Shell() {
                 onNavigate={sessionGate.onNavigate}
                 /* AGPL section 13 source offer — see SourceNotice. Served same-origin with the
                    rest of the product, so docs readers are remote users of it too. The reader
-                   places it inside the content column, under the page. */
-                footer={<SourceNotice version={__APP_VERSION__} commit={__APP_COMMIT__} />}
+                   places it inside the content column, under the page. It names the version
+                   only once the shell has read it after the session check. */
+                footer={<DocsSourceNotice />}
             />
         </Suspense>
     );

@@ -256,13 +256,14 @@ public class CeremonyQuorumGuardTests
     /// <summary>
     /// The guard reads holdings; the approve endpoint asks <see cref="CaGroupAuthorizationService"/>.
     /// Across every grant source (group grant, role on a group, grant on the user, role on the user)
-    /// at system, space and CA scope, both give the same answer.
+    /// at system, space and CA scope, both give the same answer. Since 0.4.7 the endpoint asks for
+    /// ca.approve, so a holder of ca.manage alone, who starts ceremonies, is counted by neither.
     /// </summary>
     [Fact]
     public async Task The_guard_agrees_with_the_authorization_service_for_every_grant_source()
     {
         var w = new SingleAdminWorld();
-        foreach (var capability in new[] { Capabilities.CaManage, Capabilities.SystemManage })
+        foreach (var capability in new[] { Capabilities.CaManage, Capabilities.CaApprove, Capabilities.SystemManage })
         {
             var role = w.Role(capability);
             foreach (var (scope, spaceId, caId) in new (string, Guid?, Guid?)[] { ("system", null, null), ("space", w.Space, null), ("other", w.OtherSpace, null), ("ca", w.Space, w.Ca) })
@@ -296,7 +297,7 @@ public class CeremonyQuorumGuardTests
             foreach (var id in users)
             {
                 // CanAccessCeremonyAsync, then PolicyApprovalRefusalAsync, as the approve endpoint applies them.
-                if (!(await auth.IsSystemAdminAsync(id) || await auth.HasScopeCapabilityAsync(id, spaceId, Capabilities.CaManage)))
+                if (!(await auth.IsSystemAdminAsync(id) || await auth.HasScopeCapabilityAsync(id, spaceId, Capabilities.CaApprove)))
                     continue;
                 canAccess.Add(id);
                 if (await auth.HasScopeCapabilityAsync(id, spaceId, Capabilities.SystemManage))

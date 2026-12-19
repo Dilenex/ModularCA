@@ -252,7 +252,8 @@ that nothing is renamed only to be deleted.
     configuration.
   - Every list and read of several spaces' rows applies the fence explicitly; the lists that leaked
     across spaces (whitelists, SSH CA keys and templates, signing and request profiles) are fenced,
-    and ACME EAB keys, which no CA owns, are listed only to a fence instance-wide for cert.revoke
+    and ACME EAB keys, which are managed as instance credentials (since 0.4.7 a new key is bound
+    to one CA, and an older one to none), are listed only to a fence instance-wide for cert.revoke
     and created or deleted only with cert.revoke at system scope. `SpaceIsolationMatrixTests`
     drives each through the real policies, and again with the policy skipped so the action's own
     fence is tested; `SpaceFenceGuardTests` fails a new read (a GET, or a query POST) that names no

@@ -85,4 +85,10 @@ public class SigningProfileDto
     /// When true, this profile merges with its parent profile via inheritance.
     /// </summary>
     public bool InheritanceEnabled { get; set; }
+
+    /// <summary>
+    /// Whether anything uses the profile now (<see cref="ModularCA.Shared.Models.ProfileUsage.ProfileUsageModel"/>'s
+    /// users and counts, history aside): set on the admin list only, false elsewhere.
+    /// </summary>
+    public bool InUse { get; set; }
 }

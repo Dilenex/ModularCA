@@ -1,6 +1,9 @@
 using ModularCA.Shared.Authorization;
 using ModularCA.Auth.Authorization;
 using System.Security.Cryptography;
+using ModularCA.Core.Services.Acme;
+using ModularCA.Shared.Errors;
+using ModularCA.Shared.Signing;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -18,9 +21,13 @@ namespace ModularCA.API.Controllers.v1.Admin;
 /// Admin endpoints for managing ACME External Account Binding (EAB) keys.
 /// EAB keys are pre-shared HMAC keys that ACME clients must present when
 /// creating new accounts if the server requires external account binding
-/// (RFC 8555 section 7.3.4). An EAB key names no CA or space and is accepted at every CA's
-/// ACME endpoint, so it is an instance credential: listing keys needs a <see cref="SpaceFence"/>
-/// instance-wide for cert.revoke, and creating or deleting one needs cert.revoke at system scope.
+/// (RFC 8555 section 7.3.4). A key is bound to one CA when it is created, or, as every key
+/// created before keys were bound, accepted at every CA's ACME endpoint. Keys are managed as
+/// instance credentials either way: listing keys needs a <see cref="SpaceFence"/> instance-wide
+/// for cert.revoke, and creating or deleting one needs ca.manage at system scope. The HMAC key
+/// is sealed by the signer (<see cref="AcmeEabKeyMaterial"/>) and returned once, in the answer
+/// to the call that created it; nothing here returns it again, and it is erased once the key has
+/// bound an account.
 /// </summary>
 [ApiController]
 [Route("api/v1/admin/acme/eab-keys")]
@@ -30,7 +37,8 @@ public class AdminAcmeEabController(
     ModularCADbContext db,
     ICurrentUserService currentUser,
     IAuditService audit,
-    ICaGroupAuthorizationService authService) : ControllerBase
+    ICaGroupAuthorizationService authService,
+    ISigningService signer) : ControllerBase
 {
     private readonly ModularCADbContext _db = db;
     private readonly ICurrentUserService _currentUser = currentUser;
@@ -38,7 +46,9 @@ public class AdminAcmeEabController(
 
     /// <summary>
     /// Lists all EAB keys, including used and expired ones, to a caller whose cert.revoke fence
-    /// is instance-wide; anyone else gets an empty list.
+    /// is instance-wide; anyone else gets an empty list. Each key carries the CA it is bound to
+    /// (<c>certificateAuthorityId</c>, <c>caName</c>, <c>caLabel</c>; null for a key accepted at
+    /// every CA) and never any of its material.
     /// </summary>
     [HttpGet]
     [Authorize(Policy = "CaOperator")]
@@ -46,7 +56,7 @@ public class AdminAcmeEabController(
     {
         if (!SpaceFence.From(HttpContext, Capabilities.CertRevoke).InstanceWide)
             return Ok(Array.Empty<object>());
-        var keys = await _db.AcmeEabKeys
+        var keys = await _db.AcmeEabKeys.AsNoTracking()
             .OrderByDescending(k => k.CreatedAt)
             .Select(k => new
             {
@@ -57,41 +67,101 @@ public class AdminAcmeEabController(
                 k.UsedAt,
                 k.UsedByAccountId,
                 k.CreatedAt,
-                k.ExpiresAt
+                k.ExpiresAt,
+                k.CertificateAuthorityId,
             })
             .ToListAsync();
+        var caIds = keys.Where(k => k.CertificateAuthorityId != null).Select(k => k.CertificateAuthorityId!.Value).Distinct().ToList();
+        var cas = await _db.CertificateAuthorities.IgnoreQueryFilters().AsNoTracking()
+            .Where(c => caIds.Contains(c.Id))
+            .Select(c => new { c.Id, c.Name, c.Label })
+            .ToDictionaryAsync(c => c.Id);
 
-        return Ok(keys);
+        return Ok(keys.Select(k =>
+        {
+            var ca = k.CertificateAuthorityId is Guid bound && cas.TryGetValue(bound, out var c) ? c : null;
+            return new
+            {
+                k.Id,
+                k.KeyId,
+                k.Description,
+                k.IsUsed,
+                k.UsedAt,
+                k.UsedByAccountId,
+                k.CreatedAt,
+                k.ExpiresAt,
+                k.CertificateAuthorityId,
+                CaName = ca?.Name,
+                CaLabel = ca?.Label,
+            };
+        }).ToList());
     }
 
     /// <summary>
-    /// Generates a new EAB key with a random KeyId and HMAC secret.
-    /// The response includes the base64url-encoded HMAC key which must
-    /// be securely distributed to the ACME client. Refused (403) to a caller without cert.revoke
-    /// at system scope.
+    /// Generates a new EAB key with a random KeyId and HMAC secret, bound to the CA
+    /// <see cref="CreateEabKeyRequest.CertificateAuthorityId"/> names (accepted at every CA when
+    /// it names none) and usable until <see cref="CreateEabKeyRequest.ExpiresAt"/> (no end when it
+    /// is left out). The HMAC key is sealed by the signer before it is stored; the response
+    /// includes it, base64url-encoded, this once, and it must be securely distributed to the
+    /// ACME client. Refused (403) to a caller without ca.manage at system scope; 400 with
+    /// <c>MCA-REQ-000</c> for an expiry that has passed; 404 for a CA that does not exist; 400
+    /// with <c>MCA-CFG-040</c> for an SSH CA or a reserved <c>system-</c> CA; 503 with
+    /// <c>MCA-SGN-000</c> when the signer cannot seal the key, and nothing is stored.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
     [Authorize]
-    [RequireCaCapability(Capabilities.CertRevoke, CaTarget.AnyCa)]
+    [RequireCaCapability(Capabilities.CaManage, CaTarget.AnyCa)]
     [RequireStepUp(StepUpOps.CreateEabKey)]
     public async Task<IActionResult> CreateEabKey([FromBody] CreateEabKeyRequest? request)
     {
         await _currentUser.EnsureLoadedAsync();
         if (_currentUser.User == null) return Unauthorized();
         if (!await MayManageAsync(_currentUser.User.Id))
-            return StatusCode(403, new { error = "EAB keys are accepted at every CA, so creating one needs cert.revoke at system scope." });
+            return StatusCode(403, new { error = "Account keys are managed as instance credentials, so creating one needs ca.manage at system scope." });
 
+        var expiresAt = request?.ExpiresAt is DateTime requested
+            ? requested.Kind == DateTimeKind.Unspecified ? DateTime.SpecifyKind(requested, DateTimeKind.Utc) : requested.ToUniversalTime()
+            : (DateTime?)null;
+        if (expiresAt != null && expiresAt <= DateTime.UtcNow)
+            return BadRequest(new { error = "The expiry has already passed. Choose a time in the future, or leave it empty for a key with no end.", code = ErrorCodes.RequestInvalid });
+
+        CertificateAuthorityEntity? ca = null;
+        if (request?.CertificateAuthorityId is Guid caId)
+        {
+            ca = await _db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(c => c.Id == caId);
+            if (ca == null)
+                return NotFound(new { error = "CA not found.", code = ErrorCodes.ResourceNotFound });
+            if (ca.IsSshCa || (ca.Label != null && ca.Label.StartsWith(AcmeCaPolicy.SystemLabelPrefix, StringComparison.OrdinalIgnoreCase)))
+                return BadRequest(new { error = $"CA '{ca.Label ?? ca.Name}' never serves ACME, so a key cannot be bound to it.", code = ErrorCodes.AcmeEabKeyCaUnusable });
+        }
+
+        var rowId = Guid.NewGuid();
         var keyId = $"eab-{Guid.NewGuid():N}"[..32];
-        var hmacKeyBytes = RandomNumberGenerator.GetBytes(32);
-        var hmacKeyB64Url = Base64UrlEncode(hmacKeyBytes);
+        var hmacKeyBytes = RandomNumberGenerator.GetBytes(AcmeEabKeyMaterial.KeyLength);
+        var hmacKeyB64Url = AcmeEabKeyMaterial.Base64UrlEncode(hmacKeyBytes);
+        string wrapped;
+        try
+        {
+            wrapped = await AcmeEabKeyMaterial.SealAsync(signer, hmacKeyBytes, rowId, ca?.Id, ca?.SpaceId, HttpContext.RequestAborted);
+        }
+        catch (SigningRefusedException)
+        {
+            return StatusCode(503, new { error = "The key was not created: the signer could not seal it. Try again once the signer is unlocked and reachable.", code = ErrorCodes.SignerCannotNow });
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(hmacKeyBytes);
+        }
 
         var entity = new AcmeEabKeyEntity
         {
+            Id = rowId,
             KeyId = keyId,
-            HmacKey = hmacKeyB64Url,
+            HmacKeyWrapped = wrapped,
             Description = request?.Description,
-            ExpiresAt = request?.ExpiresAt
+            ExpiresAt = expiresAt,
+            CertificateAuthorityId = ca?.Id,
         };
 
         _db.AcmeEabKeys.Add(entity);
@@ -103,8 +173,10 @@ public class AdminAcmeEabController(
             _currentUser.User.Username,
             "AcmeEabKey",
             entity.Id.ToString(),
-            new { entity.KeyId, entity.Description },
-            HttpContext.Connection.RemoteIpAddress?.ToString());
+            new { entity.KeyId, entity.Description, entity.ExpiresAt, entity.CertificateAuthorityId, CaLabel = ca?.Label },
+            HttpContext.Connection.RemoteIpAddress?.ToString(),
+            certificateAuthorityId: ca?.Id,
+            spaceId: ca?.SpaceId);
 
         return Ok(new
         {
@@ -113,18 +185,22 @@ public class AdminAcmeEabController(
             HmacKey = hmacKeyB64Url,
             entity.Description,
             entity.CreatedAt,
-            entity.ExpiresAt
+            entity.ExpiresAt,
+            entity.CertificateAuthorityId,
+            CaName = ca?.Name,
+            CaLabel = ca?.Label,
         });
     }
 
     /// <summary>
     /// Deletes an EAB key by its database ID. Used keys can also be deleted. A caller without
-    /// cert.revoke at system scope gets 404.
+    /// ca.manage at system scope gets 404. The audit row carries the CA the key was bound to and
+    /// its space, as the row of its creation does.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpDelete("{id:guid}")]
     [Authorize]
-    [RequireCaCapability(Capabilities.CertRevoke, CaTarget.AnyCa)]
+    [RequireCaCapability(Capabilities.CaManage, CaTarget.AnyCa)]
     [RequireStepUp(StepUpOps.DeleteEabKey, "id")]
     public async Task<IActionResult> DeleteEabKey(Guid id)
     {
@@ -133,6 +209,10 @@ public class AdminAcmeEabController(
         var key = await MayManageAsync(_currentUser.User.Id) ? await _db.AcmeEabKeys.FindAsync(id) : null;
         if (key == null)
             return NotFound(new { error = "EAB key not found." });
+
+        var ca = key.CertificateAuthorityId is Guid caId
+            ? await _db.CertificateAuthorities.IgnoreQueryFilters().AsNoTracking().FirstOrDefaultAsync(c => c.Id == caId)
+            : null;
 
         _db.AcmeEabKeys.Remove(key);
         await _db.SaveChangesAsync();
@@ -143,25 +223,17 @@ public class AdminAcmeEabController(
             _currentUser.User?.Username,
             "AcmeEabKey",
             id.ToString(),
-            new { key.KeyId },
-            HttpContext.Connection.RemoteIpAddress?.ToString());
+            new { key.KeyId, key.CertificateAuthorityId, CaLabel = ca?.Label },
+            HttpContext.Connection.RemoteIpAddress?.ToString(),
+            certificateAuthorityId: key.CertificateAuthorityId,
+            spaceId: ca?.SpaceId);
 
         return Ok(new { message = "EAB key deleted." });
     }
 
-    /// <summary>Whether the user holds cert.revoke at system scope, or is a system admin.</summary>
-    private Task<bool> MayManageAsync(Guid userId) => authService.HasScopeCapabilityAsync(userId, null, Capabilities.CertRevoke);
+    /// <summary>Whether the user holds ca.manage at system scope, or is a system admin.</summary>
+    private Task<bool> MayManageAsync(Guid userId) => authService.HasScopeCapabilityAsync(userId, null, Capabilities.CaManage);
 
-    /// <summary>
-    /// Encodes a byte array as a base64url string (no padding).
-    /// </summary>
-    private static string Base64UrlEncode(byte[] input)
-    {
-        return Convert.ToBase64String(input)
-            .Replace('+', '-')
-            .Replace('/', '_')
-            .TrimEnd('=');
-    }
 }
 
 /// <summary>
@@ -175,7 +247,14 @@ public class CreateEabKeyRequest
     public string? Description { get; set; }
 
     /// <summary>
-    /// Optional expiration date for the EAB key.
+    /// Optional expiration date for the EAB key; a time without a zone is taken as UTC. Left out,
+    /// the key has no end.
     /// </summary>
     public DateTime? ExpiresAt { get; set; }
+
+    /// <summary>
+    /// Optional: the CA the key is bound to, the only one that accepts it. Left out, the key is
+    /// accepted at every CA.
+    /// </summary>
+    public Guid? CertificateAuthorityId { get; set; }
 }

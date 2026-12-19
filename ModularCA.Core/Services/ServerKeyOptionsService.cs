@@ -87,6 +87,7 @@ public sealed class ServerKeyOptionsService(
                 names,
                 effective.ValidityPeriodMin,
                 effective.ValidityPeriodMax,
+                effective.IsCaProfile ? null : effective.ValidityPeriodDefault,
                 effective.AllowWildcard),
         };
     }

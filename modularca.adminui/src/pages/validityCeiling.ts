@@ -180,10 +180,12 @@ function shortestSpanMs(iso: string, now: Date): number | null {
  * `<input type="datetime-local">` value, or null when it cannot be worked out client-side and the
  * field is left as it is.
  *
- * It is the earliest of: Not Before plus the certificate profile's maximum validity (`P1Y` when
- * the profile sets none, as issuance applies), at its shortest over the coming month; Not Before
- * plus the space's ceiling, where it applies; five minutes before the issuing CA expires; and the
- * pre-flight's effective Not After, so the value is never one the form flags as over the ceiling.
+ * It is the earliest of: Not Before plus the certificate profile's default validity when it names
+ * one, which is what issuance gives a request that names no Not After; Not Before plus the
+ * profile's maximum validity (`P1Y` when the profile sets none, as issuance applies), at its
+ * shortest over the coming month; Not Before plus the space's ceiling, where it applies; five
+ * minutes before the issuing CA expires; and the pre-flight's effective Not After, so the value is
+ * never one the form flags as over the ceiling.
  * Seconds are dropped, which only shortens it. Issuance refuses a Not After past the profile's
  * maximum measured from Not Before, so every layer is measured from the form's own Not Before.
  *
@@ -191,12 +193,14 @@ function shortestSpanMs(iso: string, now: Date): number | null {
  * @param profileMax The certificate profile's effective maximum: undefined while unknown, null when the profile sets none.
  * @param ceiling The pre-flight answer, or null when there is none.
  * @param now The current time.
+ * @param profileDefault The certificate profile's effective default validity; null when it names none (the maximum applies).
  */
 export function suggestedNotAfter(
     notBefore: string,
     profileMax: string | null | undefined,
     ceiling: ValidityCeilingPreflight | null,
     now: Date,
+    profileDefault: string | null = null,
 ): string | null {
     if (profileMax === undefined || !notBefore) return null;
     const start = new Date(notBefore).getTime();
@@ -204,6 +208,8 @@ export function suggestedNotAfter(
     const span = shortestSpanMs(profileMax ?? DEFAULT_PROFILE_VALIDITY_MAX, now);
     if (span === null) return null;
     const limits = [start + span];
+    const defaultSpan = profileDefault ? isoDurationMs(profileDefault, now) : null;
+    if (defaultSpan !== null && defaultSpan > 0) limits.push(start + defaultSpan);
     if (ceiling) {
         if (ceiling.spaceCeilingApplies && ceiling.spaceMaxValidityDays > 0) limits.push(start + ceiling.spaceMaxValidityDays * DAY_MS);
         if (ceiling.issuingCaNotAfter) limits.push(new Date(ceiling.issuingCaNotAfter).getTime() - CA_EXPIRY_MARGIN_MS);
@@ -232,4 +238,18 @@ export function exceedsCeiling(
     const requested = new Date(notAfterLocalValue);
     if (Number.isNaN(requested.getTime())) return false;
     return requested.getTime() > new Date(p.resolution.effectiveNotAfter).getTime();
+}
+
+/**
+ * What the request form's Not Before holds while the requester has not typed one: empty until a
+ * signing and a certificate profile are both chosen, so it is filled together with Not After;
+ * then the value it already holds, or the current minute when it holds none.
+ *
+ * @param profilesChosen Whether a signing and a certificate profile are both chosen.
+ * @param current The field's local value now.
+ * @param now The current time.
+ */
+export function suggestedNotBefore(profilesChosen: boolean, current: string, now: Date): string {
+    if (!profilesChosen) return '';
+    return current || toDatetimeLocalValue(now);
 }

@@ -31,6 +31,12 @@ export const GROWTH = 1.6;
 /** The narrowest a flexible column gets when it declares no minimum, in px. */
 export const FLEX_MIN_WIDTH = 80;
 
+/**
+ * The width, in px, of a date-and-time column (`dateTime: true`): "Dec 18, 2026, 04:59 PM" at the
+ * cell's text size, with its padding. Such a column is never narrower by default and never grows.
+ */
+export const DATE_TIME_WIDTH = 190;
+
 /** The trailing blank track of a table with no flexible column: it takes the slack and collapses to nothing. */
 export const SPACER_TRACK = 'minmax(0, 1fr)';
 
@@ -73,6 +79,45 @@ export interface TrackColumn {
     flex?: boolean;
     /** Whether an unsized column of 150px or more may grow; unset, it grows only in a table with no flexible column. */
     grow?: boolean;
+    /** The column holds a date and time: it is at least DATE_TIME_WIDTH wide, so the whole value shows, and does not grow. */
+    dateTime?: boolean;
+}
+
+/** The width a column has before anyone resizes it: its default, raised to DATE_TIME_WIDTH for a date-and-time column. */
+export const defaultColumnWidth = (column: TrackColumn): number => {
+    const base = column.defaultWidth ?? DEFAULT_COLUMN_WIDTH;
+    return column.dateTime ? Math.max(base, DATE_TIME_WIDTH) : base;
+};
+
+/**
+ * Whether a table's frame is as wide as its columns rather than the whole width: as `fit` says,
+ * and when it says nothing, whenever no column is flexible (a flexible column exists to take the
+ * width, so its table spans it).
+ */
+export const tableFits = (columns: readonly TrackColumn[], fit?: boolean): boolean =>
+    fit ?? !columns.some((c) => c.flex);
+
+/**
+ * The width, in px, a table's columns take when there is room for all of them: a user-set width
+ * as set, a column that may grow at its limit, any other at its default, a flexible one at its
+ * minimum. `leading` is the width of the open and tick columns before them. A fitted frame is
+ * never narrower than this while there is room, so it keeps its width while it loads or is empty.
+ */
+export function tableFitWidth<C extends TrackColumn>(
+    columns: readonly C[],
+    userWidth: (column: C) => number | undefined = () => undefined,
+    leading = 0,
+): number {
+    const hasFlex = columns.some((c) => c.flex);
+    let width = leading;
+    for (const c of columns) {
+        if (c.flex) { width += c.minWidth ?? FLEX_MIN_WIDTH; continue; }
+        const set = userWidth(c);
+        if (set != null) { width += set; continue; }
+        const base = defaultColumnWidth(c);
+        width += !c.dateTime && columnGrows(c.grow, hasFlex) ? growLimit(base) : base;
+    }
+    return width;
 }
 
 /**
@@ -86,7 +131,8 @@ export function tableColumnTracks<C extends TrackColumn>(
 ): string[] {
     const hasFlex = columns.some((c) => c.flex);
     const tracks = columns.map((c) =>
-        c.flex ? flexTrack(c.minWidth) : columnTrack(c.defaultWidth, userWidth(c), columnGrows(c.grow, hasFlex)));
+        c.flex ? flexTrack(c.minWidth)
+            : columnTrack(defaultColumnWidth(c), userWidth(c), !c.dateTime && columnGrows(c.grow, hasFlex)));
     if (!hasFlex) tracks.push(SPACER_TRACK);
     return tracks;
 }

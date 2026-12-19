@@ -153,33 +153,46 @@ describe('the (i) component', () => {
     });
 });
 
-describe('the forms that carry an (i)', () => {
+describe('the forms that show these texts', () => {
     const requestForm = read('components/CertificateRequestForm.tsx');
     const caForm = read('pages/CaManagement.tsx');
 
-    it('gives one to each of the four fields of step 1 of the request form, the label still pointing at its control', () => {
+    it('shows each field of step 1 of the request form its text as the hint line under it, with no (i), the label pointing at its control', () => {
         const fields: Array<[string, string, keyof typeof REQUEST_FIELD_EXPLANATIONS]> = [
             ['Request Profile', 'request-profile', 'requestProfile'],
-            ['Signing Profile', 'signing-profile', 'signingProfile'],
             ['Certificate Profile', 'cert-profile', 'certProfile'],
+            ['Signing Profile', 'signing-profile', 'signingProfile'],
         ];
         for (const [label, id, key] of fields) {
             expect(REQUEST_FIELD_EXPLANATIONS[key].title).toBe(label);
-            expect(requestForm, label).toContain(`<InfoField label="${label}" htmlFor="${id}" info={REQUEST_FIELD_EXPLANATIONS.${key}.text}>`);
+            expect(requestForm, label).toContain(`<label htmlFor="${id}" className={labelClass}>${label}</label>`);
+            expect(requestForm, label).toContain(`<FieldHint>{REQUEST_FIELD_EXPLANATIONS.${key}.text}</FieldHint>`);
             expect(requestForm.match(new RegExp(`\\bid="${id}"`, 'g')), id).toHaveLength(1);
         }
+        expect(requestForm).toContain('<FieldHint>{REQUEST_FIELD_EXPLANATIONS.ca.text}</FieldHint>');
         // A single CA is shown, not chosen: there is no control for the label to point at.
-        expect(requestForm).toContain(`<InfoField label="Certificate Authority" htmlFor={offeredCas.length === 1 ? undefined : 'request-ca'} info={REQUEST_FIELD_EXPLANATIONS.ca.text}>`);
+        expect(requestForm).toContain(': <label htmlFor="request-ca" className={labelClass}>Certificate Authority</label>}');
         expect(requestForm).toContain('<select\n                                        id="request-ca"');
+        // One help per field: the request form carries no (i) at all.
+        expect(requestForm).not.toMatch(/<Info(Field|Button|Panel)\b/);
     });
 
-    it('gives one to each of the three key options, with one explanation at a time under the row', () => {
-        for (const key of ['keyPaste', 'keyUpload', 'keyGenerate']) {
-            expect(requestForm, key).toContain(`<InfoButton name={REQUEST_FIELD_EXPLANATIONS.${key}.title} open={keyInfo === '${key}'} onToggle={(open) => setKeyInfo(open ? '${key}' : null)} panelId={keyInfoId} />`);
+    it('lists step 1 in the order the profiles narrow each other: CA, request, certificate, signing', () => {
+        const order = ['request-field-ca', 'request-field-request-profile', 'request-field-cert-profile', 'request-field-signing-profile']
+            .map((target) => requestForm.indexOf(`data-tour="${target}"`));
+        expect(order.every((at) => at > 0)).toBe(true);
+        expect([...order].sort((a, b) => a - b)).toEqual(order);
+    });
+
+    it('offers the three key options as underlined tabs, with the chosen one\'s text as one hint line under them', () => {
+        for (const [tab, target] of [['paste', 'request-key-paste'], ['upload', 'request-key-upload'], ['generate', 'request-key-generate']]) {
+            expect(requestForm, tab).toContain(`role="tab" aria-selected={tab === '${tab}'} data-tour="${target}"`);
         }
-        expect(requestForm).toContain('<InfoPanel id={keyInfoId} open={keyInfo !== null}>{keyInfo && REQUEST_FIELD_EXPLANATIONS[keyInfo].text}</InfoPanel>');
-        // Beside its option and not inside it: a press on the (i) does not choose the option.
-        expect(requestForm).toMatch(/Paste CSR\n\s*<\/button>\n\s*<InfoButton /);
+        expect(requestForm).toContain('<div className="tab-strip" role="tablist" aria-label="How the key is supplied">');
+        expect(requestForm).toContain("const KEY_TAB_EXPLANATION = { paste: 'keyPaste', upload: 'keyUpload', generate: 'keyGenerate' } as const;");
+        expect(requestForm).toContain("{tab !== 'kem' && <FieldHint className=\"mt-2\">{REQUEST_FIELD_EXPLANATIONS[KEY_TAB_EXPLANATION[tab]].text}</FieldHint>}");
+        // No filled segment drawn as a tab.
+        expect(requestForm).not.toContain('TAB_ACTIVE');
     });
 
     it('is the same form on both sides of the console', () => {
@@ -215,7 +228,8 @@ describe('the forms that carry an (i)', () => {
 
     it('takes every text from the one module, in whichever page uses the component', () => {
         const users = sourceFiles(adminSrc).map((path) => ({ path, text: readFrom(path) })).filter(({ text }) => /<Info(Field|Panel)\b/.test(text));
-        expect(users.length).toBeGreaterThanOrEqual(2);
+        // The New certificate authority panel; the request form shows its texts as hint lines instead.
+        expect(users.length).toBeGreaterThanOrEqual(1);
         for (const { path, text } of users) {
             expect(text, path).toMatch(/import \{ (NEW_CA|REQUEST)_FIELD_EXPLANATIONS \} from '\.\.\/fieldExplanations';/);
             for (const match of text.matchAll(/<InfoField\b[^>]*?\binfo=(\{[^}]*\}|"[^"]*")/g)) {

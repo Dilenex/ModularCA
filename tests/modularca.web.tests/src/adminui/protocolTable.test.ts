@@ -142,12 +142,15 @@ describe('the page', () => {
     it('saves through the same call, second-factor check and reload', () => {
         expect(page).toContain('const saved = await apiPutWithMfa<any>(`/api/v1/admin/protocol-configs/${caId}/${protocol}`, requestBody(protocol, form), requireStepUp, StepUpOps.UpdateProtocolConfig, caId);');
         expect(page).toContain('const caId = saveTarget(configState, formCaId);');
-        // The defaults are saved by their own component, to their own endpoint.
-        expect(page).not.toContain('protocol-defaults');
+        // The defaults are saved by their own component, to their own endpoint; the page only reads
+        // them, for the request profile designated for each protocol.
+        expect(page).not.toMatch(/api(Put|Delete)[A-Za-z]*(<any>)?\(`\/api\/v1\/admin\/protocol-defaults/);
+        expect(page).toContain('apiGet<any>(`/api/v1/admin/protocol-defaults${scope ?');
     });
 
     it('reads every CA\'s protocols from the hierarchy it already loads, with no request per CA for the table', () => {
-        expect(page.split('apiGet<any>(').length - 1).toBe(7);
+        // Seven reads, and the protocol defaults of the open CA's scope, once per scope.
+        expect(page.split('apiGet<any>(').length - 1).toBe(8);
         expect(page).toContain("apiGet<any>('/api/v1/admin/request-profiles'),");
     });
 
@@ -156,8 +159,9 @@ describe('the page', () => {
         expect(page).toContain('spaceId={defaults.spaceId}');
     });
 
-    it('lays the settings out with switches at the left and fields at half width, and Enabled as a switch', () => {
-        expect(page).toContain('<div className="lg:w-1/2 space-y-4">');
+    it('lays the settings out in a card packed left at half width, notices inside it, and Enabled as a switch', () => {
+        expect(page).toContain('<section aria-labelledby="protocol-settings-heading" className="lg:w-1/2 bg-raised border border-line rounded-lg overflow-hidden">');
+        expect(page).not.toContain('<div className="lg:w-1/2 space-y-4">');
         expect(page).toContain('<ToggleField label="Enabled" checked={form.enabled}');
         expect(page).not.toContain('labelSide="left"');
         expect(page).not.toContain('<option value="true"');
@@ -193,8 +197,9 @@ describe('the page', () => {
         expect(page).not.toContain('dark:hover:text-gray-900');
     });
 
-    it('keeps the advisories: critical while the protocol is on, a warning before', () => {
-        expect(page).toContain("severity={config?.enabled ? 'error' : 'warning'}");
+    it('keeps the advisories, at the one severity every page gives a protocol that cannot run', () => {
+        expect(page).toContain('severity={PROTOCOL_CANNOT_RUN.severity}');
+        expect(page).not.toContain("severity={config?.enabled ? 'error' : 'warning'}");
     });
 });
 

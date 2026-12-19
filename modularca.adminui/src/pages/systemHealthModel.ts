@@ -9,7 +9,9 @@
 import type { CertificateLifecycleSummaryModel, InstanceModeStatus, ProtocolActivityModel } from '@shared/generated';
 import { listDate } from './listDisplay';
 import { ocspRows } from './ocspReadiness';
-import { protocolFindings, systemProfileFindings } from './protocolAdvisories';
+import {
+    PROTOCOL_CANNOT_RUN, PROTOCOL_MISCONFIGURED, cmpSignerFindings, profileNotAllowedFindings, protocolFindings, systemProfileFindings,
+} from './protocolAdvisories';
 import { journalBadge } from './journalHealth';
 import { sshKeyReadiness } from './sshKeyCustody';
 import { sshCaKeyPath } from './sshPlaces';
@@ -97,6 +99,9 @@ const CARD_INPUTS: Record<HealthCardId, (keyof HealthInputs)[]> = {
     certificates: ['certificates'],
     schedules: ['crlSchedules', 'features'],
 };
+
+/** Why CMP without a signer needs attention, as the CMP settings say it. */
+const CMP_SIGNER_DETAIL = 'Its responses are signed with the CA certificate, which OpenSSL-based clients reject; shared-secret clients are unaffected. Issue a CMP signer on the CA page.';
 
 /** Red, amber, unknown (a read failed), and a notice (cyan) that is information only. */
 export type AttentionTone = 'crit' | 'warn' | 'unknown' | 'notice';
@@ -217,9 +222,13 @@ export function attentionItems(inputs: HealthInputs): AttentionItem[] {
         for (const r of ocspRows(hierarchy).filter((row) => row.problem))
             items.push({ key: `ocsp-${r.id}`, tone: 'crit', card: 'ocsp', text: `OCSP for ${r.name} refuses every request`, to: `/authorities/manage/${encodeURIComponent(r.id)}`, linkText: 'CA page' });
         for (const f of protocolFindings(hierarchy))
-            items.push({ key: `protocol-${f.caId}-${f.protocol}-${f.advisory.reason}`, tone: 'crit', card: 'protocols', text: `${f.protocol} on ${f.caName} refuses every client`, detail: f.advisory.message || undefined, to: '/authorities/protocols', linkText: 'Protocol Configuration' });
+            items.push({ key: `protocol-${f.caId}-${f.protocol}-${f.advisory.reason}`, tone: PROTOCOL_CANNOT_RUN.tone, card: 'protocols', text: `${f.protocol} on ${f.caName} refuses every client`, detail: f.advisory.message || undefined, to: '/authorities/protocols', linkText: 'Protocol Configuration' });
         for (const f of systemProfileFindings(hierarchy))
-            items.push({ key: `system-profile-${f.caId}-${f.protocol}`, tone: 'warn', card: 'protocols', text: `${f.protocol} on ${f.caName} issues under a system profile`, to: '/authorities/protocols', linkText: 'Protocol Configuration' });
+            items.push({ key: `system-profile-${f.caId}-${f.protocol}`, tone: PROTOCOL_MISCONFIGURED.tone, card: 'protocols', text: `${f.protocol} on ${f.caName} issues under a system profile`, to: '/authorities/protocols', linkText: 'Protocol Configuration' });
+        for (const f of cmpSignerFindings(hierarchy))
+            items.push({ key: `cmp-signer-${f.caId}`, tone: PROTOCOL_MISCONFIGURED.tone, card: 'protocols', text: `CMP on ${f.caName} has no CMP signing certificate`, detail: CMP_SIGNER_DETAIL, to: '/authorities/protocols', linkText: 'Protocol Configuration' });
+        for (const f of profileNotAllowedFindings(hierarchy))
+            items.push({ key: `profile-not-allowed-${f.caId}-${f.protocol}`, tone: PROTOCOL_MISCONFIGURED.tone, card: 'protocols', text: `${f.protocol} on ${f.caName} issues under a profile its request profile does not allow`, detail: f.message, to: '/authorities/protocols', linkText: 'Protocol Configuration' });
         for (const f of caKeyFindings(hierarchy, inputs.sshKeys?.ok ? inputs.sshKeys.value : [])) {
             const tone = advisoryTone(f.advisory);
             items.push({ key: `ca-key-${f.link}-${f.advisory.reason}`, tone, card: 'baseline', text: `${f.caName}: ${advisoryTitle(f.advisory)}`, to: f.link, linkText: 'CA page' });

@@ -99,6 +99,9 @@ public class AdminCertProfileController(
 
         if (caId.HasValue)
             profiles = profiles.Where(p => p.CertificateAuthorityId == caId.Value || p.CertificateAuthorityId == null).ToList();
+        var inUse = await ProfileUsage.InUseAsync(db, ProfileKind.Certificate, profiles.Select(p => p.Id).ToList());
+        foreach (var p in profiles)
+            p.InUse = inUse.Contains(p.Id);
         return Ok(profiles);
     }
 
@@ -112,12 +115,14 @@ public class AdminCertProfileController(
     /// or extended key usage the OID catalog does not hold is refused with 400
     /// (<c>MCA-PRF-002</c>, naming it), whether the field is a JSON array or a comma-separated list.
     /// An end-entity profile whose key usages leave every key it allows nothing it can perform is
-    /// refused with 400 (<c>MCA-CFG-024</c>).
+    /// refused with 400 (<c>MCA-CFG-024</c>), and a default validity outside the profile's limits,
+    /// or on a CA profile or a profile the application finds by name, with 400 (<c>MCA-PRF-003</c>).
+    /// Needs <c>ca.manage</c> on the CA, or at system scope for a profile that names none.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
     [Authorize]
-    [RequireCaCapability(Capabilities.CertRevoke, CaTarget.Ca, "request.CertificateAuthorityId")]
+    [RequireCaCapability(Capabilities.CaManage, CaTarget.Ca, "request.CertificateAuthorityId")]
     [RequireStepUp(StepUpOps.CreateCertProfile)]
     public async Task<IActionResult> Create([FromBody] CreateCertProfileRequest request)
     {
@@ -148,14 +153,15 @@ public class AdminCertProfileController(
     /// Updates an existing certificate profile by ID with new constraint values
     /// and optional inheritance configuration. An inheritance parent outside the caller's
     /// <see cref="SpaceFence"/> is not found. Moving the profile to another CA, or unbinding it,
-    /// needs cert.revoke on the new CA (or across the profile's scope) and a CA of the profile's
+    /// needs ca.manage on the new CA (or across the profile's scope) and a CA of the profile's
     /// own scope (<see cref="CaBindingAccess"/>). <c>CtLogIds</c> that are not a JSON array of
     /// existing CT log ids are refused with 400 (<see cref="CtLogIdsErrorAsync"/>). An instance-wide
-    /// profile needs cert.revoke at system scope (403, <see cref="InstanceWideRefusalAsync"/>).
+    /// profile needs ca.manage at system scope (403, <see cref="InstanceWideRefusalAsync"/>).
     /// Invalid expiry warning settings are refused (400, <c>MCA-PRF-001</c>), and so is a key
     /// usage or extended key usage the update adds that the OID catalog does not hold (400,
     /// <c>MCA-PRF-002</c>), and so is one that leaves every key the profile allows no key usage it
-    /// can perform (400, <c>MCA-CFG-024</c>). When the expiry
+    /// can perform (400, <c>MCA-CFG-024</c>), and a default validity the limits the update leaves do
+    /// not hold (400, <c>MCA-PRF-003</c>). When the expiry
     /// warning settings or the inheritance change, the live certificates of the profile and of the
     /// profiles inheriting from it get their warning instants re-computed; the audit entry records
     /// how many (<c>ExpiryWarningsRecomputed</c>).
@@ -163,7 +169,7 @@ public class AdminCertProfileController(
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id}")]
-    [Authorize(Policy = "CaOperator")]
+    [Authorize(Policy = "CaAdmin")]
     public async Task<IActionResult> Update(Guid id, [FromBody] UpdateCertProfileRequest request, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
         await currentUser.EnsureLoadedAsync();
@@ -182,7 +188,7 @@ public class AdminCertProfileController(
             return instanceWide;
         if (current.CertificateAuthorityId != request.CertificateAuthorityId
             && CaBindingAccess.ToResult(await CaBindingAccess.CheckAsync(_authService, db, WriteFence, currentUser.User!.Id,
-                request.CertificateAuthorityId, current.SpaceId, Capabilities.CertRevoke)) is { } refused)
+                request.CertificateAuthorityId, current.SpaceId, Capabilities.CaManage)) is { } refused)
             return refused;
 
         if (await CtLogIdsErrorAsync(request.CtLogIds) is string ctError)
@@ -197,16 +203,16 @@ public class AdminCertProfileController(
     }
 
     /// <summary>
-    /// Deletes a certificate profile by its GUID. A profile outside the caller's cert.revoke
+    /// Deletes a certificate profile by its GUID. A profile outside the caller's ca.manage
     /// <see cref="SpaceFence"/> is not found (404), as on update, and an instance-wide one needs
-    /// cert.revoke at system scope (403, <see cref="InstanceWideRefusalAsync"/>). A profile
+    /// ca.manage at system scope (403, <see cref="InstanceWideRefusalAsync"/>). A profile
     /// anything still uses, or one with history, is refused (409, <c>MCA-RES-007</c>) naming the
     /// users the caller may see and counting the others (<see cref="ProfileUsage"/>).
     /// Requires step-up MFA verification via the X-MFA-Token header.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{id}")]
-    [Authorize(Policy = "CaOperator")]
+    [Authorize(Policy = "CaAdmin")]
     public async Task<IActionResult> Delete(Guid id, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
         await currentUser.EnsureLoadedAsync();
@@ -258,7 +264,8 @@ public class AdminCertProfileController(
     {
         if (!await InFenceAsync(id))
             return NotFound(new { message = "Profile not found" });
-        var usage = await ProfileUsage.ForAsync(db, ProfileKind.Certificate, id, ReadFence.IsSystemAdmin ? null : ReadFence.Allows);
+        var usage = await ProfileUsage.ForAsync(db, ProfileKind.Certificate, id, ReadFence.IsSystemAdmin ? null : ReadFence.Allows,
+            protocolOn: ProfileUsage.ProtocolOn(HttpContext.RequestServices.GetService(typeof(IFeatureFlagService)) as IFeatureFlagService));
         return usage == null ? NotFound(new { message = "Profile not found" }) : Ok(usage);
     }
 
@@ -313,7 +320,7 @@ public class AdminCertProfileController(
     }
 
     /// <summary>
-    /// 403 when the profile is instance-wide (no space, no CA) and the caller lacks cert.revoke at
+    /// 403 when the profile is instance-wide (no space, no CA) and the caller lacks ca.manage at
     /// system scope, the capability creating one needs; null otherwise. An instance-wide profile
     /// applies to every space's CAs, so a space-scoped caller may read and link it but not change it.
     /// </summary>
@@ -322,14 +329,14 @@ public class AdminCertProfileController(
         if (spaceId != null || caId != null)
             return null;
         await currentUser.EnsureLoadedAsync();
-        return currentUser.User != null && await _authService.HasScopeCapabilityAsync(currentUser.User.Id, null, Capabilities.CertRevoke)
+        return currentUser.User != null && await _authService.HasScopeCapabilityAsync(currentUser.User.Id, null, Capabilities.CaManage)
             ? null
-            : StatusCode(403, new { error = "An instance-wide certificate profile applies to every space; changing it needs cert.revoke at system scope." });
+            : StatusCode(403, new { error = "An instance-wide certificate profile applies to every space; changing it needs ca.manage at system scope." });
     }
 
     private SpaceFence ReadFence => SpaceFence.From(HttpContext, Capabilities.CertView);
 
-    private SpaceFence WriteFence => SpaceFence.From(HttpContext, Capabilities.CertRevoke);
+    private SpaceFence WriteFence => SpaceFence.From(HttpContext, Capabilities.CaManage);
 
     /// <summary>Whether profile <paramref name="id"/> exists and is inside the caller's cert.view fence.</summary>
     private async Task<bool> InFenceAsync(Guid id)

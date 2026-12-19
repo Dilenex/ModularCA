@@ -5,7 +5,7 @@ export const adminRevocation: ApiEndpoint[] = [
         method: 'POST',
         path: '/api/v1/admin/certificates/{certId}/revoke',
         summary: 'Revoke a certificate by its entity ID. Requires step-up MFA. CA certificate revocation may trigger a key ceremony.',
-        auth: 'Authorize (CaOperator)',
+        auth: 'Authorize (CaOperator; for a CA certificate or a CA\'s service certificate, also ca.manage on the CA)',
         category: 'Admin Revocation',
         requestBody: [
             { name: 'certificateId', type: 'guid', required: true, description: 'The certificate entity ID to revoke' },
@@ -23,7 +23,7 @@ export const adminRevocation: ApiEndpoint[] = [
         method: 'POST',
         path: '/api/v1/admin/certificates/serial/{serial}/revoke',
         summary: 'Revoke a certificate by serial number. Requires step-up MFA. CA certificate revocation may trigger a key ceremony.',
-        auth: 'Authorize (CaOperator)',
+        auth: 'Authorize (CaOperator; for a CA certificate or a CA\'s service certificate, also ca.manage on the CA)',
         category: 'Admin Revocation',
         requestBody: [
             { name: 'serialNumber', type: 'string', required: true, description: 'The certificate serial number to revoke' },
@@ -41,7 +41,7 @@ export const adminRevocation: ApiEndpoint[] = [
         method: 'POST',
         path: '/api/v1/admin/certificates/{certId}/hold',
         summary: 'Place a certificate on hold (temporary revocation) by entity ID. Requires step-up MFA.',
-        auth: 'Authorize (CaOperator)',
+        auth: 'Authorize (CaOperator; for a CA certificate or a CA\'s service certificate, also ca.manage on the CA)',
         category: 'Admin Revocation',
         requestBody: [
             { name: 'certificateId', type: 'guid', required: true, description: 'The certificate entity ID to place on hold' },
@@ -57,7 +57,7 @@ export const adminRevocation: ApiEndpoint[] = [
         method: 'POST',
         path: '/api/v1/admin/certificates/serial/{serial}/hold',
         summary: 'Place a certificate on hold by serial number. Requires step-up MFA.',
-        auth: 'Authorize (CaOperator)',
+        auth: 'Authorize (CaOperator; for a CA certificate or a CA\'s service certificate, also ca.manage on the CA)',
         category: 'Admin Revocation',
         requestBody: [
             { name: 'serialNumber', type: 'string', required: true, description: 'The certificate serial number to place on hold' },
@@ -73,7 +73,7 @@ export const adminRevocation: ApiEndpoint[] = [
         method: 'POST',
         path: '/api/v1/admin/certificates/{certId}/unhold',
         summary: 'Release a certificate from hold (reinstate) by entity ID. Requires step-up MFA.',
-        auth: 'Authorize (CaOperator)',
+        auth: 'Authorize (CaOperator; for a CA certificate or a CA\'s service certificate, also ca.manage on the CA)',
         category: 'Admin Revocation',
         requestBody: [
             { name: 'certificateId', type: 'guid', required: true, description: 'The certificate entity ID to release from hold' },
@@ -89,7 +89,7 @@ export const adminRevocation: ApiEndpoint[] = [
         method: 'POST',
         path: '/api/v1/admin/certificates/serial/{serial}/unhold',
         summary: 'Release a certificate from hold (reinstate) by serial number. Requires step-up MFA.',
-        auth: 'Authorize (CaOperator)',
+        auth: 'Authorize (CaOperator; for a CA certificate or a CA\'s service certificate, also ca.manage on the CA)',
         category: 'Admin Revocation',
         requestBody: [
             { name: 'serialNumber', type: 'string', required: true, description: 'The certificate serial number to release from hold' },

@@ -7,6 +7,8 @@ export interface CheckboxOption {
     label: string;
     /** One line under the label saying what the option does. */
     description?: string;
+    /** Hover text on the option's label, such as the note behind an asterisk. Screen readers read it after the label. */
+    title?: string;
     /** Small monospace text after the label, such as an OID. */
     detail?: string;
     disabled?: boolean;

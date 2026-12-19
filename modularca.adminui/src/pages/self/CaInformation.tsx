@@ -195,7 +195,7 @@ const CaInformation: React.FC = () => {
             },
         },
         {
-            key: 'expires', header: 'Expires', card: 'fact', defaultWidth: 210, truncate: false,
+            key: 'expires', header: 'Expires', dateTime: true, card: 'fact', defaultWidth: 210, truncate: false,
             exportValue: (c) => formatDate(c.notAfter),
             render: (c) => {
                 const s = caStatus(c);

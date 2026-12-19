@@ -42,6 +42,8 @@ export interface TourContextValue {
     loadRecords: () => void;
     /** Records that the offer of a tour was declined. */
     dismissOffer: (tourId: string) => void;
+    /** Records that the offer of a tour was shown in this sign-in, the only one it is made in. */
+    markOffered: (tourId: string) => void;
 }
 
 const TourContext = createContext<TourContextValue>({
@@ -50,6 +52,7 @@ const TourContext = createContext<TourContextValue>({
     offerOf: () => 'seen',
     loadRecords: () => {},
     dismissOffer: () => {},
+    markOffered: () => {},
 });
 
 export const useTour = () => useContext(TourContext);
@@ -117,21 +120,34 @@ export const TourProvider: React.FC<{ children: React.ReactNode }> = ({ children
     /* ─── The per-account record of remembered tours ─── */
 
     const [preferences, setPreferences] = useState<Record<string, unknown> | null | 'unavailable'>(null);
+    // The account's last sign-in, which an offer is kept for; null when it could not be read.
+    const [signIn, setSignIn] = useState<string | null>(null);
+    const signInRef = useRef<string | null>(null);
     // What this page load wrote, kept apart from what the server answered so that an answer
     // that left before the write cannot bring an offer back.
     const [written, setWritten] = useState<Record<string, TourRecord>>({});
     const loadStartedRef = useRef(false);
 
+    // The preferences count as read once the account's last sign-in is known too, so an offer is
+    // never judged against the wrong sign-in.
     const loadRecords = useCallback(() => {
         if (loadStartedRef.current) return;
         loadStartedRef.current = true;
+        const account = apiGet<{ lastLoginAt?: string | null }>('/api/v1/account', { toast: false })
+            .then((me) => (typeof me?.lastLoginAt === 'string' ? me.lastLoginAt : null))
+            .catch(() => null);
         apiGet<Record<string, unknown>>('/api/v1/me/preferences', { toast: false })
-            .then((data) => setPreferences(data ?? {}))
+            .then(async (data) => {
+                const last = await account;
+                signInRef.current = last;
+                setSignIn(last);
+                setPreferences(data ?? {});
+            })
             .catch(() => setPreferences('unavailable'));
     }, []);
 
     const remember = useCallback((tourId: string, state: TourRecord['state']) => {
-        const record = tourRecord(state, new Date());
+        const record = tourRecord(state, new Date(), signInRef.current);
         setWritten((prev) => ({ ...prev, [tourId]: record }));
         // Not awaited and not toasted: if it fails, the offer is made again at the next sign-in,
         // which is the right outcome for a record that was not kept.
@@ -139,8 +155,19 @@ export const TourProvider: React.FC<{ children: React.ReactNode }> = ({ children
             .catch(() => { /* the offer returns */ });
     }, []);
 
-    const offerOf = useCallback((tourId: string) => (written[tourId] ? 'seen' : offerState(preferences, tourId)), [written, preferences]);
+    const offerOf = useCallback((tourId: string) => {
+        const mine = written[tourId];
+        if (mine) return mine.state === 'offered' ? 'offer' : 'seen';
+        return offerState(preferences, tourId, signIn);
+    }, [written, preferences, signIn]);
     const dismissOffer = useCallback((tourId: string) => remember(tourId, 'dismissed'), [remember]);
+    // The first time an offer is shown, it is recorded with the sign-in it belongs to; once that
+    // sign-in is over, the offer is not made again.
+    const markOffered = useCallback((tourId: string) => {
+        if (written[tourId] || preferences === null || preferences === 'unavailable') return;
+        if (preferences[tourPreferenceKey(tourId)] != null) return;
+        remember(tourId, 'offered');
+    }, [written, preferences, remember]);
 
     /* ─── Starting and ending ─── */
 
@@ -313,8 +340,8 @@ export const TourProvider: React.FC<{ children: React.ReactNode }> = ({ children
     /** The part of the stop in view, when one is. */
     const part = run && run.shown && run.part !== null ? run.parts[run.part] ?? null : null;
 
-    const value = useMemo<TourContextValue>(() => ({ active: run !== null, start, offerOf, loadRecords, dismissOffer }),
-        [run, start, offerOf, loadRecords, dismissOffer]);
+    const value = useMemo<TourContextValue>(() => ({ active: run !== null, start, offerOf, loadRecords, dismissOffer, markOffered }),
+        [run, start, offerOf, loadRecords, dismissOffer, markOffered]);
 
     return (
         <TourContext.Provider value={value}>

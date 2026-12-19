@@ -1,5 +1,5 @@
 import type { NamedUsage, ProfilePairConstraints, ServerKeyOption } from '@shared/generated';
-import { periodRangeText } from '@shared/periodText';
+import { periodRangeText, periodText } from '@shared/periodText';
 import { DEFAULT_EKU_ALIASES } from './profiles/profileFormCore';
 import { DEFAULT_EKU_LABELS, KEY_USAGE_LABELS } from './profiles/usageLabels';
 import { patternInWords } from './requestFieldRules';
@@ -164,13 +164,14 @@ export function keyUsagesForKey(keyUsages: readonly string[], algorithm: string 
 }
 
 /**
- * What the certificate profile gives the certificate and how long it may live. With the chosen
- * key's algorithm the key usage line holds only the usages that key can perform, as issuance
- * writes them, and a line names those left out.
+ * What the certificate profile gives the certificate and how long it may live, with its default
+ * validity when it names one. With the chosen key's algorithm the key usage line holds only the
+ * usages that key can perform, as issuance writes them, and a line names those left out.
  */
 export function certificateGroup(certProfileName: string, constraints: ProfilePairConstraints, keyAlgorithm?: string | null): ConstraintGroup {
     const { kept, leftOut } = keyUsagesForKey(constraints.keyUsages, keyAlgorithm);
     const lines = usageLines(kept, constraints.extendedKeyUsages, constraints.validityPeriodMin, constraints.validityPeriodMax);
+    if (constraints.validityPeriodDefault) lines.push({ label: 'Default validity', value: periodText(constraints.validityPeriodDefault) });
     if (leftOut.length > 0) {
         if (kept.length === 0) lines[0] = { label: 'Key usage', value: 'None this key can perform, so the request would be refused', tone: 'warn' };
         lines.splice(1, 0, { label: 'Left out for this key', value: leftOut.map(keyUsageWords).join(', '), tone: 'muted' });

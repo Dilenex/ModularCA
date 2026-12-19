@@ -131,7 +131,7 @@ public static class InfrastructureCertProfiles
         var effective = Effective(profile, parent, db);
         if (role.RequiredEkuOid != null)
         {
-            if (!ListsExtendedKeyUsage(effective.ExtendedKeyUsages, role.RequiredEkuOid, role.RequiredEkuName!))
+            if (!ListsExtendedKeyUsage(effective.ExtendedKeyUsages, role.RequiredEkuOid, role.RequiredEkuName!, EkuCatalog(db)))
                 return $"The certificate profile '{profile.Name}' does not list {role.RequiredUsageWords} ({role.RequiredEkuOid}) among its "
                      + "extended key usages, so a certificate issued from it would not work. Add the usage to that certificate profile and try again.";
             return null;
@@ -232,10 +232,36 @@ public static class InfrastructureCertProfiles
     /// certificate it issued with OCSP signing as a delegated responder for itself (RFC 6960
     /// section 4.2.2.2), so such a profile is never an end-entity default. The CMP signer needs
     /// only digitalSignature, which most end-entity profiles list, so it is a role only when a CA
-    /// names the profile for it.
+    /// names the profile for it. With <paramref name="catalog"/> (<see cref="EkuCatalog"/>) an
+    /// entry is also read through the usage catalog as issuance reads it, so a catalog alias of
+    /// OCSP signing or time stamping counts as that usage here exactly when issuance writes it.
     /// </summary>
-    public static IReadOnlyList<InfrastructureCertRole> KindsOf(EffectiveCertProfile effective)
-        => All.Where(r => r.RequiredEkuOid != null && ListsExtendedKeyUsage(effective.ExtendedKeyUsages, r.RequiredEkuOid, r.RequiredEkuName!)).ToList();
+    /// <param name="effective">The profile after inheritance.</param>
+    /// <param name="catalog">The extended key usage catalog, or null to match by OID and the fixed spellings only.</param>
+    public static IReadOnlyList<InfrastructureCertRole> KindsOf(EffectiveCertProfile effective, IReadOnlyDictionary<string, string>? catalog = null)
+        => All.Where(r => r.RequiredEkuOid != null && ListsExtendedKeyUsage(effective.ExtendedKeyUsages, r.RequiredEkuOid, r.RequiredEkuName!, catalog)).ToList();
+
+    /// <summary>
+    /// The extended key usage catalog as issuance resolves a profile's entries
+    /// (<c>IssuanceValidationService.ResolveEffectiveExtendedKeyUsages</c>): each OID to itself,
+    /// and each friendly name, lowercased without separators, to its OID. Empty without a database.
+    /// </summary>
+    /// <param name="db">The database, or null.</param>
+    internal static IReadOnlyDictionary<string, string> EkuCatalog(ModularCADbContext? db)
+    {
+        var lookup = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (db == null)
+            return lookup;
+        foreach (var entry in db.OIDOptions.AsNoTracking().Where(o => o.KeyUsage == "Extended").Select(o => new { o.OID, o.FriendlyName }).ToList())
+        {
+            if (string.IsNullOrWhiteSpace(entry.OID))
+                continue;
+            lookup[entry.OID] = entry.OID;
+            if (!string.IsNullOrWhiteSpace(entry.FriendlyName))
+                lookup[UsageCatalogResolver.Normalize(entry.FriendlyName)] = entry.OID;
+        }
+        return lookup;
+    }
 
     /// <summary>
     /// The ids of the infrastructure profiles among <paramref name="candidates"/>: the profiles
@@ -252,8 +278,9 @@ public static class InfrastructureCertProfiles
         if (candidates.Count == 0) return found;
         var named = await NamedByCasAsync(db, ct);
         var byId = await db.CertProfiles.AsNoTracking().ToDictionaryAsync(p => p.Id, ct);
+        var catalog = EkuCatalog(db);
         foreach (var profile in candidates)
-            if (Reason(profile, named, byId, db) != null)
+            if (Reason(profile, named, byId, db, catalog) != null)
                 found.Add(profile.Id);
         return found;
     }
@@ -272,7 +299,110 @@ public static class InfrastructureCertProfiles
     {
         var named = await NamedByCasAsync(db, ct);
         var byId = await db.CertProfiles.AsNoTracking().ToDictionaryAsync(p => p.Id, ct);
-        return Reason(profile, named, byId, db);
+        return Reason(profile, named, byId, db, EkuCatalog(db));
+    }
+
+    /// <summary>
+    /// What follows the reason when a person's certificate request names an infrastructure
+    /// profile: where certificates under it come from instead.
+    /// </summary>
+    public const string NotByRequest =
+        "A certificate request cannot name it: a CA's service certificates are issued on the CA's page, and the console's own TLS certificate on Web TLS.";
+
+    /// <summary>
+    /// Refuses a certificate request a signed-in person makes, renews, reissues, approves or
+    /// issues under <paramref name="certProfileId"/> when the system keeps that profile for its own
+    /// certificates (<see cref="WhyInfrastructureAsync"/>, the rule protocols and enrollment tokens
+    /// are held to), whoever asks: a CA's service certificates need ca.manage and are issued from
+    /// the CA's page, which does not come through here. Throws
+    /// <see cref="ModularCA.Shared.Errors.ConfigurationValidationException"/> with
+    /// <see cref="ModularCA.Shared.Errors.ErrorCodes.InfrastructureProfileAsDefault"/>; a null or
+    /// unknown profile is left to the caller.
+    /// </summary>
+    /// <param name="db">The database.</param>
+    /// <param name="certProfileId">The certificate profile the request names, or null.</param>
+    /// <param name="ct">Cancellation token.</param>
+    public static async Task EnsureRequestableAsync(ModularCADbContext db, Guid? certProfileId, CancellationToken ct = default)
+    {
+        if (await RequestRefusalAsync(db, certProfileId, ct) is string refusal)
+            throw new ModularCA.Shared.Errors.ConfigurationValidationException(refusal, ModularCA.Shared.Errors.ErrorCodes.InfrastructureProfileAsDefault);
+    }
+
+    /// <summary>
+    /// The sentence <see cref="EnsureRequestableAsync"/> refuses with, or null when the profile
+    /// may be requested (or is null or unknown), for a caller that answers the refusal itself
+    /// with <see cref="ModularCA.Shared.Errors.ErrorCodes.InfrastructureProfileAsDefault"/>.
+    /// </summary>
+    /// <param name="db">The database.</param>
+    /// <param name="certProfileId">The certificate profile, or null.</param>
+    /// <param name="ct">Cancellation token.</param>
+    public static async Task<string?> RequestRefusalAsync(ModularCADbContext db, Guid? certProfileId, CancellationToken ct = default)
+    {
+        if (certProfileId is not Guid id)
+            return null;
+        var profile = await db.CertProfiles.AsNoTracking().FirstOrDefaultAsync(p => p.Id == id, ct);
+        return profile != null && await WhyInfrastructureAsync(db, profile, ct) is string why ? $"{why} {NotByRequest}" : null;
+    }
+
+    /// <summary>
+    /// What else uses <paramref name="profile"/>, one phrase each, when <paramref name="caId"/>
+    /// naming it for one of its own certificates would newly make it a profile the system keeps for
+    /// its own (<see cref="WhyInfrastructureAsync"/>), after which every request, renewal, approval
+    /// and issuance under it is refused (<see cref="EnsureRequestableAsync"/>). Empty when it is one
+    /// already, so naming it changes nothing for anyone, or when nothing else uses it. The uses are
+    /// the facts <see cref="ProfileUsage.InUseAsync"/> reads that issue end-entity certificates:
+    /// request profiles that name it (default or allowed), protocol configurations of live CAs and
+    /// protocol defaults (OCSP aside, which issues nothing), Windows templates of live CAs,
+    /// enrollment tokens that can still be used, requests still open that the system did not make,
+    /// and certificates still valid under it other than this CA's own service certificates (those
+    /// its CA row and key generations point at). Inheritance and signing-profile allow-lists are not
+    /// uses here: a child profile and an allow-list entry are not made infrastructure by the naming.
+    /// </summary>
+    /// <param name="db">The database.</param>
+    /// <param name="profile">The profile to be named.</param>
+    /// <param name="caId">The CA that names it.</param>
+    /// <param name="ct">Cancellation token.</param>
+    public static async Task<List<string>> UsesBlockingNamingAsync(ModularCADbContext db, CertProfileEntity profile, Guid caId, CancellationToken ct = default)
+    {
+        var uses = new List<string>();
+        if (await WhyInfrastructureAsync(db, profile, ct) != null)
+            return uses;
+        var id = profile.Id;
+        var now = DateTime.UtcNow;
+        var liveCas = db.CertificateAuthorities.AsNoTracking().Select(ca => ca.Id);
+        static string Count(int n, string one, string many) => n == 1 ? $"1 {one}" : $"{n} {many}";
+
+        var requestProfiles = (await db.RequestProfiles.AsNoTracking()
+                .Select(p => new { p.Name, p.DefaultCertProfileId, p.AllowedCertProfileIds }).ToListAsync(ct))
+            .Where(r => ModularCA.Core.Helpers.RequestProfileCertProfiles.DesignatedIds(r.DefaultCertProfileId, r.AllowedCertProfileIds).Contains(id))
+            .Select(r => $"'{r.Name}'").ToList();
+        if (requestProfiles.Count > 0)
+            uses.Add((requestProfiles.Count == 1 ? "request profile " : "request profiles ") + string.Join(", ", requestProfiles));
+        var protocols = await db.CaProtocolConfigs.AsNoTracking()
+            .CountAsync(c => c.CertProfileId == id && c.Protocol != "OCSP" && liveCas.Contains(c.CaId), ct);
+        if (protocols > 0) uses.Add(Count(protocols, "protocol configuration", "protocol configurations"));
+        var defaults = await db.ProtocolDefaults.AsNoTracking().CountAsync(d => d.CertProfileId == id && d.Protocol != "OCSP", ct);
+        if (defaults > 0) uses.Add(Count(defaults, "protocol default", "protocol defaults"));
+        var templates = await db.CertificateTemplates.AsNoTracking().CountAsync(t => t.CertProfileId == id && liveCas.Contains(t.CaId), ct);
+        if (templates > 0) uses.Add(Count(templates, "Windows template", "Windows templates"));
+        var tokens = await db.EnrollmentTokens.AsNoTracking()
+            .CountAsync(t => t.CertProfileId == id && !t.IsRevoked && t.UsesRemaining > 0 && t.ExpiresAt > now, ct);
+        if (tokens > 0) uses.Add(Count(tokens, "enrollment token", "enrollment tokens"));
+        var requests = await db.CertificateRequests.AsNoTracking()
+            .CountAsync(r => r.CertProfileId == id && !r.IsInfrastructureCert && ProfileUsage.OpenRequestStatuses.Contains(r.Status), ct);
+        if (requests > 0) uses.Add(Count(requests, "open request", "open requests"));
+
+        var ca = await db.CertificateAuthorities.AsNoTracking().Where(c => c.Id == caId)
+            .Select(c => new { c.TsaCertificateId, c.OcspResponderCertificateId, c.CmpSigningCertificateId }).FirstOrDefaultAsync(ct);
+        var own = new List<Guid?> { ca?.TsaCertificateId, ca?.OcspResponderCertificateId, ca?.CmpSigningCertificateId };
+        own.AddRange((await db.CaKeyGenerations.AsNoTracking().Where(g => g.CertificateAuthorityId == caId)
+            .Select(g => new { g.TsaCertificateId, g.OcspResponderCertificateId, g.CmpSigningCertificateId }).ToListAsync(ct))
+            .SelectMany(g => new[] { g.TsaCertificateId, g.OcspResponderCertificateId, g.CmpSigningCertificateId }));
+        var ownIds = own.OfType<Guid>().Distinct().ToList();
+        var certificates = await db.Certificates.AsNoTracking()
+            .CountAsync(c => c.CertProfileId == id && !c.Revoked && c.NotAfter > now && !ownIds.Contains(c.CertificateId), ct);
+        if (certificates > 0) uses.Add(Count(certificates, "valid certificate", "valid certificates"));
+        return uses;
     }
 
     /// <summary>For each profile a CA names for one of its own certificates, the first role it is named for.</summary>
@@ -289,9 +419,9 @@ public static class InfrastructureCertProfiles
         return named;
     }
 
-    /// <summary><see cref="WhyInfrastructureAsync"/> over facts already loaded.</summary>
+    /// <summary><see cref="WhyInfrastructureAsync"/> over facts already loaded, <paramref name="catalog"/> being <see cref="EkuCatalog"/>.</summary>
     private static string? Reason(CertProfileEntity profile, Dictionary<Guid, InfrastructureCertRole> named,
-        IReadOnlyDictionary<Guid, CertProfileEntity> byId, ModularCADbContext db)
+        IReadOnlyDictionary<Guid, CertProfileEntity> byId, ModularCADbContext db, IReadOnlyDictionary<string, string> catalog)
     {
         if (SystemCertProfiles.PurposeOf(profile.Name) is string purpose)
             return $"'{profile.Name}' is a profile the system keeps for its own certificates: {purpose}.";
@@ -299,13 +429,17 @@ public static class InfrastructureCertProfiles
             return $"'{profile.Name}' is a profile the system keeps for its own certificates: a CA issues its {role.CertType} certificate from it.";
         if (profile.IsCaProfile)
             return null;
-        var kind = KindsOf(Effective(profile, ParentOf(profile, byId, db), db)).FirstOrDefault();
+        var kind = KindsOf(Effective(profile, ParentOf(profile, byId, db), db), catalog).FirstOrDefault();
         return kind == null ? null
             : $"'{profile.Name}' lists {kind.RequiredUsageWords} ({kind.RequiredEkuOid}), the usage of a CA's {kind.CertType} certificate, so it is kept for the system's own certificates.";
     }
 
-    /// <summary>Whether the stored extended key usage list <paramref name="storedJson"/> names the usage, by OID or by catalog name.</summary>
-    internal static bool ListsExtendedKeyUsage(string? storedJson, string oid, string friendly)
+    /// <summary>
+    /// Whether the stored extended key usage list <paramref name="storedJson"/> names the usage: by
+    /// OID, by the fixed spellings of <see cref="UsageCatalogResolver"/>, or, with
+    /// <paramref name="catalog"/>, by any catalog entry issuance resolves to <paramref name="oid"/>.
+    /// </summary>
+    internal static bool ListsExtendedKeyUsage(string? storedJson, string oid, string friendly, IReadOnlyDictionary<string, string>? catalog = null)
     {
         List<string> listed;
         try
@@ -317,10 +451,15 @@ public static class InfrastructureCertProfiles
         {
             return false;
         }
+        string? ViaCatalog(string raw)
+            => catalog == null ? null
+                : catalog.TryGetValue(raw.Trim(), out var direct) ? direct
+                : catalog.TryGetValue(UsageCatalogResolver.Normalize(raw), out var named) ? named : null;
         return listed.Any(r => r != null
             && (string.Equals(r.Trim(), oid, StringComparison.Ordinal)
                 || UsageCatalogResolver.Canonicalize(r) == UsageCatalogResolver.Canonicalize(oid)
-                || UsageCatalogResolver.Canonicalize(r) == UsageCatalogResolver.Canonicalize(friendly)));
+                || UsageCatalogResolver.Canonicalize(r) == UsageCatalogResolver.Canonicalize(friendly)
+                || string.Equals(ViaCatalog(r), oid, StringComparison.Ordinal)));
     }
 
     /// <summary>Whether the stored key usage list <paramref name="stored"/> includes digitalSignature; an unreadable list does not.</summary>

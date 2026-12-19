@@ -153,12 +153,39 @@ namespace ModularCA.Core.Services
         }
 
         /// <summary>
+        /// The NotAfter a certificate starting at <paramref name="notBefore"/> gets when its request
+        /// names none: that start plus the effective profile's <c>ValidityPeriodDefault</c>, raised to
+        /// its minimum and never later than <see cref="MaximumNotAfter"/>. A profile with no default,
+        /// and a CA profile, give <see cref="MaximumNotAfter"/>. Measured from now with no requested
+        /// start, as the maximum is. Callers issuing a CA or service certificate use the maximum.
+        /// </summary>
+        /// <param name="notBefore">The requested NotBefore, or null when the pipeline chooses the start.</param>
+        /// <param name="certProfile">The resolved effective certificate profile.</param>
+        /// <returns>The default NotAfter, as UTC.</returns>
+        public DateTime DefaultNotAfter(DateTime? notBefore, EffectiveCertProfile certProfile)
+        {
+            var maximum = MaximumNotAfter(notBefore, certProfile);
+            if (certProfile.IsCaProfile || string.IsNullOrWhiteSpace(certProfile.ValidityPeriodDefault))
+                return maximum;
+            var from = CertificateValidityUtil.AsUtc(notBefore) ?? DateTime.UtcNow;
+            var chosen = from.Add(Iso8601ParserUtil.ParseIso8601(certProfile.ValidityPeriodDefault));
+            if (!string.IsNullOrWhiteSpace(certProfile.ValidityPeriodMin))
+            {
+                var floor = from.Add(Iso8601ParserUtil.ParseIso8601(certProfile.ValidityPeriodMin));
+                if (chosen < floor)
+                    chosen = floor;
+            }
+            return chosen < maximum ? chosen : maximum;
+        }
+
+        /// <summary>
         /// Checks that the requested NotAfter date does not exceed the maximum validity period
         /// defined by the effective certificate profile, measured from the certificate's start
         /// (<see cref="MaximumNotAfter"/>), so <c>notAfter - notBefore</c> never exceeds
         /// <c>ValidityPeriodMax</c>. A null <paramref name="notAfter"/> is treated as "use the
         /// profile default" and is always considered within bounds: the issuance pipeline
-        /// substitutes <see cref="MaximumNotAfter"/> in that case.
+        /// substitutes <see cref="DefaultNotAfter"/>, or for a CA or service certificate
+        /// <see cref="MaximumNotAfter"/>, in that case.
         /// </summary>
         /// <param name="notBefore">The requested NotBefore date, or null when the pipeline chooses the start.</param>
         /// <param name="notAfter">The requested NotAfter date, or null to use the profile default.</param>
@@ -181,19 +208,18 @@ namespace ModularCA.Core.Services
         /// meets the effective certificate profile's minimum validity period. When either date
         /// is null, the defaults used by the issuance pipeline are substituted: <c>notBefore</c>
         /// defaults to <see cref="DateTime.UtcNow"/>, and <c>notAfter</c> defaults to
-        /// <c>notBefore + ValidityPeriodMax</c>. The default for <c>ValidityPeriodMin</c> is
+        /// <see cref="DefaultNotAfter"/>. The default for <c>ValidityPeriodMin</c> is
         /// <c>P0D</c> (no floor) so profiles that don't explicitly set a minimum never reject
         /// issuance on duration alone.
         /// </summary>
         /// <param name="notBefore">The requested NotBefore date (may be null — defaults to now).</param>
-        /// <param name="notAfter">The requested NotAfter date (may be null — defaults to notBefore + ValidityPeriodMax).</param>
+        /// <param name="notAfter">The requested NotAfter date (may be null — defaults to <see cref="DefaultNotAfter"/>).</param>
         /// <param name="certProfile">The resolved effective certificate profile with validity constraints.</param>
         /// <returns><c>true</c> if the resulting duration is &gt;= the profile's minimum; otherwise <c>false</c>.</returns>
         public bool ValidityDurationMeetsMinimum(DateTime? notBefore, DateTime? notAfter, EffectiveCertProfile certProfile)
         {
             var from = notBefore ?? DateTime.UtcNow;
-            var to = notAfter
-                ?? from.Add(Iso8601ParserUtil.ParseIso8601(certProfile.ValidityPeriodMax ?? "P1Y"));
+            var to = notAfter ?? DefaultNotAfter(from, certProfile);
             var duration = to - from;
             var minDuration = Iso8601ParserUtil.ParseIso8601(certProfile.ValidityPeriodMin ?? "P0D");
             return duration >= minDuration;

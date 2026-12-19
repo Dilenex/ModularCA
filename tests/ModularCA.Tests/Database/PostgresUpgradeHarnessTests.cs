@@ -2036,7 +2036,8 @@ public class PostgresUpgradeHarnessTests
                 Assert.Equal("character varying 32 YES", await TextAsync(app,
                     "SELECT data_type || ' ' || character_maximum_length || ' ' || is_nullable FROM information_schema.columns WHERE table_name = 'CertificateRequests' AND column_name = 'ProofOfPossession'"));
 
-                var rows = await app.CertificateRequests.AsNoTracking().ToDictionaryAsync(r => r.Id);
+                await using var requests = CreateAppBeforeEnrollmentCredentialTargets(WithDatabase(server, appName));
+                var rows = await requests.CertificateRequests.AsNoTracking().ToDictionaryAsync(r => r.Id);
                 Assert.All(rows.Values, r => Assert.Null(r.SubjectPublicKeyInfo));
                 Assert.All(rows.Values, r => Assert.Null(r.ProofOfPossession));
                 Assert.Equal("-----BEGIN CERTIFICATE REQUEST-----", rows[pkcs10].CSR);
@@ -2053,10 +2054,10 @@ public class PostgresUpgradeHarnessTests
                     CSR = string.Empty, Subject = "CN=kem", Status = "Pending", KeyAlgorithm = "ML-KEM-768", KeySize = "", SignatureAlgorithm = "",
                     SubjectPublicKeyInfo = spki, ProofOfPossession = RequestKeyProof.ServerGenerated,
                 };
-                app.CertificateRequests.Add(kem);
-                await app.SaveChangesAsync();
-                app.ChangeTracker.Clear();
-                var read = await app.CertificateRequests.AsNoTracking().SingleAsync(r => r.Id == kem.Id);
+                requests.CertificateRequests.Add(kem);
+                await requests.SaveChangesAsync();
+                requests.ChangeTracker.Clear();
+                var read = await requests.CertificateRequests.AsNoTracking().SingleAsync(r => r.Id == kem.Id);
                 Assert.Equal(spki, read.SubjectPublicKeyInfo);
                 Assert.Equal(RequestKeyProof.ServerGenerated, read.ProofOfPossession);
                 Assert.Equal(CertificateRequestKeyKind.PublicKey, CertificateRequestKey.Read(read).Kind);
@@ -3633,9 +3634,10 @@ public class PostgresUpgradeHarnessTests
                     + $"('{main}','{webTls}','{ownCodeSigning}')")
                     + await TextAsync(app, "SELECT string_agg((to_jsonb(t) - 'DefaultCertProfileId' - 'UpdatedAt')::text, E'\\n' ORDER BY t.\"Id\") FROM \"RequestProfiles\" t");
                 var before = await Untouched();
-                // ProfileExpiryWarnings (0.4.3) adds the expiry warning columns and sets the Web TLS profile to never warn.
+                // ProfileExpiryWarnings (0.4.3) adds the expiry warning columns and sets the Web TLS profile to never warn;
+                // TlsServerAndClientAndDefaultValidity (0.4.7) adds the default validity column, empty.
                 const string expiryColumns = " - 'ExpiryWarningPercent' - 'ExpiryWarningMaxWindow' - 'ExpiryAlertPercent' - 'ExpiryAlertMaxWindow'"
-                    + " - 'ExpiryNeverWarn' - 'ExpiryWarningOverridesParent' - 'UpdatedAt'";
+                    + " - 'ExpiryNeverWarn' - 'ExpiryWarningOverridesParent' - 'UpdatedAt' - 'ValidityPeriodDefault'";
                 var beforeExpiry = await Untouched(expiryColumns);
 
                 await MigrateThroughAsync(app, StandardCertProfilesMigration);
@@ -3646,7 +3648,9 @@ public class PostgresUpgradeHarnessTests
                 // The install's own "code signing" stands; the three other profiles are added as defined.
                 Assert.Equal("Device Client\nMain Certificate Profile\nTLS Server\nUser Authentication and Email\nWeb TLS Certificate Profile\ncode signing",
                     await TextAsync(app, "SELECT string_agg(\"Name\"::text, E'\\n' ORDER BY \"Name\"::text COLLATE \"C\") FROM \"CertProfiles\""));
-                foreach (var standard in ModularCA.Shared.Utils.StandardCertProfiles.All.Where(p => p.Name != ModularCA.Shared.Utils.StandardCertProfiles.CodeSigning))
+                // TLS Server and Client came later, with its own migration.
+                foreach (var standard in ModularCA.Shared.Utils.StandardCertProfiles.All.Where(p => p.Name != ModularCA.Shared.Utils.StandardCertProfiles.CodeSigning
+                             && p.Name != ModularCA.Shared.Utils.StandardCertProfiles.TlsServerAndClient))
                 {
                     var row = System.Text.Json.JsonDocument.Parse(await TextAsync(app, $"SELECT to_jsonb(t)::text FROM \"CertProfiles\" t WHERE t.\"Name\" = '{standard.Name}'")).RootElement;
                     Assert.Equal(standard.Description, row.GetProperty("Description").GetString());
@@ -3674,7 +3678,8 @@ public class PostgresUpgradeHarnessTests
 
                 await MigrateToLatestAsync(app, "application");
                 Assert.Equal(beforeExpiry, await Untouched(expiryColumns));
-                Assert.Equal(6, await ScalarAsync(app, "SELECT count(*) FROM \"CertProfiles\""));
+                // TlsServerAndClientAndDefaultValidity adds TLS Server and Client beside the TLS Server added here.
+                Assert.Equal(7, await ScalarAsync(app, "SELECT count(*) FROM \"CertProfiles\""));
             }
             finally
             {
@@ -3897,6 +3902,450 @@ public class PostgresUpgradeHarnessTests
         }
 
         /// <summary>
+        /// <c>OperatorApprovesWithoutManaging</c>: a <c>cert.approve</c> no unrestricted
+        /// <c>cert.revoke</c> stands beside (in the same role, group, or user grant scope) is
+        /// deleted, with the badge source naming it, since it approved nothing before and would
+        /// approve requests now; then <c>cert.approve</c> is added beside every
+        /// unrestricted <c>cert.revoke</c> and <c>ca.approve</c> beside every unrestricted
+        /// <c>ca.manage</c>, on roles, group grants and user grants at the same scope, and an access
+        /// badge that kept such a user grant keeps the new one; then <c>ca.manage</c> leaves the
+        /// built-in Operator role and every group made from the Operator template, custom ones
+        /// included, and the role says what it does now. A limited row is left alone. A second run
+        /// changes nothing, and Down gives <c>ca.manage</c> back and removes every <c>ca.approve</c>.
+        /// </summary>
+        [RequiresEnvironmentFact(ServerVariable)]
+        public async Task Operators_approve_without_managing_and_every_holder_keeps_what_it_could_do()
+        {
+            var server = Environment.GetEnvironmentVariable(ServerVariable)!;
+            var appName = $"modularca_upgrade_app_{Guid.NewGuid().ToString("N")[..12]}";
+            await CreateDatabaseAsync(server, appName);
+            try
+            {
+                await using var app = CreateApp(WithDatabase(server, appName));
+                await MigrateThroughAsync(app, "EnrollmentCredentialTargets");
+
+                RoleEntity Role(string name, bool builtIn, params (string Capability, string? ResourceType)[] caps)
+                {
+                    var role = new RoleEntity { Name = name, Description = name, IsBuiltIn = builtIn };
+                    app.Roles.Add(role);
+                    foreach (var (capability, resourceType) in caps)
+                        app.RoleCapabilities.Add(new RoleCapabilityEntity { RoleId = role.Id, Capability = capability, ResourceType = resourceType });
+                    return role;
+                }
+                CaGroupEntity Group(string name, string? template, params string[] grants)
+                {
+                    var group = new CaGroupEntity { Name = name, DisplayName = name, TemplateName = template };
+                    app.CaGroups.Add(group);
+                    foreach (var capability in grants)
+                        app.CapabilityGrants.Add(new CapabilityGrantEntity { GroupId = group.Id, Capability = capability });
+                    return group;
+                }
+                var builtInOperator = Role("Operator", true, ("cert.revoke", null), ("cert.approve", null), ("ca.manage", null), ("profile.use", null));
+                builtInOperator.Description = "Operational certificate and token management";
+                var builtInAdmin = Role("Administrator", true, ("system.manage", null), ("ca.manage", null), ("cert.revoke", null), ("cert.approve", null));
+                var builtInAuditor = Role("Auditor", true, ("cert.view", null));
+                var customManager = Role("CA runners", false, ("ca.manage", null), ("cert.revoke", null));
+                var limitedRevoker = Role("Limited", false, ("cert.revoke", "CertProfile"));
+                var approverOnlyRole = Role("Approvers", false, ("cert.approve", null), ("cert.view", null));
+                var operatorGroup = Group("acme_root_operator", "Operator", "cert.revoke", "cert.approve", "ca.manage");
+                var customOperatorGroup = Group("night-shift", "Operator", "cert.revoke", "ca.manage");
+                var adminGroup = Group("acme_root_admin", "Administrator", "ca.manage", "cert.revoke", "cert.approve");
+                var plainGroup = Group("ca-runners", null, "ca.manage");
+                var auditorGroup = Group("acme_root_auditor", "Auditor", "cert.view");
+                var approverOnlyGroup = Group("approvers", null, "cert.approve");
+                var space = new SpaceEntity { Name = "Acme", Slug = "acme" };
+                app.Spaces.Add(space);
+                await app.SaveChangesAsync();
+
+                Guid holder = Guid.NewGuid(), other = Guid.NewGuid();
+                await ExecAsync(app, string.Concat(new[] { (holder, "holder"), (other, "other") }.Select(u =>
+                    "INSERT INTO \"Users\" (\"Id\",\"Username\",\"Email\",\"PasswordHash\",\"PasswordNeverExpires\",\"PasswordChangeOnNextLogon\",\"FirstName\","
+                    + "\"LastName\",\"IsActive\",\"IsServiceIdentity\",\"IsLocked\",\"FailedLoginAttempts\",\"CreatedAt\",\"SecurityStamp\",\"IsDeleted\") "
+                    + $"VALUES ('{u.Item1}','{u.Item2}','{u.Item2}@acme.example','not-a-hash',false,false,'','',true,false,false,0,now(),'stamp',false); ")));
+                var spaceGrant = new UserCapabilityGrantEntity { UserId = holder, Capability = "ca.manage", SpaceId = space.Id };
+                app.UserCapabilityGrants.AddRange(
+                    spaceGrant,
+                    new UserCapabilityGrantEntity { UserId = holder, Capability = "cert.revoke" },
+                    new UserCapabilityGrantEntity { UserId = other, Capability = "cert.revoke", ResourceType = "CertProfile", ResourceId = Guid.NewGuid() });
+                var badge = new AccessBadgeEntity { UserId = holder, Name = "space work" };
+                badge.Sources.Add(new AccessBadgeSourceEntity { BadgeId = badge.Id, Kind = AccessBadgeSourceKind.CapabilityGrant, SourceId = spaceGrant.Id });
+                app.AccessBadges.Add(badge);
+                var orphanApprove = new UserCapabilityGrantEntity { UserId = other, Capability = "cert.approve" };
+                app.UserCapabilityGrants.Add(orphanApprove);
+                var orphanBadge = new AccessBadgeEntity { UserId = other, Name = "approving" };
+                orphanBadge.Sources.Add(new AccessBadgeSourceEntity { BadgeId = orphanBadge.Id, Kind = AccessBadgeSourceKind.CapabilityGrant, SourceId = orphanApprove.Id });
+                app.AccessBadges.Add(orphanBadge);
+                await app.SaveChangesAsync();
+
+                await MigrateThroughAsync(app, "OperatorApprovesWithoutManaging");
+
+                Task<string> Caps(string table, string key, Guid id) => TextAsync(app,
+                    $"SELECT coalesce(string_agg(\"Capability\"::text || coalesce(':' || \"ResourceType\", ''), ',' ORDER BY \"Capability\"::text), '') FROM \"{table}\" WHERE \"{key}\" = '{id}'");
+                Assert.Equal("ca.approve,cert.approve,cert.revoke,profile.use", await Caps("RoleCapabilities", "RoleId", builtInOperator.Id));
+                Assert.Equal("ca.approve,ca.manage,cert.approve,cert.revoke,system.manage", await Caps("RoleCapabilities", "RoleId", builtInAdmin.Id));
+                Assert.Equal("cert.view", await Caps("RoleCapabilities", "RoleId", builtInAuditor.Id));
+                Assert.Equal("ca.approve,ca.manage,cert.approve,cert.revoke", await Caps("RoleCapabilities", "RoleId", customManager.Id));
+                Assert.Equal("cert.revoke:CertProfile", await Caps("RoleCapabilities", "RoleId", limitedRevoker.Id));
+                Assert.Equal("cert.view", await Caps("RoleCapabilities", "RoleId", approverOnlyRole.Id));
+                Assert.Equal("", await Caps("CapabilityGrants", "GroupId", approverOnlyGroup.Id));
+                Assert.Equal(0, await ScalarAsync(app, $"SELECT count(*) FROM \"AccessBadgeSources\" WHERE \"BadgeId\" = '{orphanBadge.Id}'"));
+                Assert.Equal("ca.approve,cert.approve,cert.revoke", await Caps("CapabilityGrants", "GroupId", operatorGroup.Id));
+                Assert.Equal("ca.approve,cert.approve,cert.revoke", await Caps("CapabilityGrants", "GroupId", customOperatorGroup.Id));
+                Assert.Equal("ca.approve,ca.manage,cert.approve,cert.revoke", await Caps("CapabilityGrants", "GroupId", adminGroup.Id));
+                Assert.Equal("ca.approve,ca.manage", await Caps("CapabilityGrants", "GroupId", plainGroup.Id));
+                Assert.Equal("cert.view", await Caps("CapabilityGrants", "GroupId", auditorGroup.Id));
+                Assert.Equal("Approves, issues and revokes certificates, and approves CA key ceremonies",
+                    await TextAsync(app, $"SELECT \"Description\" FROM \"Roles\" WHERE \"Id\" = '{builtInOperator.Id}'"));
+
+                Task<string> UserGrants(Guid user) => TextAsync(app,
+                    "SELECT string_agg(\"Capability\"::text || '@' || coalesce(\"SpaceId\"::text, 'instance') || coalesce(':' || \"ResourceType\", ''), ',' ORDER BY \"Capability\"::text) "
+                    + $"FROM \"UserCapabilityGrants\" WHERE \"UserId\" = '{user}'");
+                Assert.Equal($"ca.approve@{space.Id},ca.manage@{space.Id},cert.approve@instance,cert.revoke@instance", await UserGrants(holder));
+                Assert.Equal("cert.revoke@instance:CertProfile", await UserGrants(other));
+                Assert.Equal("ca.approve,ca.manage", await TextAsync(app,
+                    "SELECT string_agg(g.\"Capability\"::text, ',' ORDER BY g.\"Capability\"::text) FROM \"AccessBadgeSources\" s "
+                    + $"JOIN \"UserCapabilityGrants\" g ON g.\"Id\" = s.\"SourceId\" WHERE s.\"BadgeId\" = '{badge.Id}' AND s.\"Kind\" = 3"));
+
+                // A second run changes nothing.
+                const string Snapshot =
+                    "SELECT (SELECT count(*) FROM \"RoleCapabilities\")::text || '/' || (SELECT count(*) FROM \"CapabilityGrants\")::text || '/' "
+                    + "|| (SELECT count(*) FROM \"UserCapabilityGrants\")::text || '/' || (SELECT count(*) FROM \"AccessBadgeSources\")::text";
+                var before = await TextAsync(app, Snapshot);
+                foreach (var operation in new ModularCA.Database.Migrations.OperatorApprovesWithoutManaging().UpOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>())
+                    await ExecAsync(app, operation.Sql);
+                Assert.Equal(before, await TextAsync(app, Snapshot));
+
+                // Down gives ca.manage back to the Operator rows and takes every ca.approve away.
+                await app.GetService<IMigrator>().MigrateAsync(MigrationId(app, "EnrollmentCredentialTargets"));
+                Assert.Equal("ca.manage,cert.approve,cert.revoke,profile.use", await Caps("RoleCapabilities", "RoleId", builtInOperator.Id));
+                Assert.Equal("ca.manage,cert.approve,cert.revoke", await Caps("CapabilityGrants", "GroupId", operatorGroup.Id));
+                Assert.Equal("ca.manage,cert.approve,cert.revoke", await Caps("CapabilityGrants", "GroupId", customOperatorGroup.Id));
+                Assert.Equal(0, await ScalarAsync(app,
+                    "SELECT (SELECT count(*) FROM \"RoleCapabilities\" WHERE \"Capability\" = 'ca.approve') + (SELECT count(*) FROM \"CapabilityGrants\" WHERE \"Capability\" = 'ca.approve') "
+                    + "+ (SELECT count(*) FROM \"UserCapabilityGrants\" WHERE \"Capability\" = 'ca.approve')"));
+                Assert.Equal("ca.manage", await TextAsync(app,
+                    "SELECT string_agg(g.\"Capability\"::text, ',') FROM \"AccessBadgeSources\" s "
+                    + $"JOIN \"UserCapabilityGrants\" g ON g.\"Id\" = s.\"SourceId\" WHERE s.\"BadgeId\" = '{badge.Id}' AND s.\"Kind\" = 3"));
+                Assert.Equal("Operational certificate and token management",
+                    await TextAsync(app, $"SELECT \"Description\" FROM \"Roles\" WHERE \"Id\" = '{builtInOperator.Id}'"));
+
+                await MigrateToLatestAsync(app, "application");
+            }
+            finally
+            {
+                NpgsqlConnection.ClearAllPools();
+                await DropDatabaseAsync(server, appName);
+            }
+        }
+
+        /// <summary><c>OperatorApprovesWithoutManaging</c> leaves an empty database empty.</summary>
+        [RequiresEnvironmentFact(ServerVariable)]
+        public async Task The_operator_migration_leaves_an_empty_database_empty()
+        {
+            var server = Environment.GetEnvironmentVariable(ServerVariable)!;
+            var appName = $"modularca_upgrade_app_{Guid.NewGuid().ToString("N")[..12]}";
+            await CreateDatabaseAsync(server, appName);
+            try
+            {
+                await using var app = CreateApp(WithDatabase(server, appName));
+                await MigrateThroughAsync(app, "EnrollmentCredentialTargets");
+                const string Rows =
+                    "SELECT (SELECT count(*) FROM \"Roles\") + (SELECT count(*) FROM \"RoleCapabilities\") + (SELECT count(*) FROM \"CapabilityGrants\") "
+                    + "+ (SELECT count(*) FROM \"UserCapabilityGrants\") + (SELECT count(*) FROM \"AccessBadgeSources\")";
+                Assert.Equal(0, await ScalarAsync(app, Rows));
+                await MigrateThroughAsync(app, "OperatorApprovesWithoutManaging");
+                Assert.Equal(0, await ScalarAsync(app, Rows));
+            }
+            finally
+            {
+                NpgsqlConnection.ClearAllPools();
+                await DropDatabaseAsync(server, appName);
+            }
+        }
+
+        /// <summary>
+        /// A fresh install and one upgraded from 0.4.6 end with the same built-in rows: each built-in
+        /// role's description and capabilities, and each built-in group's template, grants and roles.
+        /// The upgraded one is seeded as 0.4.6's seeder wrote it (ca.manage on the Operator rows, no
+        /// ca.approve anywhere) and then migrated.
+        /// </summary>
+        [RequiresEnvironmentFact(ServerVariable)]
+        public async Task A_fresh_install_and_an_upgraded_one_end_with_the_same_built_in_rows()
+        {
+            var server = Environment.GetEnvironmentVariable(ServerVariable)!;
+            const string BuiltInRows =
+                "SELECT string_agg(line, E'\\n' ORDER BY line) FROM ("
+                + "SELECT 'role ' || r.\"Name\"::text || ' [' || coalesce(r.\"Description\", '') || '] ' "
+                + "|| coalesce((SELECT string_agg(c.\"Capability\"::text || coalesce(':' || c.\"ResourceType\", ''), ',' ORDER BY c.\"Capability\"::text) "
+                + "FROM \"RoleCapabilities\" c WHERE c.\"RoleId\" = r.\"Id\"), '') AS line FROM \"Roles\" r WHERE r.\"IsBuiltIn\" "
+                + "UNION ALL SELECT 'group ' || g.\"Name\"::text || ' ' || coalesce(g.\"TemplateName\", '') || ' ' "
+                + "|| coalesce((SELECT string_agg(c.\"Capability\"::text || coalesce(':' || c.\"ResourceType\", ''), ',' ORDER BY c.\"Capability\"::text) "
+                + "FROM \"CapabilityGrants\" c WHERE c.\"GroupId\" = g.\"Id\"), '') || ' roles ' "
+                + "|| coalesce((SELECT string_agg(o.\"Name\"::text, ',' ORDER BY o.\"Name\"::text) FROM \"RoleAssignments\" a JOIN \"Roles\" o ON o.\"Id\" = a.\"RoleId\" "
+                + "WHERE a.\"GroupId\" = g.\"Id\"), '') FROM \"CaGroups\" g WHERE g.\"IsAutoGenerated\") x";
+            const string As046 =
+                "DELETE FROM \"RoleCapabilities\" WHERE \"Capability\" = 'ca.approve'; "
+                + "DELETE FROM \"CapabilityGrants\" WHERE \"Capability\" = 'ca.approve'; "
+                + "INSERT INTO \"RoleCapabilities\" (\"Id\",\"RoleId\",\"Capability\") SELECT gen_random_uuid(), \"Id\", 'ca.manage' FROM \"Roles\" WHERE \"Name\" = 'Operator' AND \"IsBuiltIn\"; "
+                + "INSERT INTO \"CapabilityGrants\" (\"Id\",\"GroupId\",\"Capability\",\"GrantedAt\") SELECT gen_random_uuid(), \"Id\", 'ca.manage', now() FROM \"CaGroups\" WHERE \"TemplateName\" = 'Operator'; "
+                + "UPDATE \"Roles\" SET \"Description\" = 'Operational certificate and token management' WHERE \"Name\" = 'Operator' AND \"IsBuiltIn\";";
+
+            var freshName = $"modularca_upgrade_app_{Guid.NewGuid().ToString("N")[..12]}";
+            var upgradedName = $"modularca_upgrade_app_{Guid.NewGuid().ToString("N")[..12]}";
+            await CreateDatabaseAsync(server, freshName);
+            await CreateDatabaseAsync(server, upgradedName);
+            try
+            {
+                string fresh, upgraded;
+                await using (var app = CreateApp(WithDatabase(server, freshName)))
+                {
+                    await MigrateToLatestAsync(app, "application");
+                    ModularCA.Bootstrap.BootstrapProfileSeeder.SeedBuiltInRoles(app);
+                    ModularCA.Bootstrap.BootstrapProfileSeeder.CreateSystemGroups(app);
+                    fresh = await TextAsync(app, BuiltInRows);
+                }
+                await using (var app = CreateApp(WithDatabase(server, upgradedName)))
+                {
+                    await MigrateThroughAsync(app, "EnrollmentCredentialTargets");
+                    ModularCA.Bootstrap.BootstrapProfileSeeder.SeedBuiltInRoles(app);
+                    ModularCA.Bootstrap.BootstrapProfileSeeder.CreateSystemGroups(app);
+                    await ExecAsync(app, As046);
+                    Assert.Contains("role Operator [Operational certificate and token management]", await TextAsync(app, BuiltInRows));
+                    await MigrateToLatestAsync(app, "application");
+                    upgraded = await TextAsync(app, BuiltInRows);
+                }
+                Assert.Equal(fresh, upgraded);
+                Assert.Contains("role Operator [Approves, issues and revokes certificates, and approves CA key ceremonies]", fresh);
+                Assert.DoesNotContain("group system-operator Operator ca.manage", fresh);
+            }
+            finally
+            {
+                NpgsqlConnection.ClearAllPools();
+                await DropDatabaseAsync(server, freshName);
+                await DropDatabaseAsync(server, upgradedName);
+            }
+        }
+
+        /// <summary>
+        /// <c>BuiltInGroupsHoldTheirRole</c>: a built-in group made from one of the four templates
+        /// that does not hold the built-in role of that name gains it, at the group's own space and
+        /// CA, only where its grants are exactly the role's capabilities (resource limits included).
+        /// A group with an extra grant, a missing grant, no template, or made by hand is left alone,
+        /// and a group that already holds the role keeps its one assignment. A group whose space id names
+        /// no space is skipped without failing the upgrade. What every group can do
+        /// (its grants and the capabilities of its roles) is the same before and after Up, after a
+        /// second run, and after Down, which removes only what Up added.
+        /// </summary>
+        [RequiresEnvironmentFact(ServerVariable)]
+        public async Task Built_in_groups_gain_their_role_only_where_their_grants_are_its_capabilities()
+        {
+            var server = Environment.GetEnvironmentVariable(ServerVariable)!;
+            var appName = $"modularca_upgrade_app_{Guid.NewGuid().ToString("N")[..12]}";
+            await CreateDatabaseAsync(server, appName);
+            try
+            {
+                await using var app = CreateApp(WithDatabase(server, appName));
+                await MigrateThroughAsync(app, "OperatorApprovesWithoutManaging");
+
+                var profileId = Guid.NewGuid();
+                RoleEntity Role(string name, bool builtIn, params (string Capability, string? ResourceType)[] caps)
+                {
+                    var role = new RoleEntity { Name = name, Description = name, IsBuiltIn = builtIn };
+                    app.Roles.Add(role);
+                    foreach (var (capability, resourceType) in caps)
+                        app.RoleCapabilities.Add(new RoleCapabilityEntity
+                        {
+                            RoleId = role.Id, Capability = capability, ResourceType = resourceType,
+                            ResourceId = resourceType == null ? null : profileId,
+                        });
+                    return role;
+                }
+                var space = new SpaceEntity { Name = "Acme", Slug = "acme" };
+                app.Spaces.Add(space);
+                CaGroupEntity Group(string name, string? template, bool builtIn, bool system, params (string Capability, string? ResourceType)[] grants)
+                {
+                    var group = new CaGroupEntity
+                    {
+                        Name = name, DisplayName = name, TemplateName = template, IsAutoGenerated = builtIn,
+                        IsSystemGroup = system, SpaceId = system ? null : space.Id,
+                    };
+                    app.CaGroups.Add(group);
+                    foreach (var (capability, resourceType) in grants)
+                        app.CapabilityGrants.Add(new CapabilityGrantEntity
+                        {
+                            GroupId = group.Id, Capability = capability, ResourceType = resourceType,
+                            ResourceId = resourceType == null ? null : profileId,
+                        });
+                    return group;
+                }
+                var operatorRole = Role("Operator", true, ("cert.approve", null), ("cert.revoke", null), ("profile.use", null));
+                Role("Administrator", true, ("system.manage", null), ("ca.manage", null));
+                Role("Auditor", true, ("cert.view", null), ("profile.view", "SigningProfile"));
+                Role("Requester", true, ("cert.request", null));
+                Role("Operations", false, ("cert.revoke", null));
+
+                var spaceOperator = Group("space-acme-operator", "Operator", true, false, ("cert.approve", null), ("cert.revoke", null), ("profile.use", null));
+                var spaceUser = Group("space-acme-user", "Requester", true, false, ("cert.request", null));
+                var spaceAuditor = Group("space-acme-auditor", "Auditor", true, false, ("cert.view", null), ("profile.view", "SigningProfile"));
+                var widerAdmin = Group("space-acme-admin", "Administrator", true, false, ("system.manage", null), ("ca.manage", null), ("cert.view", null));
+                var narrowedAuditor = Group("space-acme-auditor-2", "Auditor", true, false, ("cert.view", null));
+                var unlimitedAuditor = Group("space-acme-auditor-3", "Auditor", true, false, ("cert.view", null), ("profile.view", null));
+                var customOperator = Group("night-shift", "Operator", false, false, ("cert.approve", null), ("cert.revoke", null), ("profile.use", null));
+                var noTemplate = Group("space-acme-misc", null, true, false);
+                var systemOperator = Group("system-operator", "Operator", true, true, ("cert.approve", null), ("cert.revoke", null), ("profile.use", null));
+                // A space id no space has (CaGroups.SpaceId has no foreign key): skipped, never an aborted upgrade.
+                var orphaned = Group("space-gone-operator", "Operator", true, false, ("cert.approve", null), ("cert.revoke", null), ("profile.use", null));
+                orphaned.SpaceId = Guid.NewGuid();
+                await app.SaveChangesAsync();
+                var heldAlready = new RoleAssignmentEntity { RoleId = operatorRole.Id, GroupId = systemOperator.Id };
+                app.RoleAssignments.Add(heldAlready);
+                await app.SaveChangesAsync();
+
+                const string Effective =
+                    "SELECT string_agg(line, E'\\n' ORDER BY line) FROM ("
+                    + "SELECT g.\"Name\"::text || ' ' || c.\"Capability\"::text || coalesce(':' || c.\"ResourceType\", '') AS line "
+                    + "FROM \"CaGroups\" g JOIN \"CapabilityGrants\" c ON c.\"GroupId\" = g.\"Id\" "
+                    + "UNION SELECT g.\"Name\"::text || ' ' || c.\"Capability\"::text || coalesce(':' || c.\"ResourceType\", '') "
+                    + "FROM \"CaGroups\" g JOIN \"RoleAssignments\" a ON a.\"GroupId\" = g.\"Id\" JOIN \"RoleCapabilities\" c ON c.\"RoleId\" = a.\"RoleId\") x";
+                Task<string> Roles(CaGroupEntity group) => TextAsync(app,
+                    "SELECT coalesce(string_agg(o.\"Name\"::text, ',' ORDER BY o.\"Name\"::text), '') FROM \"RoleAssignments\" a "
+                    + $"JOIN \"Roles\" o ON o.\"Id\" = a.\"RoleId\" WHERE a.\"GroupId\" = '{group.Id}'");
+                var before = await TextAsync(app, Effective);
+
+                await MigrateThroughAsync(app, "BuiltInGroupsHoldTheirRole");
+
+                Assert.Equal("Operator", await Roles(spaceOperator));
+                Assert.Equal("Requester", await Roles(spaceUser));
+                Assert.Equal("Auditor", await Roles(spaceAuditor));
+                Assert.Equal("", await Roles(widerAdmin));
+                Assert.Equal("", await Roles(narrowedAuditor));
+                Assert.Equal("", await Roles(unlimitedAuditor));
+                Assert.Equal("", await Roles(customOperator));
+                Assert.Equal("", await Roles(noTemplate));
+                Assert.Equal("Operator", await Roles(systemOperator));
+                Assert.Equal("", await Roles(orphaned));
+                Assert.Equal(1, await ScalarAsync(app, $"SELECT count(*) FROM \"RoleAssignments\" WHERE \"GroupId\" = '{systemOperator.Id}' AND \"Id\" = '{heldAlready.Id}'"));
+                Assert.Equal(1, await ScalarAsync(app,
+                    $"SELECT count(*) FROM \"RoleAssignments\" WHERE \"GroupId\" = '{spaceOperator.Id}' AND \"SpaceId\" = '{space.Id}' "
+                    + "AND \"CertificateAuthorityId\" IS NULL AND \"UserId\" IS NULL"));
+                Assert.Equal(before, await TextAsync(app, Effective));
+
+                // A second run changes nothing.
+                var count = await ScalarAsync(app, "SELECT count(*) FROM \"RoleAssignments\"");
+                foreach (var operation in new ModularCA.Database.Migrations.BuiltInGroupsHoldTheirRole().UpOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>())
+                    await ExecAsync(app, operation.Sql);
+                Assert.Equal(count, await ScalarAsync(app, "SELECT count(*) FROM \"RoleAssignments\""));
+                Assert.Equal(4, count);
+
+                // Down removes what Up added and nothing else.
+                await app.GetService<IMigrator>().MigrateAsync(MigrationId(app, "OperatorApprovesWithoutManaging"));
+                Assert.Equal("", await Roles(spaceOperator));
+                Assert.Equal("", await Roles(spaceUser));
+                Assert.Equal("", await Roles(spaceAuditor));
+                Assert.Equal("Operator", await Roles(systemOperator));
+                Assert.Equal(1, await ScalarAsync(app, "SELECT count(*) FROM \"RoleAssignments\""));
+                Assert.Equal(before, await TextAsync(app, Effective));
+
+                await MigrateToLatestAsync(app, "application");
+            }
+            finally
+            {
+                NpgsqlConnection.ClearAllPools();
+                await DropDatabaseAsync(server, appName);
+            }
+        }
+
+        /// <summary><c>BuiltInGroupsHoldTheirRole</c> leaves an empty database empty.</summary>
+        [RequiresEnvironmentFact(ServerVariable)]
+        public async Task The_built_in_group_role_migration_leaves_an_empty_database_empty()
+        {
+            var server = Environment.GetEnvironmentVariable(ServerVariable)!;
+            var appName = $"modularca_upgrade_app_{Guid.NewGuid().ToString("N")[..12]}";
+            await CreateDatabaseAsync(server, appName);
+            try
+            {
+                await using var app = CreateApp(WithDatabase(server, appName));
+                await MigrateThroughAsync(app, "OperatorApprovesWithoutManaging");
+                const string Rows = "SELECT (SELECT count(*) FROM \"RoleAssignments\") + (SELECT count(*) FROM \"CapabilityGrants\")";
+                Assert.Equal(0, await ScalarAsync(app, Rows));
+                await MigrateThroughAsync(app, "BuiltInGroupsHoldTheirRole");
+                Assert.Equal(0, await ScalarAsync(app, Rows));
+            }
+            finally
+            {
+                NpgsqlConnection.ClearAllPools();
+                await DropDatabaseAsync(server, appName);
+            }
+        }
+
+        /// <summary>
+        /// A fresh install and one whose first space's groups were made before they held their role
+        /// (grants only, as bootstrap wrote them until 0.4.7) end with the same built-in rows once
+        /// the upgraded one is migrated: each built-in group's template, grants and roles.
+        /// </summary>
+        [RequiresEnvironmentFact(ServerVariable)]
+        public async Task A_first_space_from_before_ends_like_a_fresh_one()
+        {
+            var server = Environment.GetEnvironmentVariable(ServerVariable)!;
+            const string BuiltInGroups =
+                "SELECT string_agg(line, E'\\n' ORDER BY line) FROM ("
+                + "SELECT 'group ' || g.\"Name\"::text || ' ' || coalesce(g.\"TemplateName\", '') || ' ' "
+                + "|| coalesce((SELECT string_agg(c.\"Capability\"::text || coalesce(':' || c.\"ResourceType\", ''), ',' ORDER BY c.\"Capability\"::text) "
+                + "FROM \"CapabilityGrants\" c WHERE c.\"GroupId\" = g.\"Id\"), '') || ' roles ' "
+                + "|| coalesce((SELECT string_agg(o.\"Name\"::text || '@' || coalesce(a.\"SpaceId\"::text, '-') || '/' || coalesce(a.\"CertificateAuthorityId\"::text, '-'), ',' ORDER BY o.\"Name\"::text) "
+                + "FROM \"RoleAssignments\" a JOIN \"Roles\" o ON o.\"Id\" = a.\"RoleId\" "
+                + "WHERE a.\"GroupId\" = g.\"Id\"), '') AS line FROM \"CaGroups\" g WHERE g.\"IsAutoGenerated\") x";
+            var spaceId = Guid.NewGuid();
+
+            async Task<string> Seed(ModularCADbContext app)
+            {
+                ModularCA.Bootstrap.BootstrapProfileSeeder.SeedBuiltInRoles(app);
+                ModularCA.Bootstrap.BootstrapProfileSeeder.CreateSystemGroups(app);
+                var space = new SpaceEntity { Id = spaceId, Name = "Acme", Slug = "acme" };
+                app.Spaces.Add(space);
+                await app.SaveChangesAsync();
+                ModularCA.Bootstrap.BootstrapModularCA.CreateSpaceGroups(app, space);
+                return await TextAsync(app, BuiltInGroups);
+            }
+
+            var freshName = $"modularca_upgrade_app_{Guid.NewGuid().ToString("N")[..12]}";
+            var upgradedName = $"modularca_upgrade_app_{Guid.NewGuid().ToString("N")[..12]}";
+            await CreateDatabaseAsync(server, freshName);
+            await CreateDatabaseAsync(server, upgradedName);
+            try
+            {
+                string fresh, upgraded;
+                await using (var app = CreateApp(WithDatabase(server, freshName)))
+                {
+                    await MigrateToLatestAsync(app, "application");
+                    fresh = await Seed(app);
+                }
+                await using (var app = CreateApp(WithDatabase(server, upgradedName)))
+                {
+                    await MigrateThroughAsync(app, "OperatorApprovesWithoutManaging");
+                    await Seed(app);
+                    // As bootstrap left the first space before 0.4.7: grants only, no role.
+                    await ExecAsync(app,
+                        "DELETE FROM \"RoleAssignments\" WHERE \"GroupId\" IN "
+                        + $"(SELECT \"Id\" FROM \"CaGroups\" WHERE \"SpaceId\" = '{spaceId}' AND \"CertificateAuthorityId\" IS NULL);");
+                    Assert.Contains("group space-acme-operator Operator ", await TextAsync(app, BuiltInGroups));
+                    Assert.Matches("group space-acme-operator Operator [^\\n]* roles (\\n|$)", await TextAsync(app, BuiltInGroups));
+                    await MigrateToLatestAsync(app, "application");
+                    upgraded = await TextAsync(app, BuiltInGroups);
+                }
+                Assert.Equal(fresh, upgraded);
+                Assert.Contains($" roles Operator@{spaceId}/-", fresh);
+                Assert.Contains($" roles Requester@{spaceId}/-", fresh);
+            }
+            finally
+            {
+                NpgsqlConnection.ClearAllPools();
+                await DropDatabaseAsync(server, freshName);
+                await DropDatabaseAsync(server, upgradedName);
+            }
+        }
+
+        /// <summary>
         /// The SSH part of <c>--upgrade-check</c> against a database from before the SSH keystore:
         /// every key file there and holding its key is clean, with the count; a file that is gone
         /// refuses the upgrade, naming the SSH CA, its row and the path, until the file is back or
@@ -4102,6 +4551,459 @@ public class PostgresUpgradeHarnessTests
                 await DropDatabaseAsync(server, appName);
                 await DropDatabaseAsync(server, auditName);
             }
+        }
+    }
+
+    /// <summary>
+    /// <c>TlsServerAndClientAndDefaultValidity</c>: the default validity column, empty on every row,
+    /// and the TLS Server and Client profile, added beside an untouched TLS Server row and pointed at
+    /// by nothing. No request profile, protocol configuration, protocol default, enrollment token or
+    /// template row changes, and what the application resolves from them (a new CA's protocol
+    /// defaults, a new token's defaults, the certificate profile an enrollment issues under, whether
+    /// an unattended renewal is held for approval) is the same before and after; a second run adds
+    /// nothing; Down removes what Up added while nothing uses it; an empty database stays empty; and
+    /// a fresh install differs from an untouched upgrade only in the EST request profile and the
+    /// default validity.
+    /// </summary>
+    [Trait("Category", "PostgreSQL")]
+    [Trait(TestTier.Name, TestTier.Slow)]
+    [Collection(PostgresLane.Four)]
+    public sealed class TlsServerAndClientAndDefaultValidity
+    {
+        private const string Before = "BuiltInGroupsHoldTheirRole";
+        private const string Migration = "TlsServerAndClientAndDefaultValidity";
+        private const string Added = "md5('modularca:cert-profile:tls-server-and-client')::uuid";
+        private const string ServerAuth = "[\"1.3.6.1.5.5.7.3.1\"]";
+
+        /// <summary>The ids a seeded install has.</summary>
+        private sealed class Seeded
+        {
+            public Guid Tls { get; } = Guid.NewGuid();
+            public Guid Main { get; } = Guid.NewGuid();
+            public Guid Linked { get; } = Guid.NewGuid();
+            public Guid AlsoLinked { get; } = Guid.NewGuid();
+            public Guid Unlinked { get; } = Guid.NewGuid();
+            public Guid SpaceA { get; } = Guid.NewGuid();
+            public Guid SpaceB { get; } = Guid.NewGuid();
+            public Guid CaA { get; } = Guid.NewGuid();
+            public Guid CaB { get; } = Guid.NewGuid();
+            public Guid Est { get; } = Guid.NewGuid();
+            public Guid Acme { get; } = Guid.NewGuid();
+        }
+
+        /// <summary>One way an install differs from the untouched one.</summary>
+        private sealed class SeedShape
+        {
+            public bool TlsServer { get; set; } = true;
+            public string TlsName { get; set; } = "TLS Server";
+            public string TlsEkus { get; set; } = ServerAuth;
+            public bool TlsIsCa { get; set; }
+            public bool TlsBound { get; set; }
+            public bool TlsInherits { get; set; }
+            public string? CollidingName { get; set; }
+            public bool EstRequiresApproval { get; set; }
+            public bool CaBEstOnMain { get; set; }
+        }
+
+        private static string Sql(Guid? id) => id is Guid g ? $"'{g}'" : "NULL";
+
+        /// <summary>A certificate profile row as the schema before the migration holds it, every column off its default.</summary>
+        private static string CertProfile(Guid id, string name, string ekus = ServerAuth, bool isCa = false,
+            Guid? spaceId = null, Guid? caId = null, Guid? inheritsFrom = null) =>
+            "INSERT INTO \"CertProfiles\" (\"Id\",\"Name\",\"Description\",\"IsCaProfile\",\"KeyUsages\",\"ExtendedKeyUsages\",\"ValidityPeriodMin\",\"ValidityPeriodMax\","
+            + "\"AllowedKeyAlgorithms\",\"AllowedKeySizes\",\"AllowedSignatureAlgorithms\",\"CreatedAt\",\"Revision\",\"UpdatedAt\",\"CanBeDeleted\",\"ProfileHash\","
+            + "\"CtEnabled\",\"AllowWildcard\",\"CtLogIds\",\"InheritanceEnabled\",\"InheritsFromId\",\"SpaceId\",\"CertificateAuthorityId\","
+            + "\"ExpiryWarningPercent\",\"ExpiryWarningMaxWindow\",\"ExpiryAlertPercent\",\"ExpiryAlertMaxWindow\",\"ExpiryNeverWarn\",\"ExpiryWarningOverridesParent\") "
+            + $"VALUES ('{id}','{name}','',{(isCa ? "true" : "false")},'[\"digitalSignature\",\"keyEncipherment\"]','{ekus}','P2D','P200D',"
+            + "'[\"ML-DSA-65\",\"ECDSA\"]','[\"P-256\"]','[\"ML-DSA-65\",\"SHA256withECDSA\"]','2026-03-01T08:15:30Z',3,'2026-03-01T08:15:30Z',true,'h',"
+            + $"true,true,'[\"{Guid.Empty}\"]',{(inheritsFrom != null ? "true" : "false")},{Sql(inheritsFrom)},{Sql(spaceId)},{Sql(caId)},"
+            + "40,'P30D',12,'P7D',false,true); ";
+
+        /// <summary>
+        /// An install as 0.4.7-dev.1.12 left it, at <see cref="Before"/>: TLS Server linked to two
+        /// signing profiles, two spaces each with a CA whose EST issues TLS Server under the EST
+        /// request profile (which defaults to TLS Server), an instance EST default that names the
+        /// request profile and no certificate profile, a space default, an enrollment token and a
+        /// Windows template. <paramref name="change"/> alters one thing before the rows are written.
+        /// </summary>
+        private static async Task SeedAsync(ModularCADbContext app, Seeded s, Action<SeedShape>? change = null)
+        {
+            var shape = new SeedShape();
+            change?.Invoke(shape);
+            app.Spaces.AddRange(new SpaceEntity { Id = s.SpaceA, Name = "Acme", Slug = "acme" }, new SpaceEntity { Id = s.SpaceB, Name = "Globex", Slug = "globex" });
+            app.CertificateAuthorities.AddRange(
+                new CertificateAuthorityEntity { Id = s.CaA, Name = "Acme Issuing", Label = "acme-issuing", Type = "Root", KeyStorageType = "Software", IsEnabled = true, SpaceId = s.SpaceA },
+                new CertificateAuthorityEntity { Id = s.CaB, Name = "Globex Issuing", Label = "globex-issuing", Type = "Root", KeyStorageType = "Software", IsEnabled = true, SpaceId = s.SpaceB });
+            app.SigningProfiles.AddRange(
+                new SigningProfileEntity { Id = s.Linked, Name = "Acme Signing", AllowedAlgorithms = "[]", AllowedEKUs = "[]" },
+                new SigningProfileEntity { Id = s.AlsoLinked, Name = "Globex Signing", AllowedAlgorithms = "[]", AllowedEKUs = "[]" },
+                new SigningProfileEntity { Id = s.Unlinked, Name = "Other Signing", AllowedAlgorithms = "[]", AllowedEKUs = "[]" });
+            await app.SaveChangesAsync();
+
+            var sql = CertProfile(s.Main, "Main Certificate Profile", "[\"1.3.6.1.5.5.7.3.1\",\"1.3.6.1.5.5.7.3.2\"]");
+            if (shape.TlsServer)
+                sql += CertProfile(s.Tls, shape.TlsName, shape.TlsEkus, shape.TlsIsCa, caId: shape.TlsBound ? s.CaA : null,
+                    inheritsFrom: shape.TlsInherits ? s.Main : null);
+            if (shape.CollidingName is string colliding)
+                sql += CertProfile(Guid.NewGuid(), colliding, spaceId: s.SpaceB);
+            await ExecAsync(app, sql);
+
+            var issued = shape.TlsServer ? s.Tls : s.Main;
+            if (shape.TlsServer)
+                app.AllowedCertProfileSigningProfiles.AddRange(
+                    new AllowedCertProfileSigningProfileEntity { CertProfileId = s.Tls, SigningProfileId = s.Linked },
+                    new AllowedCertProfileSigningProfileEntity { CertProfileId = s.Tls, SigningProfileId = s.AlsoLinked });
+            app.AllowedCertProfileSigningProfiles.Add(new AllowedCertProfileSigningProfileEntity { CertProfileId = s.Main, SigningProfileId = s.Unlinked });
+            app.RequestProfiles.AddRange(
+                new RequestProfileEntity
+                {
+                    Id = s.Est, Name = "Enterprise Server (EST)", SubjectDnRules = "[]", SanRules = "{}", DefaultCertProfileId = shape.TlsServer ? s.Tls : null,
+                    RequireApproval = shape.EstRequiresApproval,
+                },
+                new RequestProfileEntity { Id = s.Acme, Name = "Web Server (ACME)", SubjectDnRules = "[]", SanRules = "{}", DefaultCertProfileId = shape.TlsServer ? s.Tls : null });
+            app.CaProtocolConfigs.AddRange(
+                new CaProtocolConfigEntity { CaId = s.CaA, Protocol = "EST", IsEnabled = true, SigningProfileId = s.Linked, CertProfileId = issued, RequestProfileId = s.Est },
+                new CaProtocolConfigEntity { CaId = s.CaB, Protocol = "EST", IsEnabled = true, SigningProfileId = s.AlsoLinked, CertProfileId = shape.CaBEstOnMain ? s.Main : issued, RequestProfileId = s.Est },
+                new CaProtocolConfigEntity { CaId = s.CaA, Protocol = "ACME", IsEnabled = true, SigningProfileId = s.Linked, CertProfileId = issued, RequestProfileId = s.Acme });
+            app.ProtocolDefaults.AddRange(
+                new ProtocolDefaultEntity { SpaceId = null, Protocol = "EST", IsEnabled = true, RequestProfileId = s.Est },
+                new ProtocolDefaultEntity { SpaceId = s.SpaceA, Protocol = "EST", IsEnabled = true, RequestProfileId = s.Est, CertProfileId = issued });
+            var user = new UserEntity { Username = "maya", Email = "maya@example.test", IsActive = true, SecurityStamp = "s" };
+            app.Users.Add(user);
+            app.EnrollmentTokens.Add(new EnrollmentTokenEntity
+            {
+                Token = "token-hash", CreatedByUserId = user.Id, ExpiresAt = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc), NamedTarget = true,
+                RequestProfileId = s.Est, CertProfileId = issued, SigningProfileId = s.Linked, CertificateAuthorityId = s.CaA, SpaceId = s.SpaceA,
+            });
+            app.CertificateTemplates.Add(new CertificateTemplateEntity
+            {
+                Name = "Workstation", CaId = s.CaA, CertProfileId = issued, SigningProfileId = s.Linked,
+                RequestProfileId = s.Est, IsEnabled = true, MsaeTemplateOid = "2.25.11",
+            });
+            await app.SaveChangesAsync();
+            app.ChangeTracker.Clear();
+        }
+
+        /// <summary>Every row of the tables the migration must never change.</summary>
+        private const string Protected =
+            "SELECT concat_ws(E'\\n', "
+            + "(SELECT string_agg(to_jsonb(t)::text, E'\\n' ORDER BY t.\"Id\") FROM \"RequestProfiles\" t), "
+            + "(SELECT string_agg(to_jsonb(t)::text, E'\\n' ORDER BY t.\"Id\") FROM \"CaProtocolConfigs\" t), "
+            + "(SELECT string_agg(to_jsonb(t)::text, E'\\n' ORDER BY t.\"Id\") FROM \"ProtocolDefaults\" t), "
+            + "(SELECT string_agg(to_jsonb(t)::text, E'\\n' ORDER BY t.\"Id\") FROM \"EnrollmentTokens\" t), "
+            + "(SELECT string_agg(to_jsonb(t)::text, E'\\n' ORDER BY t.\"Id\") FROM \"CertificateTemplates\" t))";
+
+        /// <summary>The certificate profiles other than <paramref name="except"/>, without the new column.</summary>
+        private static string Existing(string except) =>
+            "SELECT string_agg((to_jsonb(t) - 'ValidityPeriodDefault')::text, E'\\n' ORDER BY t.\"Id\") FROM \"CertProfiles\" t "
+            + $"WHERE t.\"Id\" <> {except}";
+
+        private const string Nothing = "'00000000-0000-0000-0000-000000000000'";
+
+        private const string ColumnCount =
+            "SELECT count(*) FROM information_schema.columns WHERE table_name = 'CertProfiles' AND column_name = 'ValidityPeriodDefault'";
+
+        /// <summary>
+        /// What the application resolves from the seeded rows, one line each: the certificate profile
+        /// a new CA's EST and ACME get from the protocol defaults, in a space with a default of its
+        /// own and in one without; what a new enrollment token at each CA is given, with and without
+        /// the EST request profile named; the certificate profile an EST enrollment issues under for
+        /// each CA's configuration; and whether an unattended renewal of a TLS Server certificate
+        /// made under no request profile is held for approval.
+        /// </summary>
+        private static async Task<string> ResolvesAsync(ModularCADbContext app, Seeded s)
+        {
+            app.ChangeTracker.Clear();
+            var resolver = new ProfileResolutionService(app, Microsoft.Extensions.Logging.Abstractions.NullLogger<ProfileResolutionService>.Instance);
+            var lines = new List<string>();
+            foreach (var space in new Guid?[] { s.SpaceA, s.SpaceB, null })
+                foreach (var d in (await ProtocolDefaults.ResolveAsync(app, space, Guid.NewGuid())).Where(d => d.Protocol is "EST" or "ACME").OrderBy(d => d.Protocol))
+                    lines.Add($"new CA in {space?.ToString() ?? "instance"} {d.Protocol}: {d.CertProfileId} from request profile {d.CertProfileFromRequestProfile}");
+            foreach (var caId in new[] { s.CaA, s.CaB })
+            {
+                var ca = app.CertificateAuthorities.AsNoTracking().Single(c => c.Id == caId);
+                var page = await EnrollmentTokenRules.PageDefaultsAsync(app, ca);
+                var named = await EnrollmentTokenRules.PageDefaultsAsync(app, ca, s.Est);
+                lines.Add($"token at {caId}: {page.CertProfileId}/{page.RequestProfileId}; naming EST: {named.CertProfileId}/{named.RequestProfileId}");
+                var config = app.CaProtocolConfigs.AsNoTracking().Single(c => c.CaId == caId && c.Protocol == "EST");
+                var issued = await new RequestProfileValidationService(app, resolver).ResolveCertProfileIdAsync(null, config.CertProfileId!.Value, config.RequestProfileId);
+                lines.Add($"EST at {caId} issues {issued.CertProfileId} {issued.Error}");
+            }
+            var held = await new RequestProfileEnforcement(app, resolver).UnattendedIssuanceNeedsApprovalAsync(null, s.Tls);
+            lines.Add($"unattended renewal of TLS Server held: {held}");
+            return string.Join("\n", lines);
+        }
+
+        /// <summary>
+        /// <see cref="ResolvesAsync"/> on a database still at <see cref="Before"/>: the model reads the
+        /// new column, so it is added, empty, for the reading and dropped again, leaving the schema
+        /// as it was for Up.
+        /// </summary>
+        private static async Task<string> ResolvesBeforeAsync(ModularCADbContext app, Seeded s)
+        {
+            await ExecAsync(app, "ALTER TABLE \"CertProfiles\" ADD COLUMN \"ValidityPeriodDefault\" character varying(50) NULL;");
+            var resolves = await ResolvesAsync(app, s);
+            await ExecAsync(app, "ALTER TABLE \"CertProfiles\" DROP COLUMN \"ValidityPeriodDefault\";");
+            app.ChangeTracker.Clear();
+            return resolves;
+        }
+
+        private static async Task InDatabaseAsync(Func<ModularCADbContext, Task> body)
+        {
+            var server = Environment.GetEnvironmentVariable(ServerVariable)!;
+            var appName = $"modularca_upgrade_app_{Guid.NewGuid().ToString("N")[..12]}";
+            await CreateDatabaseAsync(server, appName);
+            try
+            {
+                await using var app = CreateApp(WithDatabase(server, appName));
+                await body(app);
+            }
+            finally
+            {
+                NpgsqlConnection.ClearAllPools();
+                await DropDatabaseAsync(server, appName);
+            }
+        }
+
+        [RequiresEnvironmentFact(ServerVariable)]
+        public Task An_untouched_upgrade_adds_the_profile_and_no_row_or_resolution_changes() => InDatabaseAsync(async app =>
+        {
+            var s = new Seeded();
+            await MigrateThroughAsync(app, Before);
+            await SeedAsync(app, s);
+            var protectedBefore = await TextAsync(app, Protected);
+            var existingBefore = await TextAsync(app, Existing(Nothing));
+            var resolvesBefore = await ResolvesBeforeAsync(app, s);
+            // As 0.4.7-dev.1.12 resolves: TLS Server everywhere.
+            Assert.Contains($"new CA in {s.SpaceB} EST: {s.Tls} from request profile True", resolvesBefore);
+            Assert.Contains($"EST at {s.CaA} issues {s.Tls}", resolvesBefore);
+
+            await MigrateThroughAsync(app, Migration);
+
+            // The column: nullable, 50 characters, empty on every row, the added one included.
+            Assert.Equal("YES", await TextAsync(app, "SELECT is_nullable FROM information_schema.columns WHERE table_name = 'CertProfiles' AND column_name = 'ValidityPeriodDefault'"));
+            Assert.Equal(50, await ScalarAsync(app, "SELECT character_maximum_length FROM information_schema.columns WHERE table_name = 'CertProfiles' AND column_name = 'ValidityPeriodDefault'"));
+            Assert.Equal(0, await ScalarAsync(app, "SELECT count(*) FROM \"CertProfiles\" WHERE \"ValidityPeriodDefault\" IS NOT NULL"));
+
+            // The profile: TLS Server's limits, lists and settings, server and client authentication, instance-wide.
+            var added = JsonDocument.Parse(await TextAsync(app, $"SELECT to_jsonb(t)::text FROM \"CertProfiles\" t WHERE t.\"Id\" = {Added}")).RootElement;
+            var tls = JsonDocument.Parse(await TextAsync(app, $"SELECT to_jsonb(t)::text FROM \"CertProfiles\" t WHERE t.\"Id\" = '{s.Tls}'")).RootElement;
+            var standard = Assert.Single(ModularCA.Shared.Utils.StandardCertProfiles.All, p => p.Name == ModularCA.Shared.Utils.StandardCertProfiles.TlsServerAndClient);
+            Assert.Equal(standard.Name, added.GetProperty("Name").GetString());
+            Assert.Equal(standard.Description, added.GetProperty("Description").GetString());
+            Assert.Equal(standard.KeyUsages, JsonSerializer.Deserialize<string[]>(added.GetProperty("KeyUsages").GetString()!));
+            Assert.Equal(standard.ExtendedKeyUsageOids, JsonSerializer.Deserialize<string[]>(added.GetProperty("ExtendedKeyUsages").GetString()!));
+            foreach (var copied in new[] { "ValidityPeriodMin", "ValidityPeriodMax", "AllowedKeyAlgorithms", "AllowedKeySizes", "AllowedSignatureAlgorithms",
+                         "CtEnabled", "AllowWildcard", "CtLogIds", "ExpiryWarningPercent", "ExpiryWarningMaxWindow", "ExpiryAlertPercent", "ExpiryAlertMaxWindow", "ExpiryNeverWarn" })
+                Assert.Equal(tls.GetProperty(copied).ToString(), added.GetProperty(copied).ToString());
+            Assert.False(added.GetProperty("IsCaProfile").GetBoolean());
+            Assert.True(added.GetProperty("CanBeDeleted").GetBoolean());
+            Assert.False(added.GetProperty("InheritanceEnabled").GetBoolean());
+            foreach (var unscoped in new[] { "SpaceId", "CertificateAuthorityId", "InheritsFromId", "ValidityPeriodDefault" })
+                Assert.Equal(JsonValueKind.Null, added.GetProperty(unscoped).ValueKind);
+
+            // Linked where TLS Server is linked, the signing profiles of both spaces, and nowhere else.
+            Assert.Equal(new[] { s.Linked.ToString(), s.AlsoLinked.ToString() }.Order(),
+                (await TextsAsync(app, $"SELECT \"SigningProfileId\"::text FROM \"AllowedCertProfileSigningProfiles\" WHERE \"CertProfileId\" = {Added}")).Order());
+
+            // Nothing points at it: no request profile, configuration, default, token or template changed,
+            // nor any other profile, and everything resolves as before.
+            Assert.Equal(protectedBefore, await TextAsync(app, Protected));
+            Assert.Equal(existingBefore, await TextAsync(app, Existing(Added)));
+            Assert.Equal(resolvesBefore, await ResolvesAsync(app, s));
+
+            // A second run adds nothing.
+            const string Counts = "SELECT (SELECT count(*) FROM \"CertProfiles\") * 1000 + (SELECT count(*) FROM \"AllowedCertProfileSigningProfiles\")";
+            var afterUp = await ScalarAsync(app, Counts);
+            foreach (var operation in new ModularCA.Database.Migrations.TlsServerAndClientAndDefaultValidity().UpOperations
+                         .OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>())
+                await ExecAsync(app, operation.Sql);
+            Assert.Equal(afterUp, await ScalarAsync(app, Counts));
+
+            // Down removes the profile and its links, and drops the column; nothing else moves.
+            await app.GetService<IMigrator>().MigrateAsync(MigrationId(app, Before));
+            Assert.Equal(0, await ScalarAsync(app, $"SELECT count(*) FROM \"CertProfiles\" WHERE \"Id\" = {Added}"));
+            Assert.Equal(0, await ScalarAsync(app, $"SELECT count(*) FROM \"AllowedCertProfileSigningProfiles\" WHERE \"CertProfileId\" = {Added}"));
+            Assert.Equal(0, await ScalarAsync(app, ColumnCount));
+            Assert.Equal(protectedBefore, await TextAsync(app, Protected));
+            Assert.Equal(existingBefore, await TextAsync(app, "SELECT string_agg(to_jsonb(t)::text, E'\\n' ORDER BY t.\"Id\") FROM \"CertProfiles\" t"));
+
+            // Up again ends as the first time did.
+            await MigrateToLatestAsync(app, "application");
+            Assert.Equal(afterUp, await ScalarAsync(app, Counts));
+            Assert.Equal(resolvesBefore, await ResolvesAsync(app, s));
+        });
+
+        /// <summary>
+        /// Each change an administrator may have made: a TLS Server changed in kind, scope,
+        /// inheritance or name, or a profile of the new name in any letter case and any space, adds
+        /// nothing; a TLS Server with edited usages, an EST request profile that requires approval,
+        /// or a CA whose EST issues another profile gets the profile added alone. In every case no
+        /// request profile, configuration, default, token, template or existing profile row changes,
+        /// and what resolves from them, a renewal's approval hold included, is the same as before.
+        /// </summary>
+        [RequiresEnvironmentTheory(ServerVariable)]
+        [InlineData("no TLS Server", false)]
+        [InlineData("TLS Server renamed", false)]
+        [InlineData("TLS Server a CA profile", false)]
+        [InlineData("TLS Server bound to a CA", false)]
+        [InlineData("TLS Server inherits", false)]
+        [InlineData("a profile of the name in another space", false)]
+        [InlineData("TLS Server usages edited", true)]
+        [InlineData("EST request profile requires approval", true)]
+        [InlineData("a CA's EST issues another profile", true)]
+        public Task Each_administrator_change_decides_whether_the_profile_is_added_and_no_row_or_resolution_changes(string change, bool profileAdded) => InDatabaseAsync(async app =>
+        {
+            var s = new Seeded();
+            await MigrateThroughAsync(app, Before);
+            await SeedAsync(app, s, shape =>
+            {
+                switch (change)
+                {
+                    case "no TLS Server": shape.TlsServer = false; break;
+                    case "TLS Server renamed": shape.TlsName = "TLS Servers"; break;
+                    case "TLS Server a CA profile": shape.TlsIsCa = true; break;
+                    case "TLS Server bound to a CA": shape.TlsBound = true; break;
+                    case "TLS Server inherits": shape.TlsInherits = true; break;
+                    case "a profile of the name in another space": shape.CollidingName = "tls server AND client"; break;
+                    case "TLS Server usages edited": shape.TlsEkus = "[\"1.3.6.1.5.5.7.3.1\",\"1.3.6.1.5.5.7.3.3\"]"; break;
+                    case "EST request profile requires approval": shape.EstRequiresApproval = true; break;
+                    case "a CA's EST issues another profile": shape.CaBEstOnMain = true; break;
+                    default: throw new ArgumentOutOfRangeException(nameof(change), change, null);
+                }
+            });
+            var protectedBefore = await TextAsync(app, Protected);
+            var existingBefore = await TextAsync(app, Existing(Nothing));
+            var profilesBefore = await ScalarAsync(app, "SELECT count(*) FROM \"CertProfiles\"");
+            var resolvesBefore = await ResolvesBeforeAsync(app, s);
+            if (change == "EST request profile requires approval")
+                Assert.Contains("unattended renewal of TLS Server held: True", resolvesBefore);
+
+            await MigrateThroughAsync(app, Migration);
+
+            Assert.Equal(profileAdded ? 1 : 0, await ScalarAsync(app, $"SELECT count(*) FROM \"CertProfiles\" WHERE \"Id\" = {Added}"));
+            Assert.Equal(profilesBefore + (profileAdded ? 1 : 0), await ScalarAsync(app, "SELECT count(*) FROM \"CertProfiles\""));
+            Assert.Equal(profileAdded || change == "a profile of the name in another space" ? 1 : 0,
+                await ScalarAsync(app, "SELECT count(*) FROM \"CertProfiles\" WHERE lower(\"Name\"::text) = 'tls server and client'"));
+            Assert.Equal(protectedBefore, await TextAsync(app, Protected));
+            Assert.Equal(existingBefore, await TextAsync(app, Existing(Added)));
+            Assert.Equal(0, await ScalarAsync(app, "SELECT count(*) FROM \"CertProfiles\" WHERE \"ValidityPeriodDefault\" IS NOT NULL"));
+            Assert.Equal(resolvesBefore, await ResolvesAsync(app, s));
+        });
+
+        /// <summary>
+        /// Down keeps the profile, with its links, once something uses it (here a CA's EST moved to it
+        /// after the upgrade), and drops the column.
+        /// </summary>
+        [RequiresEnvironmentFact(ServerVariable)]
+        public Task Down_keeps_the_profile_while_a_configuration_uses_it_and_drops_the_column() => InDatabaseAsync(async app =>
+        {
+            var s = new Seeded();
+            await MigrateThroughAsync(app, Before);
+            await SeedAsync(app, s);
+            await MigrateThroughAsync(app, Migration);
+            await ExecAsync(app, $"UPDATE \"CaProtocolConfigs\" SET \"CertProfileId\" = {Added} WHERE \"CaId\" = '{s.CaA}' AND \"Protocol\" = 'EST';");
+
+            await app.GetService<IMigrator>().MigrateAsync(MigrationId(app, Before));
+
+            Assert.Equal(1, await ScalarAsync(app, $"SELECT count(*) FROM \"CertProfiles\" WHERE \"Id\" = {Added}"));
+            Assert.Equal(2, await ScalarAsync(app, $"SELECT count(*) FROM \"AllowedCertProfileSigningProfiles\" WHERE \"CertProfileId\" = {Added}"));
+            Assert.Equal(0, await ScalarAsync(app, ColumnCount));
+            await MigrateToLatestAsync(app, "application");
+        });
+
+        /// <summary>An empty database stays empty: bootstrap seeds the profile itself.</summary>
+        [RequiresEnvironmentFact(ServerVariable)]
+        public Task The_migration_leaves_an_empty_database_empty() => InDatabaseAsync(async app =>
+        {
+            await MigrateThroughAsync(app, Before);
+            const string Rows = "SELECT (SELECT count(*) FROM \"CertProfiles\") + (SELECT count(*) FROM \"RequestProfiles\") "
+                + "+ (SELECT count(*) FROM \"AllowedCertProfileSigningProfiles\")";
+            Assert.Equal(0, await ScalarAsync(app, Rows));
+            await MigrateThroughAsync(app, Migration);
+            Assert.Equal(0, await ScalarAsync(app, Rows));
+        });
+
+        /// <summary>
+        /// A fresh install and one upgraded from 0.4.7-dev.1.12 (TLS Server, its signing profile link
+        /// and the EST request profile seeded as that version's bootstrap wrote them, through the same
+        /// catalog and lists) end with the same TLS Server, TLS Server and Client and links. They differ
+        /// in exactly two things: a new install's EST request profile defaults to TLS Server and Client
+        /// and allows TLS Server, where an upgraded one still defaults to TLS Server with no allowed
+        /// list; and a new install's default validity is 365 days where an upgraded one's is empty.
+        /// </summary>
+        [RequiresEnvironmentFact(ServerVariable)]
+        public async Task A_fresh_install_and_an_untouched_upgrade_differ_only_in_the_EST_request_profile_and_the_default_validity()
+        {
+            const string Rows =
+                "SELECT string_agg((to_jsonb(t) - 'Id' - 'CreatedAt' - 'UpdatedAt' - 'ValidityPeriodDefault')::text, E'\\n' ORDER BY t.\"Name\"::text COLLATE \"C\") "
+                + "FROM \"CertProfiles\" t WHERE t.\"Name\" IN ('TLS Server', 'TLS Server and Client')";
+            const string Defaults =
+                "SELECT string_agg(t.\"Name\"::text || '=' || coalesce(t.\"ValidityPeriodDefault\", 'none'), ',' ORDER BY t.\"Name\"::text COLLATE \"C\") "
+                + "FROM \"CertProfiles\" t WHERE t.\"Name\" IN ('TLS Server', 'TLS Server and Client')";
+            const string Est =
+                "SELECT d.\"Name\"::text || ' allows ' || coalesce((SELECT string_agg(a.\"Name\"::text, ',') FROM \"CertProfiles\" a "
+                + "WHERE r.\"AllowedCertProfileIds\" LIKE '%' || a.\"Id\"::text || '%'), '') "
+                + "FROM \"RequestProfiles\" r JOIN \"CertProfiles\" d ON d.\"Id\" = r.\"DefaultCertProfileId\" WHERE r.\"Name\" = 'Enterprise Server (EST)'";
+            const string EstRest =
+                "SELECT (to_jsonb(r) - 'Id' - 'CreatedAt' - 'UpdatedAt' - 'DefaultCertProfileId' - 'AllowedCertProfileIds' - 'Description' - 'SubjectDnRules' - 'SanRules')::text "
+                + "FROM \"RequestProfiles\" r WHERE r.\"Name\" = 'Enterprise Server (EST)'";
+            const string Links =
+                "SELECT c.\"Name\"::text FROM \"AllowedCertProfileSigningProfiles\" l JOIN \"CertProfiles\" c ON c.\"Id\" = l.\"CertProfileId\" "
+                + "WHERE c.\"Name\" IN ('TLS Server', 'TLS Server and Client')";
+
+            async Task<(string Rows, string Defaults, string Est, string EstRest, List<string> Links)> ReadAsync(ModularCADbContext app)
+                => (await TextAsync(app, Rows), await TextAsync(app, Defaults), await TextAsync(app, Est), await TextAsync(app, EstRest), await TextsAsync(app, Links));
+
+            (string Rows, string Defaults, string Est, string EstRest, List<string> Links) fresh = default, upgraded = default;
+            await InDatabaseAsync(async app =>
+            {
+                await MigrateToLatestAsync(app, "application");
+                ModularCA.Bootstrap.BootstrapProfileSeeder.LoadOidsToDb(app, ModularCA.Shared.Utils.YamlOIDLoader.GetDefaultOIDConfig());
+                var signing = new SigningProfileEntity { Name = "Root Signing", AllowedAlgorithms = "[]", AllowedEKUs = "[]" };
+                app.SigningProfiles.Add(signing);
+                await app.SaveChangesAsync();
+                ModularCA.Bootstrap.BootstrapProfileSeeder.SeedStandardCertProfiles(app, signing);
+                ModularCA.Bootstrap.BootstrapProfileSeeder.SeedDefaultRequestProfiles(app);
+                fresh = await ReadAsync(app);
+            });
+            await InDatabaseAsync(async app =>
+            {
+                await MigrateThroughAsync(app, Before);
+                ModularCA.Bootstrap.BootstrapProfileSeeder.LoadOidsToDb(app, ModularCA.Shared.Utils.YamlOIDLoader.GetDefaultOIDConfig());
+                var signing = new SigningProfileEntity { Name = "Root Signing", AllowedAlgorithms = "[]", AllowedEKUs = "[]" };
+                app.SigningProfiles.Add(signing);
+                await app.SaveChangesAsync();
+                var tls = Guid.NewGuid();
+                var standard = Assert.Single(ModularCA.Shared.Utils.StandardCertProfiles.All, p => p.Name == ModularCA.Shared.Utils.StandardCertProfiles.TlsServer);
+                var lists = ModularCA.Bootstrap.SetupAlgorithmLists.Classical;
+                await ExecAsync(app,
+                    "INSERT INTO \"CertProfiles\" (\"Id\",\"Name\",\"Description\",\"IsCaProfile\",\"KeyUsages\",\"ExtendedKeyUsages\",\"ValidityPeriodMin\",\"ValidityPeriodMax\","
+                    + "\"AllowedKeyAlgorithms\",\"AllowedKeySizes\",\"AllowedSignatureAlgorithms\",\"CreatedAt\",\"Revision\",\"UpdatedAt\",\"CanBeDeleted\",\"ProfileHash\","
+                    + "\"CtEnabled\",\"AllowWildcard\",\"InheritanceEnabled\",\"ExpiryNeverWarn\",\"ExpiryWarningOverridesParent\") VALUES ("
+                    + $"'{tls}','{standard.Name}','{standard.Description}',false,"
+                    + $"'{ModularCA.Bootstrap.BootstrapProfileSeeder.SetupAllowedStandardOidsJson(standard.KeyUsages, app)}',"
+                    + $"'{ModularCA.Bootstrap.BootstrapProfileSeeder.SetupAllowedExtendedOidsJson(standard.ExtendedKeyUsages, app)}',"
+                    + $"'{ModularCA.Shared.Utils.StandardCertProfiles.ValidityPeriodMin}','{standard.ValidityPeriodMax}',"
+                    + $"'{JsonSerializer.Serialize(lists.EndEntityKeys)}','{JsonSerializer.Serialize(lists.EndEntityKeySizes)}','{JsonSerializer.Serialize(lists.EndEntitySignatures)}',"
+                    + "now(),0,now(),true,'',false,false,false,false,false);");
+                app.AllowedCertProfileSigningProfiles.Add(new AllowedCertProfileSigningProfileEntity { CertProfileId = tls, SigningProfileId = signing.Id });
+                // As the 0.4.7-dev.1.12 seeder wrote it, but for its name rules, which are compared elsewhere.
+                app.RequestProfiles.Add(new RequestProfileEntity { Name = "Enterprise Server (EST)", SubjectDnRules = "[]", SanRules = "{}", DefaultCertProfileId = tls });
+                await app.SaveChangesAsync();
+                await MigrateToLatestAsync(app, "application");
+                upgraded = await ReadAsync(app);
+            });
+
+            Assert.Equal(fresh.Rows, upgraded.Rows);
+            Assert.Equal(fresh.Links, upgraded.Links);
+            Assert.Equal(["TLS Server", "TLS Server and Client"], fresh.Links);
+            Assert.Equal(fresh.EstRest, upgraded.EstRest);
+            // The two differences.
+            Assert.Equal("TLS Server and Client allows TLS Server", fresh.Est);
+            Assert.Equal("TLS Server allows ", upgraded.Est);
+            Assert.Equal("TLS Server=P365D,TLS Server and Client=P365D", fresh.Defaults);
+            Assert.Equal("TLS Server=none,TLS Server and Client=none", upgraded.Defaults);
         }
     }
 
@@ -4925,6 +5827,7 @@ public class PostgresUpgradeHarnessTests
         {
             modelBuilder.Entity<CertRequestEntity>().Ignore(r => r.SubjectPublicKeyInfo);
             modelBuilder.Entity<CertRequestEntity>().Ignore(r => r.ProofOfPossession);
+            AppBeforeEnrollmentCredentialTargets.IgnoreCredentialTargetColumns(modelBuilder);
         }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -4935,6 +5838,28 @@ public class PostgresUpgradeHarnessTests
             AppBeforeRekeyLinkCertificates.IgnoreRekeyLinkColumns(modelBuilder);
             AppBeforeCrossCertificates.IgnoreCrossColumns(modelBuilder);
             AppBeforeCaKeyGenerations.IgnoreCaKeyGenerations(modelBuilder);
+        }
+    }
+
+    /// <summary>
+    /// The application context as it was before <c>EnrollmentCredentialTargets</c> (0.4.7), for a
+    /// test that reads or writes <c>CertificateRequests</c> through the model at an earlier schema:
+    /// its model has no <c>EnrollmentTokenId</c> column. A context type of its own, as
+    /// <see cref="CreateAppBeforeStoredKeyWrap"/> is.
+    /// </summary>
+    private static ModularCADbContext CreateAppBeforeEnrollmentCredentialTargets(string connectionString) =>
+        new AppBeforeEnrollmentCredentialTargets(new DbContextOptionsBuilder<ModularCADbContext>().UseNpgsql(connectionString).Options);
+
+    private sealed class AppBeforeEnrollmentCredentialTargets(DbContextOptions<ModularCADbContext> options) : ModularCADbContext(options)
+    {
+        /// <summary>Leaves the request column of <c>EnrollmentCredentialTargets</c> out of a model.</summary>
+        public static void IgnoreCredentialTargetColumns(ModelBuilder modelBuilder) =>
+            modelBuilder.Entity<CertRequestEntity>().Ignore(r => r.EnrollmentTokenId);
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+            IgnoreCredentialTargetColumns(modelBuilder);
         }
     }
 

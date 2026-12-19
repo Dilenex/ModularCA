@@ -58,7 +58,9 @@ public class InfraController(
     /// suitable for Terraform state tracking.
     /// Returns 400 on invalid input or issuance failure (InvalidOperationException),
     /// 502 when issuance succeeds but the follow-up state read fails (to prevent
-    /// Terraform retry causing double-issue), and 500 on unknown server-side anomalies.
+    /// Terraform retry causing double-issue), and 500 on unknown server-side anomalies. A
+    /// certificate profile the system keeps for its own certificates is 400 with
+    /// <c>MCA-CFG-025</c> before the request row is written (<see cref="InfrastructureCertProfiles.RequestRefusalAsync"/>).
     /// </summary>
     /// <param name="request">The certificate issuance request containing the CSR and profile IDs.</param>
     /// <returns>The issued certificate details including PEM, chain, and metadata.</returns>
@@ -79,6 +81,10 @@ public class InfraController(
         var spaceCheck = await VerifySigningProfileSpaceAsync(request.SigningProfileId);
         if (spaceCheck != null)
             return spaceCheck;
+
+        // A profile the system keeps for its own certificates is refused before the request row is written.
+        if (await InfrastructureCertProfiles.RequestRefusalAsync(_db, request.CertProfileId, HttpContext.RequestAborted) is string serviceProfile)
+            return BadRequest(new { error = serviceProfile, code = ModularCA.Shared.Errors.ErrorCodes.InfrastructureProfileAsDefault });
 
         try
         {
@@ -293,6 +299,8 @@ public class InfraController(
     /// 409 for a retired source or for a CA's OCSP responder, TSA or CMP signer
     /// (<see cref="ErrorCodes.CaServiceCertificateReissue"/>, reissued from the CA's page instead), 502 when renewal succeeds but the follow-up state read fails (to
     /// prevent Terraform retry causing double-issue), and 500 on unknown server-side anomalies.
+    /// A certificate under a profile the system keeps for its own certificates that the system did
+    /// not issue is 400 with <c>MCA-CFG-025</c> (<see cref="InfrastructureCertProfiles.RequestRefusalAsync"/>).
     /// </summary>
     /// <param name="serial">The serial number of the certificate to renew.</param>
     /// <returns>The newly issued certificate details.</returns>
@@ -339,6 +347,11 @@ public class InfraController(
             var refusal = CaServiceCertificates.ReissueRefusal(serviceUse);
             return Conflict(new { error = refusal.Message, code = refusal.Code, remediation = refusal.Remediation });
         }
+
+        // Nor is a certificate under a profile the system keeps for its own renewed here, unless the system issued it.
+        if (originalRequest?.IsInfrastructureCert != true
+            && await InfrastructureCertProfiles.RequestRefusalAsync(_db, certProfileId, HttpContext.RequestAborted) is string serviceProfile)
+            return BadRequest(new { error = serviceProfile, code = ModularCA.Shared.Errors.ErrorCodes.InfrastructureProfileAsDefault });
 
         try
         {

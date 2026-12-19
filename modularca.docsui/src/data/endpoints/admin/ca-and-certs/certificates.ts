@@ -79,7 +79,7 @@ export const adminCertificates: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: 'Renewal request ID and confirmation.',
-        notes: '409 (MCA-RES-008) when the certificate was retired.',
+        notes: '409 (MCA-RES-008) when the certificate was retired. From 0.4.7 a request under a certificate profile the system keeps for its own certificates (a CA\'s OCSP responder, TSA or CMP signer profile, found by name or by its usage) is refused with 400 and code MCA-CFG-025: a certificate request cannot name a service certificate profile. A CA\'s service certificates are issued on its page.',
     },
     {
         method: 'POST',
@@ -268,7 +268,7 @@ export const adminCertificates: ApiEndpoint[] = [
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'generatedAt, timeZone (the zone counted in: the one asked for, or UTC); total, active, expired (not revoked) and revoked; expiring0To30Days, expiring31To60Days and expiring61To90Days, active certificates by whole local days from today (0 to 30 ends with the last moment of the 30th day); keys, active certificates by keyAlgorithm and keySize as the certificate list names them, with count; expiryTimeline, 12 entries from the current local month (period, year, month, count), active certificates only, so the current month leaves out those already expired; byCa (caId, caLabel, caName, total, active, inExpiryWarning, revoked), with a caId of null for certificates whose issuer resolves to no CA; recentlyIssued and recentlyRevoked, 10 each (certificateId, serialNumber, subjectDN, issuer, notBefore, notAfter, revocationReason, revocationDate).',
+        responseDescription: 'generatedAt, timeZone (the zone counted in: the one asked for, or UTC); total, active, expired (not revoked) and revoked; serviceCertificates, how many of total are a CA\'s OCSP responder, TSA or CMP signer certificates (every count includes them; the console\'s Web TLS certificate is not one); expiring0To30Days, expiring31To60Days and expiring61To90Days, active certificates by whole local days from today (0 to 30 ends with the last moment of the 30th day); keys, active certificates by keyAlgorithm and keySize as the certificate list names them, with count; expiryTimeline, 12 entries from the current local month (period, year, month, count), active certificates only, so the current month leaves out those already expired; byCa (caId, caLabel, caName, total, active, inExpiryWarning, revoked), with a caId of null for certificates whose issuer resolves to no CA; recentlyIssued and recentlyRevoked, 10 each (certificateId, serialNumber, subjectDN, issuer, notBefore, notAfter, revocationReason, revocationDate).',
         notes: 'New in 0.4.7. Scoped exactly like the certificate list, so each count equals the list filtered the same way: total with any status, active, expired and revoked with that status, the bands with status=active and the same local days, and a CA\'s inExpiryWarning with status=expiring and its caId. Counted with grouped queries; the key counts read each certificate once and remember its key.',
     },
     {

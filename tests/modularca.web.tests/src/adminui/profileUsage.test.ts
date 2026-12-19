@@ -1,12 +1,19 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { ProfileUsageModel } from '@shared/generated';
 import {
-    countedLines, deleteDisabledReason, hasLiveUsers, historyLine, usagePath, userLink, userText,
+    UNUSED_TITLE, countedLines, deleteDisabledReason, hasLiveUsers, historyLine, listedUnused, usagePath, userLink, userText,
 } from '@adminui/pages/profiles/profileUsage';
 import { hoursText } from '@adminui/pages/profiles/sshLifetime';
 import { CUSTOM_PERIOD, formatPeriod, parsePeriod, withUnit } from '@adminui/pages/profiles/periodUnits';
 import { INHERIT_NONE, INHERIT_ON_NO_PARENT, inheritChoice, inheritChoiceValue, inheritOffValue } from '@adminui/pages/profiles/inheritChoice';
-import { anyRowHas, keyFamiliesText, requestCertProfileText, usagesText } from '@adminui/pages/profiles/profileColumns';
+import {
+    PQC_ONLY_REFUSED, anyRowHas, certProfileUnderPqcOnly, keyFamiliesText, keyFamiliesUnderPqcOnly, keyFamiliesUnderPqcOnlyText, requestCertProfileText, usagesText,
+} from '@adminui/pages/profiles/profileColumns';
+import type { PqcOnlyState } from '@shared/generated';
+
+const source = (file: string) => readFileSync(fileURLToPath(new URL(`../../../../modularca.adminui/src/${file}`, import.meta.url)), 'utf8');
 
 const empty: ProfileUsageModel = {
     users: [], hiddenUsers: 0, openRequests: 0, enrollmentTokens: 0, bulkReissueRuns: 0, pastRequests: 0, issuedCertificates: 0,
@@ -30,18 +37,38 @@ describe('profile usage', () => {
     });
 
     it('says what each user is and links the ones with a page', () => {
-        expect(userText({ kind: 'Protocol', id: 'ca', name: 'Issuing CA', detail: 'ACME' })).toBe('ACME on Issuing CA');
-        expect(userText({ kind: 'RequestProfile', id: 'r', name: 'Web', detail: 'default' })).toBe('Web (default)');
-        expect(userLink({ kind: 'Protocol', id: 'ca', name: 'Issuing CA', detail: 'ACME' })).toBe('/authorities/manage/ca');
-        expect(userLink({ kind: 'ChildCertProfile', id: 'c', name: 'Child' })).toBe('/profiles/cert/c');
-        expect(userLink({ kind: 'Template', id: 't', name: 'Web Server' })).toBeNull();
-        expect(userLink({ kind: 'ProtocolDefault', name: 'the instance', detail: 'EST' })).toBeNull();
+        expect(userText({ kind: 'Protocol', id: 'ca', name: 'Issuing CA', detail: 'ACME', off: false })).toBe('ACME on Issuing CA');
+        expect(userText({ kind: 'RequestProfile', id: 'r', name: 'Web', detail: 'default', off: false })).toBe('Web (default)');
+        expect(userLink({ kind: 'Protocol', id: 'ca', name: 'Issuing CA', detail: 'ACME', off: false })).toBe('/authorities/manage/ca');
+        expect(userLink({ kind: 'ChildCertProfile', id: 'c', name: 'Child', off: false })).toBe('/profiles/cert/c');
+        expect(userLink({ kind: 'Template', id: 't', name: 'Web Server', off: false })).toBeNull();
+        expect(userLink({ kind: 'ProtocolDefault', name: 'the instance', detail: 'EST', off: false })).toBeNull();
+    });
+
+    it('marks a protocol that is off, for its CA or instance-wide, rather than calling it live use', () => {
+        expect(userText({ kind: 'Protocol', id: 'ca', name: 'Root', detail: 'MSAE', off: true })).toBe('MSAE on Root (off)');
+        expect(userText({ kind: 'ProtocolDefault', name: 'the instance', detail: 'SCEP', off: true })).toBe('SCEP for new CAs of the instance (off)');
+        expect(userText({ kind: 'Protocol', id: 'ca', name: 'Root', detail: 'EST', off: false })).toBe('EST on Root');
+    });
+
+    it('marks only the unused rows, from the list\'s own answer, on every profile tab', () => {
+        expect(listedUnused({ inUse: false })).toBe(true);
+        expect(listedUnused({ inUse: true })).toBe(false);
+        expect(listedUnused({})).toBe(false);
+        expect(listedUnused(null)).toBe(false);
+        expect(UNUSED_TITLE).toContain('Used by');
+        const page = source('pages/ProfileManagement.tsx');
+        expect(page.match(/<UnusedTag profile=\{p\} \/>/g)).toHaveLength(2);
+        expect(page).not.toContain('InUseTag');
+        expect(page).not.toContain('{certProfileInUse(p) && <span');
+        expect(source('pages/RequestProfiles.tsx')).toContain('<UnusedTag profile={p} />');
+        expect(source('pages/profiles/ProfileUsedBy.tsx')).toContain('<Tag label="Unused" />');
     });
 
     it('counts what it may not name, and keeps history apart', () => {
         const u = { ...empty, hiddenUsers: 2, openRequests: 1, enrollmentTokens: 3, pastRequests: 1, issuedCertificates: 0 };
         expect(countedLines(u)).toEqual([
-            '2 in spaces you cannot see', '1 request waiting for approval or issuance', '3 enrollment tokens that can still be used',
+            '2 in spaces you cannot see', '1 request waiting for approval or issuance', '3 enrollment credentials that can still be used',
         ]);
         expect(historyLine(u)).toBe('History: 1 past request names it, so it is kept.');
         expect(historyLine(empty)).toBeNull();
@@ -50,7 +77,7 @@ describe('profile usage', () => {
     it('disables Delete only when the server would refuse it, with a short reason', () => {
         expect(deleteDisabledReason(null)).toBeNull();
         expect(deleteDisabledReason(empty)).toBeNull();
-        const used = { ...empty, users: [{ kind: 'Template', id: 't', name: 'Web' }], deleteBlockedReason: 'x' };
+        const used = { ...empty, users: [{ kind: 'Template', id: 't', name: 'Web', off: false }], deleteBlockedReason: 'x' };
         expect(hasLiveUsers(used)).toBe(true);
         expect(deleteDisabledReason(used)).toBe('Cannot be deleted while it is used. See Used by.');
         expect(deleteDisabledReason({ ...empty, issuedCertificates: 4, deleteBlockedReason: 'x' })).toBe('Cannot be deleted: past requests or certificates name it.');
@@ -122,6 +149,39 @@ describe('the list columns', () => {
         expect(usagesText([], [])).toBe('-');
         expect(anyRowHas([{ ctEnabled: false }], (r) => r.ctEnabled)).toBe(false);
         expect(anyRowHas([{ ctEnabled: false }, { ctEnabled: true }], (r) => r.ctEnabled)).toBe(true);
+    });
+
+    it('splits the key families PQC Only admits from the classical ones it refuses', () => {
+        expect(keyFamiliesUnderPqcOnly('["RSA","ECDSA","ML-DSA-65","SLH-DSA-SHA2-128F"]')).toEqual({ any: false, usable: ['ML-DSA', 'SLH-DSA'], refused: ['RSA', 'ECDSA'] });
+        expect(keyFamiliesUnderPqcOnlyText('["RSA","ECDSA"]')).toBe(`No post-quantum key; RSA, ECDSA ${PQC_ONLY_REFUSED}`);
+        expect(keyFamiliesUnderPqcOnlyText('[]')).toBe('Any post-quantum');
+        expect(keyFamiliesUnderPqcOnlyText('["ML-DSA-44"]')).toBe('ML-DSA');
+        expect(PQC_ONLY_REFUSED).toBe('refused by PQC Only');
+    });
+
+    it('applies PQC Only to a profile where its own scope or, for an instance-wide one, the viewer\'s space is in the mode', () => {
+        const off: PqcOnlyState = { spaces: [{ spaceId: 's1', name: 'One' }], canChange: false, canTurnOffDirectly: false };
+        const instance: PqcOnlyState = { ...off, instanceSince: '2026-12-01T00:00:00Z' };
+        const space: PqcOnlyState = { ...off, spaces: [{ spaceId: 's1', name: 'One', ownSince: '2026-12-01T00:00:00Z' }, { spaceId: 's2', name: 'Two' }] };
+        const cas = [{ id: 'ca1', spaceId: 's1' }, { id: 'ca2', spaceId: 's2' }, { id: 'root', spaceId: null }];
+        const wide = { certificateAuthorityId: null, spaceId: null };
+        expect(certProfileUnderPqcOnly(null, cas, wide, {})).toBe(false);
+        expect(certProfileUnderPqcOnly(off, cas, wide, {})).toBe(false);
+        expect(certProfileUnderPqcOnly(instance, cas, wide, {})).toBe(true);
+        expect(certProfileUnderPqcOnly(space, cas, { certificateAuthorityId: 'ca1' }, {})).toBe(true);
+        expect(certProfileUnderPqcOnly(space, cas, { certificateAuthorityId: 'ca2' }, { spaceId: 's1' })).toBe(false);
+        expect(certProfileUnderPqcOnly(space, cas, wide, {})).toBe(false);
+        expect(certProfileUnderPqcOnly(space, cas, wide, { spaceId: 's1' })).toBe(true);
+        expect(certProfileUnderPqcOnly(space, cas, wide, { caId: 'ca1' })).toBe(true);
+        expect(certProfileUnderPqcOnly(space, cas, wide, { caId: 'root' })).toBe(false);
+    });
+
+    it('lets Usages and Keys wrap at a wide default, and keeps the profile tabs under the kind tabs', () => {
+        const page = source('pages/ProfileManagement.tsx');
+        expect(page).toContain("key: 'usages', header: 'Usages', defaultWidth: 360, minWidth: 200, truncate: false");
+        expect(page).toContain("key: 'keys', header: 'Keys', defaultWidth: 240, minWidth: 140, truncate: false");
+        expect(page).toMatch(/data-tour="profiles-tabs" role="tablist"[^>]*className="tab-strip ml-4"/);
+        expect(page).toContain('px-3 py-1.5 text-xs font-medium');
     });
 
     it('shows a request profile\'s default certificate profile and how many more it allows', () => {

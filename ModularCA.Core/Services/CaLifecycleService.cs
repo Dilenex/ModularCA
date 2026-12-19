@@ -112,10 +112,19 @@ public sealed class CaLifecycleService(ModularCADbContext db, SystemConfig confi
                     .Where(c => sameKey.Contains(c.CertificateId))
                     .MinAsync(c => (DateTime?)c.NotBefore, ct) ?? current.NotBefore;
 
-            var latestIssued = await db.Certificates.AsNoTracking()
+            var latest = await db.Certificates.AsNoTracking()
                 .Where(c => c.IssuerCertificateId != null && sameKey.Contains(c.IssuerCertificateId.Value)
                     && !sameKey.Contains(c.CertificateId) && !c.Revoked && c.NotAfter > now)
-                .MaxAsync(c => (DateTime?)c.NotAfter, ct);
+                .OrderByDescending(c => c.NotAfter)
+                .Select(c => new { c.CertificateId, c.NotAfter, c.CertProfileId })
+                .FirstOrDefaultAsync(ct);
+            var latestIssued = latest?.NotAfter;
+            // The CA's own OCSP responder, TSA or CMP signer certificate, by the certificate the CA
+            // names for the role or by an infrastructure profile it was issued under.
+            var latestIsService = latest != null
+                && (latest.CertificateId == ca.OcspResponderCertificateId || latest.CertificateId == ca.TsaCertificateId
+                    || latest.CertificateId == ca.CmpSigningCertificateId
+                    || (latest.CertProfileId is Guid latestProfile && infrastructure[currentId].Contains(latestProfile)));
 
             string? parentName = null;
             DateTime? parentNotAfter = null;
@@ -150,7 +159,7 @@ public sealed class CaLifecycleService(ModularCADbContext db, SystemConfig confi
                 LongestProfileName: limit.Name,
                 ParentName: parentName,
                 ParentCertificateNotAfter: parentNotAfter)
-            { LongestProfileIsInfrastructure = limit.Infrastructure, WithheldParent = withheldParent };
+            { LongestProfileIsInfrastructure = limit.Infrastructure, WithheldParent = withheldParent, LatestIssuedIsServiceCertificate = latestIsService };
             reports[ca.Id] = new CaLifecycleReport(facts, CaCryptoperiod.Advisories(facts, settings, now));
         }
         return reports;

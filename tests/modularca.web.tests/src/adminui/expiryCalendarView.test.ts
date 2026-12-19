@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-    BAR_LABEL_LINE_PX, CALENDAR_TO_BARS, MIN_BAR_ROW_PX, addMonths, barLabel, certificateListForDays, dayLabel, defaultRange, emptyCounts, monthCells, monthName,
+    BAR_LABEL_LINE_PX, CALENDAR_TO_BARS, DAY_CELL_HEIGHT, MIN_BAR_ROW_PX, monthYearName, nextExpiryMonth, tileRowLabel, addMonths, barLabel, certificateListForDays, dayLabel, defaultRange, emptyCounts, monthCells, monthName,
     moveDayFocus, nextExpiryParams, niceScale, parsePeriod, periodOf, readCalendarAddress, scalePercent, shortMonthName, sumCounts, visibleCounts,
     windowMonths, writeCalendarAddress,
 } from '@adminui/pages/expiryCalendarView';
@@ -80,6 +80,59 @@ describe('the Expiry Calendar layout', () => {
         expect(page).not.toContain('Current period');
         expect(page).not.toContain('Quarter');
         expect(page).toContain('expiryWindowCaption(firstDate, lastDate, range === \'all\')');
+    });
+});
+
+describe('the Expiry Calendar header, tiles and month grid', () => {
+    const row = (year: number, month: number, total: number) => ({ month: { year, month }, counts: { ...emptyCounts(), active: total, total } });
+    const rows = [row(2026, 12, 0), row(2027, 1, 0), row(2027, 2, 0), row(2027, 3, 2), row(2027, 4, 5)];
+
+    it('links an empty month to the next month of the range with an expiry, and to none otherwise', () => {
+        expect(nextExpiryMonth({ year: 2026, month: 12 }, 0, rows)).toEqual({ year: 2027, month: 3 });
+        expect(nextExpiryMonth({ year: 2027, month: 3 }, 0, rows)).toEqual({ year: 2027, month: 4 });
+        // The month shown has expiries of its own.
+        expect(nextExpiryMonth({ year: 2026, month: 12 }, 4, rows)).toBeNull();
+        // Nothing later in the range.
+        expect(nextExpiryMonth({ year: 2027, month: 4 }, 0, rows)).toBeNull();
+        expect(nextExpiryMonth({ year: 2026, month: 12 }, 0, rows.slice(0, 3))).toBeNull();
+        // A month before the range leads into it.
+        expect(nextExpiryMonth({ year: 2025, month: 6 }, 0, rows)).toEqual({ year: 2027, month: 3 });
+        expect(monthYearName({ year: 2027, month: 3 })).toBe('Mar 2027');
+        const page = source('pages/ExpiryCalendar.tsx');
+        expect(page).toContain('Next expiry: {monthYearName(nextMonth)}');
+    });
+
+    it('puts the range controls on the one line under the title, and labels the tiles', () => {
+        const page = source('pages/ExpiryCalendar.tsx');
+        expect(page).not.toContain('When certificates expire, by day and by month');
+        expect(page).not.toContain('<FilterBar>');
+        const line = page.slice(page.indexOf('<h1'), page.indexOf('Show revoked'));
+        expect(line).toContain("expiryWindowCaption(firstDate, lastDate, range === 'all')");
+        expect(line).toContain('RANGE_OPTIONS.map');
+        expect(tileRowLabel(18)).toBe('Expiring in this range');
+        expect(tileRowLabel('all')).toBe('Every certificate in scope');
+        // The tiles share the calendar's grid column, so the two rows end at the same edge.
+        expect(page.indexOf('{tileRowLabel(range)}')).toBeGreaterThan(page.indexOf('lg:[grid-template-columns:var(--expiry-columns)]'));
+        expect(page.indexOf('{tileRowLabel(range)}')).toBeLessThan(page.indexOf('<MonthGrid'));
+    });
+
+    it('opens a month in Leaf Certificates with an outlined button, only when it has expiries', () => {
+        const page = source('pages/ExpiryCalendar.tsx');
+        expect(page).not.toContain('actionButtonPrimary');
+        expect(page).toContain('{!loading && !error && monthTotal > 0 && <button type="button" onClick={onViewMonth} className={actionButton}>Open in Leaf Certificates</button>}');
+    });
+
+    it('gives the days the height the window allows, and today a marker of its own apart from teal', () => {
+        expect(DAY_CELL_HEIGHT).toMatch(/^clamp\(4rem, /);
+        const page = source('pages/ExpiryCalendar.tsx');
+        expect(page).toContain('style={{ gridAutoRows: DAY_CELL_HEIGHT }}');
+        expect(page).not.toContain('h-11');
+        expect(page).not.toContain("isToday ? 'border-accent");
+        expect(page).toMatch(/const TODAY_MARKER = '[^']*bg-ink text-raised/);
+        expect(page).toContain('<span className={TODAY_MARKER} aria-hidden="true">{now.getDate()}</span> Today');
+        // Teal is for the selected month's bar; the current month's label is plain.
+        expect(page).toContain("isSelected ? 'bg-sunken ring-1 ring-accent' : ''");
+        expect(page).not.toContain("isCurrent ? 'text-accent-ink");
     });
 });
 

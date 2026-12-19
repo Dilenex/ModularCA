@@ -8,6 +8,18 @@ import { dayBoundParam, localDayOf } from './localDays';
 /** Width of the calendar to the bars, side by side. One place to change it. */
 export const CALENDAR_TO_BARS: readonly [number, number] = [4, 1];
 
+/**
+ * The height of a day in the month grid: tall enough for the day and its count, and as tall as the
+ * window allows the six weeks to fill it, up to a limit. The 24rem is what stands above and around
+ * the grid (the console's top bar, the title line, the tiles and the month's header).
+ */
+export const DAY_CELL_HEIGHT = 'clamp(4rem, calc((100vh - 24rem) / 6), 7.5rem)';
+
+/** The label over the tiles: they count only the certificates that expire in the months the bars show. */
+export function tileRowLabel(range: CalendarRange): string {
+    return range === 'all' ? 'Every certificate in scope' : 'Expiring in this range';
+}
+
 /** The least height of one bar row, in px. */
 export const MIN_BAR_ROW_PX = 15;
 
@@ -247,3 +259,17 @@ export function dayLabel(date: Date, c: ExpiryCounts, showRevoked: boolean): str
     if (c.total === 0) return `${day}, no certificates expire`;
     return `${day}, ${plural(c.total, 'certificate expires', 'certificates expire')}: ${countParts(c, showRevoked)}. Open them in the certificate list.`;
 }
+
+/**
+ * The month the calendar's "Next expiry" link jumps to: the first month after `shown` that the
+ * bars show with a certificate expiring in it. Null when `shown` has some itself, or when no later
+ * month of the range has any.
+ */
+export function nextExpiryMonth(shown: YearMonth, shownTotal: number, rows: readonly { month: YearMonth; counts: ExpiryCounts }[]): YearMonth | null {
+    if (shownTotal > 0) return null;
+    const after = rows.find((r) => monthIndex(r.month) > monthIndex(shown) && r.counts.total > 0);
+    return after ? after.month : null;
+}
+
+/** "Mar 2027", the month the "Next expiry" link names. */
+export const monthYearName = (m: YearMonth) => new Date(m.year, m.month - 1, 1).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });

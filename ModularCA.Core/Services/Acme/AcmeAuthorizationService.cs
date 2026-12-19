@@ -88,14 +88,17 @@ public class AcmeAuthorizationService(ModularCADbContext db) : IAcmeAuthorizatio
     /// carries both http-01 and dns-01 and the client only attempts one — so a single
     /// failed challenge left the others <c>pending</c> and the authz/order stalled in
     /// <c>pending</c> until expiry (finalize then 403'd with orderNotReady). No-op while
-    /// every challenge is still pending.
+    /// every challenge is still pending. Each move is made only from the state it expects
+    /// (<see cref="MoveAsync{T}"/>), so an authorization a deactivation of its account made
+    /// invalid meanwhile stays invalid, and its order is not touched.
     /// </summary>
     public async Task EvaluateAsync(Guid authzId)
     {
         var entity = await _db.AcmeAuthorizations.FindAsync(authzId)
             ?? throw new InvalidOperationException("Authorization not found.");
 
-        if (entity.Status != nameof(AcmeAuthorizationStatus.Pending))
+        var pending = nameof(AcmeAuthorizationStatus.Pending);
+        if (entity.Status != pending)
             return;
 
         var challenges = await _db.AcmeChallenges
@@ -107,25 +110,48 @@ public class AcmeAuthorizationService(ModularCADbContext db) : IAcmeAuthorizatio
 
         if (anyValid)
         {
-            entity.Status = nameof(AcmeAuthorizationStatus.Valid);
-            await _db.SaveChangesAsync();
+            if (!await MoveAsync(_db.AcmeAuthorizations, entity, a => a.Id == authzId && a.Status == pending, nameof(AcmeAuthorizationStatus.Valid)))
+                return;
 
             // Check if the parent order is now ready
             await EvaluateParentOrderAsync(entity.OrderId);
         }
         else if (anyInvalid)
         {
-            entity.Status = nameof(AcmeAuthorizationStatus.Invalid);
-            await _db.SaveChangesAsync();
+            if (!await MoveAsync(_db.AcmeAuthorizations, entity, a => a.Id == authzId && a.Status == pending, nameof(AcmeAuthorizationStatus.Invalid)))
+                return;
 
             // Invalidate the parent order
             var order = await _db.AcmeOrders.FindAsync(entity.OrderId);
-            if (order != null && order.Status == nameof(AcmeOrderStatus.Pending))
-            {
-                order.Status = nameof(AcmeOrderStatus.Invalid);
-                await _db.SaveChangesAsync();
-            }
+            var pendingOrder = nameof(AcmeOrderStatus.Pending);
+            if (order != null && order.Status == pendingOrder)
+                await MoveAsync(_db.AcmeOrders, order, o => o.Id == order.Id && o.Status == pendingOrder, nameof(AcmeOrderStatus.Invalid));
         }
+    }
+
+    /// <summary>
+    /// Sets the status of <paramref name="tracked"/> to <paramref name="to"/> only while its row
+    /// still matches <paramref name="expected"/>, and says whether it did. On a relational database
+    /// that is one conditional UPDATE, after which the tracked row is read again; the in-memory
+    /// provider, which has none, gets the row read again and checked, for the unit tests.
+    /// </summary>
+    private async Task<bool> MoveAsync<T>(DbSet<T> rows, T tracked, System.Linq.Expressions.Expression<Func<T, bool>> expected, string to)
+        where T : class
+    {
+        var entry = _db.Entry(tracked);
+        if (_db.Database.IsRelational())
+        {
+            var moved = await rows.Where(expected).ExecuteUpdateAsync(s => s.SetProperty(r => EF.Property<string>(r, "Status"), to)) == 1;
+            await entry.ReloadAsync();
+            return moved;
+        }
+
+        await entry.ReloadAsync();
+        if (!expected.Compile()(tracked))
+            return false;
+        entry.Property("Status").CurrentValue = to;
+        await _db.SaveChangesAsync();
+        return true;
     }
 
     /// <summary>
@@ -208,6 +234,11 @@ public class AcmeAuthorizationService(ModularCADbContext db) : IAcmeAuthorizatio
         return AcmeChallengeTypePolicy.Filter(challenges, allowedTypes, c => c.Type).ToList();
     }
 
+    /// <summary>
+    /// Moves order <paramref name="orderId"/> from pending to ready once every authorization of
+    /// it is valid, and only while its account is still valid: an order of an account deactivated
+    /// meanwhile, by its client or an administrator, never becomes ready.
+    /// </summary>
     private async Task EvaluateParentOrderAsync(Guid orderId)
     {
         var allAuthzs = await _db.AcmeAuthorizations
@@ -217,10 +248,18 @@ public class AcmeAuthorizationService(ModularCADbContext db) : IAcmeAuthorizatio
         if (allAuthzs.All(a => a.Status == nameof(AcmeAuthorizationStatus.Valid)))
         {
             var order = await _db.AcmeOrders.FindAsync(orderId);
-            if (order != null && order.Status == nameof(AcmeOrderStatus.Pending))
+            var pending = nameof(AcmeOrderStatus.Pending);
+            var validAccount = nameof(AcmeAccountStatus.Valid);
+            var validAuthz = nameof(AcmeAuthorizationStatus.Valid);
+            if (order != null && order.Status == pending)
             {
-                order.Status = nameof(AcmeOrderStatus.Ready);
-                await _db.SaveChangesAsync();
+                var accountId = order.AccountId;
+                if (!_db.Database.IsRelational()
+                    && !await _db.AcmeAccounts.AnyAsync(a => a.Id == accountId && a.Status == validAccount))
+                    return;
+                await MoveAsync(_db.AcmeOrders, order, o => o.Id == orderId && o.Status == pending
+                    && _db.AcmeAccounts.Any(a => a.Id == o.AccountId && a.Status == validAccount)
+                    && !_db.AcmeAuthorizations.Any(a => a.OrderId == orderId && a.Status != validAuthz), nameof(AcmeOrderStatus.Ready));
             }
         }
     }

@@ -47,6 +47,16 @@ public class CertProfileEntity
     public string? ValidityPeriodMax { get; set; }
 
     /// <summary>
+    /// The validity a certificate of this profile gets when its request names none, as an ISO 8601
+    /// duration (e.g. "P365D"). Null means the maximum. Never longer than the effective maximum nor
+    /// shorter than the effective minimum; a CA profile and a profile the application finds by name
+    /// (<see cref="ModularCA.Shared.Utils.SystemCertProfiles"/>) have none. CA certificates and
+    /// service certificates always take the maximum.
+    /// </summary>
+    [MaxLength(50)]
+    public string? ValidityPeriodDefault { get; set; }
+
+    /// <summary>
     /// JSON array of allowed key algorithms (e.g., ["RSA", "ECDSA"]).
     /// </summary>
     public string AllowedKeyAlgorithms { get; set; } = "[]";

@@ -20,6 +20,8 @@ type Props = {
     spaceWide?: boolean;
     /** The page's SSH tab, whose users are also admitted whatever the scope (see `Gate.ssh`). */
     ssh?: Gate['ssh'];
+    /** A second capability that admits on the same terms (see `Gate.orRequires`). */
+    orRequires?: Gate['orRequires'];
 };
 
 const StatusPanel: React.FC<{ title: string; message: string; action?: React.ReactNode }> = ({ title, message, action }) => (
@@ -47,7 +49,7 @@ const ForbiddenPanel: React.FC<{ message: string }> = ({ message }) => (
     />
 );
 
-const ProtectedRoute: React.FC<Props> = ({ children, requires, scoped, spaceWide, ssh }) => {
+const ProtectedRoute: React.FC<Props> = ({ children, requires, scoped, spaceWide, ssh, orRequires }) => {
     const { user, loading, error, refresh } = useAuth();
     const { allows, scope } = useScope();
 
@@ -81,7 +83,7 @@ const ProtectedRoute: React.FC<Props> = ({ children, requires, scoped, spaceWide
                 />
             );
         }
-        if (!allows({ requires, scoped, spaceWide, ssh })) {
+        if (!allows({ requires, scoped, spaceWide, ssh, orRequires })) {
             const where = scoped
                 ? (scope.kind === 'ca' ? ` on ${scope.label}` : ' on a CA in the selected scope')
                 : ' at system scope';

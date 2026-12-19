@@ -931,17 +931,18 @@ public sealed class ScopedUserAdministrationTests
     /// <summary>
     /// What adding the CA's operator (an account every space-A caller can see, in none of these
     /// groups) to each group answers, per caller: 200 adds, 202 opens a ceremony for a controlled
-    /// tier, 403 refuses a group the caller has no right on, 404 an account the caller cannot see.
+    /// tier, 403 refuses a group the caller has no right on, 404 an account, or a group, the
+    /// caller cannot see (another space's, or the instance's for a caller of space A only).
     /// </summary>
     private static readonly Dictionary<string, int[]> ExpectedAdd = new(StringComparer.Ordinal)
     {
         //                     own req, own admin, sibling req, space admin, other space, sys admin, super
         ["no groups"] = [404, 404, 404, 404, 404, 404, 404],
         ["requester"] = [404, 404, 404, 404, 404, 404, 404],
-        ["CA auditor"] = [403, 403, 403, 403, 403, 403, 403],
-        ["CA operator"] = [403, 403, 403, 403, 403, 403, 403],
-        ["CA admin"] = [200, 202, 403, 403, 403, 403, 403],
-        ["space admin"] = [200, 202, 200, 202, 403, 403, 403],
+        ["CA auditor"] = [403, 403, 403, 403, 404, 404, 404],
+        ["CA operator"] = [403, 403, 403, 403, 404, 404, 404],
+        ["CA admin"] = [200, 202, 403, 403, 404, 404, 404],
+        ["space admin"] = [200, 202, 200, 202, 404, 404, 404],
         ["system auditor"] = [403, 403, 403, 403, 403, 403, 403],
         ["system operator"] = [403, 403, 403, 403, 403, 403, 403],
         ["system admin"] = [200, 202, 200, 202, 200, 403, 403],
@@ -992,10 +993,11 @@ public sealed class ScopedUserAdministrationTests
             var bulkGroup = bulkLab.Groups[GroupNames[i]];
             var bulkBefore = bulkLab.Snapshot(bulkAccount);
             var bulk = await bulkLab.Bulk(bulkLab.Callers[caller], bulkAccount, [bulkGroup], []);
-            if (expected == 404)
+            // An account out of sight fails the whole request; a group out of sight is one item.
+            if (expected == 404 && caller is "no groups" or "requester")
                 Assert.Equal(404, Status(bulk));
             else
-                Assert.Equal(new[] { expected switch { 200 => "add:added", 202 => "add:ceremony", _ => "add:denied" } }, BulkStatuses(bulk));
+                Assert.Equal(new[] { expected switch { 200 => "add:added", 202 => "add:ceremony", 404 => "add:not_found", _ => "add:denied" } }, BulkStatuses(bulk));
             Assert.Equal(expected == 200, bulkLab.InGroup(bulkAccount, bulkGroup));
             if (expected != 200) Assert.True(bulkBefore == bulkLab.Snapshot(bulkAccount), $"{what} (bulk): the account changed");
             Assert.Equal(expected == 202 ? 1 : 0, bulkLab.W.Db.KeyCeremonies.Count());
@@ -1051,10 +1053,12 @@ public sealed class ScopedUserAdministrationTests
         var account = lab.Targets["requester of the CA"];
         var before = lab.Snapshot(account);
 
+        // The instance's groups and another space's are outside its view: not there, as a missing id.
         foreach (var group in new[] { lab.W.SystemAdminGroup, lab.W.SuperGroup, lab.W.SystemAuditorGroup, lab.W.SystemOperatorGroup, lab.B1Admin, lab.W.B1Requester })
         {
-            Assert.True(Status(await lab.Add(actor, account, group)) == 403, $"{caller} adds to {group.Name}");
-            Assert.True(Status(await lab.Create(actor, $"new-in-{group.Name}", group)) == 403, $"{caller} creates in {group.Name}");
+            Assert.True(Status(await lab.Add(actor, account, group)) == 404, $"{caller} adds to {group.Name}");
+            // An operator holds no user.manage, so its create is refused before any group is read.
+            Assert.True(Status(await lab.Create(actor, $"new-in-{group.Name}", group)) == (caller == "CA operator" ? 403 : 404), $"{caller} creates in {group.Name}");
         }
         if (caller != "space admin")
         {
@@ -1176,7 +1180,7 @@ public sealed class ScopedUserAdministrationTests
         Assert.Equal(before, lab.Snapshot(sibling));
 
         // Both the operators and the administrators of its CA are controlled tiers: a ceremony each.
-        Assert.Equal(new[] { "add:ceremony", "add:ceremony", "add:denied", "remove:removed", "remove:denied" },
+        Assert.Equal(new[] { "add:ceremony", "add:ceremony", "add:not_found", "remove:removed", "remove:denied" },
             BulkStatuses(await lab.Bulk(admin, sibling, [lab.A1Operators, lab.W.A1Admin, lab.W.B1Requester], [lab.W.A1Requester, lab.A2Requester])));
         Assert.False(lab.InGroup(sibling, lab.A1Operators));
         Assert.False(lab.InGroup(sibling, lab.W.A1Admin));

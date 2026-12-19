@@ -28,8 +28,8 @@ const preClass = 'text-xs text-ink bg-sunken rounded p-3 overflow-x-auto';
  * Self-service ACME page: the CAs the signed-in person can see that serve ACME, the directory
  * URL of the chosen one, whether it requires external account binding, the endpoints its
  * directory advertises, and client examples. The list, the URL and the binding requirement come
- * from `/api/v1/user/acme`; the public pages no longer show any of this. The requirement is read
- * from there and not from the directory's `meta`, which reports the instance-wide setting only.
+ * from `/api/v1/user/acme`; the public pages no longer show any of this. The requirement there
+ * is the one the CA's directory announces in its `meta` and new-account enforces.
  */
 const AcmeDirectory: React.FC = () => {
     const { showToast } = useToast();

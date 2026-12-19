@@ -81,7 +81,7 @@ describe('the captions and sentences of the report pages', () => {
 
     it('use no em dash in the page subtitles', () => {
         for (const page of ['pages/Compliance.tsx', 'pages/ExpiryCalendar.tsx']) {
-            const subtitle = source(page).match(/<p className="text-sm text-ink-muted mt-1">([\s\S]*?)<\/p>/);
+            const subtitle = source(page).match(/<p className="text-sm text-ink-muted(?: mt-1)?">([\s\S]*?)<\/p>/);
             expect(subtitle, page).not.toBeNull();
             expect(subtitle![1]).not.toContain('—');
         }

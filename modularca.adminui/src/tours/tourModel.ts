@@ -182,10 +182,15 @@ export function mayStartTour(state: { running: boolean; modalOpen: boolean; trig
 
 /** What the server keeps about a remembered tour, under the account's preferences. */
 export interface TourRecord {
-    /** `dismissed`: the offer was declined. `started`: the tour was begun. `completed`: it was taken to its end. */
-    state: 'dismissed' | 'started' | 'completed';
+    /**
+     * `offered`: the offer was shown and nothing was chosen yet. `dismissed`: the offer was
+     * declined. `started`: the tour was begun. `completed`: it was taken to its end.
+     */
+    state: 'offered' | 'dismissed' | 'started' | 'completed';
     /** When, as an ISO 8601 instant. */
     at: string;
+    /** For `offered`: the account's last sign-in (`lastLoginAt` of `/api/v1/account`) when it was shown. */
+    signIn?: string | null;
 }
 
 /** The key of a tour's record among the account's preferences (`/api/v1/me/preferences`). */
@@ -193,24 +198,28 @@ export function tourPreferenceKey(tourId: string): string {
     return `tour:${tourId}`;
 }
 
-/** The record to store for a tour. */
-export function tourRecord(state: TourRecord['state'], now: Date): TourRecord {
-    return { state, at: now.toISOString() };
+/** The record to store for a tour; `signIn` is kept for an `offered` record only. */
+export function tourRecord(state: TourRecord['state'], now: Date, signIn?: string | null): TourRecord {
+    return state === 'offered' ? { state, at: now.toISOString(), signIn: signIn ?? null } : { state, at: now.toISOString() };
 }
 
 /**
- * Whether the dashboard offers a tour.
+ * Whether the dashboard offers a tour: during one sign-in only, the first in which it is shown.
  *
  * `loading` until the account's preferences have answered, so the card never flashes for someone
- * who declined it. `offer` when they hold no record of the tour. `seen` when they hold one, of
- * any state: the offer is made once. `seen` also when the preferences could not be read, because
- * a card that cannot be dismissed for good should not be shown.
+ * who declined it. `offer` when they hold no record of the tour, and while they hold an `offered`
+ * record from this same sign-in (`signIn`, the account's last sign-in, equals the one recorded),
+ * so a reload does not take it away. `seen` for any other record: the offer is made in one
+ * sign-in, and dismissing, starting or finishing the tour, or signing in again, ends it. `seen`
+ * also when the preferences could not be read, because a card that cannot be dismissed for good
+ * should not be shown.
  */
-export function offerState(preferences: Record<string, unknown> | null | 'unavailable', tourId: string): 'loading' | 'offer' | 'seen' {
+export function offerState(preferences: Record<string, unknown> | null | 'unavailable', tourId: string, signIn?: string | null): 'loading' | 'offer' | 'seen' {
     if (preferences === null) return 'loading';
     if (preferences === 'unavailable') return 'seen';
-    const record = preferences[tourPreferenceKey(tourId)];
-    return record === undefined || record === null ? 'offer' : 'seen';
+    const record = preferences[tourPreferenceKey(tourId)] as Partial<TourRecord> | null | undefined;
+    if (record === undefined || record === null) return 'offer';
+    return record.state === 'offered' && typeof signIn === 'string' && record.signIn === signIn ? 'offer' : 'seen';
 }
 
 /* ─── Geometry ─── */

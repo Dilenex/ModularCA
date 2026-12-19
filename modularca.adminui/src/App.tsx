@@ -18,7 +18,7 @@ import { ScopeProvider } from './context/ScopeContext';
 import { legacySelfSshPath, legacySpacePath, legacySshPath } from './legacyPaths';
 import { profileDetailRoute, profileNewRoute } from './pages/profiles/profileRoutes';
 import { SELF_SSH_CERTIFICATE_ROUTE, SELF_SSH_CERTIFICATES_PATH, SSH_CA_KEY_ROUTE, SSH_CERTIFICATES_PATH, SSH_CERTIFICATE_ROUTE } from './pages/sshPlaces';
-import { SYSTEM_ADMIN, SYSTEM_OPERATOR, CA_MANAGE, CA_MANAGE_SPACE, CA_AUDIT, GROUP_MANAGE, USER_MANAGE, TOKEN_MANAGE, CERT_VIEW, AUTHORITIES, CERTIFICATES, CERTIFICATE_REQUEST } from './gates';
+import { SYSTEM_ADMIN, SYSTEM_OPERATOR, CA_MANAGE, CEREMONIES, CA_AUDIT, GROUP_MANAGE, USER_MANAGE, ENROLLMENT_CREDENTIALS, CERT_VIEW, AUTHORITIES, CERTIFICATES, CERTIFICATE_REQUEST } from './gates';
 
 // Auth pages — eagerly loaded (entry points, must render immediately)
 import LoginPage from './pages/Login';
@@ -294,9 +294,9 @@ const App: React.FC = () => {
                                                             <Route path="/groups/:id" element={<ProtectedRoute {...GROUP_MANAGE}><GroupDetail /></ProtectedRoute>} />
                                                             <Route path="/roles" element={<ProtectedRoute {...SYSTEM_ADMIN}><RoleManagement /></ProtectedRoute>} />
                                                             <Route path="/roles/:id" element={<ProtectedRoute {...SYSTEM_ADMIN}><RoleDetail /></ProtectedRoute>} />
-                                                            <Route path="/enrollment" element={<ProtectedRoute {...TOKEN_MANAGE}><EnrollmentManagement /></ProtectedRoute>} />
-                                                            <Route path="/ceremonies" element={<ProtectedRoute {...CA_MANAGE_SPACE}><Ceremonies /></ProtectedRoute>} />
-                                                            <Route path="/ceremonies/:id" element={<ProtectedRoute {...CA_MANAGE_SPACE}><Ceremonies /></ProtectedRoute>} />
+                                                            <Route path="/enrollment" element={<ProtectedRoute {...ENROLLMENT_CREDENTIALS}><EnrollmentManagement /></ProtectedRoute>} />
+                                                            <Route path="/ceremonies" element={<ProtectedRoute {...CEREMONIES}><Ceremonies /></ProtectedRoute>} />
+                                                            <Route path="/ceremonies/:id" element={<ProtectedRoute {...CEREMONIES}><Ceremonies /></ProtectedRoute>} />
                                                             {/* Quotas merged into Spaces Policy — redirect the old path. */}
                                                             <Route path="/quotas" element={<Navigate to="/spaces" replace />} />
 

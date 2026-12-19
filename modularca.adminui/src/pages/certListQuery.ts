@@ -94,3 +94,41 @@ export function savedViewStatus(viewStatus: string | null): CertListStatus {
     const named = (viewStatus ?? '').toLowerCase();
     return isStatus(named) ? named : 'all';
 }
+
+/**
+ * Whether the list shows less than every certificate in the scope: a status other than every
+ * status (the active default included), or any other filter. The table's title says so beside
+ * its count, so a count lower than the Dashboard's reads as filtered rather than wrong.
+ *
+ * @param q The list's query values.
+ * @param scopeCaId The CA the console scope is pinned to, or null.
+ */
+export function certListFiltered(q: TableQueryValues, scopeCaId: string | null = null): boolean {
+    return effectiveCertStatus(q, scopeCaId) !== 'all' || hasCertListFilter(q, scopeCaId);
+}
+
+/**
+ * The certificate table's title: "Certificates". While a filter narrows the list
+ * (`certListFiltered`) and the count of every certificate in the scope is not known to set beside
+ * its own ("3 of 4"), it is marked "· filtered" instead.
+ *
+ * @param filtered Whether a filter narrows the list.
+ * @param unfilteredKnown Whether the count of every certificate in the scope is known.
+ */
+export function certListTitle(filtered: boolean, unfilteredKnown = false): string {
+    return filtered && !unfilteredKnown ? 'Certificates · filtered' : 'Certificates';
+}
+
+/**
+ * The query that counts every certificate in the scope, of every status and under no other
+ * filter, for the title's "3 of 4": one row is asked for, and the answer's total is the count.
+ *
+ * @param scopeCaId The CA the console scope is pinned to, or null.
+ * @param scopeSpaceId The space the console scope names when no CA is pinned, or null.
+ */
+export function certListUnfilteredQuery(scopeCaId: string | null, scopeSpaceId: string | null): string {
+    const params = new URLSearchParams({ page: '1', pageSize: '1' });
+    if (scopeCaId) params.set('caId', scopeCaId);
+    else if (scopeSpaceId) params.set('spaceId', scopeSpaceId);
+    return params.toString();
+}

@@ -32,13 +32,15 @@ namespace ModularCA.API.Controllers.v1.Admin
         IAuditService audit,
         ICurrentUserService currentUser,
         IDistributedCache cache,
-        ModularCADbContext db) : ControllerBase
+        ModularCADbContext db,
+        ICaGroupAuthorizationService authService) : ControllerBase
     {
         private readonly ICrlConfigurationService _crlConfigService = crlConfigService;
         private readonly IAuditService _audit = audit;
         private readonly ICurrentUserService _currentUser = currentUser;
         private readonly IDistributedCache _cache = cache;
         private readonly ModularCADbContext _db = db;
+        private readonly ICaGroupAuthorizationService _authService = authService;
 
         /// <summary>
         /// Resolves a CRL schedule's owning CA + space from its <paramref name="taskId"/>
@@ -46,7 +48,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// admits that space. Returns the (CaId, SpaceId) tuple on success, or null when the
         /// schedule is missing, the CA is unresolvable or deleted, or the request is outside the fence.
         /// </summary>
-        private async Task<(Guid CaId, Guid? SpaceId)?> ResolveAndFenceScheduleAsync(Guid taskId, string capability = Capabilities.CertRevoke)
+        private async Task<(Guid CaId, Guid? SpaceId)?> ResolveAndFenceScheduleAsync(Guid taskId, string capability = Capabilities.CaManage)
         {
             var config = await _db.CrlConfigurations.AsNoTracking()
                 .FirstOrDefaultAsync(c => c.TaskId == taskId);
@@ -60,7 +62,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// <paramref name="caCertificateId"/> rather than an existing schedule row, under the
         /// same fence.
         /// </summary>
-        private async Task<(Guid CaId, Guid? SpaceId)?> ResolveAndFenceByCaCertificateAsync(Guid caCertificateId, string capability = Capabilities.CertRevoke)
+        private async Task<(Guid CaId, Guid? SpaceId)?> ResolveAndFenceByCaCertificateAsync(Guid caCertificateId, string capability = Capabilities.CaManage)
         {
             var ca = await _db.CertificateAuthorities
                 .AsNoTracking()
@@ -104,28 +106,41 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// <summary>
         /// The current full CRL of every X.509 CA the caller may see, one row per CA (and one per
         /// earlier key still publishing after a re-key): its number, entry count, thisUpdate and
-        /// nextUpdate as stored, and the full schedule that signs it. Nothing is signed by this
-        /// read. Fenced like <see cref="GetAll"/>.
+        /// nextUpdate as stored, the full schedule that signs it and its last run, the current delta
+        /// CRL's number and nextUpdate, and the distribution point address. Nothing is signed by
+        /// this read. Fenced like <see cref="GetAll"/>. The last run's error text, a server
+        /// message, is given only for the CAs the caller holds <c>ca.manage</c> on; on the others
+        /// the result alone says the run failed.
         /// </summary>
         [HttpGet("current")]
         [Authorize(Policy = "CaAuditor")]
         public async Task<IActionResult> GetCurrent()
         {
             var fence = SpaceFence.From(HttpContext, Capabilities.CertView);
-            if (fence.InstanceWide)
-                return Ok(await _crlConfigService.GetCurrentAsync(null));
-            if (fence.IsEmpty)
+            if (fence.IsEmpty && !fence.InstanceWide)
                 return Ok(Array.Empty<CaCrlStatusDto>());
+            var managed = await ManagedCaIdsAsync();
+            if (fence.InstanceWide)
+                return Ok(await _crlConfigService.GetCurrentAsync(null, managed.Contains));
             var visible = await _db.CertificateAuthorities
                 .AsNoTracking()
                 .Where(fence.Predicate<Shared.Entities.CertificateAuthorityEntity>(ca => ca.SpaceId))
                 .Select(ca => ca.Id)
                 .ToListAsync();
-            return Ok(await _crlConfigService.GetCurrentAsync(visible));
+            return Ok(await _crlConfigService.GetCurrentAsync(visible, managed.Contains));
+        }
+
+        /// <summary>The CAs the caller holds <c>ca.manage</c> on, from every grant source; empty for no signed-in user.</summary>
+        private async Task<HashSet<Guid>> ManagedCaIdsAsync()
+        {
+            await _currentUser.EnsureLoadedAsync();
+            return _currentUser.User?.Id is Guid userId
+                ? (await _authService.GetAccessibleCaIdsAsync(userId, Capabilities.CaManage)).ToHashSet()
+                : [];
         }
 
         /// <summary>
-        /// Creates a new CRL scheduled job. Requires <c>CaOperator</c> + step-up MFA
+        /// Creates a new CRL scheduled job. Requires <c>CaAdmin</c> (<c>ca.manage</c>) + step-up MFA
         /// (<see cref="StepUpOps.CreateCrlSchedule"/>) and verifies the caller can
         /// access the target CA's space. A second full schedule for the CA certificate, or a
         /// second delta one, is refused with 409 (<see cref="ErrorCodes.CrlScheduleDuplicate"/>).
@@ -134,7 +149,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpPost]
         [Authorize]
-        [RequireCaCapability(Capabilities.CertRevoke, CaTarget.CaCertificate, "request.CaCertificateId")]
+        [RequireCaCapability(Capabilities.CaManage, CaTarget.CaCertificate, "request.CaCertificateId")]
         [RequireStepUp(StepUpOps.CreateCrlSchedule)]
         public async Task<IActionResult> Create([FromBody] CreateCrlConfigurationRequest request)
         {
@@ -204,7 +219,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// Updates a CRL scheduled job. Requires <c>CaOperator</c> + step-up MFA
+        /// Updates a CRL scheduled job. Requires <c>CaAdmin</c> (<c>ca.manage</c>) + step-up MFA
         /// (<see cref="StepUpOps.UpdateCrlSchedule"/>) and enforces the space fence.
         /// Captures before/after snapshots in the audit payload so changes to schedule
         /// cadence/overlap/delta config are reviewable. Failure paths (cross-space or
@@ -213,7 +228,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// </summary>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpPut("{id:guid}")]
-        [Authorize(Policy = "CaOperator")]
+        [Authorize(Policy = "CaAdmin")]
         [RequireStepUp(StepUpOps.UpdateCrlSchedule, "id")]
         public async Task<IActionResult> Update(Guid id, [FromBody] UpdateCrlConfigurationRequest request)
         {
@@ -257,14 +272,14 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// Toggles the enabled flag on a CRL scheduled job. Requires <c>CaOperator</c> +
+        /// Toggles the enabled flag on a CRL scheduled job. Requires <c>CaAdmin</c> (<c>ca.manage</c>) +
         /// step-up MFA (<see cref="StepUpOps.ToggleCrlSchedule"/>) and enforces the
         /// space fence. Toggling is treated as a sensitive operation because disabling
         /// CRL generation silently degrades revocation freshness for an entire CA.
         /// </summary>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpPut("{id:guid}/status")]
-        [Authorize(Policy = "CaOperator")]
+        [Authorize(Policy = "CaAdmin")]
         [RequireStepUp(StepUpOps.ToggleCrlSchedule, "id")]
         public async Task<IActionResult> SetStatus(Guid id, [FromBody] CrlScheduleStatusRequest request)
         {
@@ -296,7 +311,7 @@ namespace ModularCA.API.Controllers.v1.Admin
 
         /// <summary>
         /// Deletes a CRL scheduled job under which no CRL was ever published, such as a duplicate
-        /// made by mistake. Requires <c>CaOperator</c> + step-up MFA
+        /// made by mistake. Requires <c>CaAdmin</c> (<c>ca.manage</c>) + step-up MFA
         /// (<see cref="StepUpOps.DeleteCrlSchedule"/>) and enforces the space fence. A schedule
         /// with CRLs is refused with 409 (<see cref="ErrorCodes.CrlScheduleHasCrls"/>); disable
         /// it instead. Captures the deleted resource's identifying fields in the audit payload so
@@ -304,7 +319,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// </summary>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpDelete("{id:guid}")]
-        [Authorize(Policy = "CaOperator")]
+        [Authorize(Policy = "CaAdmin")]
         [RequireStepUp(StepUpOps.DeleteCrlSchedule, "id")]
         public async Task<IActionResult> Delete(Guid id)
         {
@@ -372,12 +387,12 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// A delete of a schedule with published CRLs is refused for that row (status
         /// <c>refused</c>, with the reason and code), as the single delete is. Any other failed row
         /// carries a generic message and the correlation id under which its exception is logged,
-        /// not the exception's message. Requires <c>CaOperator</c>.
+        /// not the exception's message. Requires <c>CaAdmin</c> (<c>ca.manage</c>).
         /// </summary>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpPost("bulk")]
         [Authorize]
-        [RequireCaCapability(Capabilities.CertRevoke, CaTarget.CrlConfigurations, "request.Actions")]
+        [RequireCaCapability(Capabilities.CaManage, CaTarget.CrlConfigurations, "request.Actions")]
         public async Task<IActionResult> BulkUpdate([FromBody] BulkCrlScheduleRequest request, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
         {
             await _currentUser.EnsureLoadedAsync();

@@ -151,7 +151,7 @@ export const adminSsh: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: 'Array of SSH certificates, each as one element of the per-key certificate list, with its key in sshCaKey { id, name, fingerprint, certificateAuthorityId }. Empty when nothing matches, and past the last page. The answer carries no total: a page shorter than pageSize is the last.',
-        notes: 'This is the list behind the SSH tab of Leaf Certificates in the administration console. Only the SSH CA keys whose certificate authority the caller holds cert.view on, inside the caller\'s space fence, are listed, so the route never answers for a key the caller may not view. The per-key list above is kept. Downloading and revoking a certificate ask more than this list does: cert.revoke on the certificate\'s own SSH CA.',
+        notes: 'This is the list behind the SSH tab of Leaf Certificates in the management console. Only the SSH CA keys whose certificate authority the caller holds cert.view on, inside the caller\'s space fence, are listed, so the route never answers for a key the caller may not view. The per-key list above is kept. Downloading and revoking a certificate ask more than this list does: cert.revoke on the certificate\'s own SSH CA.',
     },
     {
         method: 'GET',
@@ -222,7 +222,7 @@ export const adminSsh: ApiEndpoint[] = [
         method: 'DELETE',
         path: '/api/v1/admin/ssh/ca-keys/{id}',
         summary: 'Disable an SSH CA key and revoke all active certificates issued by it. Requires step-up MFA. If the CA\'s space requires key ceremonies, initiates a ceremony instead.',
-        auth: 'Authorize (CaOperator)',
+        auth: 'Authorize (CaAdmin)',
         category: 'Admin SSH',
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },

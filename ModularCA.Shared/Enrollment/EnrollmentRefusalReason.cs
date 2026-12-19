@@ -123,7 +123,8 @@ public enum EnrollmentRefusalReason
     /// Issuance refused the request on the certificate profile's own rules — a validity window
     /// that resolves to nothing, a key or an extension the profile will not sign. The only refusal
     /// reached after the request row exists, which is why the row is marked rejected rather than
-    /// left waiting.
+    /// left waiting. Also a certificate profile the system keeps for its own certificates (a CA's
+    /// OCSP responder, TSA or CMP signer), refused before any row is written.
     /// </summary>
     IssuanceRefusedByProfile = 23,
 

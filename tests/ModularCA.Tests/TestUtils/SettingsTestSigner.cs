@@ -4,11 +4,13 @@ using ModularCA.Shared.Signing;
 namespace ModularCA.Tests.TestUtils;
 
 /// <summary>
-/// A signer that does the one thing the settings store asks of one: wrap and unwrap a
-/// <see cref="SecretKind.SettingSecret"/> bound to its setting, under
-/// <see cref="SigningPurpose.Configuration"/>. The blobs are real version 2 envelopes under a key
-/// made up for the test, so a blob read from the wrong place fails here as it does in the real
-/// signer, whose own behaviour is in <c>SigningServiceContractTests</c>.
+/// A signer that does the two things the settings store and the ACME external account binding
+/// keys ask of one: wrap and unwrap a <see cref="SecretKind.SettingSecret"/> bound to its setting,
+/// under <see cref="SigningPurpose.Configuration"/>, and a <see cref="SecretKind.AcmeEabKey"/>
+/// bound to its row, under <see cref="SigningPurpose.AcmeExternalAccount"/>. The blobs are real
+/// envelopes under a key made up for the test, version 2 for a setting and version 3, the current
+/// seal, for an account key, so a blob read from the wrong place fails here as it does in the
+/// real signer, whose own behaviour is in <c>SigningServiceContractTests</c>.
 /// </summary>
 internal sealed class SettingsTestSigner : ISigningService
 {
@@ -30,6 +32,11 @@ internal sealed class SettingsTestSigner : ISigningService
         var ciphertext = new byte[secret.Length];
         var tag = new byte[WrappedSecretEnvelope.TagLength];
         using var gcm = new AesGcm(_key, WrappedSecretEnvelope.TagLength);
+        if (kind == SecretKind.AcmeEabKey)
+        {
+            gcm.Encrypt(nonce, secret, ciphertext, tag, WrappedSecretEnvelope.SealedAssociatedData(kind, _keyId, binding));
+            return Task.FromResult(WrappedSecretEnvelope.BuildSealed(kind, _keyId, binding, salt, nonce, ciphertext, tag));
+        }
         gcm.Encrypt(nonce, secret, ciphertext, tag, WrappedSecretEnvelope.AssociatedData(kind, _keyId, binding));
         return Task.FromResult(WrappedSecretEnvelope.Build(kind, _keyId, binding, salt, nonce, ciphertext, tag));
     }
@@ -59,7 +66,8 @@ internal sealed class SettingsTestSigner : ISigningService
     {
         if (Unreachable)
             throw new SigningRefusedException(SigningRefusalReason.SignerUnavailable, "The signer cannot be reached.");
-        if (kind != SecretKind.SettingSecret || context.Purpose != SigningPurpose.Configuration)
+        if (!(kind == SecretKind.SettingSecret && context.Purpose == SigningPurpose.Configuration)
+            && !(kind == SecretKind.AcmeEabKey && context.Purpose == SigningPurpose.AcmeExternalAccount))
             throw new SigningRefusedException(SigningRefusalReason.PurposeNotPermitted, $"A {context.Purpose} context does not handle a {kind}.");
     }
 
@@ -75,6 +83,11 @@ internal sealed class SettingsTestSigner : ISigningService
     public Task<byte[]> ExportKeyAsync(KeyRef key, ExportWrap wrap, SigningContext context, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     public Task<IReadOnlyList<KeyInfo>> ListKeysAsync(SigningContext context, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     public Task RetireKeyAsync(KeyRef key, SigningContext context, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-    public Task<byte[]> WrapSecretAsync(SecretKind kind, byte[] secret, SigningContext context, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-    public Task<byte[]> UnwrapSecretAsync(byte[] wrapped, SigningContext context, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    /// <summary>Refused, as the real signer refuses it: both kinds this signer handles are kept in a named place.</summary>
+    public Task<byte[]> WrapSecretAsync(SecretKind kind, byte[] secret, SigningContext context, CancellationToken cancellationToken = default)
+        => throw new SigningRefusedException(SigningRefusalReason.OperationUnsupported, $"A {kind} is wrapped for the place it is kept in; none was named.");
+
+    /// <summary>Refused, as for <see cref="WrapSecretAsync"/>.</summary>
+    public Task<byte[]> UnwrapSecretAsync(byte[] wrapped, SigningContext context, CancellationToken cancellationToken = default)
+        => throw new SigningRefusedException(SigningRefusalReason.OperationUnsupported, "A secret this signer handles is unwrapped for the place it is kept in; none was named.");
 }

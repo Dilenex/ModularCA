@@ -799,8 +799,8 @@ public class CsrService : ICsrService
                 from sp in _dbContext.SigningProfiles.AsNoTracking()
                 join ca in _dbContext.CertificateAuthorities.AsNoTracking() on sp.IssuerId equals ca.CertificateId
                 where signingProfileIds.Contains(sp.Id)
-                select new { sp.Id, ca.Name }).ToListAsync())
-            .GroupBy(x => x.Id).ToDictionary(g => g.Key, g => g.First().Name);
+                select new { sp.Id, ca.Name, CaId = ca.Id }).ToListAsync())
+            .GroupBy(x => x.Id).ToDictionary(g => g.Key, g => (g.First().Name, g.First().CaId));
 
         var issuedIds = pendingRequests.Select(r => r.IssuedCertificateId).OfType<Guid>().Distinct().ToList();
         var issued = issuedIds.Count == 0
@@ -830,6 +830,7 @@ public class CsrService : ICsrService
                 catch (JsonException) { sans = new List<string>(); }
             }
 
+            (string Name, Guid CaId)? issuingCa = pendingRequest.SigningProfileId is { } sp && caNames.TryGetValue(sp, out var found) ? found : null;
             var request = new CertRequestDto
             {
                 RequestId = pendingRequest.Id,
@@ -857,7 +858,8 @@ public class CsrService : ICsrService
                 RequestProfileId = pendingRequest.RequestProfileId,
                 RequestProfileName = pendingRequest.RequestProfileId is { } rp ? requestProfileNames.GetValueOrDefault(rp) : null,
                 CertificateProfileName = pendingRequest.CertProfileId is { } cp ? certProfileNames.GetValueOrDefault(cp) : null,
-                CertificateAuthorityName = pendingRequest.SigningProfileId is { } sp ? caNames.GetValueOrDefault(sp) : null,
+                CertificateAuthorityName = issuingCa?.Name,
+                CertificateAuthorityId = issuingCa?.CaId,
                 ApprovalCount = pendingRequest.ApprovalCount,
                 RequiredCount = pendingRequest.Status is "PendingApproval" or "PartiallyApproved"
                     ? await RequestApprovals.RequiredCountAsync(_dbContext, profiles, pendingRequest)

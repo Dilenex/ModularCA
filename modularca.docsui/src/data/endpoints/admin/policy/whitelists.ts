@@ -77,7 +77,7 @@ export const adminWhitelists: ApiEndpoint[] = [
         method: 'POST',
         path: '/api/v1/admin/whitelists',
         summary: 'Create a new IP access list rule. Requires step-up MFA.',
-        auth: 'Authorize (cert.revoke on the CA named in the body)',
+        auth: 'Authorize (ca.manage on the CA named in the body)',
         category: 'Admin IP Access Lists',
         requestBody: [
             { name: 'name', type: 'string', required: true, description: 'Operator-facing label for the new rule' },
@@ -100,7 +100,7 @@ export const adminWhitelists: ApiEndpoint[] = [
         method: 'PUT',
         path: '/api/v1/admin/whitelists/{id}',
         summary: 'Update mutable fields on an existing IP access list rule. Requires step-up MFA. Only provided fields are modified.',
-        auth: 'Authorize (CaOperator)',
+        auth: 'Authorize (CaAdmin)',
         category: 'Admin IP Access Lists',
         requestBody: [
             { name: 'name', type: 'string', required: false, description: 'New operator-facing label' },
@@ -120,7 +120,7 @@ export const adminWhitelists: ApiEndpoint[] = [
         method: 'DELETE',
         path: '/api/v1/admin/whitelists/{id}',
         summary: 'Delete an IP access list rule. Requires step-up MFA. Built-in rules cannot be deleted.',
-        auth: 'Authorize (CaOperator)',
+        auth: 'Authorize (CaAdmin)',
         category: 'Admin IP Access Lists',
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
@@ -133,7 +133,7 @@ export const adminWhitelists: ApiEndpoint[] = [
         method: 'POST',
         path: '/api/v1/admin/whitelists/bulk-delete',
         summary: 'Delete several IP access list rules in one request, under one step-up token. Requires step-up MFA.',
-        auth: 'Authorize (cert.revoke on the CA of every rule named)',
+        auth: 'Authorize (ca.manage on the CA of every rule named)',
         category: 'Admin IP Access Lists',
         requestBody: [
             { name: 'ids', type: 'guid[]', required: true, description: 'The rules to delete. At least one; duplicates are ignored.' },
@@ -150,7 +150,7 @@ export const adminWhitelists: ApiEndpoint[] = [
         method: 'POST',
         path: '/api/v1/admin/whitelists/bulk-set-enabled',
         summary: 'Enable or disable several IP access list rules in one request, under one step-up token. Requires step-up MFA.',
-        auth: 'Authorize (cert.revoke on the CA of every rule named)',
+        auth: 'Authorize (ca.manage on the CA of every rule named)',
         category: 'Admin IP Access Lists',
         requestBody: [
             { name: 'ids', type: 'guid[]', required: true, description: 'The rules to change. At least one; duplicates are ignored.' },

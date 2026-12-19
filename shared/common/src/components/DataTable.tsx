@@ -20,8 +20,8 @@ import { AUTO_REFRESH_SECONDS, autoRefreshDue, autoRefreshLabel } from '../table
 import { Chevron } from './Chevron';
 import { Drawer } from './Drawer';
 import { sortRows } from '../tableSort';
-import { findRows, rowCountLabel } from '../tableFind';
-import { tableColumnTracks } from '../tableTracks';
+import { findRows, pagerHasPages, rowCountLabel } from '../tableFind';
+import { defaultColumnWidth, tableColumnTracks, tableFitWidth, tableFits } from '../tableTracks';
 import type { SortSpec } from '../tableQuery';
 import { CARD_PANEL_ATTRIBUTE, cardLayout, cardTapOpens, sortFromOptionValue, sortOptionValue, type CardRole } from '../tableCard';
 import { useNarrowScreen } from '../hooks/useNarrowScreen';
@@ -51,6 +51,8 @@ export interface DataTableColumn<Row> {
      * the flex column gets any. Set false to keep a column at its default in every table.
      */
     grow?: boolean;
+    /** The column holds a date and time: it is wide enough for the whole value ("Dec 18, 2026, 04:59 PM") and does not grow. */
+    dateTime?: boolean;
     /** Allow drag-resizing (default true). */
     resizable?: boolean;
     /** Allow hiding via the columns menu (default true). */
@@ -82,7 +84,7 @@ export interface DataTableBulkAction<Row> {
     /** Only enabled when exactly one row is selected (e.g. Edit). */
     single?: boolean;
     variant?: 'default' | 'danger' | 'primary';
-    /** Optional per-row guard; when it returns false for any selected row the action is disabled. */
+    /** Optional per-row guard; when it returns false for any selected row the action is disabled, and when it is false for every row that can be ticked the action is left out. */
     enabledFor?: (row: Row) => boolean;
 }
 
@@ -102,15 +104,33 @@ export interface DataTableProps<Row> {
     /** Offer a find box that narrows the rows already loaded, by the text of every column.
      *  Not for a table whose parent pages or filters on the server. */
     findable?: boolean;
-    /** The table's own "+ New" button. Sits at the right end of the header's second line. */
+    /**
+     * Server mode: the text in the table's own find box. With `onSearchChange` the box is the
+     * parent's, which filters on the server (debouncing as it likes); `findable` is then ignored.
+     */
+    search?: string;
+    /** Server mode: the reader typed in the find box. */
+    onSearchChange?: (text: string) => void;
+    /** Placeholder of the server-mode find box: what it searches. */
+    searchPlaceholder?: string;
+    /** How many rows the list holds before the page's own filters. When it differs from the row count, the title's count reads "(3 of 4)". */
+    unfilteredCount?: number;
+    /**
+     * Whether the frame is as wide as its columns (from `md` up; the whole width on a phone)
+     * rather than the whole width. Left unset, a table with no `flex` column fits.
+     */
+    fit?: boolean;
+    /** The table's own "+ New" button: at the right end of the selection line, or of the header's first line when there is none. */
     toolbarAction?: React.ReactNode;
+    /** Controls that change what the table shows, such as a date field, on the header's first line before the table's own tools. Not for "+ New". */
+    headerControls?: React.ReactNode;
     /** Asks the parent to load the rows again. When given, the header shows a Refresh button and
      *  an auto-refresh switch, and the rows stay on screen while they reload. For tables whose
      *  rows appear without the reader doing anything: logs. */
     onRefresh?: () => void;
     /** Seconds between automatic refreshes while the switch is on. */
     autoRefreshSeconds?: number;
-    /** Show selection checkboxes + bulk-action toolbar. */
+    /** Show selection checkboxes + bulk-action toolbar; the toolbar is left out while there is no row to tick and nothing ticked. */
     selectable?: boolean;
     /** With `selectable`: which rows can be ticked. A row that cannot shows no checkbox and is left out of "select all". */
     rowSelectable?: (row: Row) => boolean;
@@ -132,8 +152,8 @@ export interface DataTableProps<Row> {
     /** Drawer header title for a row (used with renderDrawer). */
     drawerTitle?: (row: Row) => React.ReactNode;
     /** Full-page detail route for a row. Shown as an "Open full page" CTA in the drawer, or
-     *  navigated to directly on row-click when no drawer is provided. */
-    detailPath?: (row: Row) => string;
+     *  navigated to directly on row-click when no drawer is provided. Null for a row with no page. */
+    detailPath?: (row: Row) => string | null;
 
     /* ── cross-page selection (server-paginated tables) ── */
     /** Controlled selection. When provided, the parent owns the selected key set and DataTable
@@ -186,7 +206,8 @@ const EMPTY_SET: Set<string> = new Set();
 
 /* ── component ────────────────────────────────────────────────────────────── */
 export function DataTable<Row>({
-    tableId, renamedColumns, columns, rows: loadedRows, rowKey, loading, error, empty, title, findable, toolbarAction, onRowClick: onRowOpen,
+    tableId, renamedColumns, columns, rows: loadedRows, rowKey, loading, error, empty, title, findable: findableProp, toolbarAction, onRowClick: onRowOpen,
+    search, onSearchChange, searchPlaceholder, unfilteredCount, fit: fitProp, headerControls,
     onRefresh, autoRefreshSeconds = AUTO_REFRESH_SECONDS,
     selectable, rowSelectable, bulkActions, exportFileName, disableExport, renderExpanded,
     renderDrawer, drawerTitle, detailPath,
@@ -196,6 +217,8 @@ export function DataTable<Row>({
 }: DataTableProps<Row>) {
     const navigate = useNavigate();
 
+    const serverFind = !!onSearchChange;
+    const findable = !!findableProp && !serverFind;
     const [typed, setTyped] = useState('');
     const rows = useMemo(() => (findable ? findRows(loadedRows, columns, typed) : loadedRows), [findable, loadedRows, columns, typed]);
 
@@ -288,8 +311,17 @@ export function DataTable<Row>({
     // A table that can be refreshed keeps its rows on screen while they reload; any other shows
     // "Loading…" in their place, as does a refreshable one that has no rows yet.
     const busy = !!loading && (!onRefresh || loadedRows.length === 0);
-    // A table that holds nothing has no layout to arrange and no rows to export. One a server or its page filters can come back empty and fill again, so it keeps its buttons.
-    const bare = !loading && !error && loadedRows.length === 0 && totalCount == null && !onExport && !selectable;
+    // A table that holds nothing has no layout to arrange, no rows to export and none to tick. One a server or its page filters can come back empty and fill again, so it keeps its buttons.
+    const holdsNothing = !loading && !error && loadedRows.length === 0 && totalCount == null && !onExport;
+    const bare = holdsNothing && !selectable;
+    // The selection line only where a row can be ticked or something is: an empty table, or an
+    // empty page of one a server pages, offers nothing to act on.
+    const tickable = useMemo(() => (rowSelectable ? loadedRows.filter(rowSelectable) : loadedRows), [loadedRows, rowSelectable]);
+    const selecting = !!selectable && !error && (tickable.length > 0 || selected.size > 0 || !!allMatchingSelected);
+    // An action no row here could take is left out, not shown dimmed: Delete where every row is built-in.
+    const offeredActions = useMemo(
+        () => (bulkActions ?? []).filter((a) => !a.enabledFor || selected.size > 0 || tickable.some(a.enabledFor)),
+        [bulkActions, tickable, selected.size]);
 
     /* auto-refresh: the reader's choice per table, kept with the table's layout */
     const refreshRef = useRef(onRefresh); refreshRef.current = onRefresh;
@@ -314,7 +346,7 @@ export function DataTable<Row>({
     const onResizeStart = (e: React.MouseEvent, col: DataTableColumn<Row>) => {
         e.preventDefault(); e.stopPropagation();
         const el = headerRefs.current[col.key];
-        const startWidth = el ? Math.round(el.getBoundingClientRect().width) : (prefs.widths[col.key] ?? col.defaultWidth ?? 120);
+        const startWidth = el ? Math.round(el.getBoundingClientRect().width) : (prefs.widths[col.key] ?? defaultColumnWidth(col));
         dragRef.current = { key: col.key, startX: e.clientX, startWidth, w: startWidth };
         setDragging(true);
     };
@@ -365,10 +397,20 @@ export function DataTable<Row>({
     // why we don't use content-driven `max-content`, which would let rows compute different widths).
     const tableMinWidth = useMemo(() => {
         let min = (hasRowOpen ? 32 : 0) + (selectable ? 36 : 0);
-        for (const c of visibleCols) min += flexKeys.has(c.key) ? (c.minWidth ?? 80) : (widthFor(c) ?? c.defaultWidth ?? 120);
+        for (const c of visibleCols) min += flexKeys.has(c.key) ? (c.minWidth ?? 80) : (widthFor(c) ?? defaultColumnWidth(c));
         return min;
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [visibleCols, selectable, hasRowOpen, prefs.widths, flexKeys, dragging]);
+
+    // A fitted frame (tableFits) is as wide as its columns; its floor keeps that width while it
+    // loads or is empty. Its 2px are the frame's border.
+    const fits = tableFits(visibleCols, fitProp);
+    const fitFloor = useMemo(
+        () => tableFitWidth(visibleCols, widthFor, (hasRowOpen ? 32 : 0) + (selectable ? 36 : 0)) + 2,
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [visibleCols, selectable, hasRowOpen, prefs.widths, dragging]);
+    // In a fitted frame, text that is not a column (a notice, an open row's panel) wraps at the columns' width rather than widening the frame.
+    const wrapAtColumns = fits ? 'w-0 min-w-full' : '';
 
     /* column visibility menu */
     const [menuOpen, setMenuOpen] = useState(false);
@@ -412,11 +454,13 @@ export function DataTable<Row>({
                 : 'bg-raised text-ink border-line-strong hover:bg-hover';
 
     return (
-        <div className="bg-raised border border-line rounded-lg overflow-hidden">
+        <div className={`bg-raised border border-line rounded-lg overflow-hidden ${fits ? 'md:w-fit max-w-full' : ''}`}
+            style={fits ? { minWidth: `min(${fitFloor}px, 100%)` } : undefined}>
             {/* header, first line: what the table is, and the tools for looking at it */}
             <div className="px-3 py-2 border-b border-line flex items-center justify-between gap-2 flex-wrap">
-                <h3 className="text-sm font-semibold text-ink min-h-[28px] flex items-center gap-1">{title}<span className={`text-ink-muted font-normal ${title ? '' : 'text-xs'}`}>{rowCountLabel(!!title, rows.length, loadedRows.length, totalCount)}</span></h3>
+                <h3 className="text-sm font-semibold text-ink min-h-[28px] flex items-center gap-1">{title}<span className={`text-ink-muted font-normal ${title ? '' : 'text-xs'}`}>{rowCountLabel(!!title, rows.length, loadedRows.length, totalCount, unfilteredCount)}</span></h3>
                 <div data-tour="table-tools" className="flex items-center gap-2 max-md:flex-wrap max-md:gap-y-3">
+                    {headerControls}
                     {onRefresh && (
                         <>
                             <label className="inline-flex items-center gap-1.5 text-xs text-ink-muted cursor-pointer select-none"
@@ -435,6 +479,12 @@ export function DataTable<Row>({
                         <input type="search" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Find in this table"
                             aria-label={title ? `Find in ${title}` : 'Find in this table'}
                             className="w-48 max-md:w-auto max-md:flex-1 max-md:min-w-0 px-2.5 py-1 text-xs bg-raised border border-line-strong rounded text-ink placeholder-ink-faint focus:outline-none focus:border-accent" />
+                    )}
+                    {serverFind && (
+                        <input type="search" value={search ?? ''} onChange={(e) => onSearchChange!(e.target.value)} placeholder={searchPlaceholder ?? 'Find'}
+                            title={searchPlaceholder}
+                            aria-label={title ? `Find in ${title}` : 'Find in this table'}
+                            className="w-64 max-md:w-auto max-md:flex-1 max-md:min-w-0 px-2.5 py-1 text-xs bg-raised border border-line-strong rounded text-ink placeholder-ink-faint focus:outline-none focus:border-accent" />
                     )}
                     {/* Cards have no header row to click: the sortable columns are a picker. */}
                     {narrow && sortableCols.length > 0 && (
@@ -488,13 +538,14 @@ export function DataTable<Row>({
                             {exporting ? 'Exporting…' : 'Export CSV'}
                         </button>
                     )}
+                    {!selecting && toolbarAction}
                 </div>
             </div>
 
-            {/* header, second line: what can be done with the ticked rows, and "+ New" at the right */}
-            {(selectable || toolbarAction) && (
+            {/* header, second line: what can be done with the ticked rows, and "+ New" at the right.
+                With nothing to tick there is no second line, and "+ New" ends the first. */}
+            {selecting && (
                 <div data-tour="table-selection" className="px-3 py-1.5 border-b border-line flex items-center gap-2 flex-wrap min-h-[36px]">
-                    {selectable && (<>
                     {/* Cards have no header row: its select-all checkbox is here instead. */}
                     {narrow && !busy && !error && rows.length > 0 && (
                         <label className="inline-flex items-center gap-2 text-xs text-ink cursor-pointer select-none">
@@ -508,12 +559,12 @@ export function DataTable<Row>({
                     </span>
                     {detailPath && (
                         <button disabled={selected.size !== 1}
-                            onClick={() => { const row = selectedRows[0]; if (row) navigate(detailPath(row)); }}
+                            onClick={() => { const to = selectedRows[0] ? detailPath(selectedRows[0]) : null; if (to) navigate(to); }}
                             className={`px-2.5 py-1 text-xs rounded border transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${bulkBtnCls()}`}>
                             Details
                         </button>
                     )}
-                    {bulkActions?.map((a) => {
+                    {offeredActions.map((a) => {
                         const disabled = selected.size === 0 || (a.single && selected.size !== 1) || (a.enabledFor ? !selectedRows.every(a.enabledFor) : false);
                         return (
                             <button key={a.label} disabled={disabled} onClick={() => a.onClick(selectedRows)}
@@ -524,8 +575,7 @@ export function DataTable<Row>({
                     })}
                     {selected.size > 0
                         ? <button onClick={clearSelection} className="text-xs text-ink-muted hover:underline">Deselect</button>
-                        : <span className="text-xs text-ink-faint">{detailPath || bulkActions?.length ? 'Tick rows to act on them.' : 'Tick rows to export only those.'}</span>}
-                    </>)}
+                        : <span className="text-xs text-ink-faint">{detailPath || offeredActions.length ? 'Tick rows to act on them.' : 'Tick rows to export only those.'}</span>}
                     {toolbarAction && <div className="ml-auto flex items-center gap-2">{toolbarAction}</div>}
                 </div>
             )}
@@ -551,10 +601,12 @@ export function DataTable<Row>({
 
             {/* states */}
             {busy && <div className="p-4 text-sm text-ink-muted text-center">Loading…</div>}
-            {error && <div className="p-3"><InlineNotice notice={error} /></div>}
+            {error && <div className="p-3"><div className={wrapAtColumns}><InlineNotice notice={error} /></div></div>}
             {!busy && !loading && !error && rows.length === 0 && (
                 <div className={bare ? 'px-3 py-3 text-xs text-ink-muted' : 'p-6 text-sm text-ink-muted text-center'}>
-                    {loadedRows.length > 0 ? <>Nothing here matches "{typed}". <button onClick={() => setTyped('')} className="text-accent-ink hover:underline">Clear</button></> : (empty || 'No rows')}
+                    <div className={wrapAtColumns}>
+                        {loadedRows.length > 0 ? <>Nothing here matches "{typed}". <button onClick={() => setTyped('')} className="text-accent-ink hover:underline">Clear</button></> : (empty || 'No rows')}
+                    </div>
                 </div>
             )}
 
@@ -575,7 +627,7 @@ export function DataTable<Row>({
                             if (onRowOpen) onRowOpen(r);
                             else if (renderDrawer) setDrawerRow(r);
                             else if (expandable) setExpandedKey((cur) => (cur === k ? null : k));
-                            else if (detailPath) navigate(detailPath(r));
+                            else if (detailPath) { const to = detailPath(r); if (to) navigate(to); }
                         };
                         const onCardClick = hasRowOpen
                             ? (e: React.MouseEvent<HTMLLIElement>) => {
@@ -699,7 +751,7 @@ export function DataTable<Row>({
                                 if (onRowOpen) onRowOpen(r);
                                 else if (renderDrawer) setDrawerRow(r);
                                 else if (expandable) setExpandedKey((cur) => (cur === k ? null : k));
-                                else if (detailPath) navigate(detailPath(r));
+                                else if (detailPath) { const to = detailPath(r); if (to) navigate(to); }
                             }
                             : undefined;
                         return (
@@ -728,7 +780,7 @@ export function DataTable<Row>({
                                 </div>
                                 {isExp && renderExpanded && (
                                     <div className="border-b border-line bg-sunken px-4 py-3" style={{ minWidth: tableMinWidth }}>
-                                        {renderExpanded(r)}
+                                        <div className={wrapAtColumns}>{renderExpanded(r)}</div>
                                     </div>
                                 )}
                             </React.Fragment>
@@ -739,32 +791,35 @@ export function DataTable<Row>({
 
             {/* pager (server mode); none under an empty first page, which has nothing to page through */}
             {paged && !(page === 1 && loadedRows.length === 0 && !totalCount) && (
-                <div className="px-3 py-2 border-t border-line flex items-center justify-between gap-3 flex-wrap text-xs text-ink-muted">
+                <div className="px-3 py-2 border-t border-line flex items-center gap-3 flex-wrap text-xs text-ink-muted">
                     <span>
                         {totalCount != null ? `${totalCount} row${totalCount === 1 ? '' : 's'} · ` : ''}
                         {totalPages != null ? `page ${page} of ${totalPages}` : `page ${page}`}
                     </span>
-                    <span className="flex items-center gap-2">
-                        {pageSizeOptions && onPageSizeChange && pageSize != null && (
-                            <label className="flex items-center gap-1">
-                                <span>Rows</span>
-                                <select value={pageSize} onChange={(e) => onPageSizeChange(Number(e.target.value))}
-                                    className="px-1.5 py-0.5 rounded border border-line-strong bg-raised text-ink">
-                                    {pageSizeOptions.map((n) => <option key={n} value={n}>{n}</option>)}
-                                </select>
-                            </label>
-                        )}
-                        <button onClick={() => onPageChange!(1)} disabled={page! <= 1}
-                            className="px-2 py-1 rounded border border-line-strong bg-raised text-ink hover:bg-hover disabled:opacity-40 disabled:cursor-not-allowed">First</button>
-                        <button onClick={() => onPageChange!(page! - 1)} disabled={page! <= 1}
-                            className="px-2 py-1 rounded border border-line-strong bg-raised text-ink hover:bg-hover disabled:opacity-40 disabled:cursor-not-allowed">Previous</button>
-                        <button onClick={() => onPageChange!(page! + 1)} disabled={totalPages != null ? page! >= totalPages : rows.length < (pageSize ?? 0)}
-                            className="px-2 py-1 rounded border border-line-strong bg-raised text-ink hover:bg-hover disabled:opacity-40 disabled:cursor-not-allowed">Next</button>
-                        {totalPages != null && (
-                            <button onClick={() => onPageChange!(totalPages)} disabled={page! >= totalPages}
-                                className="px-2 py-1 rounded border border-line-strong bg-raised text-ink hover:bg-hover disabled:opacity-40 disabled:cursor-not-allowed">Last</button>
-                        )}
-                    </span>
+                    {/* The buttons follow the count; a single page has nowhere to go and shows none. */}
+                    {pagerHasPages(page!, totalPages, loadedRows.length, pageSize) && (
+                        <span className="flex items-center gap-2">
+                            <button onClick={() => onPageChange!(1)} disabled={page! <= 1}
+                                className="px-2 py-1 rounded border border-line-strong bg-raised text-ink hover:bg-hover disabled:opacity-40 disabled:cursor-not-allowed">First</button>
+                            <button onClick={() => onPageChange!(page! - 1)} disabled={page! <= 1}
+                                className="px-2 py-1 rounded border border-line-strong bg-raised text-ink hover:bg-hover disabled:opacity-40 disabled:cursor-not-allowed">Previous</button>
+                            <button onClick={() => onPageChange!(page! + 1)} disabled={totalPages != null ? page! >= totalPages : rows.length < (pageSize ?? 0)}
+                                className="px-2 py-1 rounded border border-line-strong bg-raised text-ink hover:bg-hover disabled:opacity-40 disabled:cursor-not-allowed">Next</button>
+                            {totalPages != null && (
+                                <button onClick={() => onPageChange!(totalPages)} disabled={page! >= totalPages}
+                                    className="px-2 py-1 rounded border border-line-strong bg-raised text-ink hover:bg-hover disabled:opacity-40 disabled:cursor-not-allowed">Last</button>
+                            )}
+                        </span>
+                    )}
+                    {pageSizeOptions && onPageSizeChange && pageSize != null && (
+                        <label className="flex items-center gap-1">
+                            <span>Rows</span>
+                            <select value={pageSize} onChange={(e) => onPageSizeChange(Number(e.target.value))}
+                                className="px-1.5 py-0.5 rounded border border-line-strong bg-raised text-ink">
+                                {pageSizeOptions.map((n) => <option key={n} value={n}>{n}</option>)}
+                            </select>
+                        </label>
+                    )}
                 </div>
             )}
 
@@ -774,8 +829,8 @@ export function DataTable<Row>({
                     open={!!drawerRow}
                     onClose={() => setDrawerRow(null)}
                     title={drawerRow ? (drawerTitle ? drawerTitle(drawerRow) : 'Details') : ''}
-                    footer={drawerRow && detailPath ? (
-                        <button onClick={() => navigate(detailPath(drawerRow))}
+                    footer={drawerRow && detailPath?.(drawerRow) ? (
+                        <button onClick={() => { const to = detailPath(drawerRow); if (to) navigate(to); }}
                             className={actionButton}>
                             Open full page →
                         </button>

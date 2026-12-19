@@ -48,7 +48,9 @@ public class AdminRoleController(
     }
 
     /// <summary>
-    /// Lists all roles with their capability counts.
+    /// Lists all roles with their capability counts, the capabilities they carry (each once,
+    /// whether held everywhere or for one profile), and how many groups and users hold each
+    /// through an assignment, so a deletion can say what it takes away.
     /// </summary>
     [HttpGet]
     [ProducesResponseType(200)]
@@ -60,6 +62,10 @@ public class AdminRoleController(
             .AsNoTracking()
             .OrderBy(r => r.Name)
             .ToListAsync();
+        var holders = await _db.RoleAssignments.AsNoTracking()
+            .GroupBy(ra => ra.RoleId)
+            .Select(g => new { RoleId = g.Key, Groups = g.Count(ra => ra.GroupId != null), Users = g.Count(ra => ra.UserId != null) })
+            .ToDictionaryAsync(h => h.RoleId);
 
         return Ok(roles.Select(r => new
         {
@@ -69,8 +75,47 @@ public class AdminRoleController(
             r.IsBuiltIn,
             r.SpaceId,
             CapabilityCount = r.Capabilities.Count,
+            CapabilityNames = r.Capabilities.Select(c => c.Capability).Distinct(StringComparer.Ordinal).ToList(),
+            GroupCount = holders.TryGetValue(r.Id, out var h) ? h.Groups : 0,
+            UserCount = h?.Users ?? 0,
             r.CreatedAt
         }));
+    }
+
+    /// <summary>
+    /// The capabilities a role may carry, in plain words and by area
+    /// (<see cref="CapabilityCatalog"/>), with the profile kinds a role may limit one to.
+    /// </summary>
+    [HttpGet("capability-catalog")]
+    [ProducesResponseType(200)]
+    public IActionResult GetCapabilityCatalog() => Ok(new
+    {
+        Areas = CapabilityCatalog.Areas,
+        Capabilities = CapabilityCatalog.Entries,
+        LimitResourceTypes = CapabilityCatalog.LimitResourceTypes,
+    });
+
+    /// <summary>
+    /// Why a capability binding limited to one resource would grant nothing, or null when it is
+    /// usable or not limited: the authorization reads a limited binding only for a profile
+    /// capability (<see cref="CapabilityDescription.Limitable"/>) on a certificate, signing or
+    /// request profile that exists, and a type without an id is never read as a limit.
+    /// </summary>
+    private async Task<string?> LimitProblemAsync(string capability, string? resourceType, Guid? resourceId)
+    {
+        if (resourceType == null && resourceId == null)
+            return null;
+        if (CapabilityCatalog.Describe(capability) is not { Limitable: true })
+            return $"'{capability}' cannot be limited to one resource; only the profile capabilities can.";
+        if (resourceType == null || resourceId == null || !CapabilityCatalog.LimitResourceTypes.Contains(resourceType, StringComparer.Ordinal))
+            return $"A limited capability names a profile: a resource type of {string.Join(", ", CapabilityCatalog.LimitResourceTypes)} and its id.";
+        var exists = resourceType switch
+        {
+            "CertProfile" => await _db.CertProfiles.AnyAsync(p => p.Id == resourceId),
+            "SigningProfile" => await _db.SigningProfiles.AnyAsync(p => p.Id == resourceId),
+            _ => await _db.RequestProfiles.AnyAsync(p => p.Id == resourceId),
+        };
+        return exists ? null : $"No {resourceType} with ID {resourceId} exists.";
     }
 
     /// <summary>
@@ -155,8 +200,10 @@ public class AdminRoleController(
     /// Updates a role's name and description. Built-in roles cannot be renamed. Requires
     /// step-up MFA because every assignment that references this role inherits the change.
     /// Adding or removing a controlled capability on an assigned role is system-super only (403 otherwise).
-    /// When a capability is removed, the SSH certificates of users who may no longer request from
-    /// their SSH CA are revoked.
+    /// An added binding limited to a resource the authorization never reads it on is refused (400,
+    /// <see cref="ModularCA.Shared.Errors.ErrorCodes.RoleCapabilityLimitUnusable"/>); bindings the
+    /// role already holds are kept as they are. When a capability is removed, the SSH
+    /// certificates of users who may no longer request from their SSH CA are revoked.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id:guid}")]
@@ -209,6 +256,11 @@ public class AdminRoleController(
             if (removedControlled.Count > 0
                 && await GuardControlledRoleChangeAsync(id, removedControlled, removing: true) is { } removeDenied)
                 return removeDenied;
+            foreach (var c in toAdd)
+            {
+                if (await LimitProblemAsync(c.Capability, c.ResourceType, c.ResourceId) is { } problem)
+                    return BadRequest(new { error = problem, code = ModularCA.Shared.Errors.ErrorCodes.RoleCapabilityLimitUnusable });
+            }
         }
 
         if (request.Name != null)
@@ -257,6 +309,8 @@ public class AdminRoleController(
     /// Requires step-up MFA because adding a capability to a role IS a role update — every existing
     /// assignment of this role inherits the new capability.
     /// Built-in roles are refused; adding a controlled capability to an assigned role is system-super only.
+    /// A binding limited to a resource the authorization never reads it on is refused (400,
+    /// <see cref="ModularCA.Shared.Errors.ErrorCodes.RoleCapabilityLimitUnusable"/>).
     /// The assigned-role check runs under the same row lock on the role that role assignment takes.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
@@ -278,6 +332,8 @@ public class AdminRoleController(
 
         if (!Capabilities.All.Contains(request.Capability))
             return BadRequest(new { error = $"Unknown capability '{request.Capability}'. Must be one of: {string.Join(", ", Capabilities.All)}" });
+        if (await LimitProblemAsync(request.Capability, request.ResourceType, request.ResourceId) is { } limitProblem)
+            return BadRequest(new { error = limitProblem, code = ModularCA.Shared.Errors.ErrorCodes.RoleCapabilityLimitUnusable });
 
         var duplicate = await _db.RoleCapabilities.AnyAsync(c =>
             c.RoleId == id &&

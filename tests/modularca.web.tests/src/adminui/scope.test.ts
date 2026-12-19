@@ -14,7 +14,7 @@ import {
 const caA = { id: 'a', label: 'ca-a', name: 'A', isSshCa: false, spaceId: 't1', spaceName: 'Space One', spaceSlug: 'one', capabilities: [Capabilities.CaManage] };
 const caB = { id: 'b', label: 'ca-b', name: 'B', isSshCa: false, spaceId: 't1', spaceName: 'Space One', spaceSlug: 'one', capabilities: [Capabilities.CertRequest] };
 const caC = { id: 'c', label: 'ca-c', name: 'C', isSshCa: false, spaceId: 't2', spaceName: 'Space Two', spaceSlug: 'two', capabilities: [Capabilities.CaManage] };
-const scopeA = { kind: 'ca' as const, caId: 'a', label: 'ca-a', spaceId: 't1', spaceSlug: 'one' };
+const scopeA = { kind: 'ca' as const, caId: 'a', label: 'ca-a', name: 'A', spaceId: 't1', spaceSlug: 'one' };
 const spaceOne = { kind: 'space' as const, spaceId: 't1', slug: 'one', name: 'Space One' };
 
 const operator: EffectiveCapabilities = { system: [], cas: [caA, caB] };
@@ -82,7 +82,8 @@ describe('scope helpers', () => {
     it('label and compare scopes by what they name', () => {
         expect(scopeLabel(ALL_SCOPE)).toBe('All CAs');
         expect(scopeLabel(MINE_SCOPE)).toBe('Mine');
-        expect(scopeLabel(scopeA)).toBe('ca-a');
+        expect(scopeLabel(scopeA)).toBe('A');
+        expect(scopeLabel({ ...scopeA, name: undefined })).toBe('ca-a');
         expect(sameScope({ ...scopeA, label: 'x' }, { ...scopeA, label: 'y' })).toBe(true);
         expect(sameScope(scopeA, { ...scopeA, caId: 'b' })).toBe(false);
         expect(sameScope(spaceOne, { ...spaceOne, name: 'renamed' })).toBe(true);
@@ -126,7 +127,7 @@ describe('space scope', () => {
 describe('instance CA scope (no space)', () => {
     const signing = { id: 'sys', label: 'system-signing-ca', name: 'System Signing CA', isSshCa: false, spaceId: null, spaceName: '', spaceSlug: '', capabilities: [Capabilities.CaManage] };
     const caps: EffectiveCapabilities = { system: [], cas: [caC, signing, caA] };
-    const instanceScope = { kind: 'ca' as const, caId: 'sys', label: 'system-signing-ca', spaceId: null, spaceSlug: '' };
+    const instanceScope = { kind: 'ca' as const, caId: 'sys', label: 'system-signing-ca', name: 'System Signing CA', spaceId: null, spaceSlug: '' };
 
     it('has a null space and no slug', () => {
         expect(caScope(signing)).toEqual(instanceScope);

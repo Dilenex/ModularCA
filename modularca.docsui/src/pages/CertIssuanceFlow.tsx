@@ -55,7 +55,7 @@ export default function CertIssuanceFlow() {
                     several channels:
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-4">
-                    <li><strong>Management console:</strong> Request Certificate, at /admin/certificates/request. This makes a request; it is issued from Pending Requests</li>
+                    <li><strong>Management console:</strong> Request Certificate, at /admin/certificates/request. This makes a request; it is issued from Certificate Requests</li>
                     <li><strong>Self-service:</strong> Request Certificate, at /user/request</li>
                     <li><strong>REST API:</strong> POST /api/v1/user/requests makes a request; POST /api/v1/admin/certificates/issue issues one that is waiting</li>
                     <li><strong>ACME:</strong> the CSR arrives when the client finalizes its order</li>
@@ -69,7 +69,7 @@ export default function CertIssuanceFlow() {
                     Whether a request needs approval is a setting of the request profile it was made under:
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-4">
-                    <li><strong>Approval required:</strong> the request waits on the Pending Requests page and is refused at issuance until it has the approvals it needs</li>
+                    <li><strong>Approval required:</strong> the request waits on the Certificate Requests page and is refused at issuance until it has the approvals it needs</li>
                     <li><strong>No approval required:</strong> the request is pending, and an operator of the CA can issue it as it is</li>
                     <li><strong>A child profile</strong> cannot switch off the approval its parent profile requires</li>
                 </ul>

@@ -113,7 +113,7 @@ public sealed class CaCryptoperiodTests
     // ── Profiles asking for more time than the certificate has left ─────────────────────────
 
     /// <summary>
-    /// A profile has no default validity, so every request gets its maximum and is shortened from
+    /// A profile with no default validity gives every request its maximum, which is shortened from
     /// the day the CA has less than that left. The notice waits until a certificate issued now
     /// would lose a tenth of the profile's maximum.
     /// </summary>
@@ -518,6 +518,34 @@ public sealed class CaCryptoperiodTests
 
         Assert.Empty(report.Advisories);
         Assert.Equal("TLS Server", report.Facts.LongestProfileName);
+    }
+
+    /// <summary>
+    /// The latest expiry the CA has issued says when it is one of its own service certificates,
+    /// which end with the CA and outlast its end-entity profiles; a leaf is not marked.
+    /// </summary>
+    [Fact]
+    public async Task The_latest_expiry_says_when_it_is_a_service_certificate()
+    {
+        var (db, ca, _, now) = FreshIntermediate();
+        using var __ = db;
+        var tsaProfile = db.CertProfiles.Single(p => p.Name == InfrastructureCertProfiles.Tsa.DefaultProfileName);
+        var leaf = new CertificateEntity { CertificateId = Guid.NewGuid(), SerialNumber = "0a01", SubjectDN = "CN=leaf.example.com", Issuer = "CN=Fresh Intermediate", IssuerCertificateId = ca.CertificateId, NotBefore = now, NotAfter = now.AddDays(397) };
+        var tsa = new CertificateEntity { CertificateId = Guid.NewGuid(), SerialNumber = "0a02", SubjectDN = "CN=Fresh Intermediate TSA", Issuer = "CN=Fresh Intermediate", IssuerCertificateId = ca.CertificateId, NotBefore = now, NotAfter = now.AddYears(10).AddMinutes(-5), CertProfileId = tsaProfile.Id };
+        db.Certificates.Add(leaf);
+        db.SaveChanges();
+        var service = new CaLifecycleService(db, new SystemConfig());
+
+        var leafOnly = (await service.DescribeAsync([ca], now))[ca.Id];
+        db.Certificates.Add(tsa);
+        db.SaveChanges();
+        var withService = (await service.DescribeAsync([ca], now))[ca.Id];
+
+        Assert.Equal(leaf.NotAfter, leafOnly.Facts.LatestIssuedNotAfter);
+        Assert.False(leafOnly.Facts.LatestIssuedIsServiceCertificate);
+        Assert.Equal(tsa.NotAfter, withService.Facts.LatestIssuedNotAfter);
+        Assert.True(withService.Facts.LatestIssuedIsServiceCertificate);
+        Assert.Equal(leafOnly.Advisories.Select(a => a.Reason), withService.Advisories.Select(a => a.Reason));
     }
 
     [Fact]

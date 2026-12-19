@@ -28,16 +28,17 @@ public interface ICeremonyQuorumGuard
 {
     /// <summary>
     /// The accounts that could approve a ceremony of <paramref name="operationType"/> in
-    /// <paramref name="spaceId"/> (null for the instance) with <paramref name="parametersJson"/>,
-    /// without <paramref name="initiatorUserId"/>.
+    /// <paramref name="spaceId"/> (null for the instance) with <paramref name="parametersJson"/> and
+    /// <paramref name="targetEntityId"/>, without <paramref name="initiatorUserId"/>.
     /// </summary>
-    Task<IReadOnlySet<Guid>> EligibleApproversAsync(string operationType, Guid? spaceId, string? parametersJson, Guid initiatorUserId);
+    Task<IReadOnlySet<Guid>> EligibleApproversAsync(string operationType, Guid? spaceId, string? parametersJson, Guid initiatorUserId, string? targetEntityId = null);
 
     /// <summary>
     /// Throws <see cref="CeremonyQuorumUnreachableException"/> when fewer accounts than
-    /// <paramref name="requiredApprovals"/> could approve the ceremony.
+    /// <paramref name="requiredApprovals"/> could approve the ceremony, counted with the target it
+    /// will be stored with, as the approve endpoint will count them.
     /// </summary>
-    Task EnsureReachableAsync(string operationType, Guid? spaceId, string? parametersJson, Guid initiatorUserId, int requiredApprovals);
+    Task EnsureReachableAsync(string operationType, Guid? spaceId, string? parametersJson, Guid initiatorUserId, int requiredApprovals, string? targetEntityId = null);
 
     /// <summary>
     /// For a pending ceremony: the approvals it still needs against the accounts that could still
@@ -52,21 +53,27 @@ public interface ICeremonyQuorumGuard
 /// approve endpoint applies to that kind of ceremony, read from the account's holdings
 /// (<see cref="ControlledTierResolver"/>) without any worn badge:
 /// <list type="bullet">
-/// <item>Controlled-user change: holds a tier that dominates the affected tier, is not the user it
-/// changes, and for a promotion did not reset the credentials of an account it promotes (unless
-/// system-super).</item>
+/// <item>Controlled-user change: holds a tier that dominates the affected tier (an administrator
+/// or manager of its scope; no operator tier dominates any), is not the user it changes, and for a
+/// promotion did not reset the credentials of an account it promotes (unless system-super).</item>
 /// <item>Instance policy change: <c>system.manage</c> at system scope.</item>
 /// <item>Space policy change: <c>system.manage</c> at system scope, or space-wide in the space
-/// together with <c>ca.manage</c> for the space.</item>
-/// <item>Every other ceremony (CA and SSH CA creation, SSH CA deletion, CA revocation):
-/// <c>system.manage</c> or <c>ca.manage</c> at system scope, or <c>ca.manage</c> space-wide in the
-/// ceremony's space. An instance ceremony has no space-wide holders.</item>
+/// together with <c>ca.approve</c> for the space.</item>
+/// <item>Every other ceremony (CA and SSH CA creation, SSH CA deletion, CA revocation, renewal,
+/// re-key, key retirement and cross-certification): <c>system.manage</c> or <c>ca.approve</c> at
+/// system scope, or <c>ca.approve</c> space-wide in the ceremony's space; and for a ceremony of a
+/// space acting on an existing CA of that same space (<see cref="CeremonySubjectCas"/>),
+/// <c>ca.approve</c> on that CA. An instance ceremony has no space-wide holders. <c>ca.manage</c> alone starts these
+/// ceremonies but approves none.</item>
 /// </list>
 /// A tier held through a soft-deleted CA or space does not count.
 /// </summary>
 public sealed class CeremonyQuorumGuard(ModularCADbContext db) : ICeremonyQuorumGuard
 {
     private const string ControlledUserChange = "ControlledUserChange";
+
+    /// <summary>The capabilities whose tiers count for a CA or policy ceremony: the approve endpoint asks for <c>ca.approve</c>.</summary>
+    private static readonly string[] CeremonyApproverCapabilities = [Capabilities.SystemManage, Capabilities.CaApprove];
 
     /// <summary>True for the ceremonies a scope's <c>RequireKeyCeremony</c> switch opens.</summary>
     public static bool IsGovernedByRequirement(string operationType)
@@ -85,13 +92,16 @@ public sealed class CeremonyQuorumGuard(ModularCADbContext db) : ICeremonyQuorum
                 && MayApproveInScope(tiers, spaceId));
 
     /// <inheritdoc />
-    public async Task<IReadOnlySet<Guid>> EligibleApproversAsync(string operationType, Guid? spaceId, string? parametersJson, Guid initiatorUserId)
+    public async Task<IReadOnlySet<Guid>> EligibleApproversAsync(string operationType, Guid? spaceId, string? parametersJson, Guid initiatorUserId, string? targetEntityId = null)
     {
-        var rule = RuleFor(operationType, spaceId, parametersJson);
+        var subjects = operationType == ControlledUserChange || !IsGovernedByRequirement(operationType)
+            ? null
+            : await CeremonySubjectCas.ResolveAsync(db, operationType, spaceId, parametersJson, targetEntityId);
+        var rule = RuleFor(operationType, spaceId, parametersJson, subjects);
         if (rule == null)
             return new HashSet<Guid>();
 
-        var holdings = await LiveHoldingsAsync();
+        var holdings = await LiveHoldingsAsync(operationType == ControlledUserChange ? null : CeremonyApproverCapabilities);
         var candidates = holdings
             .GroupBy(h => h.UserId)
             .Where(g => g.Key != initiatorUserId && rule(g.Key, g.Select(h => h.Tier).ToList()))
@@ -107,11 +117,34 @@ public sealed class CeremonyQuorumGuard(ModularCADbContext db) : ICeremonyQuorum
             .ToHashSet();
     }
 
+    /// <summary>
+    /// The parameters of a change to an instance-wide privileged account (a system administrator's
+    /// or operator's: the minted tier is <see cref="ControlledTierLevel.SystemAdmin"/>), for asking
+    /// who could approve one. Names no target, so nobody is left out as the changed account.
+    /// </summary>
+    public static string SystemTierChangeParameters() => JsonSerializer.Serialize(new ControlledUserChangeParameters
+    {
+        ChangeType = "UpdateIdentity",
+        MintedTierLevel = (int)ControlledTierLevel.SystemAdmin,
+    });
+
+    /// <summary>
+    /// The accounts <see cref="EligibleApproversAsync"/> counts for a controlled-user change at the
+    /// system-admin tier that names no target (<see cref="SystemTierChangeParameters"/>), without
+    /// <paramref name="excludeUserId"/> (<see cref="Guid.Empty"/> leaves nobody out). An upper
+    /// bound on who could approve one real change: that check also leaves out the account being
+    /// changed, uses the tier the change mints (an operator-only account's is lower, a super's
+    /// higher), and on a promotion leaves out who recently reset the promoted account's
+    /// credentials. For what the console says, never for a decision.
+    /// </summary>
+    public Task<IReadOnlySet<Guid>> SystemTierChangeApproversAsync(Guid excludeUserId)
+        => EligibleApproversAsync(ControlledUserChange, null, SystemTierChangeParameters(), excludeUserId);
+
     /// <inheritdoc />
-    public async Task EnsureReachableAsync(string operationType, Guid? spaceId, string? parametersJson, Guid initiatorUserId, int requiredApprovals)
+    public async Task EnsureReachableAsync(string operationType, Guid? spaceId, string? parametersJson, Guid initiatorUserId, int requiredApprovals, string? targetEntityId = null)
     {
         var required = Math.Max(1, requiredApprovals);
-        var eligible = (await EligibleApproversAsync(operationType, spaceId, parametersJson, initiatorUserId)).Count;
+        var eligible = (await EligibleApproversAsync(operationType, spaceId, parametersJson, initiatorUserId, targetEntityId)).Count;
         if (eligible >= required)
             return;
 
@@ -131,7 +164,7 @@ public sealed class CeremonyQuorumGuard(ModularCADbContext db) : ICeremonyQuorum
     public async Task<CeremonyReach> AssessPendingAsync(KeyCeremonyEntity ceremony)
     {
         var approved = ApprovedBy(ceremony.ApprovalsJson);
-        var eligible = await EligibleApproversAsync(ceremony.OperationType, ceremony.SpaceId, ceremony.ParametersJson, ceremony.InitiatedByUserId);
+        var eligible = await EligibleApproversAsync(ceremony.OperationType, ceremony.SpaceId, ceremony.ParametersJson, ceremony.InitiatedByUserId, ceremony.TargetEntityId);
         return new CeremonyReach(
             Math.Max(0, Math.Max(1, ceremony.RequiredApprovals) - approved.Count),
             eligible.Count(id => !approved.Contains(id)));
@@ -139,9 +172,11 @@ public sealed class CeremonyQuorumGuard(ModularCADbContext db) : ICeremonyQuorum
 
     /// <summary>
     /// The approval rule for a ceremony, over an account's id and live tiers. Null when nobody can
-    /// approve: a controlled-user ceremony whose parameters cannot be read.
+    /// approve: a controlled-user ceremony whose parameters cannot be read. <paramref name="subjects"/>
+    /// are the CAs a CA ceremony acts on, whose CA-scoped approvers also count; null for none.
     /// </summary>
-    private static Func<Guid, IReadOnlyCollection<ControlledTier>, bool>? RuleFor(string operationType, Guid? spaceId, string? parametersJson)
+    private static Func<Guid, IReadOnlyCollection<ControlledTier>, bool>? RuleFor(string operationType, Guid? spaceId, string? parametersJson,
+        IReadOnlyList<CeremonySubjectCas.Subject>? subjects = null)
     {
         switch (operationType)
         {
@@ -171,14 +206,18 @@ public sealed class CeremonyQuorumGuard(ModularCADbContext db) : ICeremonyQuorum
             case nameof(CeremonyType.SpacePolicyChange) or nameof(CeremonyType.InstancePolicyChange):
                 return (_, tiers) => MayApprovePolicyChange(tiers, spaceId);
             default:
-                return (_, tiers) => MayApproveInScope(tiers, spaceId);
+                return (_, tiers) => MayApproveInScope(tiers, spaceId)
+                    || (subjects is { Count: > 0 } cas && cas.All(ca => tiers.Any(t => t.Level == ControlledTierLevel.CaOperator && t.CaId == ca.CaId)));
         }
     }
 
-    /// <summary>Every holding of every live account, without those held through a soft-deleted CA or space.</summary>
-    private async Task<List<ControlledHolding>> LiveHoldingsAsync()
+    /// <summary>
+    /// Every holding of every live account, without those held through a soft-deleted CA or space;
+    /// only the tiers <paramref name="capabilities"/> confer when it is set.
+    /// </summary>
+    private async Task<List<ControlledHolding>> LiveHoldingsAsync(IReadOnlyCollection<string>? capabilities)
     {
-        var holdings = await ControlledTierResolver.LoadHoldingsAsync(db, null, null);
+        var holdings = await ControlledTierResolver.LoadHoldingsAsync(db, null, null, capabilities: capabilities);
         var caIds = holdings.Where(h => h.Tier.CaId != null).Select(h => h.Tier.CaId!.Value).Distinct().ToList();
         var liveCas = caIds.Count == 0
             ? []

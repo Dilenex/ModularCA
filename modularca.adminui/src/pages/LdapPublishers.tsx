@@ -137,6 +137,7 @@ export const LdapPublisherManager: React.FC<{ initialCaId?: string }> = ({ initi
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
+    const inScopeCount = publishers.filter((p) => inScope(p.caId)).length;
     const visible = publishers.filter((p) => inScope(p.caId) && (!caFilter || p.caId === caFilter));
 
     const openCreate = () => {
@@ -325,7 +326,7 @@ export const LdapPublisherManager: React.FC<{ initialCaId?: string }> = ({ initi
         { key: 'host', header: 'Host', defaultWidth: 180, exportValue: (p) => `${p.host}:${p.port}`, render: (p) => <span className="data-mono text-ink truncate">{p.host}:{p.port}</span> },
         { key: 'publishes', header: 'Publishes', defaultWidth: 180, exportValue: (p) => publishFlags(p), render: (p) => <span className="text-xs text-ink truncate">{publishFlags(p)}</span> },
         { key: 'update', header: 'Update', defaultWidth: 110, exportValue: (p) => p.updateInterval || '', render: (p) => <span className="data-mono text-ink">{p.updateInterval || '-'}</span> },
-        { key: 'lastUpdated', header: 'Last Published', defaultWidth: 160, exportValue: (p) => p.lastUpdatedUtc ?? '', render: (p) => <span className="text-xs text-ink">{listDate(p.lastUpdatedUtc)}</span> },
+        { key: 'lastUpdated', header: 'Last Published', dateTime: true, defaultWidth: 160, exportValue: (p) => p.lastUpdatedUtc ?? '', render: (p) => <span className="text-xs text-ink">{listDate(p.lastUpdatedUtc)}</span> },
     ];
 
     const bulkActions: DataTableBulkAction<LdapPublisher>[] = [
@@ -365,6 +366,7 @@ export const LdapPublisherManager: React.FC<{ initialCaId?: string }> = ({ initi
                 toolbarAction={<NewButton what="LDAP publisher" open={showCreate} onClick={openCreate} />}
                 title="Publishers"
                 rows={visible}
+                unfilteredCount={inScopeCount}
                 rowKey={(p) => p.id}
                 loading={loading}
                 error={error}

@@ -20,6 +20,12 @@ public class CertificateInventorySummaryModel
     /// <summary>Every end-entity certificate in scope.</summary>
     public int Total { get; set; }
 
+    /// <summary>
+    /// How many of <see cref="Total"/> are a CA's service certificates (OCSP responder, timestamp
+    /// signer, CMP signer), which every count here includes.
+    /// </summary>
+    public int ServiceCertificates { get; set; }
+
     /// <summary>Not revoked and not expired.</summary>
     public int Active { get; set; }
 

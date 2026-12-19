@@ -30,7 +30,8 @@ public sealed class CertificateTemplateEndpointTests
 
     private static Guid ManagerOfB(World w) => w.User("b-manager", w.Group("ca-b-admin", w.B.SpaceId, w.B.CaId, Capabilities.AdministratorTemplate));
 
-    private static Guid SystemOperator(World w) => w.User("sys-operator", w.Group("system-operator", null, null, Capabilities.OperatorTemplate, system: true));
+    /// <summary>A member of a system group holding ca.manage, what the Operator role held before 0.4.7.</summary>
+    private static Guid SystemCaManager(World w) => w.User("sys-ca-manager", w.Group("system-ca-managers", null, null, [Capabilities.CaView, Capabilities.CaManage], system: true));
 
     /// <summary>
     /// Runs every <c>RequireCaCapability</c> filter <paramref name="action"/> declares with
@@ -114,13 +115,19 @@ public sealed class CertificateTemplateEndpointTests
     public async Task A_system_operator_keeps_every_cas_templates()
     {
         var w = new World();
-        var sysOperator = SystemOperator(w);
+        var sysOperator = SystemCaManager(w);
 
         var (_, list) = await SendAsync(w, sysOperator, Get(Controller, "GetAll", "/api/v1/admin/templates"));
         Assert.Contains(w.A.Template.ToString(), list, StringComparison.OrdinalIgnoreCase);
         Assert.Contains(w.B.Template.ToString(), list, StringComparison.OrdinalIgnoreCase);
         Assert.True(await PassesFiltersAsync(w, sysOperator, "Update", new() { ["id"] = w.A.Template, ["request"] = Moving(w.B.CaId) }));
         Assert.True(await PassesFiltersAsync(w, sysOperator, "Delete", new() { ["id"] = w.B.Template }));
+
+        // Since 0.4.7 the built-in system-operator group holds no ca.manage: no templates, no change.
+        var builtInOperator = w.User("sys-operator", w.Group("system-operator", null, null, Capabilities.OperatorTemplate, system: true));
+        var (_, none) = await SendAsync(w, builtInOperator, Get(Controller, "GetAll", "/api/v1/admin/templates"));
+        Assert.DoesNotContain(w.A.Template.ToString(), none, StringComparison.OrdinalIgnoreCase);
+        Assert.False(await PassesFiltersAsync(w, builtInOperator, "Delete", new() { ["id"] = w.B.Template }));
     }
 
     [Fact]

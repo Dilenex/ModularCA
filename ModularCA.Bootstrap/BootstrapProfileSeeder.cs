@@ -193,7 +193,9 @@ public static class BootstrapProfileSeeder
 
     /// <summary>
     /// Creates a certificate profile entity with allowed key algorithms, key sizes,
-    /// signature algorithms, key usages, extended key usages, and validity bounds.
+    /// signature algorithms, key usages, extended key usages, and validity bounds. An end-entity
+    /// profile is given the seeded default validity its maximum allows
+    /// (<see cref="StandardCertProfiles.SeededDefaultFor"/>).
     /// </summary>
     public static void CreateCertProfile(ModularCADbContext db, string certProfileName, string certProfileDescription,
         string[] keyUsage, string[] extendedKeyUsage, bool canBeDeleted, bool isCaProfile,
@@ -220,6 +222,7 @@ public static class BootstrapProfileSeeder
             AllowedSignatureAlgorithms = allowedSignatureAlgorithmsJson,
             ValidityPeriodMin = validityPeriodMin,
             ValidityPeriodMax = validityPeriodMax,
+            ValidityPeriodDefault = StandardCertProfiles.SeededDefaultFor(certProfileName, isCaProfile, validityPeriodMax),
             CreatedAt = DateTime.UtcNow,
             CanBeDeleted = canBeDeleted
         };
@@ -297,7 +300,10 @@ public static class BootstrapProfileSeeder
     /// Enterprise User, Code Signing) with best-practice DN/SAN rules.
     /// Returns a dictionary keyed by profile short name for protocol config assignment. With
     /// <paramref name="pqcOnly"/> the SCEP profile, MDM Device (SCEP), is not seeded: SCEP enrolls
-    /// RSA keys only, and a PQC Only setup does not turn it on.
+    /// RSA keys only, and a PQC Only setup does not turn it on. Each defaults to its certificate
+    /// profile (<see cref="StandardCertProfiles.DefaultForRequestProfile"/>); Enterprise Server (EST)
+    /// defaults to TLS Server and Client and also allows TLS Server
+    /// (<see cref="StandardCertProfiles.AlsoAllowedForRequestProfile"/>).
     /// </summary>
     public static Dictionary<string, RequestProfileEntity> SeedDefaultRequestProfiles(ModularCADbContext db, bool pqcOnly = false)
     {
@@ -489,22 +495,30 @@ public static class BootstrapProfileSeeder
         db.RequestProfiles.Add(codeSigning);
         profiles["CodeSigning"] = codeSigning;
 
-        // Each seeded request profile defaults to the certificate profile made for it. Only the
-        // default is set, not an allowed list: a list would also override the certificate
-        // profile a protocol is configured with.
+        // Each seeded request profile defaults to the certificate profile made for it, and the
+        // protocol configurations seeded with it take that profile (SeedProtocolConfigs), so every
+        // seeded pair is one the request profile allows. With a default alone the request profile
+        // allows that one profile wherever the pair is checked (console requests, tokens, protocol
+        // configuration saves), while a protocol still issues under the profile its own
+        // configuration names. EST also allows TLS Server, its default before TLS Server and
+        // Client (StandardCertProfiles.AlsoAllowedForRequestProfile).
         foreach (var profile in profiles.Values)
         {
             if (StandardCertProfiles.DefaultForRequestProfile.TryGetValue(profile.Name, out var certProfileName))
-                profile.DefaultCertProfileId = db.CertProfiles
-                    .Where(c => c.Name == certProfileName && !c.IsCaProfile)
-                    .Select(c => (Guid?)c.Id)
-                    .FirstOrDefault();
+                profile.DefaultCertProfileId = LeafProfileId(db, certProfileName);
+            if (StandardCertProfiles.AlsoAllowedForRequestProfile.TryGetValue(profile.Name, out var alsoAllowed)
+                && LeafProfileId(db, alsoAllowed) is Guid alsoAllowedId)
+                profile.AllowedCertProfileIds = JsonSerializer.Serialize(new[] { alsoAllowedId });
         }
 
         db.SaveChanges();
         Console.WriteLine($"✓ {profiles.Count} default request profiles seeded ({string.Join(", ", profiles.Values.Select(p => p.Name))}).");
         return profiles;
     }
+
+    /// <summary>The id of the end-entity certificate profile named <paramref name="name"/>, or null when there is none.</summary>
+    private static Guid? LeafProfileId(ModularCADbContext db, string name)
+        => db.CertProfiles.Where(c => c.Name == name && !c.IsCaProfile).Select(c => (Guid?)c.Id).FirstOrDefault();
 
     /// <summary>The certificate profile a PQC Only setup seeds for ML-KEM encryption certificates.</summary>
     public const string EncryptionCertProfileName = "Encryption (ML-KEM)";
@@ -515,7 +529,8 @@ public static class BootstrapProfileSeeder
     /// <summary>
     /// Seeds, for a PQC Only setup, the profiles an ML-KEM encryption certificate is issued under:
     /// the certificate profile <see cref="EncryptionCertProfileName"/> (key usage keyEncipherment,
-    /// extended key usage emailProtection, keys ML-KEM-768 and ML-KEM-1024, at most a year), linked
+    /// extended key usage emailProtection, keys ML-KEM-768 and ML-KEM-1024, at most a year and by
+    /// default 365 days), linked
     /// to <paramref name="signingProfile"/>, and the request profile
     /// <see cref="EncryptionRequestProfileName"/> that defaults to it, for the console and the API:
     /// no protocol configuration names it. Those are the usages the checks of ML-KEM issuance
@@ -542,6 +557,7 @@ public static class BootstrapProfileSeeder
                 AllowedSignatureAlgorithms = "[]",
                 ValidityPeriodMin = StandardCertProfiles.ValidityPeriodMin,
                 ValidityPeriodMax = "P1Y",
+                ValidityPeriodDefault = StandardCertProfiles.SeededDefaultFor(EncryptionCertProfileName, false, "P1Y"),
                 CanBeDeleted = true,
                 CreatedAt = DateTime.UtcNow,
             };
@@ -593,7 +609,12 @@ public static class BootstrapProfileSeeder
     /// enrolls RSA keys only) and the MSAE row starts off. With <paramref name="enrollment"/> false
     /// (a root under which setup made an Issuing CA) every row is written and only OCSP may start
     /// on, and the ACME private-address answer is not applied: the root's revocation answers keep
-    /// working, and an administrator can turn its enrollment protocols on later.
+    /// working, and an administrator can turn its enrollment protocols on later. ACME, EST, SCEP
+    /// and CMP take the certificate profile their request profile designates, its default first,
+    /// when the CA can use it (<see cref="ModularCA.Core.Services.ProtocolDefaults.RequestProfileLeadAsync(ModularCADbContext, Guid, Guid, Guid?, CancellationToken)"/>),
+    /// and <paramref name="certProfile"/> only when it designates none the CA can use, with a
+    /// warning when it designates some, since that pair is one it does not allow; MSAE and
+    /// OCSP, which have no request profile here, take <paramref name="certProfile"/>.
     /// </summary>
     public static void SeedProtocolConfigs(ModularCADbContext db, CertificateAuthorityEntity ca,
         SigningProfileEntity signingProfile, CertProfileEntity certProfile,
@@ -613,8 +634,20 @@ public static class BootstrapProfileSeeder
         foreach (var protocol in protocols)
         {
             Guid? requestProfileId = null;
+            var protocolCertProfile = certProfile;
             if (requestProfiles != null && RequestProfileKeyFor(protocol) is { } key && requestProfiles.TryGetValue(key, out var rp))
+            {
                 requestProfileId = rp.Id;
+                if (ModularCA.Core.Services.ProtocolDefaults.RequestProfileLeads(protocol))
+                {
+                    var lead = ModularCA.Core.Services.ProtocolDefaults.RequestProfileLeadAsync(db, rp.Id, ca.Id, ca.SpaceId).GetAwaiter().GetResult();
+                    if (lead.Profile != null)
+                        protocolCertProfile = lead.Profile;
+                    else if (lead.CannotFollow)
+                        Console.WriteLine($"[WARNING] {protocol} on CA '{ca.Name}': request profile '{rp.Name}' names no certificate profile this CA can use, "
+                            + $"so it was seeded with '{certProfile.Name}', which that request profile does not allow. Its requests still issue; choose an allowed profile under Protocol Config.");
+                }
+            }
 
             var config = new CaProtocolConfigEntity
             {
@@ -624,7 +657,7 @@ public static class BootstrapProfileSeeder
                     && !(pqcOnly && protocol == "MSAE")
                     && ModularCA.Shared.Enrollment.ProtocolCompatibility.RefusalForEnabling(protocol, caKeyAlgorithm) == null,
                 SigningProfileId = signingProfile.Id,
-                CertProfileId = certProfile.Id,
+                CertProfileId = protocolCertProfile.Id,
                 RequestProfileId = requestProfileId,
                 AcmeAllowPrivateAddressValidation = protocol == "ACME" && acmeAllowPrivateAddressValidation
             };
@@ -669,7 +702,9 @@ public static class BootstrapProfileSeeder
     /// when this setup seeded the request profiles), so a CA created
     /// later holds its protocols' requests to the same seeded request profiles setup gives the
     /// first CA (<see cref="RequestProfileKeyFor"/>). One row per protocol that has such a profile,
-    /// switched on and leaving the certificate profile to the built-in rule, as no row would. The
+    /// switched on and naming no certificate profile, so a new CA's protocol takes the one its
+    /// request profile designates, as the first CA's do, when that CA can use it
+    /// (<see cref="ModularCA.Core.Services.ProtocolDefaults.ResolveAsync"/>). The
     /// seeded request profiles are unbound, so every CA can use them, in any space. Nothing is
     /// written when the instance already has a protocol default of its own: an install that has
     /// been set up keeps what it has, and a request profile is never given to a default that has
@@ -1014,10 +1049,12 @@ public static class BootstrapProfileSeeder
 
     /// <summary>
     /// Seeds the purpose-specific end-entity certificate profiles
-    /// (<see cref="StandardCertProfiles"/>: TLS server, device client, user authentication and
-    /// email, code signing) and links each to <paramref name="signingProfile"/>. Idempotent: a
-    /// profile whose name exists is left as it is. An install that predates these gets them from
-    /// migration <c>StandardCertProfiles</c>. Each allows the keys of
+    /// (<see cref="StandardCertProfiles"/>: TLS server, TLS server and client, device client, user
+    /// authentication and email, code signing) and links each to <paramref name="signingProfile"/>.
+    /// Each gets the seeded default validity its maximum allows (<see cref="StandardCertProfiles.SeededDefaultFor"/>).
+    /// Idempotent: a profile whose name exists is left as it is. An install that predates these
+    /// gets them from migrations <c>StandardCertProfiles</c> and <c>TlsServerAndClientAndDefaultValidity</c>,
+    /// with no default validity. Each allows the keys of
     /// <see cref="KeyAlgorithmPolicy.SeededEndEntityKeyAlgorithms"/>, with SLH-DSA-SHA2-128F as
     /// the one SLH-DSA set, and the signatures those keys sign their requests with
     /// (<see cref="SetupAlgorithmLists.EndEntitySignatures"/>); a CA of any key issues under them,
@@ -1048,6 +1085,7 @@ public static class BootstrapProfileSeeder
                 AllowedSignatureAlgorithms = sigAlgorithms,
                 ValidityPeriodMin = StandardCertProfiles.ValidityPeriodMin,
                 ValidityPeriodMax = standard.ValidityPeriodMax,
+                ValidityPeriodDefault = StandardCertProfiles.SeededDefaultFor(standard.Name, false, standard.ValidityPeriodMax),
                 CanBeDeleted = true,
                 CreatedAt = DateTime.UtcNow,
             };
@@ -1190,7 +1228,7 @@ public static class BootstrapProfileSeeder
         var templates = new[]
         {
             ("Administrator", "Full system and CA management access", Capabilities.AdministratorTemplate),
-            ("Operator", "Operational certificate and token management", Capabilities.OperatorTemplate),
+            ("Operator", "Approves, issues and revokes certificates, and approves CA key ceremonies", Capabilities.OperatorTemplate),
             ("Auditor", "Read-only access to certificates, profiles, and audit logs", Capabilities.AuditorTemplate),
             ("Requester", "Certificate request and view access", Capabilities.RequesterTemplate),
         };
@@ -1623,7 +1661,7 @@ public static class BootstrapProfileSeeder
 
         // Assign to all CA-level admin groups
         var caAdminGroups = db.CaGroups
-            .Where(g => g.Grants.Any(gr => gr.Capability == Capabilities.CaManage) && !g.IsSystemGroup)
+            .Where(g => g.TemplateName == "Administrator" && !g.IsSystemGroup)
             .ToList();
         foreach (var group in caAdminGroups)
         {

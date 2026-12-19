@@ -119,14 +119,72 @@ public class AcmeAccountService(ModularCADbContext db) : IAcmeAccountService
         return MapToDto(entity);
     }
 
-    public async Task<AcmeAccountDto> DeactivateAsync(Guid id)
+    /// <inheritdoc />
+    /// <remarks>
+    /// On a relational database each change is a conditional UPDATE on the state it expects, in
+    /// one transaction: the account from valid, orders from pending or ready, authorizations
+    /// from pending, challenges from pending. A finalize that claimed an order (ready to
+    /// processing) first keeps it, and the order completes; one that comes second finds it
+    /// invalid. The in-memory provider, which has neither, gets the same checks on tracked rows;
+    /// it serves the unit tests only.
+    /// </remarks>
+    public async Task<AcmeAccountDto?> DeactivateAsync(Guid id, bool byAdministrator = false)
     {
-        var entity = await _db.AcmeAccounts.FindAsync(id)
-            ?? throw new InvalidOperationException("Account not found.");
+        var valid = nameof(AcmeAccountStatus.Valid);
+        var to = byAdministrator ? nameof(AcmeAccountStatus.Revoked) : nameof(AcmeAccountStatus.Deactivated);
+        var pending = nameof(AcmeOrderStatus.Pending);
+        var ready = nameof(AcmeOrderStatus.Ready);
+        var invalidOrder = nameof(AcmeOrderStatus.Invalid);
+        var pendingAuthz = nameof(AcmeAuthorizationStatus.Pending);
+        var invalidAuthz = nameof(AcmeAuthorizationStatus.Invalid);
+        var pendingChallenge = nameof(AcmeChallengeStatus.Pending);
+        var invalidChallenge = nameof(AcmeChallengeStatus.Invalid);
+        var orderIds = _db.AcmeOrders.Where(o => o.AccountId == id).Select(o => o.Id);
 
-        entity.Status = nameof(AcmeAccountStatus.Deactivated);
-        await _db.SaveChangesAsync();
-        return MapToDto(entity);
+        if (_db.Database.IsRelational())
+        {
+            await using var tx = _db.Database.CurrentTransaction == null ? await _db.Database.BeginTransactionAsync() : null;
+            if (await _db.AcmeAccounts.Where(a => a.Id == id && a.Status == valid)
+                    .ExecuteUpdateAsync(s => s.SetProperty(a => a.Status, to)) != 1)
+                return null;
+            await _db.AcmeOrders.Where(o => o.AccountId == id && (o.Status == pending || o.Status == ready))
+                .ExecuteUpdateAsync(s => s.SetProperty(o => o.Status, invalidOrder));
+            await _db.AcmeAuthorizations.Where(a => orderIds.Contains(a.OrderId) && a.Status == pendingAuthz)
+                .ExecuteUpdateAsync(s => s.SetProperty(a => a.Status, invalidAuthz));
+            await _db.AcmeChallenges.Where(c => c.Status == pendingChallenge
+                    && _db.AcmeAuthorizations.Any(a => a.Id == c.AuthorizationId && a.Status == invalidAuthz && orderIds.Contains(a.OrderId)))
+                .ExecuteUpdateAsync(s => s.SetProperty(c => c.Status, invalidChallenge));
+            if (tx != null)
+                await tx.CommitAsync();
+            // The statements bypass the change tracker; rows it already holds are read again.
+            foreach (var entry in _db.ChangeTracker.Entries()
+                         .Where(e => e.Entity is AcmeAccountEntity or AcmeOrderEntity or AcmeAuthorizationEntity or AcmeChallengeEntity).ToList())
+                await entry.ReloadAsync();
+        }
+        else
+        {
+            var entity = await _db.AcmeAccounts.FindAsync(id);
+            if (entity == null)
+                return null;
+            await _db.Entry(entity).ReloadAsync();
+            if (entity.Status != valid)
+                return null;
+            entity.Status = to;
+            foreach (var order in await _db.AcmeOrders.Where(o => o.AccountId == id && (o.Status == pending || o.Status == ready)).ToListAsync())
+                order.Status = invalidOrder;
+            var ids = await orderIds.ToListAsync();
+            var authorizations = await _db.AcmeAuthorizations.Where(a => ids.Contains(a.OrderId) && a.Status == pendingAuthz).ToListAsync();
+            foreach (var authorization in authorizations)
+                authorization.Status = invalidAuthz;
+            await _db.SaveChangesAsync();
+            var invalidIds = await _db.AcmeAuthorizations.Where(a => ids.Contains(a.OrderId) && a.Status == invalidAuthz).Select(a => a.Id).ToListAsync();
+            foreach (var challenge in await _db.AcmeChallenges.Where(c => invalidIds.Contains(c.AuthorizationId) && c.Status == pendingChallenge).ToListAsync())
+                challenge.Status = invalidChallenge;
+            await _db.SaveChangesAsync();
+        }
+
+        var account = await _db.AcmeAccounts.AsNoTracking().FirstOrDefaultAsync(a => a.Id == id);
+        return account == null ? null : MapToDto(account);
     }
 
     /// <summary>

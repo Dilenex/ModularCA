@@ -11,6 +11,7 @@ import {
 } from './keyPolicy';
 import { PQC_ONLY_CANNOT_ADD, PQC_ONLY_NOT_USED, combineCeilings, pqcOnlyCeiling, pqcOptionState } from '../pqcOnly';
 import { presetsForPqcOnly } from '../policyPresets';
+import { PQC_ONLY_REFUSED } from './profileColumns';
 
 export interface ParentKeyPolicy {
     name: string;
@@ -228,15 +229,21 @@ export const KeyPolicyEditor: React.FC<{
 const valueText = (values: string[] | 'any', anyText: string) =>
     values === 'any' ? <span className="text-ink-muted">{anyText}</span> : values.length ? values.join(', ') : <span className="text-warn">None</span>;
 
-/** Family headings, each followed by one labelled row per value list. */
-const PolicyDescription: React.FC<{ d: KeyPolicyDescription; anyText: string }> = ({ d, anyText }) => {
-    if (d.any) return <span className="text-xs text-warn">{anyText}</span>;
+/**
+ * Family headings, each followed by one labelled row per value list. Under PQC Only a classical
+ * family is dimmed and says the mode refuses it.
+ */
+const PolicyDescription: React.FC<{ d: KeyPolicyDescription; anyText: string; pqcOnly?: boolean }> = ({ d, anyText, pqcOnly }) => {
+    if (d.any) return pqcOnly
+        ? <span className="text-xs text-ink-muted">Any post-quantum key: PQC Only refuses the others</span>
+        : <span className="text-xs text-warn">{anyText}</span>;
     return (
         <div className="mt-1 space-y-2 text-sm">
             {d.families.map((f) => (
-                <div key={f.family}>
+                <div key={f.family} className={pqcOnly && !f.postQuantum ? 'opacity-50' : undefined}>
                     <div className="font-medium text-ink">
                         {f.family}{familyNote(f) && <span className="ml-1.5 text-xs font-normal text-ink-muted">{familyNote(f)}</span>}
+                        {pqcOnly && !f.postQuantum && <span className="ml-1.5 text-xs font-normal text-ink-muted">{PQC_ONLY_REFUSED}</span>}
                     </div>
                     <dl className="grid grid-cols-[6rem_1fr] gap-x-3 gap-y-0.5 pl-3 text-ink">
                         {f.variants.length > 0 && (f.sizes || f.signatures) && (<><dt className="text-xs text-ink-muted">Variants</dt><dd>{f.variants.join(', ')}</dd></>)}
@@ -253,13 +260,16 @@ const PolicyDescription: React.FC<{ d: KeyPolicyDescription; anyText: string }> 
     );
 };
 
-/** Read-only "Keys and signatures": a heading per allowed family with its sizes and signatures. */
-export const KeyPolicySummary: React.FC<{ algorithms: any; sizes: any; signatures: any }> = ({ algorithms, sizes, signatures }) => {
+/**
+ * Read-only "Keys and signatures": a heading per allowed family with its sizes and signatures.
+ * `pqcOnly` marks the classical families the mode refuses where the reader is looking.
+ */
+export const KeyPolicySummary: React.FC<{ algorithms: any; sizes: any; signatures: any; pqcOnly?: boolean }> = ({ algorithms, sizes, signatures, pqcOnly }) => {
     if ([algorithms, sizes, signatures].some((v) => v === undefined || v === null)) {
         return <span className="text-xs text-ink-muted">—</span>;
     }
     const d = describePolicy({ algorithms: parseListField(algorithms), sizes: parseListField(sizes), signatures: parseListField(signatures) });
-    return <PolicyDescription d={d} anyText="Unrestricted — every key and signature is permitted" />;
+    return <PolicyDescription d={d} anyText="Unrestricted — every key and signature is permitted" pqcOnly={pqcOnly} />;
 };
 
 /** Read-only signing profile Allowed Algorithms, grouped by family. */

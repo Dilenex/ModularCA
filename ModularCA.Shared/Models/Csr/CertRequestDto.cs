@@ -57,6 +57,13 @@ namespace ModularCA.Shared.Models.Csr
         /// <summary>The CA that would issue the certificate, by its signing profile; null when the profile names none.</summary>
         public string? CertificateAuthorityName { get; set; }
 
+        /// <summary>
+        /// The id of that CA, or null when the profile names none. The console asks the caller's
+        /// capabilities on it: approving and rejecting need <c>cert.approve</c>, issuing and
+        /// cancelling <c>cert.revoke</c>.
+        /// </summary>
+        public Guid? CertificateAuthorityId { get; set; }
+
         /// <summary>The approvals the request has.</summary>
         public int ApprovalCount { get; set; }
 

@@ -1,313 +1,402 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link, useParams, useNavigate } from 'react-router-dom';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { InlineNotice } from '@shared/components/InlineNotice';
-import { errorNotice } from '@shared-auth/api/notices';
-import { useParams, useNavigate } from 'react-router-dom';
-import { apiGet, apiPutWithMfa, apiDeleteWithMfa } from '../api/client';
+import { errorNotice, STEP_UP_CANCELLED } from '@shared-auth/api/notices';
+import { apiGet, apiPutWithMfa, apiDeleteWithMfa, apiPostWithMfa } from '../api/client';
 import { useToast } from '@shared/context/ToastContext';
 import { useStepUp } from '../components/StepUpMfaContext';
 import { Tag } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import ConfirmModal from '../components/ConfirmModal';
 import { DetailPage, DetailSection } from '../components/DetailPage';
-import { capabilityCategory } from './RoleManagement';
-import type { RoleDetail as RoleDetailModel, RoleCapability } from './RoleManagement';
 import { StepUpOps } from '@shared/generated';
-import { FieldHint, inputClass as inputCls, labelClass as labelCls } from '@shared/components/forms';
-import { actionButtonDanger, actionButtonPrimary } from '@shared/components/actionButtons';
+import { FieldHint, inputClass, labelClass } from '@shared/components/forms';
+import { checkboxInputClass } from '@shared/components/CheckboxList';
+import { actionButton, actionButtonDanger, actionButtonPrimary } from '@shared/components/actionButtons';
+import { useRecordTitle } from '../components/TitleManager';
+import { NOT_ENFORCED_TEXT, PROFILE_KIND_TEXT, catalogByArea, type CapabilityCatalog } from './accessText';
+import { useScrollToHash } from '../hooks/useScrollToHash';
+import {
+    addLimited, bindingKey, bindingsBody, bindingsDiffer, deleteRolesText, holdersText, limitIsRead, limitableEntries, limited, removeBinding,
+    setUnlimited, unlimited, type RoleBinding,
+} from './roleModel';
+import { listDate } from './listDisplay';
 
-const ALL_CAPABILITIES = [
-    'cert.request', 'cert.view', 'cert.revoke', 'cert.reissue', 'cert.approve',
-    'profile.view', 'profile.use', 'profile.manage', 'profile.assign',
-    'token.create', 'token.manage',
-    'ca.view', 'ca.manage',
-    'group.view', 'group.manage', 'user.manage',
-    'audit.view', 'backup.manage', 'system.manage',
-];
-
-
-type CapEdit = { capability: string; resourceType?: string; resourceId?: string };
-
-function formatDate(d: string | null) {
-    if (!d) return '-';
-    return new Date(d).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+interface RoleRecord {
+    id: string;
+    name: string;
+    description: string | null;
+    isBuiltIn: boolean;
+    createdAt: string;
+    capabilities: Array<RoleBinding & { id: string }>;
 }
 
-/// <summary>
-/// Editable detail page for a single role: view its metadata and capabilities, and in edit mode
-/// rename/redescribe the role plus add/remove capabilities. All edits (fields and capability set)
-/// are persisted together via a single step-up-gated Save. Built-in roles are read-only.
-/// </summary>
+interface Assignment {
+    id: string;
+    groupId: string | null;
+    groupName: string | null;
+    groupIsBuiltIn: boolean;
+    isBaseRole: boolean;
+    userId: string | null;
+    userName: string | null;
+}
+
+const PROFILE_LISTS: ReadonlyArray<[string, string]> = [
+    ['CertProfile', '/api/v1/admin/cert-profiles'],
+    ['SigningProfile', '/api/v1/admin/signing-profiles'],
+    ['RequestProfile', '/api/v1/admin/request-profiles'],
+];
+
+/**
+ * One role: what it gives, in plain words by area and where it applies, and who holds it. A
+ * custom role's name, description and capabilities are changed in Edit and saved together; a
+ * capability is held wherever the role applies, or for one profile only where the server reads
+ * such a limit. A built-in role is the same on every instance and is read-only. A role is given
+ * to a custom group here or on the group's page.
+ */
 const RoleDetail: React.FC = () => {
     const { id } = useParams<{ id: string }>();
     const navigate = useNavigate();
     const { showToast } = useToast();
     const { requireStepUp } = useStepUp();
 
-    const [role, setRole] = useState<RoleDetailModel | null>(null);
+    const [role, setRole] = useState<RoleRecord | null>(null);
+    const [catalog, setCatalog] = useState<CapabilityCatalog | null>(null);
+    const [assignments, setAssignments] = useState<Assignment[] | null>(null);
+    const [groups, setGroups] = useState<any[]>([]);
+    const [profiles, setProfiles] = useState<Record<string, Array<{ id: string; name: string }>>>({});
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
     const [refresh, setRefresh] = useState(0);
 
     const [form, setForm] = useState({ name: '', description: '' });
-    const [capsEdit, setCapsEdit] = useState<CapEdit[]>([]);
-    const [initial, setInitial] = useState<{ name: string; description: string; caps: CapEdit[] }>({ name: '', description: '', caps: [] });
-
-    // Add capability state
-    const [newCapability, setNewCapability] = useState('');
-    const [newResourceType, setNewResourceType] = useState('');
-    const [newResourceId, setNewResourceId] = useState('');
-
-    const [confirm, setConfirm] = useState<{ title: string; message: string; action: () => Promise<void> } | null>(null);
+    const [bindings, setBindings] = useState<RoleBinding[]>([]);
+    const [limit, setLimit] = useState({ capability: '', resourceType: 'CertProfile', resourceId: '' });
+    const [groupToGive, setGroupToGive] = useState('');
+    const [giving, setGiving] = useState(false);
+    const [confirm, setConfirm] = useState<{ title: string; message: string; confirmLabel: string; action: () => Promise<void> } | null>(null);
     const [confirmLoading, setConfirmLoading] = useState(false);
+
+    useRecordTitle(role?.name);
+    useScrollToHash(!loading && !!role && assignments !== null);
 
     useEffect(() => {
         let cancelled = false;
         setLoading(true);
         setError(null);
-        apiGet<RoleDetailModel>(`/api/v1/admin/roles/${id}`)
-            .then((r) => {
-                if (cancelled) return;
-                setRole(r);
-                if (r) {
-                    setForm({ name: r.name || '', description: r.description || '' });
-                    const caps: CapEdit[] = (r.capabilities || []).map((c) => ({ capability: c.capability, resourceType: c.resourceType || undefined, resourceId: c.resourceId || undefined }));
-                    setCapsEdit(caps);
-                    setInitial({ name: r.name || '', description: r.description || '', caps });
-                }
-                setLoading(false);
-            })
-            .catch((err) => { if (!cancelled) { setError(errorNotice(err, 'Failed to load role')); setLoading(false); } });
+        Promise.all([
+            apiGet<RoleRecord>(`/api/v1/admin/roles/${id}`),
+            apiGet<CapabilityCatalog>('/api/v1/admin/roles/capability-catalog', { toast: false }).catch(() => null),
+        ]).then(([r, cat]) => {
+            if (cancelled) return;
+            setRole(r);
+            setCatalog(cat);
+            setForm({ name: r.name || '', description: r.description || '' });
+            setBindings((r.capabilities || []).map((c) => ({ capability: c.capability, resourceType: c.resourceType ?? null, resourceId: c.resourceId ?? null })));
+            setLoading(false);
+        }).catch((err) => { if (!cancelled) { setError(errorNotice(err, 'Failed to load role')); setLoading(false); } });
+        apiGet<Assignment[]>(`/api/v1/admin/role-assignments?roleId=${id}`, { toast: false })
+            .then((a) => { if (!cancelled) setAssignments(Array.isArray(a) ? a : []); })
+            .catch(() => { if (!cancelled) setAssignments([]); });
         return () => { cancelled = true; };
     }, [id, refresh]);
 
-    const dirty = JSON.stringify({ name: form.name, description: form.description, caps: capsEdit }) !== JSON.stringify(initial);
+    useEffect(() => {
+        let cancelled = false;
+        apiGet<any>('/api/v1/admin/groups', { toast: false })
+            .then((d) => { if (!cancelled) setGroups(Array.isArray(d) ? d : (d.items || [])); })
+            .catch(() => { });
+        for (const [kind, url] of PROFILE_LISTS) {
+            apiGet<any>(url, { toast: false })
+                .then((d) => { if (!cancelled) setProfiles((p) => ({ ...p, [kind]: (Array.isArray(d) ? d : (d.items || [])).map((x: any) => ({ id: x.id, name: x.name })) })); })
+                .catch(() => { });
+        }
+        return () => { cancelled = true; };
+    }, []);
+
+    const original: RoleBinding[] = useMemo(() => (role?.capabilities || []).map((c) => ({ capability: c.capability, resourceType: c.resourceType ?? null, resourceId: c.resourceId ?? null })), [role]);
+    const profileName = (b: RoleBinding) => (b.resourceType && b.resourceId ? profiles[b.resourceType]?.find((p) => p.id === b.resourceId)?.name : undefined);
+    const limitText = (b: RoleBinding) => {
+        if (!limitIsRead(b, catalog)) return 'A limit the server does not read: it grants nothing. Remove it.';
+        const kind = PROFILE_KIND_TEXT[b.resourceType!] ?? b.resourceType;
+        return `For the ${kind} ${profileName(b) ?? 'that no longer exists'} only`;
+    };
+
+    if (loading) return <div className="p-6 text-sm text-ink-muted">Loading…</div>;
+    if (error) return <div className="p-6"><InlineNotice notice={error} /></div>;
+    if (!role) return (
+        <div className="p-6 space-y-3">
+            <p className="text-sm text-ink-muted">Role not found.</p>
+            <button onClick={() => navigate('/roles')} className={actionButton}>Back to Roles</button>
+        </div>
+    );
+
+    const dirty = form.name !== role.name || form.description !== (role.description || '') || bindingsDiffer(bindings, original);
+    const groupHolders = (assignments ?? []).filter((a) => a.groupId);
+    const userHolders = (assignments ?? []).filter((a) => a.userId);
+    const heldGroupIds = new Set(groupHolders.map((a) => a.groupId));
+    const groupChoices = groups.filter((g) => !g.isAutoGenerated && !heldGroupIds.has(g.id));
 
     const handleSave = async () => {
         try {
-            await apiPutWithMfa(`/api/v1/admin/roles/${id}`, {
-                name: form.name,
-                description: form.description,
-                capabilities: capsEdit.map((c) => ({ capability: c.capability, resourceType: c.resourceType || undefined, resourceId: c.resourceId || undefined })),
-            }, requireStepUp, StepUpOps.UpdateRole, id!);
-            showToast('success', 'Role updated');
+            await apiPutWithMfa(`/api/v1/admin/roles/${id}`, { name: form.name, description: form.description, capabilities: bindingsBody(bindings) },
+                requireStepUp, StepUpOps.UpdateRole, id!);
+            showToast('success', 'Role saved');
             setRefresh((r) => r + 1);
         } catch (err: any) {
-            if (err.message !== 'Step-up MFA cancelled') showToast('error', err.message || 'Failed to update role');
+            if (err.message !== STEP_UP_CANCELLED) showToast('error', errorNotice(err, 'The role was not saved') ?? 'The role was not saved');
             throw err;
         }
     };
 
     const handleCancel = () => {
-        setForm({ name: initial.name, description: initial.description });
-        setCapsEdit(initial.caps);
-        setNewCapability('');
-        setNewResourceType('');
-        setNewResourceId('');
+        setForm({ name: role.name, description: role.description || '' });
+        setBindings(original);
+        setLimit({ capability: '', resourceType: 'CertProfile', resourceId: '' });
     };
 
-    // A resource scope is the pair (type, id). One half alone is not a narrower grant, it is
-    // ignored by the authorization handler, so the Add button refuses the half-filled state
-    // instead of silently saving a capability that applies everywhere.
-    const resourceHalfFilled = (newResourceType.trim() !== '') !== (newResourceId.trim() !== '');
-
-    const addCapability = () => {
-        if (!newCapability || resourceHalfFilled) return;
-        const rt = newResourceType.trim() || undefined;
-        const rid = newResourceId.trim() || undefined;
-        const exists = capsEdit.some((c) => c.capability === newCapability && (c.resourceType || undefined) === rt && (c.resourceId || undefined) === rid);
-        if (!exists) {
-            setCapsEdit((prev) => [...prev, { capability: newCapability, resourceType: rt, resourceId: rid }]);
+    const giveToGroup = async () => {
+        const g = groups.find((x) => x.id === groupToGive);
+        if (!g) return;
+        setGiving(true);
+        try {
+            const res: any = await apiPostWithMfa('/api/v1/admin/role-assignments', {
+                roleId: id, groupId: g.id, spaceId: g.spaceId ?? null, certificateAuthorityId: g.certificateAuthorityId ?? null,
+            }, requireStepUp, StepUpOps.AssignRole);
+            setGroupToGive('');
+            showToast(res?.requiresCeremony ? 'info' : 'success', res?.requiresCeremony ? 'A ceremony was opened to give the role to this group.' : `Given to ${g.displayName || g.name}`);
+            setRefresh((r) => r + 1);
+        } catch (err: any) {
+            if (err.message !== STEP_UP_CANCELLED) showToast('error', errorNotice(err, 'The role was not given') ?? 'The role was not given');
+        } finally {
+            setGiving(false);
         }
-        setNewCapability('');
-        setNewResourceType('');
-        setNewResourceId('');
     };
 
-    const removeCapability = (cap: CapEdit) => {
-        setCapsEdit((prev) => prev.filter((c) => !(c.capability === cap.capability && (c.resourceType || undefined) === (cap.resourceType || undefined) && (c.resourceId || undefined) === (cap.resourceId || undefined))));
+    const takeAway = (a: Assignment) => setConfirm({
+        title: 'Take the role away',
+        message: `Take ${role.name} from ${a.groupName || a.userName}? ${a.groupId ? 'Its members lose' : 'They lose'} what only this role gave.`,
+        confirmLabel: 'Take away',
+        action: async () => {
+            const res: any = await apiDeleteWithMfa(`/api/v1/admin/role-assignments/${a.id}`, requireStepUp, StepUpOps.UnassignRole, a.id);
+            showToast(res?.requiresCeremony ? 'info' : 'success', res?.requiresCeremony ? 'A ceremony was opened to take the role away.' : 'Role taken away');
+            setRefresh((r) => r + 1);
+        },
+    });
+
+    const deleteRole = () => setConfirm({
+        title: 'Delete role',
+        message: deleteRolesText([{ name: role.name, isBuiltIn: false, groupCount: groupHolders.length, userCount: userHolders.length }]),
+        confirmLabel: 'Delete',
+        action: async () => { await apiDeleteWithMfa(`/api/v1/admin/roles/${id}`, requireStepUp, StepUpOps.DeleteRole, id!); navigate('/roles'); },
+    });
+
+    const limitedBindings = limited(bindings);
+    const addLimit = () => {
+        if (!limit.capability || !limit.resourceId) return;
+        setBindings((b) => addLimited(b, { capability: limit.capability, resourceType: limit.resourceType, resourceId: limit.resourceId }));
+        setLimit((l) => ({ ...l, capability: '', resourceId: '' }));
     };
-
-    const deleteRole = () => {
-        if (!role) return;
-        setConfirm({
-            title: 'Delete Role',
-            message: `Delete "${role.name}"? This cannot be undone.`,
-            action: async () => { await apiDeleteWithMfa(`/api/v1/admin/roles/${id}`, requireStepUp, StepUpOps.DeleteRole, id!); navigate('/roles'); },
-        });
-    };
-
-    if (loading) return <div className="p-6 text-sm text-ink-muted">Loading…</div>;
-    if (error) return <InlineNotice notice={error} />;
-    if (!role) return (
-        <div className="p-6 space-y-3">
-            <p className="text-sm text-ink-muted">Role not found.</p>
-            <button onClick={() => navigate('/roles')} className="px-3 py-1.5 text-sm bg-sunken rounded">Back to Roles</button>
-        </div>
-    );
-
-    const viewCaps: RoleCapability[] = role.capabilities || [];
-    const groupedView: Record<string, RoleCapability[]> = {};
-    for (const cap of viewCaps) {
-        const cat = capabilityCategory(cap.capability);
-        (groupedView[cat] ||= []).push(cap);
-    }
-    const groupedEdit: Record<string, CapEdit[]> = {};
-    for (const cap of capsEdit) {
-        const cat = capabilityCategory(cap.capability);
-        (groupedEdit[cat] ||= []).push(cap);
-    }
 
     return (
         <DetailPage
             breadcrumbs={[{ label: 'Roles', to: '/roles' }, { label: role.name }]}
             title={role.name}
-            status={<Tag label={role.isBuiltIn ? 'Built-in' : 'Custom'} />}
-            subtitle={role.description ? role.description : undefined}
+            status={role.isBuiltIn ? <Tag label="Built-in" /> : undefined}
+            subtitle={role.description || undefined}
+            backTo="/roles"
             editable={!role.isBuiltIn}
             onSave={handleSave}
             onCancel={handleCancel}
-            saveDisabled={!dirty || !form.name}
-            actions={!role.isBuiltIn ? (
-                <button onClick={deleteRole} className={actionButtonDanger}>Delete</button>
-            ) : undefined}
+            saveDisabled={!dirty || !form.name.trim()}
+            actions={!role.isBuiltIn ? <button onClick={deleteRole} className={actionButtonDanger}>Delete role</button> : undefined}
         >
-            {(mode) => (<>
-                {mode === 'view' ? (
-                    <DetailSection title="Role">
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
-                            <DetailField label="ID" value={role.id} mono />
-                            <DetailField label="Name" value={role.name} mono />
-                            <DetailField label="Description" value={role.description || '-'} />
-                            <DetailField label="Type" value={role.isBuiltIn ? 'Built-in' : 'Custom'} />
-                            <DetailField label="Created" value={formatDate(role.createdAt)} />
-                            {role.spaceId && <DetailField label="Space" value={role.spaceId} mono />}
-                        </div>
-                    </DetailSection>
-                ) : (
-                    <DetailSection title="Edit Role">
-                        <div className="space-y-4 max-w-2xl">
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                <div>
-                                    <label className={labelCls}>Name</label>
-                                    <input type="text" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className={inputCls} />
-                                </div>
-                                <div>
-                                    <label className={labelCls}>Description</label>
-                                    <input type="text" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className={inputCls} />
-                                </div>
-                            </div>
-                        </div>
-                    </DetailSection>
-                )}
-
-                <DetailSection title={`Capabilities (${mode === 'edit' ? capsEdit.length : viewCaps.length})`}>
-                    {mode === 'edit' && (
-                        <div className="bg-sunken border border-line rounded p-3 mb-4 space-y-2">
-                            <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
-                                <div>
-                                    <label className={labelCls}>Capability</label>
-                                    <select value={newCapability} onChange={(e) => setNewCapability(e.target.value)} className={inputCls}>
-                                        <option value="">Select capability…</option>
-                                        {ALL_CAPABILITIES.map((cap) => <option key={cap} value={cap}>[{capabilityCategory(cap)}] {cap}</option>)}
-                                    </select>
-                                </div>
-                                <div>
-                                    <label className={labelCls}>Resource Type (optional)</label>
-                                    <input type="text" value={newResourceType} onChange={(e) => setNewResourceType(e.target.value)} placeholder="e.g., ca, profile" className={inputCls} aria-describedby="role-resource-scope-hint" />
-                                </div>
-                                <div>
-                                    <label className={labelCls}>Resource ID (optional)</label>
-                                    <input type="text" value={newResourceId} onChange={(e) => setNewResourceId(e.target.value)} placeholder="specific resource ID" className={inputCls} aria-describedby="role-resource-scope-hint" />
-                                </div>
-                            </div>
-                            <FieldHint id="role-resource-scope-hint" tone={resourceHalfFilled ? 'warn' : 'muted'}>
-                                Leave both blank to grant this capability everywhere. Fill both to scope it to one resource, for example type <span className="font-mono">ca</span> with a CA's id grants it on that CA only. Setting one without the other has no effect.
-                                {resourceHalfFilled && ' Fill in the other field or clear this one before adding.'}
-                            </FieldHint>
-                            <button onClick={addCapability} disabled={!newCapability || resourceHalfFilled} className={actionButtonPrimary}>Add Capability</button>
-                        </div>
+            {(mode) => {
+                const held = unlimited(mode === 'edit' ? bindings : original);
+                const shownLimited = limited(mode === 'edit' ? bindings : original);
+                return (<>
+                    {role.isBuiltIn && (
+                        <InlineNotice severity="info" className="max-w-3xl" notice={{
+                            title: 'Built-in role: read-only',
+                            detail: 'Built-in roles are the same on every instance, so their capabilities cannot be changed. Make a custom role for anything else and give it to a custom group.',
+                        }} />
                     )}
 
                     {mode === 'edit' ? (
-                        capsEdit.length === 0 ? (
-                            <div className="text-xs text-ink-muted">No capabilities assigned to this role.</div>
-                        ) : (
-                            Object.entries(groupedEdit).map(([category, caps]) => (
-                                <div key={category} className="mb-3 last:mb-0">
-                                    <div className="flex items-center gap-2 mb-1">
-                                        <Tag label={category} />
-                                        <span className="text-[10px] text-ink-muted">({caps.length})</span>
-                                    </div>
-                                    <div className="bg-sunken border border-line rounded overflow-x-auto">
-                                        <div className="px-3 py-1 border-b border-line max-md:min-w-[520px] grid grid-cols-[1fr_120px_120px_70px] gap-2 text-[10px] text-ink-muted font-semibold">
-                                            <span>Capability</span>
-                                            <span>Resource Type</span>
-                                            <span>Resource ID</span>
-                                            <span></span>
-                                        </div>
-                                        {caps.map((cap) => (
-                                            <div key={`${cap.capability}|${cap.resourceType || ''}|${cap.resourceId || ''}`} className="px-3 py-1.5 border-b border-line last:border-b-0 max-md:min-w-[520px] grid grid-cols-[1fr_120px_120px_70px] gap-2 items-center">
-                                                <span className="text-ink data-mono truncate">{cap.capability}</span>
-                                                <span className="text-xs text-ink-muted">{cap.resourceType || '-'}</span>
-                                                <span className="text-ink-muted data-mono truncate">{cap.resourceId || '-'}</span>
-                                                <button onClick={() => removeCapability(cap)} className="px-2 py-0.5 text-[10px] bg-crit-soft text-crit border border-crit/40 rounded hover:bg-crit/15 hover:text-crit-hover transition-colors">Remove</button>
-                                            </div>
-                                        ))}
-                                    </div>
+                        <DetailSection title="Edit role">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-3xl">
+                                <div>
+                                    <label htmlFor="role-name" className={labelClass}>Name</label>
+                                    <input id="role-name" type="text" maxLength={100} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className={inputClass} />
                                 </div>
-                            ))
-                        )
+                                <div>
+                                    <label htmlFor="role-description" className={labelClass}>Description</label>
+                                    <input id="role-description" type="text" maxLength={500} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className={inputClass} />
+                                </div>
+                            </div>
+                        </DetailSection>
                     ) : (
-                        viewCaps.length === 0 ? (
-                            <div className="text-xs text-ink-muted">No capabilities assigned to this role.</div>
-                        ) : (
-                            Object.entries(groupedView).map(([category, caps]) => (
-                                <div key={category} className="mb-3 last:mb-0">
-                                    <div className="flex items-center gap-2 mb-1">
-                                        <Tag label={category} />
-                                        <span className="text-[10px] text-ink-muted">({caps.length})</span>
-                                    </div>
-                                    <div className="bg-sunken border border-line rounded overflow-x-auto">
-                                        <div className="px-3 py-1 border-b border-line max-md:min-w-[520px] grid grid-cols-[1fr_120px_120px_70px] gap-2 text-[10px] text-ink-muted font-semibold">
-                                            <span>Capability</span>
-                                            <span>Resource Type</span>
-                                            <span>Resource ID</span>
-                                            <span></span>
-                                        </div>
-                                        {caps.map((cap) => (
-                                            <div key={`${cap.capability}|${cap.resourceType || ''}|${cap.resourceId || ''}`} className="px-3 py-1.5 border-b border-line last:border-b-0 max-md:min-w-[520px] grid grid-cols-[1fr_120px_120px_70px] gap-2 items-center">
-                                                <span className="text-ink data-mono truncate">{cap.capability}</span>
-                                                <span className="text-xs text-ink-muted">{cap.resourceType || '-'}</span>
-                                                <span className="text-ink-muted data-mono truncate">{cap.resourceId || '-'}</span>
-                                                <span />
-                                            </div>
-                                        ))}
-                                    </div>
-                                </div>
-                            ))
-                        )
+                        <DetailSection title="Role">
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
+                                {!role.isBuiltIn && <DetailField label="Kind" value="Custom" />}
+                                <DetailField label="Created" value={listDate(role.createdAt)} />
+                                <DetailField label="Held by" value={assignments ? holdersText(groupHolders.length, userHolders.length) : '…'} />
+                            </div>
+                        </DetailSection>
                     )}
-                    {mode === 'view' && !role.isBuiltIn && <p className="text-[11px] text-ink-muted mt-2">Switch to Edit to add or remove capabilities.</p>}
-                    {role.isBuiltIn && <p className="text-[11px] text-ink-muted mt-2">Built-in roles are read-only.</p>}
-                </DetailSection>
 
-                <ConfirmModal
-                    isOpen={!!confirm}
-                    title={confirm?.title || ''}
-                    message={confirm?.message || ''}
-                    confirmLabel="Confirm"
-                    loading={confirmLoading}
-                    onConfirm={async () => {
-                        if (!confirm) return;
-                        setConfirmLoading(true);
-                        try { await confirm.action(); }
-                        catch (err: any) { if (err.message !== 'Step-up MFA cancelled') showToast('error', err.message || 'Operation failed'); }
-                        finally { setConfirmLoading(false); setConfirm(null); }
-                    }}
-                    onCancel={() => setConfirm(null)}
-                />
-            </>)}
+                    <DetailSection title="What it gives">
+                        {!catalog && <InlineNotice severity="warning" notice="The capability list could not be loaded. Reload the page to try again." />}
+                        <div className="space-y-4">
+                            <p className="text-xs text-ink-muted">
+                                Members of a group holding this role get these where the group applies: on its CA, across its space, or on every CA for an instance group.
+                            </p>
+                            {catalogByArea(catalog).map((s) => {
+                                const rows = mode === 'edit' ? s.entries : s.entries.filter((e) => held.has(e.capability));
+                                if (rows.length === 0) return null;
+                                return (
+                                    <div key={s.area}>
+                                        <div className="label-caps text-ink-muted mb-1">{s.area}</div>
+                                        <ul className="divide-y divide-line border border-line rounded bg-ground max-w-2xl">
+                                            {rows.map((e) => (
+                                                <li key={e.capability} className="px-3 py-1.5 text-sm">
+                                                    {mode === 'edit' ? (
+                                                        <label className="flex items-start gap-2 cursor-pointer">
+                                                            <input type="checkbox" className={checkboxInputClass} checked={held.has(e.capability)}
+                                                                onChange={(ev) => setBindings((b) => setUnlimited(b, e.capability, ev.target.checked))} />
+                                                            <span>
+                                                                <span className="text-ink">{e.label}</span>
+                                                                {e.unchecked && <span className="ml-2 text-xs text-ink-muted">{NOT_ENFORCED_TEXT}</span>}
+                                                            </span>
+                                                        </label>
+                                                    ) : (
+                                                        <span className="text-ink">
+                                                            {e.label}
+                                                            {e.unchecked && <span className="ml-2 text-xs text-ink-muted">{NOT_ENFORCED_TEXT}</span>}
+                                                        </span>
+                                                    )}
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    </div>
+                                );
+                            })}
+                            {mode === 'view' && held.size === 0 && shownLimited.length === 0 && <p className="text-sm text-ink-muted">Nothing yet.</p>}
+
+                            {(shownLimited.length > 0 || mode === 'edit') && (
+                                <div>
+                                    <div className="label-caps text-ink-muted mb-1">For one profile only</div>
+                                    {shownLimited.length > 0 && (
+                                        <ul className="divide-y divide-line border border-line rounded bg-ground max-w-2xl">
+                                            {shownLimited.map((b) => (
+                                                <li key={bindingKey(b)} className="px-3 py-1.5 text-sm flex items-center justify-between gap-3">
+                                                    <span>
+                                                        <span className="text-ink">{catalog?.capabilities.find((c) => c.capability === b.capability)?.label ?? b.capability}</span>
+                                                        <span className={`ml-2 text-xs ${limitIsRead(b, catalog) ? 'text-ink-muted' : 'text-warn'}`}>{limitText(b)}</span>
+                                                    </span>
+                                                    {mode === 'edit' && <button type="button" onClick={() => setBindings((x) => removeBinding(x, b))} className={actionButton}>Remove</button>}
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    )}
+                                    {mode === 'edit' && (
+                                        <div className="mt-2 grid grid-cols-1 sm:grid-cols-3 gap-2 max-w-3xl items-end">
+                                            <div>
+                                                <label htmlFor="limit-capability" className={labelClass}>Capability</label>
+                                                <select id="limit-capability" value={limit.capability} onChange={(e) => setLimit({ ...limit, capability: e.target.value })} className={inputClass}>
+                                                    <option value="">Choose…</option>
+                                                    {limitableEntries(catalog).map((c) => <option key={c.capability} value={c.capability}>{c.label}</option>)}
+                                                </select>
+                                            </div>
+                                            <div>
+                                                <label htmlFor="limit-kind" className={labelClass}>Profile kind</label>
+                                                <select id="limit-kind" value={limit.resourceType} onChange={(e) => setLimit({ ...limit, resourceType: e.target.value, resourceId: '' })} className={inputClass}>
+                                                    {(catalog?.limitResourceTypes ?? []).map((t) => <option key={t} value={t}>{PROFILE_KIND_TEXT[t] ?? t}</option>)}
+                                                </select>
+                                            </div>
+                                            <div>
+                                                <label htmlFor="limit-profile" className={labelClass}>Profile</label>
+                                                <select id="limit-profile" value={limit.resourceId} onChange={(e) => setLimit({ ...limit, resourceId: e.target.value })} className={inputClass}>
+                                                    <option value="">Choose…</option>
+                                                    {(profiles[limit.resourceType] ?? []).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                                                </select>
+                                            </div>
+                                            <div className="sm:col-span-3 flex items-center gap-2">
+                                                <button type="button" onClick={addLimit} disabled={!limit.capability || !limit.resourceId} className={actionButton}>Add for this profile</button>
+                                                <FieldHint className="mt-0">Holding a capability for one profile lets members see or use that profile wherever they are.</FieldHint>
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+                    </DetailSection>
+
+                    <div id="held-by" className="scroll-mt-4">
+                    <DetailSection title="Held by">
+                        <div className="space-y-3">
+                            {assignments === null && <p className="text-sm text-ink-muted">Loading…</p>}
+                            {assignments && groupHolders.length === 0 && userHolders.length === 0 && <p className="text-sm text-ink-muted">Nobody holds this role yet.</p>}
+                            {groupHolders.length > 0 && (
+                                <ul className="divide-y divide-line border border-line rounded bg-ground max-w-2xl">
+                                    {groupHolders.map((a) => (
+                                        <li key={a.id} className="px-3 py-1.5 text-sm flex items-center gap-3 flex-wrap">
+                                            <span className="flex items-center gap-2 flex-wrap">
+                                                <Link to={`/groups/${a.groupId}`} className="text-accent-ink hover:underline">{a.groupName || 'A group'}</Link>
+                                                {a.isBaseRole ? <span className="text-xs text-ink-muted">base role</span> : <span className="text-xs text-ink-muted">extra role</span>}
+                                                {a.groupIsBuiltIn && <Tag label="Built-in" />}
+                                            </span>
+                                            {!(a.isBaseRole && a.groupIsBuiltIn) && <button type="button" onClick={() => takeAway(a)} className={actionButton}>Take away</button>}
+                                        </li>
+                                    ))}
+                                </ul>
+                            )}
+                            {userHolders.length > 0 && (
+                                <div className="space-y-1">
+                                    <ul className="divide-y divide-line border border-line rounded bg-ground max-w-2xl">
+                                        {userHolders.map((a) => (
+                                            <li key={a.id} className="px-3 py-1.5 text-sm flex items-center gap-3 flex-wrap">
+                                                <span><Link to={`/users/${a.userId}`} className="text-accent-ink hover:underline">{a.userName || 'An account'}</Link> <span className="text-xs text-ink-muted">assigned directly</span></span>
+                                                <button type="button" onClick={() => takeAway(a)} className={actionButton}>Take away</button>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                    <FieldHint>Roles reach people through groups. These were assigned through the API; give the role to a group instead.</FieldHint>
+                                </div>
+                            )}
+                            <div className="flex items-end gap-2 flex-wrap max-w-xl">
+                                <div className="flex-1 min-w-[12rem]">
+                                    <label htmlFor="role-give-group" className={labelClass}>Give to a group</label>
+                                    <select id="role-give-group" value={groupToGive} onChange={(e) => setGroupToGive(e.target.value)} className={inputClass}>
+                                        <option value="">Choose a custom group…</option>
+                                        {groupChoices.map((g) => <option key={g.id} value={g.id}>{g.displayName || g.name}</option>)}
+                                    </select>
+                                </div>
+                                <button type="button" onClick={giveToGroup} disabled={!groupToGive || giving} className={actionButtonPrimary}>{giving ? 'Giving…' : 'Give role'}</button>
+                            </div>
+                            <FieldHint>Built-in groups are not offered: their roles are fixed so that every instance is set up alike.</FieldHint>
+                        </div>
+                    </DetailSection>
+                    </div>
+
+                    <ConfirmModal
+                        isOpen={!!confirm}
+                        title={confirm?.title || ''}
+                        message={confirm?.message || ''}
+                        confirmLabel={confirm?.confirmLabel || 'Confirm'}
+                        loading={confirmLoading}
+                        onConfirm={async () => {
+                            if (!confirm) return;
+                            setConfirmLoading(true);
+                            try { await confirm.action(); }
+                            catch (err: any) { if (err.message !== STEP_UP_CANCELLED) showToast('error', errorNotice(err, 'The change was not made') ?? 'The change was not made'); }
+                            finally { setConfirmLoading(false); setConfirm(null); }
+                        }}
+                        onCancel={() => setConfirm(null)}
+                    />
+                </>);
+            }}
         </DetailPage>
     );
 };

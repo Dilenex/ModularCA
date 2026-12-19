@@ -397,7 +397,7 @@ rm secret.bin`}</pre>
                 <div className="border-l-4 border-info bg-info-soft p-4 rounded-r">
                     <h3 className="text-lg font-semibold text-ink mb-2">Authentication Routes</h3>
                     <p className="text-ink leading-relaxed">
-                        The User UI includes the same authentication flow as the Admin UI:
+                        The User UI includes the same authentication flow as the Management Console:
                     </p>
                     <ul className="list-disc list-inside space-y-1 text-ink mt-2">
                         <li><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/login</code> — Login form, shared with the management console</li>

@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { readTableQuery } from '@shared/tableQuery';
 import {
-    CERT_LIST_QUERY_DEFAULTS, certListViewValues, effectiveCertStatus, hasCertListFilter, savedViewStatus, withStatusKept,
+    CERT_LIST_QUERY_DEFAULTS, certListFiltered, certListTitle, certListUnfilteredQuery, certListViewValues, effectiveCertStatus, hasCertListFilter, savedViewStatus, withStatusKept,
 } from '@adminui/pages/certListQuery';
 import { sanLines } from '@adminui/pages/certListDisplay';
+import { shortSerial } from '@shared/serial';
 
 /** The Leaf Certificates list's status: active by default, but only for an address with no filter. */
 
@@ -70,5 +71,48 @@ describe('the SANs in the side panel', () => {
         expect(sanLines('["DNS:a.example","Email:x@example.com"]')).toEqual(['DNS:a.example', 'Email:x@example.com']);
         expect(sanLines([{ type: 'DNS', value: 'c.example' }])).toEqual(['DNS:c.example']);
         expect(sanLines(null)).toEqual([]);
+    });
+});
+
+describe('the certificate table says when a filter narrows it', () => {
+    it('counts the active default as a filter, so its count can be lower than the Dashboard\'s', () => {
+        expect(certListFiltered(q(''))).toBe(true);
+        expect(certListFiltered(q('status=active'))).toBe(true);
+        expect(certListFiltered(q('status=all'))).toBe(false);
+        expect(certListFiltered(q('status=all&page=2&sort=subject'))).toBe(false);
+        expect(certListFiltered(q('status=all&search=web01'))).toBe(true);
+        expect(certListFiltered(q('search=web01'))).toBe(true);
+    });
+
+    it('does not count the CA the console scope pins', () => {
+        expect(certListFiltered(q('status=all&caId=ca-1'), 'ca-1')).toBe(false);
+        expect(certListFiltered(q('status=all&caId=ca-2'), 'ca-1')).toBe(true);
+    });
+
+    it('marks the title beside its count only while the count of every certificate is not known', () => {
+        expect(certListTitle(true)).toBe('Certificates · filtered');
+        expect(certListTitle(true, false)).toBe('Certificates · filtered');
+        expect(certListTitle(true, true)).toBe('Certificates');
+        expect(certListTitle(false)).toBe('Certificates');
+    });
+
+    it('counts every certificate in the scope with one row of every status and no other filter', () => {
+        expect(certListUnfilteredQuery(null, null)).toBe('page=1&pageSize=1');
+        expect(certListUnfilteredQuery('ca-1', 'space-1')).toBe('page=1&pageSize=1&caId=ca-1');
+        expect(certListUnfilteredQuery(null, 'space-1')).toBe('page=1&pageSize=1&spaceId=space-1');
+    });
+});
+
+describe('the serial column', () => {
+    it('shows the first 8 and last 4 characters of a long serial', () => {
+        expect(shortSerial('0A1B2C3D4E5F60718293A4B5C6D7E8F9')).toBe('0A1B2C3D…E8F9');
+    });
+
+    it('shortens only past 13 characters, counted in whole octets', () => {
+        expect(shortSerial('0A1B2C3D4E5F60')).toBe('0A1B2C3D…5F60');
+        expect(shortSerial('0A1B2C3D4E5F6')).toBe('00A1B2C3…E5F6');
+        expect(shortSerial('0A1B2C3D4E5F')).toBe('0A1B2C3D4E5F');
+        expect(shortSerial('2C06')).toBe('2C06');
+        expect(shortSerial(null)).toBe('');
     });
 });

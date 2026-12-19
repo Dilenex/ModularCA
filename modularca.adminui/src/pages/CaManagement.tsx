@@ -37,6 +37,8 @@ import { NameConstraintsEditor, type NameConstraintsValue } from '@shared/compon
 import { nameConstraintRowsInvalid, nameConstraintRowsToList } from '@shared/generalNames';
 import { ocspBadgeTitle, ocspStatus } from './ocspReadiness';
 import { listDate } from './listDisplay';
+import { advisoriesOf } from './protocolAdvisories';
+import { servedProtocolsText } from './caDetailTabs';
 import { usePqcOnlyState } from '../hooks/usePqcOnlyState';
 import { publicBaseUrlProblem, publicBaseUrlWarning } from './serviceUrlRules';
 import { isInPqcOnly, pqcChainClassical, pqcOnlyN5, pqcOnlyW6 } from './pqcOnly';
@@ -72,12 +74,33 @@ function caTypeBadge(ca: any): { status: 'active' | 'pending' | 'disabled'; labe
     return { status: 'disabled', label: 'Issuing' };
 }
 
-/* read-only drawer for a CA row */
+/**
+ * The side panel of a CA row: what the row does not show (its OCSP state and why, the protocols
+ * it serves, when its CRL is next due), then the CA's identity, and the way to its full page.
+ * The CRL is read when the panel opens; a reader who may not see CRLs gets no line for it.
+ */
 const CaDrawer: React.FC<{ ca: any }> = ({ ca }) => {
     const cert = ca.certificate;
+    const [crl, setCrl] = useState<{ nextUpdate?: string | null; crlNumber?: number | null } | null | undefined>(undefined);
+    useEffect(() => {
+        let active = true;
+        if (ca.isSshCa || !ca.id) { setCrl(null); return; }
+        apiGet<any[]>('/api/v1/admin/crl-schedules/current', { toast: false })
+            .then((rows) => { if (active) setCrl((Array.isArray(rows) ? rows : []).find((r) => r.caId === ca.id && r.keyGeneration == null) ?? null); })
+            .catch(() => { if (active) setCrl(null); });
+        return () => { active = false; };
+    }, [ca.id, ca.isSshCa]);
+    const ocsp = ocspStatus(ca.ocspResponder);
     return (
         <div className="text-sm">
-            <DetailField label="Name" value={ca.name || ca.subjectDN} />
+            <DetailField label="OCSP" value={ocsp ? (
+                <span className="block">
+                    <StatusBadge status={ocsp.status} label={ocsp.label} />
+                    {ocspBadgeTitle(ca) && <span className="block text-ink-muted mt-1">{ocspBadgeTitle(ca)}</span>}
+                </span>
+            ) : 'Not served'} />
+            <DetailField label="Protocols" value={servedProtocolsText(ca.protocolConfigs, (pc) => advisoriesOf(pc).length > 0)} />
+            {crl !== null && <DetailField label="CRL Next Update" value={crl === undefined ? 'Loading…' : crl.nextUpdate ? listDate(crl.nextUpdate) : 'No CRL published yet'} />}
             <DetailField label="Label" value={ca.label} mono />
             <DetailField label="Type" value={caTypeBadge(ca).label} />
             <DetailField label="Status" value={ca.isEnabled ? 'Enabled' : 'Disabled'} />
@@ -86,7 +109,7 @@ const CaDrawer: React.FC<{ ca: any }> = ({ ca }) => {
             {ca.keyAlgorithm && <DetailField label="Key Algorithm" value={isCompositeMlDsa(ca.keyAlgorithm) ? `${algorithmDisplay(ca.keyAlgorithm)}, experimental` : algorithmDisplay(ca.keyAlgorithm)} />}
             {cert && <DetailField label="Serial" value={displaySerial(cert.serialNumber)} mono />}
             {cert && <DetailField label="Not After" value={formatDate(cert.notAfter)} />}
-            <p className="text-[11px] text-ink-muted pt-3">Open the full page for certificate, protocol and service details.</p>
+            <p className="text-[11px] text-ink-muted pt-3">Open the full page for the certificate, each protocol's profiles and the service certificates.</p>
         </div>
     );
 };
@@ -407,7 +430,7 @@ const X509Authorities: React.FC = () => {
                     : <span className="text-xs text-ink-muted">-</span>;
             } },
         { key: 'children', header: 'Children', defaultWidth: 90, exportValue: (ca) => (ca.children?.length || 0), render: (ca) => <span className="text-xs text-ink-muted">{ca.children?.length || 0}</span> },
-        { key: 'expires', header: 'Expires', card: 'fact', defaultWidth: 160, exportValue: (ca) => formatDate(ca.certificate?.notAfter || ca.notAfter),
+        { key: 'expires', header: 'Expires', dateTime: true, card: 'fact', defaultWidth: 160, exportValue: (ca) => formatDate(ca.certificate?.notAfter || ca.notAfter),
             render: (ca) => <span className="text-xs text-ink-muted" title={formatDate(ca.certificate?.notAfter || ca.notAfter)}>{listDate(ca.certificate?.notAfter || ca.notAfter)}</span> },
     ];
 

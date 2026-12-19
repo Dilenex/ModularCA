@@ -37,6 +37,8 @@ export default defineConfig({
             { find: /^@docsui\//, replacement: fromHere('../../modularca.docsui/src/') },
             // setupui, likewise only for its modules without JSX (pages/rootKey.ts).
             { find: /^@setupui\//, replacement: fromHere('../../modularca.setupui/src/') },
+            // publicui, likewise only for its modules without JSX (pages/publicCa.ts).
+            { find: /^@publicui\//, replacement: fromHere('../../modularca.publicui/src/') },
         ],
     },
     test: {

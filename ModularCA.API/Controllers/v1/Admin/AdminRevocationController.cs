@@ -53,6 +53,8 @@ public class AdminRevocationController(
     /// §5.3.1); the audit row and the response carry <c>previousReason</c> = <c>CertificateHold</c>.
     /// KC-06: when the certificate is a CA cert and the space requires key ceremonies,
     /// a <c>RevokeCa</c> ceremony is created instead of performing immediate revocation.
+    /// Revoking a CA certificate, or opening its ceremony, or a service certificate a CA uses,
+    /// needs <c>ca.manage</c> (<see cref="CaOwnedCertificateForbiddenAsync(Shared.Entities.CertificateEntity)"/>); <c>cert.revoke</c> alone is 403.
     /// Audit findings #32: emits the success-path action type with <c>success=false</c> when
     /// the underlying revocation service throws, so SIEM can correlate failed attempts.
     /// </summary>
@@ -80,6 +82,7 @@ public class AdminRevocationController(
         var cert = await _dbContext.Certificates.AsNoTracking()
             .FirstOrDefaultAsync(c => c.CertificateId == certId);
         if (cert == null) return NotFound(new { error = "Certificate not found." });
+        if (await CaOwnedCertificateForbiddenAsync(cert) is { } caForbidden) return caForbidden;
 
         var stepUpOp = cert.IsCA ? StepUpOps.RevokeCa : StepUpOps.RevokeCert;
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, stepUpOp, certId.ToString()))
@@ -136,6 +139,7 @@ public class AdminRevocationController(
     /// §5.3.1); the audit row and the response carry <c>previousReason</c> = <c>CertificateHold</c>.
     /// KC-06: when the certificate is a CA cert and the space requires key ceremonies,
     /// a <c>RevokeCa</c> ceremony is created instead of performing immediate revocation.
+    /// A CA certificate or a CA's service certificate needs <c>ca.manage</c> as on <see cref="RevokeByCertId"/>.
     /// Audit findings #32: emits <see cref="AuditActionType.CertificateRevoked"/> with
     /// <c>success=false</c> when the revocation service throws so SIEM can correlate
     /// failed revocation attempts.
@@ -174,6 +178,7 @@ public class AdminRevocationController(
         // a cosmetically wrong row.
         var (cert, resolveError) = await ResolveUniqueCertBySerialAsync(request.SerialNumber);
         if (resolveError != null) return resolveError;
+        if (await CaOwnedCertificateForbiddenAsync(cert!) is { } caForbidden) return caForbidden;
 
         // KC-06: CA cert revocation uses RevokeCa step-up op; leaf certs use RevokeCert.
         var stepUpOp = cert!.IsCA ? StepUpOps.RevokeCa : StepUpOps.RevokeCert;
@@ -230,7 +235,8 @@ public class AdminRevocationController(
     /// they must be revoked individually. A certificate on hold is revoked permanently in place, as on
     /// the single revoke endpoints (RFC 5280 §5.3.1), and its entry carries <c>previousReason</c> =
     /// <c>CertificateHold</c>; asking to hold it again through revoke skips it as <c>already_held</c>.
-    /// Permanently revoked (<c>already_revoked</c>), not-found and cross-space entries are skipped too;
+    /// Permanently revoked (<c>already_revoked</c>), not-found and cross-space entries are skipped too,
+    /// and so is a CA's service certificate without <c>ca.manage</c> on that CA (<c>denied</c>);
     /// a certificate deleted between the lookup and the revoke is skipped as <c>not_found</c>.
     /// Never aborts the batch on one failure; returns a per-serial summary. Each audit record names
     /// the serial in its stored form, however it was typed.
@@ -287,7 +293,7 @@ public class AdminRevocationController(
             if (RevocationStatus.IsOnHold(cert.Revoked, cert.RevocationReason) && request.Reason == RevocationReason.CertificateHold) { results.Add(new { serialNumber = serial, status = "already_held" }); skipped++; continue; }
 
             var fence = await EnforceSpaceFenceForCertAsync(cert.CertificateId, null);
-            if (fence != null) { results.Add(new { serialNumber = serial, status = "denied" }); skipped++; continue; }
+            if (fence != null || await CaOwnedCertificateForbiddenAsync(cert) != null) { results.Add(new { serialNumber = serial, status = "denied" }); skipped++; continue; }
 
             try
             {
@@ -364,6 +370,7 @@ public class AdminRevocationController(
 
         await _currentUser.EnsureLoadedAsync();
         if (_currentUser.User == null) return Unauthorized();
+        if (await CaOwnedCertificateForbiddenAsync(certId) is { } caForbidden) return caForbidden;
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.HoldCert, certId.ToString()))
             return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
 
@@ -418,6 +425,7 @@ public class AdminRevocationController(
             && !ModularCA.Shared.Utils.CertificateUtil.SameSerial(serial, request.SerialNumber))
             return BadRequest(new { error = "Serial number in the URL does not match the request body." });
 
+        if (await CaOwnedSerialForbiddenAsync(request.SerialNumber) is { } caForbidden) return caForbidden;
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.HoldCert, request.SerialNumber))
             return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
 
@@ -481,6 +489,7 @@ public class AdminRevocationController(
 
         await _currentUser.EnsureLoadedAsync();
         if (_currentUser.User == null) return Unauthorized();
+        if (await CaOwnedCertificateForbiddenAsync(certId) is { } caForbidden) return caForbidden;
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.UnholdCert, certId.ToString()))
             return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
 
@@ -534,6 +543,7 @@ public class AdminRevocationController(
             && !ModularCA.Shared.Utils.CertificateUtil.SameSerial(serial, request.SerialNumber))
             return BadRequest(new { error = "Serial number in the URL does not match the request body." });
 
+        if (await CaOwnedSerialForbiddenAsync(request.SerialNumber) is { } caForbidden) return caForbidden;
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.UnholdCert, request.SerialNumber))
             return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
 
@@ -569,6 +579,78 @@ public class AdminRevocationController(
             alsoSerialNumbers = unholdSnResult.AlsoSerialNumbers,
             effectiveAt = unholdSnResult.EffectiveAt,
         });
+    }
+
+    /// <summary>
+    /// Null for a certificate that belongs to no CA's running, otherwise null only when the caller
+    /// holds <c>ca.manage</c> where it does, and the 403 to answer when not:
+    /// <list type="bullet">
+    /// <item>A CA certificate needs <c>ca.manage</c> on the CA that issued it and on the CA whose
+    /// certificate it is (at system scope when no CA of this instance is either): revoking or
+    /// holding it takes a CA out of service, and lifting the hold puts it back.</item>
+    /// <item>A service certificate a CA uses (its OCSP responder, TSA or CMP signer, under its
+    /// current key or a key that still serves) needs <c>ca.manage</c> on that CA, which alone may
+    /// replace it.</item>
+    /// <item>Either one, when it is an instance CA's (a CA of no space, such as the system signing
+    /// CA), needs a system administrator as well, as re-keying or renewing that CA does: a group
+    /// of that CA alone does not take the instance's own CA out of service.</item>
+    /// </list>
+    /// Revoke, hold, unhold and bulk revoke ask it before the step-up.
+    /// </summary>
+    private async Task<IActionResult?> CaOwnedCertificateForbiddenAsync(Shared.Entities.CertificateEntity cert)
+    {
+        var use = cert.IsCA ? null : await CaServiceCertificates.UseOfAsync(_dbContext, cert.CertificateId, HttpContext?.RequestAborted ?? default);
+        if (!cert.IsCA && use == null)
+            return null;
+        var auth = HttpContext!.RequestServices.GetRequiredService<ICaGroupAuthorizationService>();
+        var userId = _currentUser.User!.Id;
+        if (use != null)
+        {
+            if (await IsInstanceCaAsync(use.CaId) && !await auth.IsSystemAdminAsync(userId))
+                return StatusCode(403, new { error = $"This certificate is a service certificate of {use.CaName}, an instance CA; revoking, holding or releasing it needs a system administrator." });
+            return await auth.HasCaCapabilityAsync(userId, use.CaId, Capabilities.CaManage)
+                ? null
+                : StatusCode(403, new { error = $"This certificate is a service certificate of {use.CaName}; revoking, holding or releasing it needs {Capabilities.CaManage} on that certificate authority." });
+        }
+        var ownerIsInstanceCa = await _dbContext.CertificateAuthorities.AsNoTracking().IgnoreQueryFilters()
+            .AnyAsync(c => c.CertificateId == cert.CertificateId && c.SpaceId == null);
+        if (ownerIsInstanceCa && !await auth.IsSystemAdminAsync(userId))
+            return StatusCode(403, new { error = "Revoking, holding or releasing the certificate of an instance CA, such as the system signing CA, needs a system administrator." });
+        var caIds = new List<Guid>();
+        if (await ResolveCaFromCertIdAsync(cert.CertificateId) is { } issuer)
+            caIds.Add(issuer.CaId);
+        caIds.AddRange(await _dbContext.CertificateAuthorities.AsNoTracking().IgnoreQueryFilters()
+            .Where(c => c.CertificateId == cert.CertificateId).Select(c => c.Id).ToListAsync());
+        var allowed = caIds.Count == 0
+            ? await auth.IsSystemAdminAsync(userId) || await auth.HasSystemCapabilityAsync(userId, Capabilities.CaManage)
+            : await AllHeldAsync(auth, userId, caIds.Distinct());
+        return allowed ? null : StatusCode(403, new { error = $"Revoking, holding or releasing a CA certificate needs {Capabilities.CaManage} on the certificate authority." });
+
+        static async Task<bool> AllHeldAsync(ICaGroupAuthorizationService auth, Guid userId, IEnumerable<Guid> caIds)
+        {
+            foreach (var caId in caIds)
+                if (!await auth.HasCaCapabilityAsync(userId, caId, Capabilities.CaManage))
+                    return false;
+            return true;
+        }
+    }
+
+    /// <summary>Whether <paramref name="caId"/> is an instance CA: one of no space, as re-keying reads it.</summary>
+    private Task<bool> IsInstanceCaAsync(Guid caId)
+        => _dbContext.CertificateAuthorities.AsNoTracking().IgnoreQueryFilters().AnyAsync(c => c.Id == caId && c.SpaceId == null);
+
+    /// <summary><see cref="CaOwnedCertificateForbiddenAsync(Shared.Entities.CertificateEntity)"/> by certificate id; null when there is no such certificate.</summary>
+    private async Task<IActionResult?> CaOwnedCertificateForbiddenAsync(Guid certificateId)
+    {
+        var cert = await _dbContext.Certificates.AsNoTracking().FirstOrDefaultAsync(c => c.CertificateId == certificateId);
+        return cert == null ? null : await CaOwnedCertificateForbiddenAsync(cert);
+    }
+
+    /// <summary><see cref="CaOwnedCertificateForbiddenAsync(Shared.Entities.CertificateEntity)"/> by serial; null when the serial names no single certificate.</summary>
+    private async Task<IActionResult?> CaOwnedSerialForbiddenAsync(string? serial)
+    {
+        var (cert, error) = await ResolveUniqueCertBySerialAsync(serial);
+        return error != null || cert == null ? null : await CaOwnedCertificateForbiddenAsync(cert);
     }
 
     /// <summary>

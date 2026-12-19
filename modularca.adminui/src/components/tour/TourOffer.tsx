@@ -7,17 +7,19 @@ import { WalkthroughButton } from './WalkthroughButton';
 /**
  * The dashboard's offer of the crash course.
  *
- * An offer only: the course never starts by itself. Until the account has a record of the course
- * (started, finished or declined, kept by the server so it follows the person to another browser)
- * this is a card that can be dismissed. Once there is a record, the card is gone for good.
- * Renders nothing while the record is being read, so the card never flashes at someone who
- * declined it.
+ * An offer only: the course never starts by itself, and it is offered in one sign-in only: the
+ * first in which the account has no record of the course. Shown, it is recorded as offered for that
+ * sign-in (kept by the server, so it follows the person to another browser); started, finished,
+ * declined, or a later sign-in, and the card is gone for good. Renders nothing while the record is
+ * being read, so the card never flashes at someone who declined it.
  */
 export const CrashCourseOffer: React.FC<{ tourId: string }> = ({ tourId }) => {
-    const { start, offerOf, loadRecords, dismissOffer } = useTour();
+    const { start, offerOf, loadRecords, dismissOffer, markOffered } = useTour();
     useEffect(() => { loadRecords(); }, [loadRecords]);
+    const offered = offerOf(tourId) === 'offer';
+    useEffect(() => { if (offered) markOffered(tourId); }, [offered, tourId, markOffered]);
 
-    if (offerOf(tourId) !== 'offer') return null;
+    if (!offered) return null;
     return (
         <section aria-label="Crash course" className="bg-info-soft border border-info/40 rounded px-3 py-2 flex items-center justify-between gap-3 flex-wrap">
             <p className="text-xs text-info max-w-3xl">

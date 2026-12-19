@@ -75,7 +75,8 @@ namespace ModularCA.Shared.Signing;
 /// secrets are wrapped and unwrapped under the purposes listed for their
 /// <see cref="SecretKind"/>: <see cref="SigningPurpose.Cmp"/> both wraps and unwraps a CMP
 /// shared secret, <see cref="SigningPurpose.Certificate"/> wraps a held private key and
-/// <see cref="SigningPurpose.Export"/> unwraps one, and nothing else wraps or unwraps anything.
+/// <see cref="SigningPurpose.Export"/> unwraps one, <see cref="SigningPurpose.AcmeExternalAccount"/>
+/// both wraps and unwraps an ACME external account binding key, and nothing else wraps or unwraps anything.
 /// </item>
 /// <item>
 /// <see cref="SigningPurpose.StoredKeyRewrap"/> permits <see cref="RewrapStoredKeyAsync"/> and
@@ -384,8 +385,8 @@ public interface ISigningService
     /// <para>
     /// The context must have purpose <see cref="SigningPurpose.SecretReseal"/> and name its
     /// caller. Only the kinds the node keeps in its database are re-sealed:
-    /// <see cref="SecretKind.CmpSharedSecret"/> and <see cref="SecretKind.SettingSecret"/>;
-    /// any other kind is refused as <see cref="SigningRefusalReason.PurposeNotPermitted"/>. The
+    /// <see cref="SecretKind.CmpSharedSecret"/>, <see cref="SecretKind.SettingSecret"/> and
+    /// <see cref="SecretKind.AcmeEabKey"/>; any other kind is refused as <see cref="SigningRefusalReason.PurposeNotPermitted"/>. The
     /// binding is given, and checked, as for <see cref="UnwrapBoundSecretAsync"/>, and the new
     /// envelope carries the same one.
     /// </para>

@@ -47,7 +47,9 @@ public class AdminProtocolDefaultsController(
     /// (<c>enabled</c>, <c>certProfileId</c>, <c>certProfileName</c>), where it comes from
     /// (<c>source</c>: <c>space</c>, <c>instance</c> or <c>builtIn</c>), the profile the deciding
     /// row itself names (<c>storedCertProfileId</c>, null when it leaves the choice to the
-    /// built-in rule), the profile the row names when it can no longer be a default and the
+    /// built-in rule), whether the profile a new CA would get is the one the request profile
+    /// designates rather than the built-in rule's (<c>certProfileFromRequestProfile</c>), the
+    /// profile the row names when it can no longer be a default and the
     /// built-in one is used instead (<c>setAsideCertProfileName</c>; the row is not changed),
     /// whether the protocol issues under a profile at all
     /// (<c>takesProfile</c>), and the request profile a new CA's protocol holds its requests to
@@ -75,7 +77,11 @@ public class AdminProtocolDefaultsController(
     /// <c>false</c> turns it off. <c>requestProfileId</c> must name an unbound request profile
     /// (400, <c>MCA-CFG-039</c>, worded alike for one that does not exist and one bound to a CA);
     /// left out or null keeps it as <c>enabled</c> is kept, and the all-zero id sets none. It is
-    /// ignored for OCSP. Requires a step-up token for <c>update-protocol-config</c> whose
+    /// ignored for OCSP. For ACME, EST, SCEP and CMP, a new row, or one whose certificate or
+    /// request profile changes, that names both must pair them as the request profile allows (400,
+    /// <c>MCA-CFG-022</c>, naming the allowed profiles a new CA of the scope could use), and its
+    /// request profile must still exist (400, <c>MCA-CFG-039</c>); a row saved with its stored pair unchanged still saves, and a null
+    /// certificate profile follows the request profile (<see cref="ProtocolDefaults.ResolveAsync"/>). Requires a step-up token for <c>update-protocol-config</c> whose
     /// target is the space id, or <c>instance</c>. Answers with the scope's defaults as
     /// <see cref="Get"/> does.
     /// </summary>
@@ -118,24 +124,45 @@ public class AdminProtocolDefaultsController(
         }
 
         var row = await db.ProtocolDefaults.FirstOrDefaultAsync(d => d.SpaceId == spaceId && d.Protocol == name);
+        // A new row starts from what the scope inherits for what the request leaves out.
+        var inherited = row != null ? null
+            : (await ProtocolDefaults.ResolveAsync(db, spaceId, cancellationToken: HttpContext.RequestAborted)).Single(d => d.Protocol == name);
+        Guid? pairRequest = !ProtocolDefaults.TakesProfile(name) ? null
+            : request.RequestProfileId is Guid chosen ? (chosen == Guid.Empty ? null : requestProfile!.Id)
+            : row != null ? row.RequestProfileId : inherited!.RequestProfileId;
+
+        // The request profile leads: a pair it does not allow is refused when the row is new or
+        // either profile changes. A row stored before the rule saves unchanged.
+        if (ProtocolDefaults.RequestProfileLeads(name)
+            && (row == null || row.CertProfileId != profile?.Id || row.RequestProfileId != pairRequest)
+            && profile?.Id is Guid pairCert && pairRequest is Guid leadingRequest)
+        {
+            // A new CA of this scope: the names shown are those it could use.
+            var usable = await ModularCA.Core.Helpers.RequestProfileCertProfiles.UsableIdsAsync(db, Guid.Empty, spaceId, HttpContext.RequestAborted);
+            var check = await ModularCA.Core.Helpers.RequestProfileCertProfiles.CheckAsync(db, leadingRequest, pairCert, usable, HttpContext.RequestAborted);
+            if (!check.RequestProfileFound)
+                return BadRequest(new
+                {
+                    error = "Request profile not found among those a default can name. Choose an unbound request profile, or none.",
+                    code = ModularCA.Shared.Errors.ErrorCodes.ProtocolRequestProfileNotUsable,
+                });
+            if (check.Refusal is string notAllowed)
+                return BadRequest(new
+                {
+                    error = $"{notAllowed} The {name} default was not saved: choose a certificate profile it allows, or the built-in choice, which follows the request profile, then save.",
+                    code = ModularCA.Shared.Errors.ErrorCodes.RequestProfileRefused,
+                });
+        }
+
         if (row == null)
         {
-            // A new row starts from what the scope inherits for what the request leaves out.
-            var inherited = (await ProtocolDefaults.ResolveAsync(db, spaceId, cancellationToken: HttpContext.RequestAborted)).Single(d => d.Protocol == name);
-            row = new ProtocolDefaultEntity
-            {
-                SpaceId = spaceId, Protocol = name, IsEnabled = request.Enabled ?? inherited.Enabled,
-                RequestProfileId = inherited.RequestProfileId,
-            };
+            row = new ProtocolDefaultEntity { SpaceId = spaceId, Protocol = name, IsEnabled = request.Enabled ?? inherited!.Enabled };
             db.ProtocolDefaults.Add(row);
         }
         else if (request.Enabled is { } enabled)
             row.IsEnabled = enabled;
         row.CertProfileId = profile?.Id;
-        if (!ProtocolDefaults.TakesProfile(name))
-            row.RequestProfileId = null;
-        else if (request.RequestProfileId is Guid chosen)
-            row.RequestProfileId = chosen == Guid.Empty ? null : requestProfile!.Id;
+        row.RequestProfileId = pairRequest;
         row.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
 
@@ -223,6 +250,7 @@ public class AdminProtocolDefaultsController(
                 requestProfileId = d.RequestProfileId,
                 requestProfileName = d.RequestProfileName,
                 setAsideRequestProfileName = d.SetAsideRequestProfileName,
+                certProfileFromRequestProfile = d.CertProfileFromRequestProfile,
             }),
         };
     }
@@ -246,7 +274,11 @@ public class ProtocolDefaultUpdateRequest
     /// </summary>
     public bool? Enabled { get; set; }
 
-    /// <summary>The certificate profile a new CA's protocol issues under; null leaves it to the built-in rule. Ignored for OCSP.</summary>
+    /// <summary>
+    /// The certificate profile a new CA's protocol issues under; null leaves it to the request
+    /// profile's default, else the built-in rule. For ACME, EST, SCEP and CMP it must be one the
+    /// request profile allows. Ignored for OCSP.
+    /// </summary>
     public Guid? CertProfileId { get; set; }
 
     /// <summary>

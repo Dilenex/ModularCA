@@ -1845,7 +1845,8 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
 
     /// <summary>
     /// What a purpose may wrap. One row per purpose: a purpose that is not here wraps nothing.
-    /// A backup wraps the configuration secrets its archive carries.
+    /// A backup wraps the configuration secrets its archive carries; the ACME purpose seals an
+    /// external account binding key when it is created and when an older one is sealed at start.
     /// </summary>
     private static readonly IReadOnlyDictionary<SigningPurpose, SecretKind> WrapRights =
         new Dictionary<SigningPurpose, SecretKind>
@@ -1854,6 +1855,7 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
             [SigningPurpose.Certificate] = SecretKind.HeldPrivateKey,
             [SigningPurpose.Backup] = SecretKind.BackupConfigSecret,
             [SigningPurpose.Configuration] = SecretKind.SettingSecret,
+            [SigningPurpose.AcmeExternalAccount] = SecretKind.AcmeEabKey,
         };
 
     /// <summary>
@@ -1872,13 +1874,16 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
             [SigningPurpose.Restore] = SecretKind.BackupConfigSecret,
             // The settings store both keeps a secret setting and reads it back to use it.
             [SigningPurpose.Configuration] = SecretKind.SettingSecret,
+            // New-account opens the key to verify the binding a client presents.
+            [SigningPurpose.AcmeExternalAccount] = SecretKind.AcmeEabKey,
         };
 
     /// <summary>
-    /// Kinds that are always kept in a named place and so are only ever wrapped bound to it. A
-    /// kind that is not here is wrapped without a binding, as it was before bindings existed.
+    /// Kinds that are always kept in a named place and so are only ever wrapped bound to it: a
+    /// secret setting to its key, an ACME account key to its row. A kind that is not here is
+    /// wrapped without a binding, as it was before bindings existed.
     /// </summary>
-    private static readonly IReadOnlySet<SecretKind> BoundKinds = new HashSet<SecretKind> { SecretKind.SettingSecret };
+    private static readonly IReadOnlySet<SecretKind> BoundKinds = new HashSet<SecretKind> { SecretKind.SettingSecret, SecretKind.AcmeEabKey };
 
     /// <summary>
     /// Whether <paramref name="kind"/> may be wrapped or unwrapped with, or without, a binding:

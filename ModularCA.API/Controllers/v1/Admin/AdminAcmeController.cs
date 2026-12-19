@@ -1,0 +1,374 @@
+using System.Text.Json;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using ModularCA.API.Filters;
+using ModularCA.API.Startup;
+using ModularCA.Auth.Authorization;
+using ModularCA.Auth.Interfaces;
+using ModularCA.Core.Services;
+using ModularCA.Core.Services.Acme;
+using ModularCA.Database;
+using ModularCA.Shared.Authorization;
+using ModularCA.Shared.Entities;
+using ModularCA.Shared.Enrollment;
+using ModularCA.Shared.Enums;
+using ModularCA.Shared.Errors;
+using ModularCA.Shared.Interfaces;
+using ModularCA.Shared.Models.Config;
+
+namespace ModularCA.API.Controllers.v1.Admin;
+
+/// <summary>
+/// The administrators' view of ACME: whether each CA's directory answers and where clients are
+/// pointed, and the ACME accounts, which an administrator can deactivate. Everything is fenced by
+/// CA: a caller sees and acts on the CAs, and the accounts of the CAs, on which they hold
+/// ca.manage (<see cref="ICaGroupAuthorizationService.GetAccessibleCaIdsAsync(Guid, string)"/>);
+/// an account bound to no CA, which only an upgrade leaves, needs ca.manage at system scope.
+/// </summary>
+[ApiController]
+[Route("api/v1/admin/acme")]
+[Authorize]
+[NodeRole(ProcessRole.Control)]
+public class AdminAcmeController(
+    ModularCADbContext db,
+    SystemConfig config,
+    IFeatureFlagService featureFlags,
+    ICurrentUserService currentUser,
+    ICaGroupAuthorizationService authService,
+    IAcmeAccountService accounts,
+    IAuditService audit,
+    IProtocolAuditService protocolAudit) : ControllerBase
+{
+    /// <summary>The capability the page and its endpoints are fenced on.</summary>
+    private const string Capability = Capabilities.CaManage;
+
+    /// <summary>
+    /// The ACME directory of each CA the caller manages that could serve ACME (not an SSH CA, not
+    /// a reserved <c>system-</c> CA), ordered by name, as
+    /// <c>{ protocolEnabledInstanceWide, externalAccountRequiredInstanceWide, directories: [...] }</c>.
+    /// Each directory carries <c>caId</c>, <c>caName</c>, <c>caLabel</c>, <c>spaceId</c>,
+    /// <c>spaceName</c>; <c>clientAddress</c>, the absolute directory URL clients are pointed at
+    /// (<see cref="ProtocolClientAddress"/>, null for a CA without a label); <c>state</c>, whether
+    /// the directory answers: <c>answering</c>, <c>offInstanceWide</c> (the ACME feature flag is
+    /// off), <c>offForCa</c> (<see cref="AcmeCaPolicy.RefusalAsync"/> refuses the CA: disabled,
+    /// or ACME not enabled for it) or <c>cannotRun</c> (the directory answers but every order is
+    /// refused, <see cref="ProtocolRunnability.Blockers"/>), with <c>reasons</c>, the sentences
+    /// that say why; and <c>eabRequired</c>, whether a new account there needs an external account
+    /// binding (<see cref="AcmeCaPolicy.EabRequiredAsync"/>, the rule new-account enforces and the
+    /// directory announces), with <c>eabRequiredByCa</c>, the CA's own setting. In PQC Only mode
+    /// a CA whose key or chain is classical is <c>cannotRun</c>, as on the protocol configuration
+    /// page. <c>stockClientsRefused</c> says why certbot, acme.sh, Caddy and Traefik, which make
+    /// RSA or ECDSA keys, are refused every order there (<see cref="AcmeStockClientKeys.Refusal"/>:
+    /// PQC Only, the algorithm policy, or the key list of the certificate profile ACME issues under),
+    /// null when they can be issued; it reports what issuance does and changes nothing. PQC Only
+    /// mode is read once per scope.
+    /// </summary>
+    [HttpGet("directories")]
+    [Authorize(Policy = "CaOperator")]
+    public async Task<IActionResult> ListDirectories()
+    {
+        await currentUser.EnsureLoadedAsync();
+        if (currentUser.User == null) return Unauthorized();
+        var visible = (await authService.GetAccessibleCaIdsAsync(currentUser.User.Id, Capability)).ToHashSet();
+
+        var cas = (await db.CertificateAuthorities.AsNoTracking()
+                .Include(ca => ca.Certificate)
+                .Include(ca => ca.Space)
+                .Where(ca => !ca.IsSshCa && visible.Contains(ca.Id))
+                .ToListAsync())
+            .Where(ca => ca.Label == null || !ca.Label.StartsWith(AcmeCaPolicy.SystemLabelPrefix, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(ca => ca.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var caIds = cas.Select(ca => ca.Id).ToList();
+        var rows = await db.CaProtocolConfigs.AsNoTracking()
+            .Include(c => c.SigningProfile)
+            .Where(c => caIds.Contains(c.CaId) && c.Protocol == "ACME")
+            .ToListAsync();
+
+        var servedInstanceWide = featureFlags.IsEnabled(ProtocolCompatibility.FeatureFlagName("ACME"));
+        var https = ProtocolClientAddress.HttpsBase(config, Request.IsHttps, Request.Host.ToString(), Request.Host.Host);
+        var now = DateTime.UtcNow;
+        var policy = new CertPolicyService(config, Microsoft.Extensions.Logging.Abstractions.NullLogger<CertPolicyService>.Instance);
+        var pqcOnly = new ModularCA.Core.Services.PqcOnly.PqcOnlyGuard(db);
+        var profiles = new ProfileResolutionService(db, Microsoft.Extensions.Logging.Abstractions.NullLogger<ProfileResolutionService>.Instance);
+        var requestProfiles = new RequestProfileValidationService(db, profiles);
+        var validation = new IssuanceValidationService(db, Microsoft.Extensions.Logging.Abstractions.NullLogger<IssuanceValidationService>.Instance);
+        // The CAs share few scopes: the mode is read once for each.
+        var scopeModes = new Dictionary<Guid, string?>();
+        async Task<string?> PqcOnlyScopeAsync(Guid? spaceId)
+        {
+            var key = spaceId ?? Guid.Empty;
+            if (!scopeModes.TryGetValue(key, out var scope))
+            {
+                var mode = await pqcOnly.InModeAsync([spaceId], HttpContext.RequestAborted);
+                scopeModes[key] = scope = mode is { Found: true } ? mode.Describe() : null;
+            }
+            return scope;
+        }
+        var directories = new List<object>();
+        foreach (var ca in cas)
+        {
+            var row = rows.FirstOrDefault(r => r.CaId == ca.Id);
+            var pqcOnlyScope = await PqcOnlyScopeAsync(ca.SpaceId);
+            var pqcOnlyCaStops = pqcOnlyScope != null
+                && (ca.Certificate == null || await pqcOnly.ChainFindingAsync(ca.Certificate, HttpContext.RequestAborted) is not null);
+            string state;
+            IReadOnlyList<string> reasons;
+            if (!servedInstanceWide)
+            {
+                state = "offInstanceWide";
+                reasons = ["ACME is switched off instance-wide under Settings, Features, so no CA's directory answers."];
+            }
+            else if (await AcmeCaPolicy.RefusalAsync(db, ca, HttpContext.RequestAborted) is { } refusal)
+            {
+                state = "offForCa";
+                reasons = [refusal];
+            }
+            else if (row != null && ProtocolRunnability.Blockers(
+                         ProtocolRunFacts.Of(ca, row, row.SigningProfile?.IssuerId, servedInstanceWide, ProtocolCompatibility.KeyAlgorithmOf(ca.Certificate),
+                             ProtocolRunnability.ValidityOf(ca.Certificate), null) with { PqcOnlyScope = pqcOnlyScope, PqcOnlyCaStops = pqcOnlyCaStops }, now)
+                         is { Count: > 0 } blockers)
+            {
+                state = "cannotRun";
+                reasons = blockers.Select(b => b.Message).ToList();
+            }
+            else
+            {
+                state = "answering";
+                reasons = [];
+            }
+
+            directories.Add(new
+            {
+                caId = ca.Id,
+                caName = ca.Name,
+                caLabel = ca.Label,
+                spaceId = ca.SpaceId,
+                spaceName = ca.Space?.Name,
+                clientAddress = ProtocolClientAddress.For("ACME", ca.Label, https, null, false, null),
+                state,
+                reasons,
+                eabRequired = await AcmeCaPolicy.EabRequiredAsync(db, config.Acme.ExternalAccountRequired, ca.Id, HttpContext.RequestAborted),
+                eabRequiredByCa = row?.AcmeRequireEab == true,
+                stockClientsRefused = AcmeStockClientKeys.Refusal(policy, pqcOnlyScope,
+                    state == "answering" ? await AcmeProfileAsync(row, requestProfiles, profiles) : null, validation),
+            });
+        }
+
+        return Ok(new
+        {
+            protocolEnabledInstanceWide = servedInstanceWide,
+            externalAccountRequiredInstanceWide = config.Acme.ExternalAccountRequired,
+            directories,
+        });
+    }
+
+    /// <summary>
+    /// The effective certificate profile ACME issues under at a CA, resolved as finalize resolves
+    /// it (<c>EnrollmentPipeline</c>: the configuration's certificate profile, bounded by its request
+    /// profile, then merged with its parents); null when the configuration names none or it cannot
+    /// be resolved, which the caller does not read as a refusal.
+    /// </summary>
+    private static async Task<ModularCA.Core.Models.EffectiveCertProfile?> AcmeProfileAsync(CaProtocolConfigEntity? row,
+        RequestProfileValidationService requestProfiles, ProfileResolutionService profiles)
+    {
+        if (row?.CertProfileId is not Guid configured)
+            return null;
+        try
+        {
+            var (certProfileId, _) = await requestProfiles.ResolveCertProfileIdAsync(null, configured, row.RequestProfileId);
+            return certProfileId is Guid id ? await profiles.ResolveCertProfileAsync(id) : null;
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// One page of the ACME accounts of the CAs the caller manages, newest first, as
+    /// <c>{ items, totalCount, page, pageSize, totalPages }</c>; new-account is open to anyone who
+    /// can reach a directory, so the list is paged and counted in the database. Narrowed by
+    /// <paramref name="caId"/>, <paramref name="spaceId"/> (the accounts of that space's CAs),
+    /// <paramref name="status"/> and <paramref name="search"/>. Each item carries <c>id</c>,
+    /// <c>status</c> (<c>valid</c>, <c>deactivated</c> by its client, or <c>revoked</c>,
+    /// deactivated by an administrator), <c>contact</c>, <c>createdAt</c>, the CA it is bound to
+    /// (<c>certificateAuthorityId</c>, <c>caName</c>, <c>caLabel</c>, null for an account an
+    /// upgrade left unbound), the key thumbprint, <c>eabKeyId</c> (the key ID of the external
+    /// account binding key it registered with, null for none), <c>orders</c> and
+    /// <c>lastOrderAt</c>. Nothing of a key's material.
+    /// </summary>
+    /// <param name="caId">Optional: only the accounts bound to this CA.</param>
+    /// <param name="spaceId">Optional: only the accounts bound to a CA of this space.</param>
+    /// <param name="status">Optional: <c>valid</c>, <c>deactivated</c> or <c>revoked</c>.</param>
+    /// <param name="search">Optional: part of a contact, of the key thumbprint, of the CA label, or the account id.</param>
+    /// <param name="page">The 1-based page. Defaults to 1.</param>
+    /// <param name="pageSize">Accounts per page. Defaults to 25, clamped to 1-100.</param>
+    [HttpGet("accounts")]
+    [Authorize(Policy = "CaOperator")]
+    [RefuseQueryKey("tenantId", "spaceId")]
+    public async Task<IActionResult> ListAccounts([FromQuery] Guid? caId = null, [FromQuery] Guid? spaceId = null,
+        [FromQuery] string? status = null, [FromQuery] string? search = null, [FromQuery] int page = 1, [FromQuery] int pageSize = 25)
+    {
+        await currentUser.EnsureLoadedAsync();
+        if (currentUser.User == null) return Unauthorized();
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 1, 100);
+        var visible = await authService.GetAccessibleCaIdsAsync(currentUser.User.Id, Capability);
+        var unbound = await authService.HasScopeCapabilityAsync(currentUser.User.Id, null, Capability);
+
+        var query = db.AcmeAccounts.AsNoTracking()
+            .Where(a => a.CertificateAuthorityId == null ? unbound : visible.Contains(a.CertificateAuthorityId.Value));
+        if (caId != null)
+            query = query.Where(a => a.CertificateAuthorityId == caId);
+        if (spaceId != null)
+        {
+            var spaceCas = db.CertificateAuthorities.IgnoreQueryFilters().Where(c => c.SpaceId == spaceId).Select(c => c.Id);
+            query = query.Where(a => a.CertificateAuthorityId != null && spaceCas.Contains(a.CertificateAuthorityId.Value));
+        }
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            var stored = Enum.GetNames<AcmeAccountStatus>().FirstOrDefault(n => string.Equals(n, status.Trim(), StringComparison.OrdinalIgnoreCase));
+            query = stored == null ? query.Where(a => false) : query.Where(a => a.Status == stored);
+        }
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim().ToLowerInvariant();
+            var asId = Guid.TryParse(term, out var parsed) ? parsed : (Guid?)null;
+            query = query.Where(a => (asId != null && a.Id == asId)
+                || a.ContactsJson.ToLower().Contains(term)
+                || a.JwkThumbprint.ToLower().Contains(term)
+                || (a.CaLabel != null && a.CaLabel.ToLower().Contains(term)));
+        }
+
+        var total = await query.CountAsync();
+        var list = await query.OrderByDescending(a => a.CreatedAt).ThenBy(a => a.Id)
+            .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync();
+
+        var ids = list.Select(a => a.Id).ToList();
+        var caIdsOfList = list.Where(a => a.CertificateAuthorityId != null).Select(a => a.CertificateAuthorityId!.Value).Distinct().ToList();
+        var cas = await db.CertificateAuthorities.IgnoreQueryFilters().AsNoTracking()
+            .Where(c => caIdsOfList.Contains(c.Id))
+            .Select(c => new { c.Id, c.Name, c.Label })
+            .ToDictionaryAsync(c => c.Id);
+        var keys = (await db.AcmeEabKeys.AsNoTracking()
+                .Where(k => k.UsedByAccountId != null && ids.Contains(k.UsedByAccountId.Value))
+                .Select(k => new { AccountId = k.UsedByAccountId!.Value, k.KeyId })
+                .ToListAsync())
+            .GroupBy(k => k.AccountId)
+            .ToDictionary(g => g.Key, g => g.First().KeyId);
+        var orders = await db.AcmeOrders.AsNoTracking()
+            .Where(o => ids.Contains(o.AccountId))
+            .GroupBy(o => o.AccountId)
+            .Select(g => new { AccountId = g.Key, Count = g.Count(), Last = g.Max(o => o.CreatedAt) })
+            .ToDictionaryAsync(g => g.AccountId);
+
+        var items = list.Select(a =>
+        {
+            var ca = a.CertificateAuthorityId is Guid bound && cas.TryGetValue(bound, out var c) ? c : null;
+            var placed = orders.TryGetValue(a.Id, out var o) ? o : null;
+            return new
+            {
+                id = a.Id,
+                status = a.Status.ToLowerInvariant(),
+                contact = Contacts(a.ContactsJson),
+                createdAt = a.CreatedAt,
+                certificateAuthorityId = a.CertificateAuthorityId,
+                caName = ca?.Name,
+                caLabel = ca?.Label ?? a.CaLabel,
+                jwkThumbprint = a.JwkThumbprint,
+                eabKeyId = keys.TryGetValue(a.Id, out var keyId) ? keyId : null,
+                orders = placed?.Count ?? 0,
+                lastOrderAt = placed?.Last,
+            };
+        }).ToList();
+
+        return Ok(new
+        {
+            items,
+            totalCount = total,
+            page,
+            pageSize,
+            totalPages = (int)Math.Ceiling((double)total / pageSize),
+        });
+    }
+
+    /// <summary>
+    /// Deactivates ACME account <paramref name="id"/> as an administrator: the same deactivation
+    /// its client can ask for (RFC 8555 section 7.3.6, <see cref="IAcmeAccountService.DeactivateAsync"/>),
+    /// so every request signed by its key is refused from now on and its pending orders,
+    /// authorizations and challenges become invalid; its certificates are not revoked. The
+    /// account's status becomes <c>revoked</c>, the status RFC 8555 section 7.1.2 gives a
+    /// deactivation by the server. An account of a CA the caller does not manage, or one that does
+    /// not exist, is 404; one already deactivated, by an earlier call or by one that won a race
+    /// with this one, is 409 (<c>MCA-RES-021</c>), and only the call that deactivated it audits. Needs step-up MFA
+    /// for <c>deactivate-acme-account</c> bound to the account's id. Audited in the main audit log
+    /// (<c>AcmeAccountDeactivated</c>, with the administrator as actor) and on the ACME tab
+    /// (<c>AccountDeactivatedByAdministrator</c>).
+    /// </summary>
+    /// <param name="id">The account.</param>
+    [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
+    [HttpPost("accounts/{id:guid}/deactivate")]
+    [RequireCaCapability(Capability, CaTarget.AnyCa)]
+    [RequireStepUp(StepUpOps.DeactivateAcmeAccount, "id")]
+    public async Task<IActionResult> DeactivateAccount(Guid id)
+    {
+        await currentUser.EnsureLoadedAsync();
+        if (currentUser.User == null) return Unauthorized();
+
+        var account = await db.AcmeAccounts.AsNoTracking().FirstOrDefaultAsync(a => a.Id == id);
+        var allowed = account != null && (account.CertificateAuthorityId is Guid boundCa
+            ? await authService.HasCaCapabilityAsync(currentUser.User.Id, boundCa, Capability)
+            : await authService.HasScopeCapabilityAsync(currentUser.User.Id, null, Capability));
+        if (account == null || !allowed)
+            return NotFound(new { error = "ACME account not found.", code = ErrorCodes.ResourceNotFound });
+        if (!string.Equals(account.Status, nameof(AcmeAccountStatus.Valid), StringComparison.Ordinal))
+            return Conflict(new { error = "The ACME account is already deactivated.", code = ErrorCodes.AcmeAccountNotActive });
+
+        // The check above can race the client's own deactivation; only the call that changed the
+        // account audits, and the other is answered as an account already deactivated.
+        var deactivated = await accounts.DeactivateAsync(id, byAdministrator: true);
+        if (deactivated == null)
+            return Conflict(new { error = "The ACME account is already deactivated.", code = ErrorCodes.AcmeAccountNotActive });
+
+        var ca = await AcmeCaPolicy.BoundCaAsync(db, id, HttpContext.RequestAborted);
+        var sourceIp = HttpContext.Connection.RemoteIpAddress?.ToString();
+        await audit.LogAsync(
+            AuditActionType.AcmeAccountDeactivated,
+            actorUserId: currentUser.User.Id,
+            actorUsername: currentUser.User.Username,
+            targetEntityType: "AcmeAccount",
+            targetEntityId: id.ToString(),
+            sourceIp: sourceIp,
+            details: new
+            {
+                AccountId = id,
+                account.JwkThumbprint,
+                CaLabel = ca?.Label,
+                Status = deactivated.Status,
+                ByAdministrator = true,
+            },
+            certificateAuthorityId: ca?.Id,
+            spaceId: ca?.SpaceId);
+        await protocolAudit.LogAcmeAsync("AccountDeactivatedByAdministrator", id, null,
+            subjectDN: null, certSerial: null, identifiers: null, revocationReason: null,
+            sourceIp: sourceIp,
+            caLabel: ca?.Label, certificateAuthorityId: ca?.Id, spaceId: ca?.SpaceId);
+
+        return Ok(new { id, status = deactivated.Status });
+    }
+
+    /// <summary>The contacts an account lists, or none when what is stored cannot be read.</summary>
+    private static List<string> Contacts(string json)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<List<string>>(json) ?? [];
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+}

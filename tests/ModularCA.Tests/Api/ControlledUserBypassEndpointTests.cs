@@ -745,9 +745,12 @@ public sealed class ControlledUserBypassEndpointTests
         Assert.Equal(403, Status(await Call(Roles(w, w.SystemAdmin), "Update", role.Id, update)));
         Assert.True(w.Db.RoleCapabilities.Any(c => c.RoleId == role.Id && c.ResourceType == null && c.Capability == Capabilities.SystemManage));
 
-        // A resource-scoped binding confers no tier, so adding or removing one is not gated.
+        // A resource-scoped binding confers no tier, so adding one is not gated; one of a controlled
+        // capability grants nothing anywhere either, so it is refused as unusable, not as a promotion.
         var scoped = Body(Ns + "AddRoleCapabilityRequest", ("Capability", Capabilities.SystemManage), ("ResourceType", "Certificate"), ("ResourceId", (Guid?)Guid.NewGuid()));
-        Assert.Equal(200, Status(await Call(Roles(w, w.SystemAdmin), "AddCapability", role.Id, scoped)));
+        var refused = await Call(Roles(w, w.SystemAdmin), "AddCapability", role.Id, scoped);
+        Assert.Equal(400, Status(refused));
+        Assert.Contains(ModularCA.Shared.Errors.ErrorCodes.RoleCapabilityLimitUnusable, System.Text.Json.JsonSerializer.Serialize(((ObjectResult)refused).Value));
     }
 
     [Fact]
@@ -797,7 +800,8 @@ public sealed class ControlledUserBypassEndpointTests
         Assert.All(opened, c =>
         {
             Assert.Null(c.SpaceId);
-            Assert.Equal(new ControlledTier(ControlledTierLevel.SystemOperator, null), controlled.DescribeCeremony(c).Minted);
+            // ca.manage at instance scope mints the system-manager tier (system-operator before 0.4.7).
+            Assert.Equal(new ControlledTier(ControlledTierLevel.SystemManager, null), controlled.DescribeCeremony(c).Minted);
         });
 
         Assert.Equal(201, Status(await Call(Grants(w.Super), "Create", grant)));
@@ -842,8 +846,12 @@ public sealed class ControlledUserBypassEndpointTests
 
     // ---- ceremony scoping --------------------------------------------------------------------
 
+    /// <summary>How many ceremonies one page of the list holds, the <c>items</c> of its answer.</summary>
     private static int Count(IActionResult result)
-        => ((System.Collections.IEnumerable)((ObjectResult)result).Value!).Cast<object>().Count();
+    {
+        var page = ((ObjectResult)result).Value!;
+        return ((System.Collections.IEnumerable)page.GetType().GetProperty("items")!.GetValue(page)!).Cast<object>().Count();
+    }
 
     [Fact]
     public async Task A_ca_admin_reaches_and_approves_only_the_controlled_user_ceremonies_of_their_ca()
@@ -869,11 +877,11 @@ public sealed class ControlledUserBypassEndpointTests
 
         // Another CA's admin in the same space neither sees nor reaches it.
         Assert.Equal(403, Status(await Call(Controller(a2Admin, NewCache()), "GetById", id)));
-        Assert.Equal(0, Count(await Call(Controller(a2Admin, NewCache()), "List", (string?)null)));
+        Assert.Equal(0, Count(await Call(Controller(a2Admin, NewCache()), "List", (string?)null, (string?)null, (string?)null, 1, 100)));
 
         // The CA's own admin, who holds no space-wide ca.manage, sees and approves it.
         Assert.Equal(200, Status(await Call(Controller(w.A1AdminUser, NewCache()), "GetById", id)));
-        Assert.Equal(1, Count(await Call(Controller(w.A1AdminUser, NewCache()), "List", (string?)null)));
+        Assert.Equal(1, Count(await Call(Controller(w.A1AdminUser, NewCache()), "List", (string?)null, (string?)null, (string?)null, 1, 100)));
         var cache = NewCache();
         Assert.Equal(200, Status(await Call(Controller(w.A1AdminUser, cache), "Approve", id,
             SeedStepUp(cache, w.A1AdminUser, StepUpOps.ApproveCeremony, id))));

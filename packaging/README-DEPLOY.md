@@ -478,6 +478,17 @@ an empty application database:
    under "First install"); one that enrolls at the root's ACME or EST label must change its path.
    The console's certificate is now sent with its intermediate CA certificates, so an instance
    whose console certificate was reissued under an intermediate starts sending that intermediate.
+10. **TLS Server and Client is added; a profile can name a default validity.** Migration
+   `TlsServerAndClientAndDefaultValidity` adds the certificate profile TLS Server and Client
+   (server and client authentication, with TLS Server's validity, key and signature limits),
+   unless a profile of that name exists. Nothing points at it: no request profile, protocol
+   configuration, protocol default, enrollment token or Windows template changes. An upgraded
+   install therefore keeps the 0.4.7-dev.1.12 limitation that an EST certificate allows server
+   authentication only and cannot re-enroll its device (`simplereenroll`): to lift it, set the
+   default of the request profile Enterprise Server (EST), or a CA's EST certificate profile, to
+   TLS Server and Client. A certificate profile's new default validity is empty after the
+   upgrade, so no certificate is issued for longer than before; a new install sets 365 days on
+   each built-in end-entity profile that allows it.
 
 The changelog lists the rest.
 
@@ -617,8 +628,9 @@ out, and no password that worked before is refused at sign-in.
   an intermediate, becoming a warning 30 days before and critical 7 days before (the windows the
   certificate itself already had). It also says when an end-entity certificate profile allows a
   validity longer than its own certificate has left by a tenth of the profile's maximum or more,
-  in which case issued certificates are shortened to end with it, as they always were. (A profile
-  has no default validity, so a request gets the maximum; without the tenth, a 10-year profile on
+  in which case issued certificates are shortened to end with it, as they always were. (A request
+  that names no validity gets the maximum, or from 0.4.7 the profile's default validity when it
+  has one; without the tenth, a 10-year profile on
   a 10-year CA would raise the notice on the CA's first day. The CA's own OCSP responder,
   timestamp and CMP signer profiles never raise it.) A notice is shown in blue, a warning in
   amber, and only something critical in red. The dashboard lists a CA under Needs attention once its

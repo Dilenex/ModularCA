@@ -532,8 +532,8 @@ public partial class AdminSpaceController(
             var group = groups.FirstOrDefault(g => g.Id == qd.GroupId);
             if (group == null)
                 return NotFound(new { error = $"Group {qd.GroupId} not found." });
-            if (group.TemplateName != "Administrator" && !group.Grants.Any(gr => gr.Capability == Capabilities.CaManage))
-                return BadRequest(new { error = "Quotas can only be configured on admin-level groups." });
+            if (group.TemplateName != "Administrator")
+                return BadRequest(new { error = "Quotas can only be configured on a CA's administrator group." });
             if (qd.MaxCertificates < 0 || qd.MaxPendingRequests < 0)
                 return BadRequest(new { error = "Quota values must be 0 (unlimited) or a positive integer." });
         }
@@ -604,6 +604,7 @@ public partial class AdminSpaceController(
             var qd = request.CaQuotas.First(c => c.GroupId == group.Id);
             group.MaxCertificates = qd.MaxCertificates;
             group.MaxPendingRequests = qd.MaxPendingRequests;
+            await ModularCA.Core.Services.QuotaLimits.ClearLegacyAsync(_db, group.CertificateAuthorityId);
         }
 
         await _db.SaveChangesAsync();

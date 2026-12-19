@@ -35,6 +35,13 @@ public sealed class SpaceBindingTests
         return body;
     }
 
+    /// <summary>
+    /// What the Operator role held before 0.4.7, ca.manage included. The binding rules below are
+    /// about a caller who may change a CA's settings, which since 0.4.7 needs ca.manage.
+    /// </summary>
+    private static readonly string[] CaManagerCapabilities =
+        [.. Capabilities.OperatorTemplate.Where(c => c != Capabilities.CaApprove), Capabilities.CaManage];
+
     /// <summary>A user in space A's CA-X admin group who also holds <paramref name="template"/> on B's CA.</summary>
     private static Guid AdminOfAWith(World w, string name, string[] template)
         => w.User(name, w.Db.CaGroups.Single(g => g.Name == "ca-a-admin").Id, w.Group($"{name}-b", w.B.SpaceId, w.B.CaId, template));
@@ -51,7 +58,7 @@ public sealed class SpaceBindingTests
             w.Db.CertificateAuthorities.Add(new CertificateAuthorityEntity { Id = other, Name = $"{name} ca", Label = $"{name}-ca", SpaceId = w.B.SpaceId, Type = "Root", IsEnabled = true });
             w.Db.SaveChanges();
         }
-        return w.User(name, baseGroup, w.Group($"{name}-b", w.B.SpaceId, other, Capabilities.OperatorTemplate));
+        return w.User(name, baseGroup, w.Group($"{name}-b", w.B.SpaceId, other, CaManagerCapabilities));
     }
 
     /// <summary>An SSH CA and key in <paramref name="spaceId"/>, for rebinding SSH rows across scopes.</summary>
@@ -104,9 +111,9 @@ public sealed class SpaceBindingTests
     // ── Certificate and request profiles (item 11) ──────────────────────────
 
     /// <summary>
-    /// Moving a certificate profile to another CA needs that CA inside the fence for cert.revoke,
-    /// which an auditor of its space is not (404), cert.revoke on it (403 for an operator of
-    /// another CA of that space) and the profile's own space (400); unbinding it needs cert.revoke
+    /// Moving a certificate profile to another CA needs that CA inside the fence for ca.manage,
+    /// which an auditor of its space is not (404), ca.manage on it (403 for a manager of
+    /// another CA of that space) and the profile's own space (400); unbinding it needs ca.manage
     /// across the space, which a CA-X admin lacks (403).
     /// </summary>
     [Fact]
@@ -116,7 +123,8 @@ public sealed class SpaceBindingTests
         var caX = w.Users["CA-X admin"];
         var auditorOfB = AdminOfAWith(w, "b-viewer", Capabilities.AuditorTemplate);
         var viewerOfB = OperatorOfAnotherCaOfB(w, "b-other", w.Db.CaGroups.Single(g => g.Name == "ca-a-admin").Id);
-        var operatorOfB = AdminOfAWith(w, "b-operator", Capabilities.OperatorTemplate);
+        var operatorOfB = AdminOfAWith(w, "b-operator", CaManagerCapabilities);
+        var builtInOperatorOfB = AdminOfAWith(w, "b-builtin-operator", Capabilities.OperatorTemplate);
 
         Task<(int Status, string Body)> Move(Guid user, Guid? ca) => SendAsync(w, user, Send("PUT", CertProfiles, "Update",
             $"/api/v1/admin/cert-profiles/{w.A.BoundProfile}", ("id", w.A.BoundProfile),
@@ -128,6 +136,8 @@ public sealed class SpaceBindingTests
         Assert.Equal(404, (await Move(auditorOfB, w.B.CaId)).Status);
         Assert.Equal(403, (await Move(viewerOfB, w.B.CaId)).Status);
         Assert.Equal(400, (await Move(operatorOfB, w.B.CaId)).Status);
+        // Since 0.4.7 the Operator role holds no ca.manage, so B is not in its fence for a change.
+        Assert.Equal(404, (await Move(builtInOperatorOfB, w.B.CaId)).Status);
         Assert.Equal(403, (await Move(caX, null)).Status);
         Assert.Equal(w.A.CaId, w.Db.CertProfiles.Single(p => p.Id == w.A.BoundProfile).CertificateAuthorityId);
         Assert.Equal(204, (await Move(w.Users["space admin"], null)).Status);
@@ -141,7 +151,7 @@ public sealed class SpaceBindingTests
         var caX = w.Users["CA-X admin"];
         var auditorOfB = AdminOfAWith(w, "b-viewer", Capabilities.AuditorTemplate);
         var viewerOfB = OperatorOfAnotherCaOfB(w, "b-other", w.Db.CaGroups.Single(g => g.Name == "ca-a-admin").Id);
-        var operatorOfB = AdminOfAWith(w, "b-operator", Capabilities.OperatorTemplate);
+        var operatorOfB = AdminOfAWith(w, "b-operator", CaManagerCapabilities);
 
         Task<(int Status, string Body)> Move(Guid user, Guid? ca) => SendAsync(w, user, Send("PUT", RequestProfiles, "Update",
             $"/api/v1/admin/request-profiles/{w.A.RequestProfile}", ("id", w.A.RequestProfile),
@@ -194,8 +204,8 @@ public sealed class SpaceBindingTests
 
     /// <summary>
     /// An SSH signing profile or request profile of the instance moves only to an SSH CA
-    /// inside the caller's fence for cert.revoke (404, also for an auditor of its space), that they
-    /// operate (403 for an operator of another SSH CA of that space) and that is an instance CA too (400).
+    /// inside the caller's fence for ca.manage (404, also for an auditor of its space), that they
+    /// manage (403 for a manager of another SSH CA of that space) and that is an instance CA too (400).
     /// </summary>
     [Fact]
     public async Task Ssh_rows_move_only_to_an_ssh_ca_of_their_scope_the_caller_operates()
@@ -205,7 +215,7 @@ public sealed class SpaceBindingTests
         var sshAdmin = w.Instance.SshMember;
         var auditorOfB = w.User("ssh-b-viewer", w.Instance.SshCaGroup, w.Group("b-ssh-auditor", w.B.SpaceId, bSsh, Capabilities.AuditorTemplate));
         var viewerOfB = OperatorOfAnotherCaOfB(w, "ssh-b-other", w.Instance.SshCaGroup, ssh: true);
-        var operatorOfB = w.User("ssh-b-operator", w.Instance.SshCaGroup, w.Group("b-ssh-operator", w.B.SpaceId, bSsh, Capabilities.OperatorTemplate));
+        var operatorOfB = w.User("ssh-b-operator", w.Instance.SshCaGroup, w.Group("b-ssh-operator", w.B.SpaceId, bSsh, CaManagerCapabilities));
 
         Task<(int Status, string Body)> Signing(Guid user, Guid key) => SendAsync(w, user, Send("PUT", SshProfiles, "UpdateSigningProfile",
             $"/api/v1/admin/ssh/profiles/signing/{w.Instance.SshSigningProfile}", ("id", w.Instance.SshSigningProfile),
@@ -228,17 +238,20 @@ public sealed class SpaceBindingTests
     // ── ACME EAB keys (item 8) ──────────────────────────────────────────────
 
     /// <summary>
-    /// EAB keys are accepted at every CA, so creating and deleting one needs cert.revoke at system
-    /// scope: a CA operator is refused (403, 404 for delete) and the key survives; a system operator
-    /// creates and deletes. The list follows the cert.revoke fence: a system auditor who operates
-    /// one CA sees none.
+    /// EAB keys are accepted at every CA, so creating and deleting one needs ca.manage at system
+    /// scope (cert.revoke before 0.4.7): a CA operator is refused (403, 404 for delete) and the key
+    /// survives, and so is the built-in system-operator group, which still lists them; a system
+    /// holder of ca.manage creates and deletes. The list follows the cert.revoke fence: a system
+    /// auditor who operates one CA sees none.
     /// </summary>
     [Fact]
-    public async Task Eab_keys_are_managed_only_with_cert_revoke_at_system_scope()
+    public async Task Eab_keys_are_managed_only_with_ca_manage_at_system_scope()
     {
         var w = new World();
+        w.Services[typeof(ModularCA.Shared.Signing.ISigningService)] = new ModularCA.Tests.TestUtils.SettingsTestSigner();
         var caX = w.Users["CA-X admin"];
-        var sysOperator = w.User("sys-operator", w.Group("system-operator", null, null, Capabilities.OperatorTemplate, system: true));
+        var sysOperator = w.User("sys-ca-manager", w.Group("system-ca-managers", null, null, CaManagerCapabilities, system: true));
+        var builtInOperator = w.User("sys-operator", w.Group("system-operator", null, null, Capabilities.OperatorTemplate, system: true));
         var sysAuditor = w.User("sys-auditor", w.Group("system-auditor", null, null, Capabilities.AuditorTemplate, system: true),
             w.Db.CaGroups.Single(g => g.Name == "ca-a-admin").Id);
         var create = Send("POST", Eab, "CreateEabKey", "/api/v1/admin/acme/eab-keys", ("request", null));
@@ -253,6 +266,9 @@ public sealed class SpaceBindingTests
         Assert.Equal(200, listed);
         Assert.DoesNotContain(w.Instance.EabKey.ToString(), listBody, StringComparison.OrdinalIgnoreCase);
         Assert.Contains(w.Instance.EabKey.ToString(), (await SendAsync(w, sysOperator, list)).Body, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(w.Instance.EabKey.ToString(), (await SendAsync(w, builtInOperator, list)).Body, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(403, (await SendAsync(w, builtInOperator, create)).Status);
+        Assert.Equal(404, (await SendAsync(w, builtInOperator, Delete(w.Instance.EabKey))).Status);
 
         Assert.Equal(200, (await SendAsync(w, sysOperator, create)).Status);
         Assert.Equal(200, (await SendAsync(w, sysOperator, Delete(w.Instance.EabKey))).Status);

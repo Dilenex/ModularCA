@@ -155,7 +155,7 @@ public class InstancePolicyCeremonyTests
         db.SecurityPolicies.Add(new SecurityPolicyEntity { RequireKeyCeremony = true, CeremonyRequiredApprovals = 2 });
         var group = new CaGroupEntity { Id = Guid.NewGuid(), Name = "system-operator", IsSystemGroup = true, SpaceId = null };
         db.CaGroups.Add(group);
-        db.CapabilityGrants.Add(new CapabilityGrantEntity { GroupId = group.Id, Capability = ModularCA.Shared.Authorization.Capabilities.CaManage });
+        db.CapabilityGrants.Add(new CapabilityGrantEntity { GroupId = group.Id, Capability = ModularCA.Shared.Authorization.Capabilities.CaApprove });
         foreach (var n in new[] { "a", "b" })
         {
             var user = new UserEntity { Id = Guid.NewGuid(), Username = n, Email = $"{n}@x", IsActive = true };
@@ -164,6 +164,16 @@ public class InstancePolicyCeremonyTests
         }
         await db.SaveChangesAsync();
 
+        Assert.NotNull(await InstanceQuorumCheck.WarningAsync(db));
+
+        // Since 0.4.7 ca.manage starts a ceremony but approves none, so its holder does not count.
+        var managers = new CaGroupEntity { Id = Guid.NewGuid(), Name = "system-ca-managers", IsSystemGroup = true, SpaceId = null };
+        db.CaGroups.Add(managers);
+        db.CapabilityGrants.Add(new CapabilityGrantEntity { GroupId = managers.Id, Capability = ModularCA.Shared.Authorization.Capabilities.CaManage });
+        var manager = new UserEntity { Id = Guid.NewGuid(), Username = "m", Email = "m@x", IsActive = true };
+        db.Users.Add(manager);
+        db.CaGroupMembers.Add(new CaGroupMemberEntity { GroupId = managers.Id, UserId = manager.Id });
+        await db.SaveChangesAsync();
         Assert.NotNull(await InstanceQuorumCheck.WarningAsync(db));
 
         var third = new UserEntity { Id = Guid.NewGuid(), Username = "c", Email = "c@x", IsActive = true };

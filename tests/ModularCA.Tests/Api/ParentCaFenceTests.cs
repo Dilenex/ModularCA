@@ -202,6 +202,34 @@ public sealed class ParentCaFenceTests
         Assert.Equal(CaKeyAdvisory.Critical, outlives.GetProperty("severity").GetString());
     }
 
+    /// <summary>The CA page's protocol table names each protocol's request, certificate and signing profile.</summary>
+    [Fact]
+    public async Task The_hierarchy_names_each_protocols_request_certificate_and_signing_profile()
+    {
+        using var world = new World();
+        var request = new RequestProfileEntity { Id = Guid.NewGuid(), Name = "Web Server (ACME)" };
+        var certificate = new CertProfileEntity { Id = Guid.NewGuid(), Name = "TLS Server" };
+        var signing = new SigningProfileEntity { Id = Guid.NewGuid(), Name = "Issuing signing", IssuerId = world.Parent.CertificateId };
+        world.Db.RequestProfiles.Add(request);
+        world.Db.CertProfiles.Add(certificate);
+        world.Db.SigningProfiles.Add(signing);
+        world.Db.CaProtocolConfigs.Add(new CaProtocolConfigEntity
+        {
+            CaId = world.Parent.Id, Protocol = "ACME", IsEnabled = true,
+            RequestProfileId = request.Id, CertProfileId = certificate.Id, SigningProfileId = signing.Id,
+        });
+        world.Db.SaveChanges();
+        world.Db.ChangeTracker.Clear();
+
+        var json = await world.GetAsync("GetHierarchy", World.Unfenced);
+
+        var parent = Assert.Single(JsonDocument.Parse(json).RootElement.EnumerateArray().ToList());
+        var acme = Assert.Single(parent.GetProperty("protocolConfigs").EnumerateArray().ToList());
+        Assert.Equal("Web Server (ACME)", acme.GetProperty("requestProfileName").GetString());
+        Assert.Equal("TLS Server", acme.GetProperty("certProfileName").GetString());
+        Assert.Equal("Issuing signing", acme.GetProperty("signingProfileName").GetString());
+    }
+
     [Fact]
     public async Task An_unfenced_viewer_still_gets_the_parents_id_name_and_expiry()
     {

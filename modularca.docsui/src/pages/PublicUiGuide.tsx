@@ -7,10 +7,12 @@ export default function PublicUiGuide() {
             <p className="text-lg text-ink-muted leading-relaxed mb-8">
                 The Public UI is served at <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/public</code> and
                 gives anyone, without signing in, what a relying party needs to trust and check certificates:
-                the CA certificates and the CRLs. It says nothing else about the instance. The top navigation
-                bar has 3 items: Home, CA Certificates, and CRL Downloads. A dark mode toggle is available in
-                the header, which stays at the top of the screen while the page scrolls. On a small screen
-                the navigation is behind a menu button.
+                the CA certificates, the CRLs, and the addresses clients check revocation at. It says nothing
+                else about the instance. The top navigation bar has 3 items: Home, CA Certificates, and CRL
+                Downloads. The header also has a dark mode toggle and a Sign in link to the self-service
+                portal (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/user/</code>), and stays at
+                the top of the screen while the page scrolls. On a small screen the navigation is behind a
+                menu button. Each browser tab is titled with the page heading.
             </p>
 
             {/* Landing */}
@@ -20,13 +22,15 @@ export default function PublicUiGuide() {
                     Route: /public/
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    The public landing page. It describes the product in one sentence and links to the two
-                    public resources.
+                    The public landing page. It leads with whose CA this is, says what the pages are for, and
+                    links to the two public resources. The name comes from the CA certificates themselves:
+                    the organization (O) every listed root names, or with none the common name of the only
+                    root; without either the page is headed Certificate Authority. There is no setting for it.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>The product name and a one-line description</li>
+                    <li>Whose CA this is, and the common names of the CAs published</li>
                     <li>Links to CA Certificates and CRL Downloads</li>
-                    <li>The source code notice in the footer</li>
+                    <li>ModularCA as a product credit, and the source code notice, in the footer</li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
                     The page does not list the enrollment protocols the instance serves, and it has no ACME
@@ -50,8 +54,8 @@ export default function PublicUiGuide() {
                     its own.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>List of the enabled CA certificates, roots first, each marked Root CA or Intermediate CA, with its serial number and expiry date</li>
-                    <li>Selecting a CA shows its issuer, validity, key algorithm and SHA-256 fingerprint</li>
+                    <li>List of the enabled CA certificates, roots first, each named by its common name and marked Root CA or Intermediate CA, with its serial number and expiry date</li>
+                    <li>Selecting a CA shows its full subject, issuer, validity, key algorithm and SHA-256 fingerprint, and the CRL distribution point and OCSP responder addresses its certificates carry, each with Copy</li>
                     <li>Compare the fingerprint with a value published through another channel before trusting a download</li>
                     <li>Download a CA certificate in PEM or DER format</li>
                     <li>Windows, iPhone, iPad and Android install the DER file; most Linux tools and servers expect PEM</li>
@@ -73,9 +77,10 @@ export default function PublicUiGuide() {
                     its own CRL on a configured schedule.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>One entry per CA, with when its CRL was last generated</li>
-                    <li>Download the full CRL or the delta CRL</li>
-                    <li>The download links are the CRL distribution point URLs, usable by automated fetchers</li>
+                    <li>One entry per CA, named by its common name, with its full subject, the number of its current CRL, when it was issued and when the next is due</li>
+                    <li>A CRL past its next update time is marked in amber</li>
+                    <li>Download the full CRL, or the delta CRL where the CA has a current one</li>
+                    <li>The CRL distribution point the CA writes into its certificates, and its OCSP responder where it answers OCSP, each with Copy</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/public/crl/&#123;serial&#125;<br />
@@ -92,7 +97,7 @@ export default function PublicUiGuide() {
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>The instance information: the public domain, the HTTPS base URL, and the source code link and license</li>
-                    <li>The CA list: names, serial, subject, issuer, validity, algorithms, SHA-256 fingerprint, last CRL time, and the CDP, OCSP and CA issuer URLs that every issued certificate carries</li>
+                    <li>The CA list: names, serial, subject, issuer, validity, algorithms, SHA-256 fingerprint, the number and dates of the current CRL, whether it is past due, whether a current delta CRL exists, and the CDP, OCSP and CA issuer URLs that every issued certificate carries</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/public/info<br />

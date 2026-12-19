@@ -14,7 +14,7 @@ export const adminSigningProfiles: ApiEndpoint[] = [
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'Array of signing profiles with algorithm constraints, name constraints, policy OIDs, and inheritance config, each with the CA it issues from: caId, caName, caSpaceId and caIsDefault.',
+        responseDescription: 'Array of signing profiles with algorithm constraints, name constraints, policy OIDs, and inheritance config, each with the CA it issues from: caId, caName, caSpaceId and caIsDefault. From 0.4.7, inUse on each row says whether anything uses the profile now (what GET .../usage lists, history aside, a protocol switched off included), worked out for the whole list at once.',
         notes: 'The caId query parameter is the CA\'s id, not its certificate\'s; a profile is placed by the CA its issuerId names (a CA certificate id). On each row, caId, caName and caSpaceId name the live CA whose certificate issuerId is (caSpaceId is null for an instance CA); all three are null when the profile has no issuer or its issuer is no live CA\'s certificate. caIsDefault (new in 0.4.7, read-only) is true when that CA is the default CA for new certificates and enabled, and false otherwise. caId and spaceId only narrow the list: they are applied after the caller\'s own limits, so naming a CA or a space the caller cannot see shows none of its profiles. With both, a profile must be in both views. The query key that spaceId replaced in 0.4.0 is refused with 400.',
     },
     {
@@ -76,7 +76,7 @@ export const adminSigningProfiles: ApiEndpoint[] = [
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'ProfileUsageModel: users (each with kind, id, name and detail; kind is CaCertificate, IssuingCa, Protocol, ProtocolDefault, Template, SshTemplate, RequestProfile, SigningProfile, ChildCertProfile, ChildSigningProfile, ChildRequestProfile or SshRequestProfile), hiddenUsers (users in spaces the caller cannot see, counted and never named), openRequests, enrollmentTokens, bulkReissueRuns, pastRequests, issuedCertificates, systemPurpose, and deleteBlockedReason (why it cannot be deleted, or null).',
+        responseDescription: 'ProfileUsageModel: users (each with kind, id, name, detail and off, true for a protocol switched off for its CA or instance-wide, or the default of one switched off instance-wide, which still keeps the profile from deletion; an OCSP configuration is no user, as OCSP issues nothing under a profile; kind is CaCertificate, IssuingCa, Protocol, ProtocolDefault, Template, SshTemplate, RequestProfile, SigningProfile, ChildCertProfile, ChildSigningProfile, ChildRequestProfile or SshRequestProfile), hiddenUsers (users in spaces the caller cannot see, counted and never named), openRequests, enrollmentTokens, bulkReissueRuns, pastRequests, issuedCertificates, systemPurpose, and deleteBlockedReason (why it cannot be deleted, or null).',
         notes: 'The same answer a delete is refused with: the console shows it as the profile\'s Used by list and beside its disabled Delete.',
     },
     {

@@ -8,9 +8,13 @@ import { API_BASE, api, apiDeleteWithMfa, apiGet, apiPostWithMfa } from '../api/
 import { useStepUp } from '../components/StepUpMfaContext';
 import { StepUpOps } from '@shared/generated';
 import ConfirmModal from '../components/ConfirmModal';
+import { StatusBadge } from '@shared/components/cards/StatusBadge';
+import { actionButton, actionButtonPrimary } from '@shared/components/actionButtons';
+import { useToast } from '@shared/context/ToastContext';
 import {
-    UPDATE_POLL_MS, applyFollowNotice, availabilityNotice, formatBytes, groupFingerprint, hostCommands, onUpdateStatus, refusalNotice,
-    shouldPollUpdate, startApplyFollow, type ApplyFollowState, type StagedUpdate, type UpdateStatus,
+    UPDATE_POLL_MS, applyFollowNotice, availabilityNotice, backupNotice, formatBytes, groupFingerprint, hostCommands, onUpdateStatus,
+    outcomeBadge, refusalNotice, requestersFromAudit, resultWords, runByWords, runsFromAudit, shouldPollUpdate, signatureWords, startApplyFollow,
+    type ApplyFollowState, type BackupArchive, type StagedUpdate, type UpdateRun, type UpdateStatus,
 } from './softwareUpdateModel';
 
 const STATUS_PATH = '/api/v1/admin/update';
@@ -76,6 +80,38 @@ const StagedDetails: React.FC<{ staged: StagedUpdate }> = ({ staged }) => (
     </dl>
 );
 
+type RunLike = Pick<UpdateRun, 'outcome'> & Partial<Pick<UpdateRun, 'requestId' | 'fromVersion' | 'toVersion' | 'reason' | 'finishedAt'>> & { signatureVerified?: boolean | null };
+
+/**
+ * One run's outcome, versions, who or what ran it, end and signature, as rows of a list; the
+ * helper's sentence only when it says why a run was refused or failed.
+ */
+const RunRows: React.FC<{ run: RunLike; runBy: string | null }> = ({ run, runBy }) => {
+    const badge = outcomeBadge(run.outcome);
+    const signature = signatureWords(run);
+    const result = resultWords({ outcome: run.outcome, reason: run.reason ?? null });
+    return (
+        <>
+            <Row label="Outcome"><StatusBadge status={badge.tone} label={badge.label} /></Row>
+            <Row label="Versions">{run.fromVersion || 'unknown'} to {run.toVersion || 'unknown'}</Row>
+            {result && <Row label="Result">{result}</Row>}
+            {runBy && <Row label="Run by">{runBy}</Row>}
+            <Row label="Finished">{formatDate(run.finishedAt)}</Row>
+            <Row label="Signature"><span className={signature.warn ? 'text-warn' : undefined}>{signature.text}</span></Row>
+        </>
+    );
+};
+
+/**
+ * The audit records of the helper's past runs (the two actions the service records them under)
+ * and of the console's requests, which name who asked for each.
+ */
+async function readRuns(): Promise<any[]> {
+    const pages = await Promise.all([['UpdateApplied', 6], ['UpdateFailed', 6], ['UpdateRequested', 12]].map(([action, size]) =>
+        apiGet<any>(`/api/v1/admin/audit?actionType=${action}&pageSize=${size}`, { toast: false }).then((d) => (Array.isArray(d?.items) ? d.items : []))));
+    return pages.flat();
+}
+
 /* ─── Software Update Page ─── */
 const SoftwareUpdate: React.FC = () => {
     const { requireStepUp } = useStepUp();
@@ -88,6 +124,10 @@ const SoftwareUpdate: React.FC = () => {
     const [follow, setFollow] = useState<ApplyFollowState | null>(() => readFollow());
     const [now, setNow] = useState(Date.now());
     const fileInput = useRef<HTMLInputElement>(null);
+    const { showToast } = useToast();
+    const [runRecords, setRunRecords] = useState<any[] | null>(null);
+    // Undefined while the list is read, null when it could not be.
+    const [backups, setBackups] = useState<BackupArchive[] | null | undefined>(undefined);
 
     const load = useCallback(async () => {
         try {
@@ -102,6 +142,34 @@ const SoftwareUpdate: React.FC = () => {
     }, []);
 
     useEffect(() => { void load(); }, [load]);
+
+    // Past runs from the audit log, read again whenever the last result changes.
+    const lastRequestId = status?.lastResult?.requestId ?? null;
+    useEffect(() => {
+        let gone = false;
+        readRuns().then((records) => { if (!gone) setRunRecords(records); }).catch(() => { if (!gone) setRunRecords(null); });
+        return () => { gone = true; };
+    }, [lastRequestId]);
+
+    // The archives Backup & Restore lists, read when the apply dialog opens.
+    useEffect(() => {
+        if (!confirmApply) return;
+        let gone = false;
+        setBackups(undefined);
+        apiGet<BackupArchive[]>('/api/v1/admin/backup', { toast: false })
+            .then((data) => { if (!gone) setBackups(Array.isArray(data) ? data : []); })
+            .catch(() => { if (!gone) setBackups(null); });
+        return () => { gone = true; };
+    }, [confirmApply]);
+
+    const copyFingerprint = async (fingerprint: string) => {
+        try {
+            await navigator.clipboard.writeText(fingerprint);
+            showToast('success', 'Release key fingerprint copied.');
+        } catch {
+            showToast('error', 'The fingerprint could not be copied.');
+        }
+    };
 
     useEffect(() => { writeFollow(follow); }, [follow]);
 
@@ -203,6 +271,11 @@ const SoftwareUpdate: React.FC = () => {
     const commands = status && !status.canApply ? hostCommands(status.reasonCode, status.staged?.version) : [];
     const result = status?.lastResult;
     const resultIsFollowed = follow?.phase === 'finished' && result?.requestId === follow.requestId;
+    const runAudit = runRecords?.filter((r) => r?.actionType === 'UpdateApplied' || r?.actionType === 'UpdateFailed') ?? null;
+    const requesters = requestersFromAudit(runRecords?.filter((r) => r?.actionType === 'UpdateRequested') ?? []);
+    const earlierRuns = runAudit ? runsFromAudit(runAudit, result ?? null) : [];
+    const runBy = (run: Pick<UpdateRun, 'requestId'>) => (runRecords ? runByWords({ requestId: run.requestId || null }, requesters) : null);
+    const applyBackup = backupNotice(backups ?? null, Date.now());
 
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
@@ -211,19 +284,23 @@ const SoftwareUpdate: React.FC = () => {
             {loadError && <InlineNotice notice={loadError} />}
 
             {/* Current version */}
-            <div className="bg-raised border border-line rounded-lg p-6 space-y-3">
+            <div className="bg-raised border border-line rounded-lg p-6 space-y-3 lg:w-1/2">
                 <h3 className="text-ink font-semibold">This Instance</h3>
                 {status ? (
-                    <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
-                        <Row label="Running version">{status.currentVersion || 'unknown'}</Row>
-                        <Row label="Release key" mono>{groupFingerprint(status.releaseKeyFingerprint)}</Row>
-                    </dl>
+                    <>
+                        <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
+                            <Row label="Running version">{status.currentVersion || 'unknown'}</Row>
+                            <Row label="Release key" mono>{groupFingerprint(status.releaseKeyFingerprint)}</Row>
+                        </dl>
+                        <button type="button" onClick={() => copyFingerprint(status.releaseKeyFingerprint)} className={actionButton}>Copy fingerprint</button>
+                    </>
                 ) : (
                     !loadError && <p className="text-sm text-ink-muted">Loading...</p>
                 )}
                 <p className="text-ink-muted text-sm">
-                    Only a package signed with the ModularCA release key built into this version is accepted, and only a newer
-                    version. The console stages the package; a helper on the host verifies it again and installs it.
+                    The release key above is the SHA-256 fingerprint of the key built into this version; compare it with the one
+                    the release page publishes. Only a newer package signed with that key is accepted: the console stages it, and
+                    a helper on the host verifies it again and installs it.
                 </p>
                 {availability && <InlineNotice notice={availability} />}
                 {commands.length > 0 && (
@@ -237,7 +314,7 @@ const SoftwareUpdate: React.FC = () => {
 
             {/* An update under way, or just finished */}
             {follow && (
-                <div className="bg-raised border border-line rounded-lg p-6 space-y-3" aria-live="polite">
+                <div className="bg-raised border border-line rounded-lg p-6 space-y-3 lg:w-1/2" aria-live="polite">
                     <h3 className="text-ink font-semibold">Update to {follow.toVersion}</h3>
                     <InlineNotice notice={applyFollowNotice(follow, now)} />
                     {following && (
@@ -246,17 +323,11 @@ const SoftwareUpdate: React.FC = () => {
                     {follow.phase === 'finished' && (
                         <div className="flex gap-2">
                             {follow.runningVersion === follow.toVersion && (
-                                <button
-                                    onClick={() => window.location.reload()}
-                                    className="px-4 py-2 bg-accent hover:bg-accent-hover text-on-accent text-sm font-medium rounded transition-colors"
-                                >
+                                <button type="button" onClick={() => window.location.reload()} className={actionButtonPrimary}>
                                     Reload Console
                                 </button>
                             )}
-                            <button
-                                onClick={() => setFollow(null)}
-                                className="px-4 py-2 bg-sunken hover:bg-hover text-ink text-sm font-medium rounded transition-colors"
-                            >
+                            <button type="button" onClick={() => setFollow(null)} className={actionButton}>
                                 Dismiss
                             </button>
                         </div>
@@ -266,21 +337,23 @@ const SoftwareUpdate: React.FC = () => {
 
             {/* Staged package */}
             {status?.staged && (
-                <div className="bg-raised border border-line rounded-lg p-6 space-y-4">
+                <div className="bg-raised border border-line rounded-lg p-6 space-y-4 lg:w-1/2">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                         <h3 className="text-ink font-semibold">Staged Package</h3>
                         <div className="flex gap-2">
                             <button
+                                type="button"
                                 onClick={() => setConfirmApply(true)}
                                 disabled={!status.canApply || !!status.pendingRequest || busy !== null || following}
-                                className="px-4 py-2 bg-accent hover:bg-accent-hover disabled:bg-ink-faint text-on-accent text-sm font-medium rounded transition-colors"
+                                className={actionButtonPrimary}
                             >
                                 Apply Update
                             </button>
                             <button
+                                type="button"
                                 onClick={handleDiscard}
                                 disabled={!!status.pendingRequest || busy !== null || following}
-                                className="px-4 py-2 bg-sunken hover:bg-hover disabled:opacity-50 text-ink text-sm font-medium rounded transition-colors"
+                                className={actionButton}
                             >
                                 {busy === 'discard' ? 'Discarding...' : 'Discard'}
                             </button>
@@ -296,13 +369,14 @@ const SoftwareUpdate: React.FC = () => {
             )}
 
             {/* Upload */}
-            <div className="bg-raised border border-line rounded-lg p-6 space-y-4">
+            <div className="bg-raised border border-line rounded-lg p-6 space-y-4 lg:w-1/2">
                 <h3 className="text-ink font-semibold">Upload a Package</h3>
                 <p className="text-ink-muted text-sm">
                     Choose the release's <span className="data-mono">modularca-&lt;version&gt;-linux-x64.tar.gz</span>. It carries its own
                     signature; nothing else is needed. A new package replaces the staged one.
                 </p>
                 <div className="flex items-center gap-3 flex-wrap">
+                    <label htmlFor="software-update-package" className="sr-only">Package</label>
                     <input
                         ref={fileInput}
                         id="software-update-package"
@@ -313,9 +387,10 @@ const SoftwareUpdate: React.FC = () => {
                         className="text-sm text-ink file:mr-3 file:px-3 file:py-1.5 file:rounded file:border-0 file:bg-sunken file:text-ink hover:file:bg-hover"
                     />
                     <button
+                        type="button"
                         onClick={handleUpload}
                         disabled={!file || busy !== null || following || !status || status.canStage === false}
-                        className="px-4 py-2 bg-accent hover:bg-accent-hover disabled:bg-ink-faint text-on-accent text-sm font-medium rounded transition-colors"
+                        className={actionButtonPrimary}
                     >
                         {busy === 'upload' ? 'Uploading and verifying...' : 'Upload and Verify'}
                     </button>
@@ -328,14 +403,10 @@ const SoftwareUpdate: React.FC = () => {
 
             {/* The helper's last run, when it is not the one followed above */}
             {result && !resultIsFollowed && (
-                <div className="bg-raised border border-line rounded-lg p-6 space-y-3">
-                    <h3 className="text-ink font-semibold">Last Host Helper Run</h3>
-                    <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
-                        <Row label="Outcome">{result.outcome}</Row>
-                        <Row label="Versions">{result.fromVersion || 'unknown'} to {result.toVersion || 'unknown'}</Row>
-                        <Row label="Reason">{result.reason}</Row>
-                        <Row label="Finished">{formatDate(result.finishedAt)}</Row>
-                        <Row label="Signature">{result.signatureVerified !== false ? 'verified' : result.outcome === 'applied' ? 'not verified (--no-verify-package on the host)' : 'not verified'}</Row>
+                <div className="bg-raised border border-line rounded-lg p-6 space-y-3 lg:w-1/2">
+                    <h3 className="text-ink font-semibold">Last Update</h3>
+                    <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm items-center">
+                        <RunRows run={result} runBy={runBy(result)} />
                     </dl>
                     {result.log && (
                         <details className="text-sm">
@@ -346,10 +417,49 @@ const SoftwareUpdate: React.FC = () => {
                 </div>
             )}
             {resultIsFollowed && result?.log && (
-                <details className="bg-raised border border-line rounded-lg p-6 text-sm">
+                <details className="bg-raised border border-line rounded-lg p-6 text-sm lg:w-1/2">
                     <summary className="cursor-pointer text-ink-muted hover:text-ink">Installer output</summary>
                     <pre className="mt-2 bg-sunken p-2 rounded data-mono text-xs text-ink whitespace-pre-wrap break-all max-h-80 overflow-auto">{result.log}</pre>
                 </details>
+            )}
+
+            {earlierRuns.length > 0 && (
+                <div className="bg-raised border border-line rounded-lg p-6 space-y-3 lg:w-1/2">
+                    <h3 className="text-ink font-semibold">Earlier Updates</h3>
+                    <p className="text-xs text-ink-muted">The latest {earlierRuns.length === 1 ? 'run' : `${earlierRuns.length} runs`} of the host helper before the last one, from the audit log.</p>
+                    <div className="overflow-x-auto">
+                        <table className="text-sm text-left">
+                            <thead>
+                                <tr className="text-xs text-ink-muted border-b border-line">
+                                    <th scope="col" className="py-1.5 pr-4 font-semibold">Outcome</th>
+                                    <th scope="col" className="py-1.5 pr-4 font-semibold">Versions</th>
+                                    <th scope="col" className="py-1.5 pr-4 font-semibold">Finished</th>
+                                    <th scope="col" className="py-1.5 pr-4 font-semibold">Signature</th>
+                                    <th scope="col" className="py-1.5 pr-4 font-semibold">Run by</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-line">
+                                {earlierRuns.map((run, i) => {
+                                    const badge = outcomeBadge(run.outcome);
+                                    const signature = signatureWords(run);
+                                    const why = resultWords(run);
+                                    return (
+                                        <tr key={run.requestId ?? `${run.finishedAt}-${i}`} className="align-top">
+                                            <td className="py-1.5 pr-4">
+                                                <StatusBadge status={badge.tone} label={badge.label} />
+                                                {why && <div className="mt-1 text-xs text-ink-muted max-w-xs">{why}</div>}
+                                            </td>
+                                            <td className="py-1.5 pr-4 whitespace-nowrap text-ink">{run.fromVersion || 'unknown'} to {run.toVersion || 'unknown'}</td>
+                                            <td className="py-1.5 pr-4 whitespace-nowrap text-ink">{formatDate(run.finishedAt)}</td>
+                                            <td className={`py-1.5 pr-4 ${signature.warn ? 'text-warn' : 'text-ink'}`}>{signature.text}</td>
+                                            <td className="py-1.5 pr-4 text-ink">{runBy(run) ?? '-'}</td>
+                                        </tr>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
             )}
 
             <ConfirmModal
@@ -365,8 +475,13 @@ const SoftwareUpdate: React.FC = () => {
                             The installer rehearses the database migrations first. If they would fail, it changes nothing and the current
                             version keeps running.
                         </p>
+                        {applyBackup ? (
+                            <div className="mt-2"><InlineNotice notice={applyBackup} /></div>
+                        ) : (
+                            <p className="mt-2 text-ink-muted">{backups === undefined ? 'Reading the backups...' : 'The list of backups could not be read.'}</p>
+                        )}
                         <p className="mt-2">
-                            A recent backup is recommended: <Link to="/backup" className="text-accent-ink hover:underline">Backup &amp; Restore</Link>.
+                            Backups are made on <Link to="/backup" className="text-accent-ink hover:underline">Backup &amp; Restore</Link>.
                         </p>
                     </>
                 }

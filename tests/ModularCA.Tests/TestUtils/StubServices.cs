@@ -48,10 +48,7 @@ internal class NoopNotificationService : INotificationService
 /// </summary>
 internal sealed class EnrollmentTokenServiceStub : IEnrollmentTokenService
 {
-    public Task<string> GenerateTokenAsync(Guid userId, TimeSpan expiresIn, int maxUses = 1,
-        string? subjectRestriction = null, string? sanRestriction = null, string? protocol = null,
-        Guid? requestProfileId = null, Guid? certProfileId = null, Guid? signingProfileId = null,
-        Guid? certificateAuthorityId = null, Guid? spaceId = null)
+    public Task<string> IssueTokenAsync(EnrollmentTokenEntity row)
         => throw new NotSupportedException("Test stub: token generation not expected on this path.");
 
     public Task<(bool IsValid, string? Error)> ValidateAndConsumeAsync(string token, string? subject, string? protocol,
@@ -59,13 +56,12 @@ internal sealed class EnrollmentTokenServiceStub : IEnrollmentTokenService
         => Task.FromResult((false, (string?)"Test stub: no enrollment tokens configured."));
 
     public Task<EnrollmentTokenEntity?> GetByTokenAsync(string token) => Task.FromResult<EnrollmentTokenEntity?>(null);
-    public Task<List<EnrollmentTokenEntity>> GetActiveTokensAsync() => Task.FromResult(new List<EnrollmentTokenEntity>());
     public Task<bool> RevokeTokenAsync(Guid id) => Task.FromResult(false);
     public Task<EnrollmentTokenEntity?> GetByIdAsync(Guid id) => Task.FromResult<EnrollmentTokenEntity?>(null);
 
     public Task<(EnrollmentTokenEntity Entity, string PlaintextSecret)> GenerateCmpSharedSecretAsync(
         Guid userId, string referenceValue, TimeSpan expiresIn, int maxUses,
-        Guid? certificateAuthorityId, Guid? spaceId)
+        Guid? certificateAuthorityId, Guid? spaceId, string? name = null)
         => throw new NotSupportedException("Test stub: CMP secret generation not expected on this path.");
 
     public Task<EnrollmentTokenEntity?> ValidateAndConsumeCmpSecretAsync(string referenceValue, byte[] sharedSecret)
@@ -79,10 +75,10 @@ internal sealed class EnrollmentTokenServiceStub : IEnrollmentTokenService
 /// </summary>
 internal sealed class OpenQuorumGuard : ICeremonyQuorumGuard
 {
-    public Task<IReadOnlySet<Guid>> EligibleApproversAsync(string operationType, Guid? spaceId, string? parametersJson, Guid initiatorUserId)
+    public Task<IReadOnlySet<Guid>> EligibleApproversAsync(string operationType, Guid? spaceId, string? parametersJson, Guid initiatorUserId, string? targetEntityId = null)
         => Task.FromResult<IReadOnlySet<Guid>>(new HashSet<Guid>());
 
-    public Task EnsureReachableAsync(string operationType, Guid? spaceId, string? parametersJson, Guid initiatorUserId, int requiredApprovals)
+    public Task EnsureReachableAsync(string operationType, Guid? spaceId, string? parametersJson, Guid initiatorUserId, int requiredApprovals, string? targetEntityId = null)
         => Task.CompletedTask;
 
     public Task<CeremonyReach> AssessPendingAsync(KeyCeremonyEntity ceremony)

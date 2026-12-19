@@ -15,7 +15,7 @@ namespace ModularCA.Tests.Api;
 public sealed class EnrollmentTokenScopeTests
 {
     private static Call List(params (string Name, object? Value)[] args)
-        => Get("Admin.AdminEnrollmentTokenController", "GetActiveTokens", "/api/v1/admin/enrollment-tokens", args);
+        => Get("Admin.AdminEnrollmentTokenController", "ListTokens", "/api/v1/admin/enrollment-tokens", args);
 
     /// <summary>The extra credentials of the scope matrix: one per way a credential can be placed.</summary>
     private sealed record Extra(Guid SpaceOnlyA, Guid CaBoundNoSpaceA, Guid SystemWide, Guid InstanceCa);

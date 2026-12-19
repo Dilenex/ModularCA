@@ -10,10 +10,11 @@ import {
 import { PeriodInput } from './PeriodInput';
 import { INHERIT_NONE, INHERIT_ON_NO_PARENT, inheritChoice, inheritChoiceValue, inheritOffValue } from './inheritChoice';
 import { type ProfileFormMode, parseListField } from './profileFormCore';
-import { type CertProfileFormState, expiryProblems } from './certProfile';
+import { type CertProfileFormState, expiryProblems, validityDefaultProblems } from './certProfile';
 import { periodText } from '@shared/periodText';
-import type { KeyPolicyLists } from './keyPolicy';
+import { fromEditorState, type KeyPolicyLists } from './keyPolicy';
 import { KeyPolicyEditor, type ParentKeyPolicy } from './KeyPolicyEditor';
+import { editorMarksUsage, keyUsageKeyNote } from './keyUsageFit';
 import { groupEkuOptions, keyUsageOptions } from './pickerCatalogs';
 import { type CtLogChoice, canonicalCtLogIds, ctLogOptions, noEnabledLogChosen, unknownCtLogIds } from './ctLogChoices';
 import type { FieldProblem } from '@shared/components/CheckboxList';
@@ -144,6 +145,32 @@ const CtLogPicker: React.FC<{ value: CertProfileFormState; onChange: (next: Cert
     );
 };
 
+/** The hint under the default validity. */
+export const VALIDITY_DEFAULT_HINT = 'Used when a request names no validity. Empty: the longest validity.';
+
+/** Why the default validity cannot be set on a CA profile or one the application finds by name. */
+export const VALIDITY_DEFAULT_FIXED_HINT = 'CA certificates and the system\u2019s own certificates always take the longest validity, so this profile has no default.';
+
+/**
+ * The default validity, between the shortest and the longest: what a request that names no
+ * validity gets. Off for a CA profile and a profile the application finds by name, which always
+ * take the longest. Its problems show under it.
+ */
+const ValidityDefaultField: React.FC<{ value: CertProfileFormState; onChange: (next: CertProfileFormState) => void; parent: any | null; systemPurpose?: string | null }> = ({ value: f, onChange, parent, systemPurpose }) => {
+    const fixed = f.isCaProfile || !!systemPurpose;
+    const inherits = f.inheritanceEnabled && !!f.inheritsFromId;
+    const problems = validityDefaultProblems(f);
+    return (
+        <div>
+            <label className={labelClass} htmlFor="cp-validity-default">Default validity</label>
+            <PeriodInput id="cp-validity-default" value={f.validityPeriodDefault} onChange={(v) => onChange({ ...f, validityPeriodDefault: v })}
+                note={fixed ? VALIDITY_DEFAULT_FIXED_HINT : VALIDITY_DEFAULT_HINT} disabled={fixed && !f.validityPeriodDefault}
+                placeholder={inherits && parent?.validityPeriodDefault ? `parent: ${periodWords(parent.validityPeriodDefault)}` : 'longest'} />
+            {problems.map((msg) => <FieldHint key={msg} tone="warn">{msg}</FieldHint>)}
+        </div>
+    );
+};
+
 /** The note under a validity field while it is a number and a unit. */
 const VALIDITY_NOTE = 'The certificate\u2019s real ceiling is the strictest of this profile, the space\u2019s cap and the issuing CA\u2019s own expiry.';
 
@@ -222,7 +249,9 @@ export const CertProfileForm: React.FC<{
             <FormSection title="Usages">
                 <div>
                     <CheckboxList id="cp-key-usages" legend="Key Usages" value={f.keyUsages} onChange={(next) => set('keyUsages', next)}
-                        options={keyUsageOptions(keyUsageCatalog.options, keyUsageCatalog.label)} hint={REQUESTED_USAGE_HINT} />
+                        options={keyUsageOptions(keyUsageCatalog.options, keyUsageCatalog.label).map((o) => (editorMarksUsage(o.value, fromEditorState(f.keyPolicy).algorithms, f.isCaProfile)
+                            ? { ...o, label: `${o.label}*`, title: keyUsageKeyNote(o.value) }
+                            : o))} hint={REQUESTED_USAGE_HINT} />
                     <CatalogGapNotice missing={keyUsageCatalog.missingFromCatalog} kind="key usage" />
                 </div>
                 <div>
@@ -240,14 +269,16 @@ export const CertProfileForm: React.FC<{
             </FormSection>
 
             <FormSection title="Expiry">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 gap-3 max-w-md">
                     <div>
                         <label className={labelClass} htmlFor="cp-validity-min">Shortest validity</label>
                         <PeriodInput id="cp-validity-min" value={f.validityPeriodMin} onChange={(v) => set('validityPeriodMin', v)} note={VALIDITY_NOTE} placeholder="none" />
                     </div>
+                    <ValidityDefaultField value={f} onChange={onChange} parent={parentEffective} systemPurpose={systemPurpose} />
                     <div>
                         <label className={labelClass} htmlFor="cp-validity-max">Longest validity</label>
-                        <PeriodInput id="cp-validity-max" value={f.validityPeriodMax} onChange={(v) => set('validityPeriodMax', v)} note={VALIDITY_NOTE} placeholder="no cap" />
+                        <PeriodInput id="cp-validity-max" value={f.validityPeriodMax} onChange={(v) => set('validityPeriodMax', v)} note={VALIDITY_NOTE}
+                            placeholder={f.inheritanceEnabled && f.inheritsFromId ? 'parent' : '1 year'} />
                     </div>
                 </div>
                 <ExpiryWarningFields value={f} onChange={onChange} parent={parentEffective} />

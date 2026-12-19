@@ -137,4 +137,12 @@ public enum SigningPurpose
     /// that names it.
     /// </summary>
     CaCrossCertification,
+
+    /// <summary>
+    /// The ACME external account binding keys: sealing one when it is created, opening one to
+    /// verify the binding a new account presents. It wraps and unwraps
+    /// <see cref="SecretKind.AcmeEabKey"/> and nothing else, and signs nothing. A signer older
+    /// than this purpose refuses a context that names it.
+    /// </summary>
+    AcmeExternalAccount,
 }

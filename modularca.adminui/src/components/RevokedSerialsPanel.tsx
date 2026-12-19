@@ -36,8 +36,8 @@ const confirmPrimary = 'px-4 py-2 text-sm bg-accent text-on-accent rounded hover
 const columns: DataTableColumn<RevokedSerialRow>[] = [
     { key: 'serial', header: 'Serial', defaultWidth: 280, minWidth: 140, sortable: true, exportValue: (r) => displaySerial(r.serialNumber), render: (r) => <span className="data-mono text-ink break-all">{displaySerial(r.serialNumber)}</span> },
     { key: 'reason', header: 'Reason', defaultWidth: 180, sortable: true, exportValue: (r) => r.reason, render: (r) => <span className="text-ink">{REVOCATION_REASONS.find((x) => x.value === r.reason)?.label ?? r.reason}</span> },
-    { key: 'revoked', header: 'Revoked', defaultWidth: 190, sortable: true, sortValue: (r) => r.revocationDate, exportValue: (r) => r.revocationDate, render: (r) => <span className="text-ink-muted whitespace-nowrap">{formatDate(r.revocationDate)}</span> },
-    { key: 'crl', header: 'On the CRL', defaultWidth: 195, truncate: false, sortable: true, sortValue: (r) => r.listedUntil, exportValue: (r) => r.listedUntil, render: (r) => (
+    { key: 'revoked', header: 'Revoked', dateTime: true, defaultWidth: 190, sortable: true, sortValue: (r) => r.revocationDate, exportValue: (r) => r.revocationDate, render: (r) => <span className="text-ink-muted whitespace-nowrap">{formatDate(r.revocationDate)}</span> },
+    { key: 'crl', header: 'On the CRL', dateTime: true, defaultWidth: 195, truncate: false, sortable: true, sortValue: (r) => r.listedUntil, exportValue: (r) => r.listedUntil, render: (r) => (
         <span className="flex items-center gap-2 whitespace-nowrap">
             <StatusBadge status={r.onCrl ? 'revoked' : 'expired'} label={r.onCrl ? 'Listed' : 'Pruned'} />
             <span className="text-xs text-ink-muted"><span title={formatDate(r.listedUntil)}>{r.onCrl ? 'until' : 'since'} {formatDay(r.listedUntil)}</span></span>
@@ -125,15 +125,17 @@ const RevokedSerialsPanel: React.FC<{ caId: string; caName: string }> = ({ caId,
 
     return (
         <div className="space-y-3">
-            <p className="text-xs text-ink-muted max-w-3xl">
-                For a certificate this CA signed that is not in its certificate list: one issued in time that a snapshot rollback
-                or a restore took away, for example. Supplying the certificate is better, because it is verified under the CA's
-                key and becomes an ordinary certificate with its own expiry. With only the serial, the serial itself is put on
-                the CRL.
-            </p>
-            <div className="flex flex-wrap items-center gap-2">
-                <button type="button" onClick={() => open('adopt')} className={actionButton}>Adopt a certificate</button>
-                <button type="button" onClick={() => open('serial')} className={actionButtonDanger}>Revoke a serial</button>
+            <p className="text-xs text-ink-muted max-w-3xl">For a certificate this CA signed that its list lacks, such as one a snapshot rollback or a restore took away.</p>
+            {/* Each action with its own sentence; the red one apart, below a rule. */}
+            <div className="max-w-3xl space-y-3">
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                    <button type="button" onClick={() => open('adopt')} className={actionButton}>Adopt a certificate</button>
+                    <span className="text-xs text-ink-muted">Checks the certificate under this CA's key and lists it as an ordinary certificate with its own expiry.</span>
+                </div>
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-t border-line pt-3">
+                    <button type="button" onClick={() => open('serial')} className={actionButtonDanger}>Revoke a serial</button>
+                    <span className="text-xs text-ink-muted">Puts the serial alone on the CRL, for when the certificate itself is not at hand.</span>
+                </div>
             </div>
 
             {done && (

@@ -59,6 +59,15 @@ export function expiryWindowCaption(start: Date, end: Date, wholeRange: boolean)
     return `Certificates that expire from ${monthYear(start)} through ${monthYear(end)}, by their state today.`;
 }
 
+/**
+ * The hint under the average health score: what it measures. True to CertHealthScoreService: a
+ * certificate starts at 100 and each factor that applies takes points off; A is from 90.
+ */
+export const HEALTH_SCORE_HINT = 'The average of each certificate\'s score: 100, less points for a weak key or signature, a long validity, a near or past expiry, open compliance findings and a few other checks. A is 90 or more.';
+
+/** Where the health score's rules are written out: the Admin UI guide, under Certificate Inventory. */
+export const HEALTH_SCORE_RULES_HREF = '/docs/ui/admin';
+
 /** The line under the health scores that says how many certificates were left ungraded and why; empty when none. */
 export function notGradedSentence(notGraded: number | null | undefined): string {
     if (!notGraded) return '';

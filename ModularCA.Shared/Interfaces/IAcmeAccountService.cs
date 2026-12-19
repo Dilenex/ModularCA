@@ -57,9 +57,20 @@ public interface IAcmeAccountService
     Task<AcmeAccountDto> UpdateAsync(Guid id, UpdateAcmeAccountRequest request);
 
     /// <summary>
-    /// Deactivates an ACME account, preventing further use.
+    /// Deactivates an ACME account (RFC 8555 section 7.3.6), whether its client asked or an
+    /// administrator did, and cancels what it had pending: its pending and ready orders become
+    /// invalid, with their pending authorizations and the pending challenges of those. An order
+    /// already processing is left to finish, and so is a challenge being validated; certificates
+    /// are not revoked, and a valid order or authorization is left as it is. The account's status
+    /// becomes <c>deactivated</c>, or <c>revoked</c> when <paramref name="byAdministrator"/>, the
+    /// status RFC 8555 section 7.1.2 gives a deactivation the server made; every request signed
+    /// by its key is refused either way. The status changes only from <c>valid</c>, in one
+    /// conditional statement, so of two deactivations at once exactly one takes effect.
     /// </summary>
-    Task<AcmeAccountDto> DeactivateAsync(Guid id);
+    /// <param name="id">The account.</param>
+    /// <param name="byAdministrator">Whether an administrator deactivated it rather than its client.</param>
+    /// <returns>The account as it now is; null when it does not exist or was not valid, so this call changed nothing.</returns>
+    Task<AcmeAccountDto?> DeactivateAsync(Guid id, bool byAdministrator = false);
 
     /// <summary>
     /// Gets the raw JWK JSON for an ACME account by ID.

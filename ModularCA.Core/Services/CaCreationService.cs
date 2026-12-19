@@ -674,6 +674,7 @@ public class CaCreationService(
         Guid ocspCertificateId;
         KeyRef? tsaKey = null;
         KeyRef? ocspKey = null;
+        var leadsNotFollowed = new List<ProtocolDefault>();
 
         // Wrap every DB write in a single transaction so a mid-flight failure
         // leaves no orphan rows. The keys stay pending in the signer (file I/O is not
@@ -873,7 +874,8 @@ public class CaCreationService(
 
             // Seed the protocol configurations from the defaults for the CA's scope (the space's,
             // else the instance's, else the built-in rule), with the per-CA signing profile and the
-            // default's request profile, which holds the protocol's requests to its rules. A
+            // default's request profile, which holds the protocol's requests to its rules; a default
+            // that names no certificate profile gives the one that request profile designates. A
             // protocol that cannot run on this CA's key starts off whatever its default says, and
             // so do SCEP and MSAE in a scope in PQC Only mode.
             // With no leaf profile at all there is nothing to issue under, and no row is written.
@@ -892,6 +894,13 @@ public class CaCreationService(
                         CertProfileId = protocolDefault.CertProfileId,
                         RequestProfileId = protocolDefault.RequestProfileId,
                     });
+                    if (protocolDefault.RequestProfileLeadNotFollowed)
+                    {
+                        leadsNotFollowed.Add(protocolDefault);
+                        logger.LogWarning(
+                            "{Protocol} on new CA '{Name}' (label {Label}): request profile '{RequestProfile}' names no certificate profile this CA can use, so it was given '{CertProfile}', which that request profile does not allow. Its requests still issue.",
+                            protocolDefault.Protocol, name, caLabel, protocolDefault.RequestProfileName, protocolDefault.CertProfileName);
+                    }
                 }
                 await db.SaveChangesAsync();
             }
@@ -969,6 +978,28 @@ public class CaCreationService(
                         },
                         certificateAuthorityId: caEntity.Id,
                         spaceId: caEntity.SpaceId);
+
+                    // A protocol whose request profile could not lead: the pair it was given is one
+                    // that request profile does not allow, so the record of the creation says so.
+                    foreach (var notFollowed in leadsNotFollowed)
+                        await audit.LogAsync(
+                            AuditActionType.ProtocolConfigUpdated,
+                            actorUserId: null,
+                            actorUsername: "system",
+                            targetEntityType: "ProtocolConfig",
+                            targetEntityId: $"{caEntity.Id}/{notFollowed.Protocol}",
+                            details: new
+                            {
+                                Action = "CreatedWithCa",
+                                CaLabel = caLabel,
+                                notFollowed.Protocol,
+                                RequestProfile = notFollowed.RequestProfileName,
+                                CertProfile = notFollowed.CertProfileName,
+                                RequestProfileAllowsCertProfile = false,
+                                Note = "The request profile names no certificate profile this CA can use; the built-in profile was used. Requests still issue.",
+                            },
+                            certificateAuthorityId: caEntity.Id,
+                            spaceId: caEntity.SpaceId);
                 }
                 catch (Exception auditEx)
                 {
@@ -1550,8 +1581,8 @@ public class CaCreationService(
     }
 
     /// <summary>
-    /// The leaf profile a new CA's protocol configurations use where no default names one
-    /// (<see cref="ProtocolDefaults.BuiltInLeafProfileAsync"/>): of the non-CA profiles
+    /// The leaf profile a new CA's protocol configurations use where neither a default nor its
+    /// request profile names one (<see cref="ProtocolDefaults.BuiltInLeafProfileAsync"/>): of the non-CA profiles
     /// <see cref="CertProfileScope"/> admits for CA <paramref name="caId"/> of
     /// <paramref name="spaceId"/>, never one the application keeps for its own certificates, the
     /// Main Certificate Profile when it is among them, else the first by name then id; null when

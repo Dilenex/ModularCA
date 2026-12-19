@@ -1,14 +1,16 @@
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { UPSTREAM_SOURCE_URL } from '@shared/components/sourceUrls';
+import { sourceRef } from '../runningVersion';
+import { useRunningVersion } from '../useRunningVersion';
 import { Step, StepList, CodeBlock, Notice, Code, Ui, ConsoleLink, ExternalLink, proseLinkClass } from '../components/DocBlocks';
 
 /**
- * The deploy guide in the source repository, at the commit this build was made from when that is
- * known, so the guide a reader opens describes the version they run.
+ * The deploy guide in the source repository, at the commit the running build was made from when
+ * the shell has read it after the session check, so the guide a reader opens describes the version
+ * they run; on the default branch until then.
  */
-const SOURCE_REF = __APP_COMMIT__ && __APP_COMMIT__ !== 'unknown' ? __APP_COMMIT__ : 'HEAD';
-const DEPLOY_GUIDE = `${UPSTREAM_SOURCE_URL}/blob/${SOURCE_REF}/packaging/README-DEPLOY.md`;
+const deployGuide = (ref: string) => `${UPSTREAM_SOURCE_URL}/blob/${ref}/packaging/README-DEPLOY.md`;
 
 const CSR_COMMAND = `openssl req -new -newkey rsa:2048 -nodes \\
   -keyout <host.example.com>.key -out <host.example.com>.csr \\
@@ -78,6 +80,7 @@ function NextGroup({ title, children }: { title: string; children: ReactNode }) 
 }
 
 export default function QuickStart() {
+    const DEPLOY_GUIDE = deployGuide(sourceRef(useRunningVersion()));
     return (
         <div className="max-w-4xl mx-auto">
             <h1 className="text-2xl font-semibold text-ink mb-4">Quick Start</h1>
@@ -216,10 +219,11 @@ export default function QuickStart() {
                             <dt><Ui>Certificate</Ui></dt>
                             <dd>
                                 What the certificate is for and how long it may last. Out of the box: &ldquo;TLS
-                                Server&rdquo; (up to 397 days), &ldquo;Device Client&rdquo; (2 years), &ldquo;User
-                                Authentication and Email&rdquo; (1 year), &ldquo;Code Signing&rdquo; (1 year) and a
-                                general &ldquo;Main Certificate Profile&rdquo;, beside the profiles the CAs use for
-                                their own certificates.
+                                Server&rdquo; (up to 397 days), &ldquo;TLS Server and Client&rdquo; (up to 397 days, for
+                                EST devices), &ldquo;Device Client&rdquo; (2 years), &ldquo;User Authentication and
+                                Email&rdquo; (1 year), &ldquo;Code Signing&rdquo; (1 year) and a general &ldquo;Main
+                                Certificate Profile&rdquo;, beside the profiles the CAs use for their own certificates.
+                                Each of these gives a certificate 365 days when the request names no validity.
                             </dd>
                         </div>
                     </dl>
@@ -248,7 +252,7 @@ export default function QuickStart() {
                             passed&rdquo;, and select <Ui>Request Certificate</Ui>.
                         </li>
                         <li>
-                            Open <ConsoleLink to="/admin/certificates/requests">Pending Requests</ConsoleLink>, open the
+                            Open <ConsoleLink to="/admin/certificates/requests">Certificate Requests</ConsoleLink>, open the
                             request&rsquo;s page, and select <Ui>Approve</Ui>.
                         </li>
                         <li>
@@ -291,8 +295,8 @@ export default function QuickStart() {
                         </li>
                         <li>
                             <Ui>You have the directory URL.</Ui> Open <ConsoleLink to="/admin/acme">ACME</ConsoleLink>,
-                            choose the CA in the <Ui>ACME Endpoints</Ui> card, and copy <Ui>Directory URL</Ui>. Its
-                            shape is <Code>{'https://<ca-host>:<https-port>/acme/<ca-label>/directory'}</Code>.
+                            choose the CA under <Ui>Client address</Ui>, check that it reads <Ui>Answering</Ui>, and copy{' '}
+                            <Ui>Directory URL</Ui>, or the certbot command below it. Its shape is <Code>{'https://<ca-host>:<https-port>/acme/<ca-label>/directory'}</Code>.
                             People with no administrative role find the same URL on the self-service{' '}
                             <ConsoleLink to="/user/acme">ACME</ConsoleLink> page, under <Ui>CA Information</Ui>; the
                             public pages no longer show it.
@@ -311,17 +315,19 @@ export default function QuickStart() {
                     </Notice>
                     <p>
                         With <Ui>Require External Account Binding</Ui> on in the ACME settings of Protocol Config, a
-                        client must register with an EAB key or it is refused. Create one under <Ui>EAB Keys</Ui> on
-                        the <ConsoleLink to="/admin/acme">ACME</ConsoleLink> page and hand its key ID and HMAC key
-                        to whoever runs the client; the self-service ACME page tells them the CA requires it.
+                        client must register with an EAB key or it is refused. Create one for that CA on the{' '}
+                        <Ui>Account keys (EAB)</Ui> tab of the <ConsoleLink to="/admin/acme">ACME</ConsoleLink> page and
+                        hand its key ID and HMAC key to whoever runs the client; the self-service ACME page tells them
+                        the CA requires it, and so does the CA&rsquo;s directory.
                     </p>
                     <p>Then, on the host that needs the certificate, with port 80 free and reachable from the CA:</p>
                     <CodeBlock label="Command that requests a certificate with certbot">{CERTBOT_COMMAND}</CodeBlock>
                     <p>
                         <Ui>It worked when</Ui> certbot reports success and writes the certificate under{' '}
                         <Code>{'/etc/letsencrypt/live/<host.example.com>/'}</Code>, and the certificate appears in{' '}
-                        <ConsoleLink to="/admin/certificates">Leaf Certificates</ConsoleLink>. The{' '}
-                        <Ui>Protocol Audit - ACME</Ui> table on the ACME page records each request.
+                        <ConsoleLink to="/admin/certificates">Leaf Certificates</ConsoleLink>. The ACME tab of{' '}
+                        <ConsoleLink to="/admin/audit?tab=ACME">Audit Logs</ConsoleLink> records each request, and the
+                        account appears on the <Ui>Accounts</Ui> tab of the ACME page.
                     </p>
                     <p>
                         Renewal is then the client&rsquo;s own: certbot renews with <Code>certbot renew</Code> on its
@@ -338,7 +344,7 @@ export default function QuickStart() {
                         Where the CA requires external account binding, register the account first, with the key ID
                         and the HMAC key of an EAB key from the <ConsoleLink to="/admin/acme">ACME</ConsoleLink> page.
                         The console shows the HMAC key once, when the key is created, and an EAB key registers one
-                        account. Then run the issue command above.
+                        account, at the CA it was created for. Then run the issue command above.
                     </p>
                     <CodeBlock label="Command that registers an acme.sh account with an external account binding">{ACMESH_EAB_COMMAND}</CodeBlock>
                     <p>
@@ -496,7 +502,7 @@ export default function QuickStart() {
                     <p>
                         Waiting ceremonies are approved and executed on{' '}
                         <ConsoleLink to="/admin/ceremonies">Ceremonies</ConsoleLink>; waiting requests on{' '}
-                        <ConsoleLink to="/admin/certificates/requests">Pending Requests</ConsoleLink>.
+                        <ConsoleLink to="/admin/certificates/requests">Certificate Requests</ConsoleLink>.
                     </p>
                 </Step>
             </StepList>
@@ -514,12 +520,12 @@ export default function QuickStart() {
                             SCEP, CMP and Windows autoenrollment, per CA.
                         </li>
                         <li>
-                            <ConsoleLink to="/admin/acme">ACME</ConsoleLink>: directory URLs and external account
-                            binding (EAB) keys.
+                            <ConsoleLink to="/admin/acme">ACME</ConsoleLink>: directory URLs, ACME accounts and
+                            external account binding (EAB) keys.
                         </li>
                         <li>
-                            <ConsoleLink to="/admin/enrollment">Enrollment</ConsoleLink>: tokens and credentials for
-                            the other protocols.
+                            <ConsoleLink to="/admin/enrollment">Enrollment Credentials</ConsoleLink>: public enrollment
+                            page links, SCEP challenge passwords and CMP shared secrets.
                         </li>
                         <li>
                             <ConsoleLink to="/admin/authorities/windows">Windows Autoenrollment</ConsoleLink>, with its
@@ -647,7 +653,7 @@ export default function QuickStart() {
                             <Ui>CRL Downloads</Ui>. Give relying parties that address.
                         </li>
                         <li>
-                            <DocLink to="/ui/admin">Admin UI guide</DocLink>: a page-by-page tour.
+                            <DocLink to="/ui/admin">Management Console guide</DocLink>: a page-by-page tour.
                         </li>
                         <li>
                             <DocLink to="/architecture/certificate-issuance">Certificate Issuance</DocLink>: how a

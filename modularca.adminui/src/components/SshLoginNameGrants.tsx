@@ -551,12 +551,14 @@ const userRowKey = (r: SshUserLoginName) => `${r.sshCaKey.id}|${r.loginName}|${r
 /// <summary>
 /// The two SSH sections of a user's page: every login name the user holds, per SSH CA key and
 /// with where it comes from, and the user's live SSH certificates with Revoke all. Only a name
-/// granted to the user directly is changed here.
+/// granted to the user directly is changed here. "You may view" is said only to a caller who
+/// does not see every SSH CA.
 /// </summary>
 export const SshUserLoginNames: React.FC<{ user: { id: string; username: string } }> = ({ user }) => {
     const { requireStepUp } = useStepUp();
     const { showToast } = useToast();
-    const { capabilities, canAnywhere } = useAuth();
+    const { user: me, capabilities, can, canAnywhere } = useAuth();
+    const seesEverySshCa = !!me?.isSuper || can(Capabilities.SystemManage);
     const canGrant = canAnywhere(Capabilities.CaManage);
     const canRevoke = canAnywhere(Capabilities.CertRevoke);
 
@@ -641,79 +643,86 @@ export const SshUserLoginNames: React.FC<{ user: { id: string; username: string 
         { key: 'serial', header: 'Serial', defaultWidth: 120, exportValue: (c) => String(c.serialNumber), render: (c) => <Link to={sshCertificatePath(c)} className="data-mono text-accent-ink hover:underline">{String(c.serialNumber)}</Link> },
         { key: 'sshCa', header: 'SSH CA', defaultWidth: 180, exportValue: (c) => c.sshCaKey?.name || '', render: (c) => <span>{c.sshCaKey?.name || '-'}</span> },
         { key: 'loginNames', header: 'Login names', defaultWidth: 240, exportValue: (c) => jsonList(c.principals).join(', '), render: (c) => <span className="data-mono">{jsonList(c.principals).join(', ')}</span> },
-        { key: 'validBefore', header: 'Valid until', defaultWidth: 200, exportValue: (c) => dayTimeText(c.validBefore), render: (c) => <span className="tabular-nums">{dayTimeText(c.validBefore)}</span> },
+        { key: 'validBefore', header: 'Valid until', dateTime: true, defaultWidth: 200, exportValue: (c) => dayTimeText(c.validBefore), render: (c) => <span className="tabular-nums">{dayTimeText(c.validBefore)}</span> },
         { key: 'issuedBy', header: 'Issued by', defaultWidth: 200, exportValue: (c) => issuedByText(c), render: (c) => <span className="text-ink-muted">{issuedByText(c)}</span> },
     ], []);
 
-    return (<>
-        <DetailSection title="SSH login names">
-            <div className="space-y-4">
-                <p className="text-sm text-ink-muted max-w-3xl">
-                    Every account {user.username} may ask an SSH certificate for, and where each one comes from. {WHAT_A_LOGIN_NAME_IS}
-                </p>
-                {changes.granting && (
-                    <GrantForm user={user} onGranted={changes.done} onCancel={changes.closeForms} onEditExisting={changes.edit} />
-                )}
-                {changes.editing && (
-                    <GrantEditForm key={changes.editing.grant.id} grant={changes.editing.grant} keyMaxValidityHours={changes.editing.keyMax}
-                        onSaved={changes.done} onCancel={changes.closeForms} />
-                )}
-                <DataTable<SshUserLoginName>
-                    tableId="user-ssh-login-names"
-                    title="Login names"
-                    rows={names}
-                    rowKey={userRowKey}
-                    loading={loading}
-                    error={error}
-                    empty={`${user.username} holds no login name on any SSH CA you may view.`}
-                    columns={nameColumns}
-                    selectable={canGrant}
-                    rowSelectable={mayChange}
-                    bulkActions={canGrant ? nameActions : undefined}
-                    toolbarAction={canGrant ? <NewButton label="Grant" what="login names" open={changes.granting} onClick={changes.openGrant} /> : undefined}
-                    exportFileName={`ssh-login-names-${user.username}`}
-                />
-                <FieldHint>
-                    Only names granted to {user.username} directly can be ticked here. A name that comes from a group is changed on the group, or on the SSH CA. A grant that has ended is not listed here; the SSH CA's own page shows it.
-                </FieldHint>
-                {changes.modal}
-            </div>
-        </DetailSection>
-
-        <DetailSection title="Live SSH certificates">
+    if (!loading && !error && !certError && names.length === 0 && certs.length === 0 && !changes.granting && !changes.editing) return (
+        <DetailSection title="SSH">
             <div className="space-y-3">
-                <DataTable<SshCertificateView>
-                    tableId="user-ssh-certificates"
-                    title="Certificates"
-                    rows={certs}
-                    rowKey={(c) => c.id}
-                    loading={loading}
-                    error={certError}
-                    empty={`No live SSH certificate was issued for ${user.username} on an SSH CA you may view.`}
-                    columns={certColumns}
-                    toolbarAction={
-                        <button type="button" onClick={() => setConfirmRevoke(true)} disabled={!canRevoke || certs.length === 0 || revoking}
-                            title={!canRevoke ? 'Revoking takes the right to revoke on an SSH CA' : undefined} className={actionButtonDanger}>
-                            Revoke all
-                        </button>
-                    }
-                    exportFileName={`ssh-certificates-${user.username}`}
-                />
-                <FieldHint>
-                    Disabling, renaming or deleting {user.username} revokes these and puts them in each SSH CA's revocation list. Certificates issued before login names were recorded are listed only where the upgrade could tell they were for {user.username}.
-                </FieldHint>
-                <ConfirmModal
-                    isOpen={confirmRevoke}
-                    title="Revoke all SSH certificates"
-                    message={`Revoke every live SSH certificate of ${user.username}? ${certs.length} ${certs.length === 1 ? 'is' : 'are'} listed here. Only those on an SSH CA you may revoke on are revoked. A host refuses a revoked certificate once it has fetched the SSH CA's revocation list. This cannot be undone.`}
-                    confirmLabel="Revoke all"
-                    tone="crit"
-                    loading={revoking}
-                    onConfirm={revokeAll}
-                    onCancel={() => setConfirmRevoke(false)}
-                />
+                <p className="text-sm text-ink-muted">
+                    {user.username} holds no SSH login name{seesEverySshCa ? '' : ' you may view'} and has no live SSH certificate.
+                </p>
+                {canGrant && <NewButton label="Grant" what="login names" open={false} onClick={changes.openGrant} />}
             </div>
         </DetailSection>
+    );
+
+    return (<>
+        <section className="space-y-2">
+            {changes.granting && (
+                <GrantForm user={user} onGranted={changes.done} onCancel={changes.closeForms} onEditExisting={changes.edit} />
+            )}
+            {changes.editing && (
+                <GrantEditForm key={changes.editing.grant.id} grant={changes.editing.grant} keyMaxValidityHours={changes.editing.keyMax}
+                    onSaved={changes.done} onCancel={changes.closeForms} />
+            )}
+            <DataTable<SshUserLoginName>
+                tableId="user-ssh-login-names"
+                title="SSH login names"
+                rows={names}
+                rowKey={userRowKey}
+                loading={loading}
+                error={error}
+                empty={`${user.username} holds no login name on any SSH CA${seesEverySshCa ? '' : ' you may view'}.`}
+                columns={nameColumns}
+                selectable={canGrant}
+                rowSelectable={mayChange}
+                bulkActions={canGrant ? nameActions : undefined}
+                toolbarAction={canGrant ? <NewButton label="Grant" what="login names" open={changes.granting} onClick={changes.openGrant} /> : undefined}
+                exportFileName={`ssh-login-names-${user.username}`}
+            />
+            <FieldHint className="max-w-3xl">
+                Every account {user.username} may ask an SSH certificate for, and where each one comes from. {WHAT_A_LOGIN_NAME_IS}
+            </FieldHint>
+            <FieldHint>
+                Only names granted to {user.username} directly can be ticked here. A name that comes from a group is changed on the group, or on the SSH CA. A grant that has ended is not listed here; the SSH CA's own page shows it.
+            </FieldHint>
+            {changes.modal}
+        </section>
+
+        <section className="space-y-2">
+            <DataTable<SshCertificateView>
+                tableId="user-ssh-certificates"
+                title="Live SSH certificates"
+                rows={certs}
+                rowKey={(c) => c.id}
+                loading={loading}
+                error={certError}
+                empty={`No live SSH certificate was issued for ${user.username} on an SSH CA you may view.`}
+                columns={certColumns}
+                toolbarAction={
+                    <button type="button" onClick={() => setConfirmRevoke(true)} disabled={!canRevoke || certs.length === 0 || revoking}
+                        title={!canRevoke ? 'Revoking takes the right to revoke on an SSH CA' : undefined} className={actionButtonDanger}>
+                        Revoke all
+                    </button>
+                }
+                exportFileName={`ssh-certificates-${user.username}`}
+            />
+            <FieldHint>
+                Disabling, renaming or deleting {user.username} revokes these and puts them in each SSH CA's revocation list. Certificates issued before login names were recorded are listed only where the upgrade could tell they were for {user.username}.
+            </FieldHint>
+            <ConfirmModal
+                isOpen={confirmRevoke}
+                title="Revoke all SSH certificates"
+                message={`Revoke every live SSH certificate of ${user.username}? ${certs.length} ${certs.length === 1 ? 'is' : 'are'} listed here. Only those on an SSH CA you may revoke on are revoked. A host refuses a revoked certificate once it has fetched the SSH CA's revocation list. This cannot be undone.`}
+                confirmLabel="Revoke all"
+                tone="crit"
+                loading={revoking}
+                onConfirm={revokeAll}
+                onCancel={() => setConfirmRevoke(false)}
+            />
+        </section>
     </>);
 };
 
@@ -721,12 +730,15 @@ export const SshUserLoginNames: React.FC<{ user: { id: string; username: string 
 
 /// <summary>
 /// The SSH login names section of a group's page: what the group's members get, per SSH CA key.
-/// An SSH CA belongs to the instance, so only an instance group can be granted a login name.
+/// An SSH CA belongs to the instance, so only an instance group can be granted a login name; for
+/// a space's group that holds none the section is one line. `isInstance` is the group page's
+/// answer; without it the section reads it from the group list. `belongsTo` names what a group
+/// that is not an instance group belongs to ("the CA Web Issuing CA", "the space Acme").
 /// </summary>
-export const SshGroupLoginNames: React.FC<{ group: { id: string; name: string; displayName?: string } }> = ({ group }) => {
+export const SshGroupLoginNames: React.FC<{ group: { id: string; name: string; displayName?: string }; isInstance?: boolean; belongsTo?: string }> = ({ group, isInstance: knownInstance, belongsTo = 'a space' }) => {
     const { capabilities, canAnywhere } = useAuth();
     const [grants, setGrants] = useState<SshLoginNameGrant[]>([]);
-    const [isInstance, setIsInstance] = useState<boolean | null>(null);
+    const [isInstance, setIsInstance] = useState<boolean | null>(knownInstance ?? null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
     const [refresh, setRefresh] = useState(0);
@@ -745,6 +757,7 @@ export const SshGroupLoginNames: React.FC<{ group: { id: string; name: string; d
 
     // The group's own record does not say whether it is an instance group; the list of groups does.
     useEffect(() => {
+        if (knownInstance !== undefined) { setIsInstance(knownInstance); return; }
         let cancelled = false;
         apiGet<any>('/api/v1/admin/groups', { toast: false })
             .then((data) => {
@@ -754,7 +767,7 @@ export const SshGroupLoginNames: React.FC<{ group: { id: string; name: string; d
             })
             .catch(() => {});
         return () => { cancelled = true; };
-    }, [group.id]);
+    }, [group.id, knownInstance]);
 
     const mayChange = (g: SshLoginNameGrant) => canOnSshCa(capabilities, g.sshCaKey, Capabilities.CaManage);
     const canGrant = canAnywhere(Capabilities.CaManage) && isInstance !== false;
@@ -781,42 +794,46 @@ export const SshGroupLoginNames: React.FC<{ group: { id: string; name: string; d
         { label: 'Remove', single: true, variant: 'danger', onClick: (rows) => changes.askRemove(rows[0]) },
     ];
 
-    return (
+    if (isInstance === false && !loading && !error && grants.length === 0) return (
         <DetailSection title="SSH login names">
-            <div className="space-y-4">
-                <p className="text-sm text-ink-muted max-w-3xl">
-                    What the members of {groupName} may ask an SSH certificate for, per SSH CA. A member holds these names while they are in the group; a member who leaves loses the certificates that carried a name only through it. {WHAT_A_LOGIN_NAME_IS}
-                </p>
-                {isInstance === false && (
-                    <FieldHint>
-                        Login names cannot be granted to this group. An SSH CA belongs to the instance, and only an instance group can be granted one of its login names; this group belongs to a space.
-                    </FieldHint>
-                )}
-                {changes.granting && (
-                    <GrantForm group={{ id: group.id, name: groupName }} onGranted={changes.done} onCancel={changes.closeForms} onEditExisting={changes.edit} />
-                )}
-                {changes.editing && (
-                    <GrantEditForm key={changes.editing.grant.id} grant={changes.editing.grant} keyMaxValidityHours={changes.editing.keyMax}
-                        onSaved={changes.done} onCancel={changes.closeForms} />
-                )}
-                <DataTable<SshLoginNameGrant>
-                    tableId="group-ssh-login-names"
-                    title="Login names"
-                    rows={grants}
-                    rowKey={(g) => g.id}
-                    loading={loading}
-                    error={error}
-                    empty={`No login name is granted to ${groupName} on an SSH CA you may view.`}
-                    columns={columns}
-                    selectable={canGrant}
-                    rowSelectable={mayChange}
-                    bulkActions={canGrant ? bulkActions : undefined}
-                    toolbarAction={canGrant ? <NewButton label="Grant" what="login names" open={changes.granting} onClick={changes.openGrant} /> : undefined}
-                    exportFileName={`ssh-login-names-${group.name}`}
-                />
-                <FieldHint>{LIVE_FOOTNOTE}</FieldHint>
-                {changes.modal}
-            </div>
+            <p className="text-sm text-ink-muted">Not available: SSH login names are granted to instance groups only, and this group belongs to {belongsTo}.</p>
         </DetailSection>
+    );
+
+    return (
+        <section className="space-y-2">
+            {isInstance === false && (
+                <FieldHint>
+                    Login names cannot be granted to this group. An SSH CA belongs to the instance, and only an instance group can be granted one of its login names; this group belongs to {belongsTo}.
+                </FieldHint>
+            )}
+            {changes.granting && (
+                <GrantForm group={{ id: group.id, name: groupName }} onGranted={changes.done} onCancel={changes.closeForms} onEditExisting={changes.edit} />
+            )}
+            {changes.editing && (
+                <GrantEditForm key={changes.editing.grant.id} grant={changes.editing.grant} keyMaxValidityHours={changes.editing.keyMax}
+                    onSaved={changes.done} onCancel={changes.closeForms} />
+            )}
+            <DataTable<SshLoginNameGrant>
+                tableId="group-ssh-login-names"
+                title="SSH login names"
+                rows={grants}
+                rowKey={(g) => g.id}
+                loading={loading}
+                error={error}
+                empty={`No login name is granted to ${groupName} on an SSH CA you may view.`}
+                columns={columns}
+                selectable={canGrant}
+                rowSelectable={mayChange}
+                bulkActions={canGrant ? bulkActions : undefined}
+                toolbarAction={canGrant ? <NewButton label="Grant" what="login names" open={changes.granting} onClick={changes.openGrant} /> : undefined}
+                exportFileName={`ssh-login-names-${group.name}`}
+            />
+            <FieldHint className="max-w-3xl">
+                What the members of {groupName} may ask an SSH certificate for, per SSH CA. A member holds these names while they are in the group; a member who leaves loses the certificates that carried a name only through it. {WHAT_A_LOGIN_NAME_IS}
+            </FieldHint>
+            <FieldHint>{LIVE_FOOTNOTE}</FieldHint>
+            {changes.modal}
+        </section>
     );
 };

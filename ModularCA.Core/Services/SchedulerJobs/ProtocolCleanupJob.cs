@@ -10,7 +10,8 @@ namespace ModularCA.Core.Services.SchedulerJobs;
 /// <summary>
 /// Scheduled job that clears what a failed protocol enrollment leaves behind: certificate
 /// request rows that were written for issuance and never issued, and SCEP and CMP transaction
-/// rows past their lifetime.
+/// rows past their lifetime; and the request rows a failed issuance of one of the system's own
+/// certificates left behind.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -35,6 +36,20 @@ namespace ModularCA.Core.Services.SchedulerJobs;
 /// each step is idempotent and cheap when there is nothing to do.
 /// </para>
 /// <para>
+/// A request the system writes for one of its own certificates
+/// (<see cref="Shared.Entities.CertRequestEntity.IsInfrastructureCert"/>: a CA's service
+/// certificates, an intermediate CA's certificate) is written Approved and issued at once by the
+/// path that wrote it; when that issuance fails the row stays, with no certificate, and nothing
+/// issues it later. Such a row is removed once older than <see cref="ServiceRequestLifetime"/>,
+/// and the audit row names each one removed (id, subject, certificate profile), so a failed CA
+/// creation leaves its evidence. A Web TLS row is never removed here: the provisioning at start
+/// keeps its row id in memory and tries the same row again for as long as the signer stays
+/// unreachable or locked, in the control process (on a split install not the one this job runs
+/// in), and nothing in the database tells that retry has ended. Such rows are refused to people
+/// (<see cref="CaServiceCertificates.ServiceRequestRefusal"/>) and may accumulate, one per
+/// failed provisioning, reissue or renewal.
+/// </para>
+/// <para>
 /// The same tick discards held request keys that can no longer be delivered (see
 /// <see cref="IHeldKeyService.SweepAsync"/>): a rejected, cancelled or failed request, a
 /// requested validity that passed unissued, an issued certificate that is revoked or expired.
@@ -55,6 +70,9 @@ public class ProtocolCleanupJob : SingletonCronJob
 
     /// <summary>How long a CMP transaction row is kept after creation before it is swept.</summary>
     public static readonly TimeSpan CmpTransactionLifetime = TimeSpan.FromHours(1);
+
+    /// <summary>How long an unissued request for one of the system's own certificates is kept before it is removed.</summary>
+    public static readonly TimeSpan ServiceRequestLifetime = TimeSpan.FromDays(1);
 
     /// <summary>
     /// Initializes a new instance of <see cref="ProtocolCleanupJob"/> with the standard
@@ -116,6 +134,29 @@ public class ProtocolCleanupJob : SingletonCronJob
                 orphans.Count, graceMinutes);
         }
 
+        var serviceCutoff = now - ServiceRequestLifetime;
+        const string webTls = ModularCA.Shared.Utils.SystemCertProfiles.WebTls;
+        var serviceLeftovers = await _db.CertificateRequests
+            .Include(r => r.CertProfile)
+            .Where(r => r.IsInfrastructureCert
+                && r.IssuedCertificateId == null
+                && (r.Status == "Approved" || r.Status == PendingStatus)
+                && r.SubmittedAt < serviceCutoff
+                && (r.CertProfile == null || r.CertProfile.Name != webTls)
+                && !withApprovals.Contains(r.Id))
+            .ToListAsync(cancellationToken);
+        var removedService = serviceLeftovers
+            .Select(r => new RemovedServiceRequest(r.Id, r.Subject, r.CertProfile?.Name, r.SubmittedAt))
+            .ToList();
+        if (serviceLeftovers.Count > 0)
+        {
+            _db.CertificateRequests.RemoveRange(serviceLeftovers);
+            await _db.SaveChangesAsync(cancellationToken);
+            foreach (var r in removedService)
+                _logger.LogInformation("Removed the unissued request {RequestId} for one of the system's own certificates ({Subject}, profile {Profile}, written {SubmittedAt:O}).",
+                    r.Id, r.Subject, r.CertProfile, r.SubmittedAt);
+        }
+
         var scepExpired = await _db.ScepTransactions
             .Where(t => t.ExpiresAt < now)
             .ToListAsync(cancellationToken);
@@ -145,11 +186,15 @@ public class ProtocolCleanupJob : SingletonCronJob
         if (kerberosKeysRemoved > 0)
             _logger.LogInformation("Removed {Count} retired Kerberos realm key(s).", kerberosKeysRemoved);
 
-        var result = new CleanupResult(orphans.Count, scepExpired.Count, cmpExpired.Count, heldKeysDiscarded, kerberosKeysRemoved);
+        var result = new CleanupResult(orphans.Count, scepExpired.Count, cmpExpired.Count, heldKeysDiscarded, kerberosKeysRemoved, serviceLeftovers.Count);
         if (result.Total > 0)
         {
             await _audit.LogAsync(AuditActionType.ProtocolCleanupCompleted, null, SchedulerService.AuditActor,
-                details: new { result.OrphanedRequests, result.ScepTransactions, result.CmpTransactions, result.HeldKeysDiscarded, result.KerberosKeysRemoved, GraceMinutes = graceMinutes });
+                details: new
+                {
+                    result.OrphanedRequests, result.ScepTransactions, result.CmpTransactions, result.HeldKeysDiscarded, result.KerberosKeysRemoved,
+                    result.ServiceRequests, RemovedServiceRequests = removedService, GraceMinutes = graceMinutes,
+                });
         }
         return result;
     }
@@ -157,10 +202,14 @@ public class ProtocolCleanupJob : SingletonCronJob
     /// <inheritdoc />
     protected override Task ExecuteAsync(CancellationToken cancellationToken) => RunOnceAsync(cancellationToken);
 
-    /// <summary>What one pass removed.</summary>
-    public sealed record CleanupResult(int OrphanedRequests, int ScepTransactions, int CmpTransactions, int HeldKeysDiscarded = 0, int KerberosKeysRemoved = 0)
+    /// <summary>One unissued request for the system's own certificates that a pass removed, as its audit row names it.</summary>
+    public sealed record RemovedServiceRequest(Guid Id, string? Subject, string? CertProfile, DateTime SubmittedAt);
+
+    /// <summary>What one pass removed; <c>ServiceRequests</c> counts the unissued requests for the system's own certificates.</summary>
+    public sealed record CleanupResult(int OrphanedRequests, int ScepTransactions, int CmpTransactions, int HeldKeysDiscarded = 0, int KerberosKeysRemoved = 0,
+        int ServiceRequests = 0)
     {
-        /// <summary>Everything the pass removed, across the five sweeps.</summary>
-        public int Total => OrphanedRequests + ScepTransactions + CmpTransactions + HeldKeysDiscarded + KerberosKeysRemoved;
+        /// <summary>Everything the pass removed, across the six sweeps.</summary>
+        public int Total => OrphanedRequests + ScepTransactions + CmpTransactions + HeldKeysDiscarded + KerberosKeysRemoved + ServiceRequests;
     }
 }

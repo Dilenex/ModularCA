@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { InlineNotice } from '@shared/components/InlineNotice';
 import { errorNotice } from '@shared-auth/api/notices';
+import { isApiError } from '@shared-auth/api/problem';
 import { Link, useSearchParams } from 'react-router-dom';
 import { apiGet, apiPutWithMfa, apiPostWithMfa, getToken, forceRefresh, API_BASE } from '../api/client';
 import { useStepUp } from '../components/StepUpMfaContext';
@@ -252,6 +253,8 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
     const [securityPolicyError, setSecurityPolicyError] = useState<NoticeInput | null>(null);
     /* The card whose Save is in flight, or null. */
     const [securityPolicySaving, setSecurityPolicySaving] = useState<SecurityPolicyCard | null>(null);
+    /* The server's refusal of the idle timeout, shown under that field. */
+    const [idleTimeoutRefusal, setIdleTimeoutRefusal] = useState<string | null>(null);
     /* How many system super-administrators exist, to suggest leaving single-administrator
        settings once there are several; null until known. */
     const [systemSuperCount, setSystemSuperCount] = useState<number | null>(null);
@@ -565,6 +568,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
     /** Saves one card's fields of the security policy, and only those. */
     const handleSaveSecurityPolicy = async (card: SecurityPolicyCard) => {
         setSecurityPolicySaving(card);
+        if (card === 'sessionLimits') setIdleTimeoutRefusal(null);
         try {
             const body = securityPolicyBody(card, securityPolicy);
             // A super turning the instance's ceremony requirement off applies it directly, so the
@@ -584,7 +588,11 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
             if (result?.ceremonyId) showToast('info', `Instance policy change ceremony started. Approve it at ${ceremonyLink(result.ceremonyId)}`);
             else showToast('success', 'Security policy updated');
         } catch (err: any) {
-            if (err.message !== 'Step-up MFA cancelled') showToast('error', err.message || 'Failed to save security policy');
+            if (isApiError(err) && err.problem.parameter === 'sessionIdleTimeoutMinutes') {
+                setIdleTimeoutRefusal(err.problem.detail ?? err.message);
+            } else if (err.message !== 'Step-up MFA cancelled') {
+                showToast('error', err.message || 'Failed to save security policy');
+            }
         } finally {
             setSecurityPolicySaving(null);
         }
@@ -1094,8 +1102,12 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                 {securityPolicy && (
                                     <>
                                         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                            <ConfigNumber label="Session Idle Timeout (min, 0 = none)" value={securityPolicy.sessionIdleTimeoutMinutes} onChange={(v) => updateSecurityPolicyField('sessionIdleTimeoutMinutes', v)}
-                                                hint="Minutes without any request before the session ends and the user must log in again. 0 means a session never ends from inactivity. NIST SP 800-63B allows at most 30 at AAL2 and 15 at AAL3." />
+                                            <div>
+                                                <ConfigNumber label="Session Idle Timeout (min, 0 = none)" value={securityPolicy.sessionIdleTimeoutMinutes}
+                                                    onChange={(v) => { setIdleTimeoutRefusal(null); updateSecurityPolicyField('sessionIdleTimeoutMinutes', v); }}
+                                                    hint="Minutes without user activity (a click, key press, touch or scroll in the console) before the session ends and the user must sign in again. 0 means a session never ends from inactivity. Not shorter than the access token's lifetime. NIST SP 800-63B allows at most 30 at AAL2 and 15 at AAL3." />
+                                                {idleTimeoutRefusal && <InlineNotice variant="line" notice={idleTimeoutRefusal} className="mt-1" />}
+                                            </div>
                                             <ConfigNumber label="Max Concurrent Sessions (0 = unlimited)" value={securityPolicy.maxConcurrentSessions} onChange={(v) => updateSecurityPolicyField('maxConcurrentSessions', v)}
                                                 hint="Devices or browsers one user may be logged in from at once. Logging in beyond this ends the oldest session." />
                                             <div>

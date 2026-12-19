@@ -20,12 +20,12 @@ public sealed partial class InProcessSigningService
     private int _legacySealNoted;
 
     /// <summary>
-    /// The kinds a re-seal reaches: the two the node keeps in its database. A backup's
+    /// The kinds a re-seal reaches: the three the node keeps in its database. A backup's
     /// configuration secrets are in an archive, which nothing rewrites, and the other kinds are
     /// kept nowhere yet.
     /// </summary>
     private static readonly IReadOnlySet<SecretKind> ResealKinds =
-        new HashSet<SecretKind> { SecretKind.CmpSharedSecret, SecretKind.SettingSecret };
+        new HashSet<SecretKind> { SecretKind.CmpSharedSecret, SecretKind.SettingSecret, SecretKind.AcmeEabKey };
 
     /// <inheritdoc />
     /// <remarks>

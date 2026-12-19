@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
-    NO_REQUEST_PROFILE, challengeBoxes, challengeValue, cmpSignerNotice, emptyForm, formChanged, formFromConfig, formProblem,
-    lacksRequestProfileInForm, missingAddressText, noRequestProfileNotice, requestBody, requestProfileChoices,
+    NO_REQUEST_PROFILE, certProfilesFor, challengeBoxes, challengeValue, cmpSignerNotice, configRunState, designatedRequestProfiles, emptyForm,
+    formChanged, formFromConfig, formProblem, groupRequestProfiles, lacksRequestProfileInForm, leadCertProfile, missingAddressText,
+    noRequestProfileNotice, pairStateOf, requestBody, requestProfileChoices, requestProfileLeads, requestProfilePairNotice,
 } from '@adminui/pages/protocolSettingsForm';
+import { requestProfileOptionLabel } from '@adminui/pages/requestProfileLabel';
+import { advisoryCode } from '@adminui/pages/protocolAdvisories';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const page = readFileSync(fileURLToPath(new URL('../../../../modularca.adminui/src/pages/ProtocolConfig.tsx', import.meta.url)), 'utf8');
 
 /**
  * One protocol's settings on one CA, as the Protocol Configuration page edits them: the form read
@@ -140,5 +147,130 @@ describe('a missing client address', () => {
         expect(missingAddressText('ACME', false)).toBe('Shown once the configuration is saved.');
         expect(missingAddressText('OCSP', true)).toContain('no public base URL');
         expect(missingAddressText('ACME', true)).toContain('public domain');
+    });
+});
+
+describe('the request profile leads the certificate profile', () => {
+    const certs = [{ id: 'main', name: 'Main Certificate Profile' }, { id: 'tls', name: 'TLS Server' }, { id: 'dev', name: 'Device Client' }];
+    const servers = { id: 'rp', name: 'Enterprise Server (EST)', effectiveDefaultCertProfileId: 'tls', designatedCertProfileIds: ['tls'] };
+    const open = { id: 'any', name: 'Anything', effectiveDefaultCertProfileId: null, designatedCertProfileIds: [] };
+
+    it('for ACME, EST, SCEP and CMP, not MSAE or OCSP', () => {
+        expect(['acme', 'EST', 'SCEP', 'CMP'].every(requestProfileLeads)).toBe(true);
+        expect(requestProfileLeads('MSAE')).toBe(false);
+        expect(requestProfileLeads('OCSP')).toBe(false);
+    });
+
+    it('limits the certificate profiles offered to those it allows, all of them when it allows any', () => {
+        expect(certProfilesFor('EST', certs, servers).map((p) => p.id)).toEqual(['tls']);
+        expect(certProfilesFor('EST', certs, open).map((p) => p.id)).toEqual(['main', 'tls', 'dev']);
+        expect(certProfilesFor('EST', certs, null).map((p) => p.id)).toEqual(['main', 'tls', 'dev']);
+        expect(certProfilesFor('MSAE', certs, servers).map((p) => p.id)).toEqual(['main', 'tls', 'dev']);
+    });
+
+    it('preselects its default, else the first it allows that is offered, else keeps the current one', () => {
+        expect(leadCertProfile('EST', 'main', servers, certProfilesFor('EST', certs, servers))).toBe('tls');
+        expect(leadCertProfile('EST', 'main', { ...servers, effectiveDefaultCertProfileId: 'gone', designatedCertProfileIds: ['gone', 'dev'] }, certs)).toBe('dev');
+        expect(leadCertProfile('EST', 'main', open, certs)).toBe('main');
+        expect(leadCertProfile('EST', 'main', null, certs)).toBe('main');
+        expect(leadCertProfile('MSAE', 'main', servers, certs)).toBe('main');
+    });
+
+    it('warns in amber, stating the problem and naming the profile to choose, for a pair it does not allow, in 20 to 40 words', () => {
+        const notice = requestProfilePairNotice({ protocol: 'EST', certProfileId: 'main', requestProfile: servers, certProfiles: certs })!;
+        expect(notice.title).toBe('EST issues under a profile its request profile does not allow');
+        expect(notice.detail).toContain('"Main Certificate Profile"');
+        expect(notice.detail).toContain('"Enterprise Server (EST)" does not allow');
+        expect(notice.detail).toContain('Choose "TLS Server"');
+        expect(notice.detail).toContain('Requests still issue');
+        for (const state of ['issues', 'cannotRun', 'off', 'default'] as const) {
+            const n = requestProfilePairNotice({ protocol: 'EST', certProfileId: 'main', requestProfile: servers, certProfiles: certs, state, where: state === 'default' ? 'a new CA' : 'this CA' })!;
+            expect(words(n.detail)).toBeGreaterThanOrEqual(20);
+            expect(words(n.detail)).toBeLessThanOrEqual(40);
+        }
+        expect(requestProfilePairNotice({ protocol: 'EST', certProfileId: 'tls', requestProfile: servers, certProfiles: certs })).toBeNull();
+        expect(requestProfilePairNotice({ protocol: 'EST', certProfileId: 'main', requestProfile: open, certProfiles: certs })).toBeNull();
+        expect(requestProfilePairNotice({ protocol: 'MSAE', certProfileId: 'main', requestProfile: servers, certProfiles: certs })).toBeNull();
+        expect(requestProfilePairNotice({ protocol: 'EST', certProfileId: '', requestProfile: servers, certProfiles: certs })).toBeNull();
+    });
+
+    it('falls back on the server\'s sentence for the stored pair when the request profile list is not known', () => {
+        const stored = "The request profile 'Enterprise Server (EST)' does not permit this request: the certificate profile is not one it allows. Allowed: TLS Server.";
+        const notice = requestProfilePairNotice({ protocol: 'EST', certProfileId: 'main', requestProfile: null, certProfiles: certs, storedRefusal: stored })!;
+        expect(notice.detail).toContain(stored);
+        expect(requestProfilePairNotice({ protocol: 'EST', certProfileId: 'main', requestProfile: null, certProfiles: certs })).toBeNull();
+        const blocked = requestProfilePairNotice({ protocol: 'EST', certProfileId: 'main', requestProfile: null, certProfiles: certs, storedRefusal: stored, state: 'cannotRun' })!;
+        expect(blocked.detail).not.toMatch(/still issue/);
+    });
+
+    it('never says requests issue when the protocol cannot run or is off: one truthful set of sentences per state', () => {
+        const say = (state: 'issues' | 'cannotRun' | 'off' | 'default') =>
+            requestProfilePairNotice({ protocol: 'EST', certProfileId: 'main', requestProfile: servers, certProfiles: certs, state })!;
+        expect(say('cannotRun').title).toBe('EST is set to a profile its request profile does not allow');
+        expect(say('cannotRun').detail).toContain('Nothing issues until the problem above is fixed.');
+        expect(say('off').detail).toContain('EST is off, so nothing issues now.');
+        expect(say('default').title).toBe('EST defaults to a profile its request profile does not allow');
+        for (const state of ['cannotRun', 'off', 'default'] as const) {
+            expect(say(state).detail).not.toMatch(/still issue|\bissues under\b/);
+            expect(say(state).title).not.toMatch(/\bissues under\b/);
+        }
+        // The title states the problem; it no longer names the profiles.
+        expect(say('issues').title).not.toContain('points at');
+    });
+
+    it('reads the run state from the stored row, as the table cell does', () => {
+        const blocker = { reason: 'EstNoAuthentication', message: 'x' };
+        expect(configRunState(null)).toBe('off');
+        expect(configRunState({ enabled: false, advisories: [blocker] })).toBe('off');
+        expect(configRunState({ enabled: true, advisories: [blocker] })).toBe('cannotRun');
+        expect(configRunState({ enabled: true, advisories: [{ reason: 'PqcOnlyMsaeClassicalKeys', message: 'x' }] })).toBe('on');
+        expect(configRunState({ enabled: true })).toBe('on');
+        expect(pairStateOf('on')).toBe('issues');
+        expect(pairStateOf('cannotRun')).toBe('cannotRun');
+        expect(pairStateOf('off')).toBe('off');
+    });
+
+    it('shows Cannot run in the panel header when the protocol is on but blocked, and passes that state to the pair notice', () => {
+        expect(page).toContain("label={runState === 'cannotRun' ? CELL_WORDS.cannotRun : runState === 'on' ? 'Enabled' : 'Disabled'}");
+        expect(page).toContain('state: pairStateOf(runState)');
+    });
+});
+
+describe('the request profile picker', () => {
+    const rps = [{ id: 'acme', name: 'Web Server (ACME)' }, { id: 'est', name: 'Enterprise Server (EST)' }, { id: 'code', name: 'Code Signing' }];
+
+    it('lists the profile designated for the protocol first and keeps every other one the server accepts', () => {
+        expect(groupRequestProfiles(rps, ['est'])).toEqual({ designated: [rps[1]], others: [rps[0], rps[2]] });
+        expect(groupRequestProfiles(rps, [])).toEqual({ designated: [], others: rps });
+        expect(groupRequestProfiles(rps, ['gone'])).toEqual({ designated: [], others: rps });
+        expect(page).toContain('<optgroup label="Other request profiles">');
+        expect(page).toContain('<optgroup label={`Designated for ${protocol}`}>');
+    });
+
+    it('takes the designated profile of each protocol from the scope\'s protocol defaults', () => {
+        expect(designatedRequestProfiles({ protocols: [
+            { protocol: 'EST', requestProfileId: 'est' }, { protocol: 'acme', requestProfileId: 'acme' }, { protocol: 'OCSP', requestProfileId: null },
+        ] })).toEqual({ EST: 'est', ACME: 'acme' });
+        expect(designatedRequestProfiles(null)).toEqual({});
+    });
+
+    it('marks an approval-gated profile as the other pickers do', () => {
+        expect(requestProfileOptionLabel({ name: 'Code Signing', requireApproval: true })).toBe('Code Signing (approval)');
+        expect(requestProfileOptionLabel({ name: 'Code Signing', requireApproval: true }, { thisCa: true })).toBe('Code Signing (approval, this CA)');
+        expect(requestProfileOptionLabel({ name: 'Device', requireApproval: false }, { thisCa: true })).toBe('Device (this CA)');
+        expect(requestProfileOptionLabel({ name: 'Device' })).toBe('Device');
+        expect(page).toContain('requestProfileOptionLabel(p, { thisCa: !!p.certificateAuthorityId })');
+    });
+});
+
+describe('the code a protocol notice shows', () => {
+    it('is a catalog code or none, never an internal identifier', () => {
+        expect(advisoryCode('EstNoAuthentication')).toBeUndefined();
+        expect(advisoryCode('ScepWithoutChallenge')).toBeUndefined();
+        expect(advisoryCode('PqcOnlyScepUnavailable')).toBe('MCA-POL-004');
+        expect(advisoryCode('CaDisabled')).toBe('MCA-CFG-015');
+        expect(advisoryCode('MCA-CFG-022')).toBe('MCA-CFG-022');
+        expect(advisoryCode(null)).toBeUndefined();
+        expect(page).not.toMatch(/code: (a|open|systemProfile)\.reason/);
     });
 });

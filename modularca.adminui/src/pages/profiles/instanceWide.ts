@@ -1,8 +1,8 @@
 /**
  * Which profiles are instance-wide, and who may change them. An instance-wide profile applies to
  * every space, so the server lets only a caller holding the capability that creates one, at
- * system scope, update or delete it: cert.revoke for certificate and request profiles, ca.manage
- * for signing profiles. A space-scoped caller may still read and link it. The list and detail
+ * system scope, update or delete it: ca.manage, for every kind since 0.4.7. A space-scoped
+ * caller may still read and link it. The list and detail
  * pages hide Edit and Delete for such a caller rather than offering an action the server refuses.
  */
 

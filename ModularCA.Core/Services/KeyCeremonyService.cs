@@ -69,7 +69,7 @@ public class KeyCeremonyService : IKeyCeremonyService
         if (quorum < 1)
             quorum = 1;
 
-        await _quorumGuard.EnsureReachableAsync(operationType, spaceId, parametersJson, initiatorUserId, quorum);
+        await _quorumGuard.EnsureReachableAsync(operationType, spaceId, parametersJson, initiatorUserId, quorum, targetEntityId);
 
         var ceremony = new KeyCeremonyEntity
         {
@@ -383,8 +383,7 @@ public class KeyCeremonyService : IKeyCeremonyService
     /// Resolves the raw quorum from the scope's policy or the CA admin group. For the scoped
     /// operations a null space means the instance, whose own CeremonyRequiredApprovals applies.
     /// The CA admin group is the CA's <c>Administrator</c>-template group holding <c>ca.manage</c>
-    /// (the auto-generated one first); the CA's Operator group also holds <c>ca.manage</c> and
-    /// never sets the quorum. A <c>RenewCaCertificate</c>, <c>RekeyCa</c> or <c>RetireCaKey</c> ceremony
+    /// (the auto-generated one first); the CA's Operator group never sets the quorum. A <c>RenewCaCertificate</c>, <c>RekeyCa</c> or <c>RetireCaKey</c> ceremony
     /// takes the stricter of the scope's quorum and the CA admin group's. A <c>CrossCertifyCa</c>
     /// ceremony joins two roots and takes the strictest of both roots' scope quorums and both admin
     /// groups' (<see cref="CrossCertificationQuorumAsync"/>). The caller clamps the result to a

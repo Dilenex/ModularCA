@@ -117,9 +117,9 @@ export const ApiKeysPanel: React.FC<ApiKeysPanelProps> = ({ integration }) => {
         { key: 'key', header: 'Key', defaultWidth: 110, truncate: false, exportValue: (k) => apiKeyHint(k.hint), render: (k) => <span className="data-mono text-ink-muted">{apiKeyHint(k.hint)}</span> },
         { key: 'status', header: 'Status', defaultWidth: 100, truncate: false, exportValue: (k) => apiKeyBadge(k).label, render: (k) => { const b = apiKeyBadge(k); return <StatusBadge status={b.status} label={b.label} />; } },
         { key: 'scope', header: 'Scope', defaultWidth: 190, exportValue: (k) => apiKeyScopeLabel(k.spaceScope, spaces), render: (k) => <span className="text-xs text-ink truncate">{apiKeyScopeLabel(k.spaceScope, spaces)}</span> },
-        { key: 'lastUsed', header: 'Last used', defaultWidth: 160, exportValue: (k) => (k.lastUsedAt ? formatDate(k.lastUsedAt) : 'Never'), render: (k) => <span className="text-xs text-ink-muted">{k.lastUsedAt ? formatDate(k.lastUsedAt) : 'Never'}</span> },
-        { key: 'expires', header: 'Expires', defaultWidth: 160, exportValue: (k) => (k.expiresAt ? formatDate(k.expiresAt) : 'Never'), render: (k) => <span className="text-xs text-ink-muted">{k.expiresAt ? formatDate(k.expiresAt) : 'Never'}</span> },
-        { key: 'created', header: 'Created', defaultWidth: 160, exportValue: (k) => formatDate(k.createdAt), render: (k) => <span className="text-xs text-ink-muted">{formatDate(k.createdAt)}</span> },
+        { key: 'lastUsed', header: 'Last used', dateTime: true, defaultWidth: 160, exportValue: (k) => (k.lastUsedAt ? formatDate(k.lastUsedAt) : 'Never'), render: (k) => <span className="text-xs text-ink-muted">{k.lastUsedAt ? formatDate(k.lastUsedAt) : 'Never'}</span> },
+        { key: 'expires', header: 'Expires', dateTime: true, defaultWidth: 160, exportValue: (k) => (k.expiresAt ? formatDate(k.expiresAt) : 'Never'), render: (k) => <span className="text-xs text-ink-muted">{k.expiresAt ? formatDate(k.expiresAt) : 'Never'}</span> },
+        { key: 'created', header: 'Created', dateTime: true, defaultWidth: 160, exportValue: (k) => formatDate(k.createdAt), render: (k) => <span className="text-xs text-ink-muted">{formatDate(k.createdAt)}</span> },
     ];
 
     // Revoke is step-up gated per key, so it acts on one row at a time.

@@ -58,20 +58,27 @@ public class AcmeDirectoryMeta
     public bool? ExternalAccountRequired { get; set; }
 
     /// <summary>
-    /// Builds the meta object for the given ACME config, or returns <c>null</c> when there is
-    /// nothing to advertise so the caller omits the field entirely.
+    /// Builds the meta object for the given ACME config and the CA's external account binding
+    /// requirement, or returns <c>null</c> when there is nothing to advertise so the caller omits
+    /// the field entirely.
     /// </summary>
     /// <remarks>
     /// Lives beside the DTO rather than in the controller so the advertisement is derived from
     /// the same <see cref="AcmeConfig.PublishedTermsOfServiceUrl"/> the <c>new-account</c>
     /// agreement check reads, and so both can be pinned by a unit test.
     /// </remarks>
-    public static AcmeDirectoryMeta? For(AcmeConfig acme)
+    /// <param name="acme">The instance's ACME settings, for the terms of service.</param>
+    /// <param name="externalAccountRequired">
+    /// Whether a new account at the CA whose directory this is needs an external account binding,
+    /// by the rule new-account enforces (<c>AcmeCaPolicy.EabRequiredAsync</c>): the instance-wide
+    /// setting or the CA's own.
+    /// </param>
+    public static AcmeDirectoryMeta? For(AcmeConfig acme, bool externalAccountRequired)
     {
         var meta = new AcmeDirectoryMeta
         {
             TermsOfService = acme.PublishedTermsOfServiceUrl,
-            ExternalAccountRequired = acme.ExternalAccountRequired ? true : null,
+            ExternalAccountRequired = externalAccountRequired ? true : null,
         };
 
         return meta.TermsOfService == null && meta.ExternalAccountRequired == null ? null : meta;

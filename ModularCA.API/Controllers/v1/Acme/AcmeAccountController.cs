@@ -64,9 +64,11 @@ public class AcmeAccountController(
 
     /// <summary>
     /// Create or retrieve an ACME account (RFC 8555 §7.3).
-    /// The existing-account fast path rejects deactivated accounts and,
-    /// when EAB is required, still runs EAB validation before returning an
-    /// existing account. The Location header echoes the
+    /// The existing-account fast path rejects deactivated accounts and returns an account already
+    /// bound to a CA without asking for an external account binding (RFC 8555 §7.3.1: a key that
+    /// has an account gets that account, <c>onlyReturnExisting</c> or not); the request is signed
+    /// by the account's own key, so it tells the caller nothing about anyone else's, and nothing is
+    /// created, bound or spent. The Location header echoes the
     /// CA label from the route and the account record stores the label. A new account is bound
     /// to the CA the route addresses (the default CA on the label-less routes), whose EAB policy
     /// applies; an existing key addresses the CA its account is bound to (see
@@ -110,12 +112,13 @@ public class AcmeAccountController(
             var existing = await _accountService.GetByThumbprintAsync(jws.JwkThumbprint);
             if (existing != null)
             {
-                // When EAB is required, run validation before
-                // returning the existing account body. RFC 8555 §7.3.4 permits
-                // this, and it matches Let's Encrypt Boulder behaviour: clients
-                // without valid EAB can't observe which keys have accounts.
+                // An account registered at this CA is returned as it is: it was registered under
+                // this CA's policy, and its key signed this request. One the upgrade left unbound,
+                // or one of another CA, still needs a valid, unused binding where this CA requires
+                // one; binding the unbound one spends it.
+                var boundCaId = await _accountService.GetBoundCaIdAsync(existing.Id);
                 Guid? existingEabKeyId = null;
-                if (eabRequired)
+                if (eabRequired && boundCaId != addressedCa.Id)
                 {
                     // Pull the stored JWK for the existing account so EAB's
                     // thumbprint check compares against the canonical value,
@@ -123,7 +126,7 @@ public class AcmeAccountController(
                     var storedJwk = jws.Jwk?.GetRawText()
                         ?? await _accountService.GetJwkByIdAsync(existing.Id)
                         ?? "{}";
-                    var (eabExistingResult, eabKeyId) = await ValidateExternalAccountBindingAsync(payload, storedJwk);
+                    var (eabExistingResult, eabKeyId) = await ValidateExternalAccountBindingAsync(payload, storedJwk, addressedCa);
                     if (eabExistingResult != null)
                         return eabExistingResult;
                     existingEabKeyId = eabKeyId;
@@ -136,7 +139,7 @@ public class AcmeAccountController(
                         "Account is deactivated.");
                 }
 
-                if (await _accountService.GetBoundCaIdAsync(existing.Id) == null)
+                if (boundCaId == null)
                 {
                     // Binding spends the EAB key, as creating an account does: claimed first, in
                     // the same transaction as the binding, so of two requests with one key only
@@ -191,7 +194,7 @@ public class AcmeAccountController(
         Guid? newEabKeyId = null;
         if (eabRequired)
         {
-            var (eabResult, eabKeyId) = await ValidateExternalAccountBindingAsync(payload, jwkJson);
+            var (eabResult, eabKeyId) = await ValidateExternalAccountBindingAsync(payload, jwkJson, addressedCa);
             if (eabResult != null)
                 return eabResult;
             newEabKeyId = eabKeyId;
@@ -230,8 +233,9 @@ public class AcmeAccountController(
     }
 
     /// <summary>
-    /// Get or update an existing account (RFC 8555 §7.3.2). A deactivation is audited under the
-    /// CA the account is bound to, in the main audit log and as an <c>AccountDeactivated</c> row on
+    /// Get or update an existing account (RFC 8555 §7.3.2). A deactivation (§7.3.6) cancels the
+    /// account's pending work as an administrator's does (<see cref="IAcmeAccountService.DeactivateAsync"/>)
+    /// and is audited under the CA the account is bound to, in the main audit log and as an <c>AccountDeactivated</c> row on
     /// the ACME tab, beside the account's <c>AccountRegistered</c>. Any other update (a change of
     /// contact) is an <c>AccountUpdated</c> row on the ACME tab.
     /// </summary>
@@ -266,7 +270,11 @@ public class AcmeAccountController(
         // Deactivation
         if (request.Status == "deactivated")
         {
+            // Of two deactivations at once only one changes the account; the other is answered
+            // as a request signed by a deactivated account is, and writes no audit row.
             var deactivated = await _accountService.DeactivateAsync(id);
+            if (deactivated == null)
+                return AcmeError(403, "urn:ietf:params:acme:error:unauthorized", AcmeJwsActionFilter.AccountNotValid);
 
             // RFC 8555 §7.3.6 account deactivation is an
             // auth-impacting event — a deactivated account can no longer request certs,
@@ -580,11 +588,16 @@ public class AcmeAccountController(
     /// Validates the externalAccountBinding JWS per RFC 8555 section 7.3.4.
     /// Returns the refusal if validation fails, or no refusal and the id of the EAB key row if the
     /// binding is valid. The key was unused when read; spending it is
-    /// <see cref="AcmeEabKeyClaim.TryClaimAsync"/>, which a concurrent request may win.
+    /// <see cref="AcmeEabKeyClaim.TryClaimAsync"/>, which a concurrent request may win. A key
+    /// bound to another CA than <paramref name="ca"/> is refused exactly as a key ID that does
+    /// not exist is (<see cref="AcmeCaPolicy.EabKeyAccepted"/>). The HMAC key is opened by the
+    /// signer (<see cref="AcmeEabKeyMaterial.OpenAsync"/>) and zeroed after the MAC; a key the
+    /// signer will not open is answered <c>serverInternal</c>.
     /// </summary>
     /// <param name="payload">The new-account payload carrying the binding.</param>
     /// <param name="accountJwkJson">The account key the binding must contain.</param>
-    private async Task<(IActionResult? Refusal, Guid? EabKeyId)> ValidateExternalAccountBindingAsync(CreateAcmeAccountRequest payload, string accountJwkJson)
+    /// <param name="ca">The CA the request addresses, which a bound key must be bound to.</param>
+    private async Task<(IActionResult? Refusal, Guid? EabKeyId)> ValidateExternalAccountBindingAsync(CreateAcmeAccountRequest payload, string accountJwkJson, CertificateAuthorityEntity ca)
     {
         if (!payload.ExternalAccountBinding.HasValue ||
             payload.ExternalAccountBinding.Value.ValueKind == JsonValueKind.Null)
@@ -595,13 +608,24 @@ public class AcmeAccountController(
 
         var eab = payload.ExternalAccountBinding.Value;
 
+        // The shape of the binding is checked in full, every member and every base64url part,
+        // before any key is looked up or opened, so a malformed request costs no unwrap and no
+        // signer audit row, and none of it ends as a server error.
         // The EAB is a JWS with { "protected", "payload", "signature" }
-        if (!eab.TryGetProperty("protected", out var eabProtectedProp) ||
+        if (eab.ValueKind != JsonValueKind.Object ||
+            !eab.TryGetProperty("protected", out var eabProtectedProp) ||
             !eab.TryGetProperty("payload", out var eabPayloadProp) ||
             !eab.TryGetProperty("signature", out var eabSignatureProp))
         {
             return EabRefusal(400, "urn:ietf:params:acme:error:malformed",
                 "externalAccountBinding must be a JWS with protected, payload, and signature fields.");
+        }
+
+        if (eabProtectedProp.ValueKind != JsonValueKind.String || eabPayloadProp.ValueKind != JsonValueKind.String
+            || eabSignatureProp.ValueKind != JsonValueKind.String)
+        {
+            return EabRefusal(400, "urn:ietf:params:acme:error:malformed",
+                "externalAccountBinding JWS fields must be strings.");
         }
 
         var eabProtectedB64 = eabProtectedProp.GetString();
@@ -612,6 +636,17 @@ public class AcmeAccountController(
         {
             return EabRefusal(400, "urn:ietf:params:acme:error:malformed",
                 "externalAccountBinding JWS fields must not be empty.");
+        }
+
+        byte[] actualSignature;
+        try
+        {
+            actualSignature = Base64UrlDecode(eabSignatureB64);
+        }
+        catch (FormatException)
+        {
+            return EabRefusal(400, "urn:ietf:params:acme:error:malformed",
+                "externalAccountBinding signature is not valid base64url.");
         }
 
         // Decode the protected header to get the key ID and algorithm
@@ -627,13 +662,19 @@ public class AcmeAccountController(
                 "externalAccountBinding protected header is not valid base64url-encoded JSON.");
         }
 
-        if (!eabHeader.TryGetProperty("kid", out var kidProp) || string.IsNullOrEmpty(kidProp.GetString()))
+        if (eabHeader.ValueKind != JsonValueKind.Object)
+        {
+            return EabRefusal(400, "urn:ietf:params:acme:error:malformed",
+                "externalAccountBinding protected header must be a JSON object.");
+        }
+
+        if (!eabHeader.TryGetProperty("kid", out var kidProp) || kidProp.ValueKind != JsonValueKind.String || string.IsNullOrEmpty(kidProp.GetString()))
         {
             return EabRefusal(400, "urn:ietf:params:acme:error:malformed",
                 "externalAccountBinding protected header must contain a 'kid' field.");
         }
 
-        if (!eabHeader.TryGetProperty("alg", out var algProp) || algProp.GetString() != "HS256")
+        if (!eabHeader.TryGetProperty("alg", out var algProp) || algProp.ValueKind != JsonValueKind.String || algProp.GetString() != "HS256")
         {
             return EabRefusal(400, "urn:ietf:params:acme:error:malformed",
                 "externalAccountBinding must use HS256 algorithm.");
@@ -643,7 +684,7 @@ public class AcmeAccountController(
 
         // Look up the EAB key in the database
         var eabKey = await _db.AcmeEabKeys.FirstOrDefaultAsync(k => k.KeyId == keyId);
-        if (eabKey == null)
+        if (eabKey == null || !AcmeCaPolicy.EabKeyAccepted(eabKey, ca.Id))
         {
             return EabRefusal(403, "urn:ietf:params:acme:error:unauthorized",
                 "Unknown external account binding key ID.");
@@ -692,13 +733,37 @@ public class AcmeAccountController(
         }
 
         // Verify the HMAC-SHA256 signature
-        var hmacKeyBytes = Base64UrlDecode(eabKey.HmacKey);
-        var signingInput = System.Text.Encoding.ASCII.GetBytes($"{eabProtectedB64}.{eabPayloadB64}");
-        using var hmac = new HMACSHA256(hmacKeyBytes);
-        var expectedSignature = hmac.ComputeHash(signingInput);
-        var actualSignature = Base64UrlDecode(eabSignatureB64);
+        byte[]? hmacKeyBytes;
+        try
+        {
+            hmacKeyBytes = await AcmeEabKeyMaterial.OpenAsync(
+                HttpContext.RequestServices?.GetService(typeof(ModularCA.Shared.Signing.ISigningService)) as ModularCA.Shared.Signing.ISigningService,
+                eabKey, ca.SpaceId, HttpContext.RequestAborted);
+        }
+        catch (Exception ex) when (ex is ModularCA.Shared.Signing.SigningRefusedException or FormatException)
+        {
+            return EabRefusal(500, "urn:ietf:params:acme:error:serverInternal",
+                "The external account binding key could not be read. Ask the administrator for a new key.");
+        }
+        if (hmacKeyBytes == null)
+        {
+            return EabRefusal(403, "urn:ietf:params:acme:error:unauthorized",
+                "External account binding key has already been used.");
+        }
 
-        if (!CryptographicOperations.FixedTimeEquals(expectedSignature, actualSignature))
+        bool matches;
+        try
+        {
+            var signingInput = System.Text.Encoding.ASCII.GetBytes($"{eabProtectedB64}.{eabPayloadB64}");
+            var expectedSignature = HMACSHA256.HashData(hmacKeyBytes, signingInput);
+            matches = CryptographicOperations.FixedTimeEquals(expectedSignature, actualSignature);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(hmacKeyBytes);
+        }
+
+        if (!matches)
         {
             return EabRefusal(403, "urn:ietf:params:acme:error:unauthorized",
                 "External account binding signature verification failed.");

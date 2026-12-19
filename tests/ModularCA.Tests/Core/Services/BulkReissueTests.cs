@@ -300,6 +300,36 @@ public sealed class BulkReissueTests
         Assert.Equal((1, 1), (run.Reissued, run.RunRefused));
     }
 
+    /// <summary>
+    /// A certificate whose profile came to list time stamping, so the system keeps it for its own
+    /// certificates, is refused: by the plan when it already had, and by the run when it changed
+    /// after the plan. Either way it is reported under CaOrInfrastructure, not reissued, and a run
+    /// is not tried again.
+    /// </summary>
+    [Fact]
+    public async Task A_certificate_under_a_profile_that_became_a_service_profile_is_refused_by_the_plan_or_the_run()
+    {
+        var lane = await Lane.CreateAsync();
+        var profile = lane.AddProfile("Later Timestamping");
+        var leaf = await lane.IssueAsync(lane.Source, "stamper.example.test", profileId: profile);
+        var other = await lane.IssueAsync(lane.Source, "other.example.test");
+        var plan = await lane.PlanAsync(lane.Source, new BulkReissuePlanRequest());
+        Assert.Equal(2, plan.WouldReissue);
+
+        lane.W.Db.CertProfiles.Single(p => p.Id == profile).ExtendedKeyUsages = "[\"1.3.6.1.5.5.7.3.8\"]";
+        lane.W.Db.SaveChanges();
+        var run = await lane.RunAsync(plan.Id);
+
+        var rows = lane.Rows(plan.Id);
+        Assert.Equal((BulkReissueRunOutcomes.Refused, BulkReissueReasons.CaOrInfrastructure), (rows[leaf.CertificateId].Outcome, rows[leaf.CertificateId].Reason));
+        Assert.False(lane.Row(leaf.CertificateId).IsReissued);
+        Assert.Equal(BulkReissueRunOutcomes.Reissued, rows[other.CertificateId].Outcome);
+        Assert.Equal((1, 1), (run.Reissued, run.RunRefused));
+
+        var second = await lane.PlanAsync(lane.Source, new BulkReissuePlanRequest());
+        Assert.Equal(BulkReissueReasons.CaOrInfrastructure, lane.Rows(second.Id)[leaf.CertificateId].PlanReason);
+    }
+
     [Fact]
     public async Task A_target_in_another_space_or_one_that_is_no_issuing_ca_is_refused_before_anything_is_planned()
     {

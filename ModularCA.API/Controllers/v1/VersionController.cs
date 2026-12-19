@@ -1,4 +1,5 @@
 using System.Reflection;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using ModularCA.API.Startup;
 
@@ -8,12 +9,14 @@ namespace ModularCA.API.Controllers.v1;
 /// Reports the running application's version and build provenance. The version originates from the
 /// repo-root VERSION file, applied to every assembly via Directory.Build.props (<c>&lt;Version&gt;</c>)
 /// and read back here from the entry assembly's <see cref="AssemblyInformationalVersionAttribute"/> —
-/// whose SourceLink-appended <c>+&lt;git-sha&gt;</c> suffix also gives us the commit for free. The same
-/// VERSION file is injected into the UI bundles at build time, so this endpoint and the UI's
-/// compile-time version match by construction; comparing them surfaces deploy drift (UI and API built
-/// from different versions). Requires authentication — the version is not exposed pre-auth.
+/// whose SourceLink-appended <c>+&lt;git-sha&gt;</c> suffix also gives us the commit for free. The
+/// management console reads it once after sign-in and keeps it for the session: its footer, System
+/// Health and its check for a server updated under an open page all show this value, since the
+/// console's built files carry no version of their own. Requires a signed-in caller (an explicit
+/// <c>[Authorize]</c>, besides the fallback policy), so the version is not told before sign-in.
 /// </summary>
 [ApiController]
+[Authorize]
 [Route("api/v1/version")]
 [NodeRole(ProcessRole.Control)]
 public class VersionController : ControllerBase

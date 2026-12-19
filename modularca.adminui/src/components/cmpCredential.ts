@@ -1,5 +1,6 @@
 /**
- * Pure helpers behind the CMP shared-secret credential form on the Enrollment page.
+ * Pure helpers behind the CMP shared-secret credential on the Enrollment Credentials page, and
+ * the labels a credential row is known by.
  *
  * A CMP credential is an enrollment-token row that carries a reference value (the CMP
  * senderKID) and a PBMAC secret instead of a bearer token. The list endpoint deliberately
@@ -11,16 +12,10 @@
 export interface TokenRowLike {
     id?: string | null;
     token?: string | null;
+    name?: string | null;
     usedForCmp?: boolean;
     cmpReferenceValue?: string | null;
     lastFourOfToken?: string | null;
-}
-
-export interface SigningProfileLike {
-    id: string;
-    name: string;
-    issuer?: { subjectDN?: string | null } | null;
-    isDefault?: boolean;
 }
 
 /** True for rows that are CMP credentials rather than bearer tokens. */
@@ -29,10 +24,10 @@ export function isCmpCredentialRow(t: TokenRowLike): boolean {
 }
 
 /**
- * The short label the table shows in the Token column. CMP rows show the reference value, since
- * the secret is never returned and the reference is what a client is configured with. Bearer
- * tokens show their row id: the token itself used to be shown here, but only its hash is stored
- * now, so there is no token to display after the moment it was created.
+ * The short label the table shows in the Credential column. CMP rows show the reference value,
+ * since the secret is never returned and the reference is what a client is configured with.
+ * Bearer tokens show their row id: only a hash of the token is stored, so there is no token to
+ * display after the moment it was created.
  */
 export function tokenColumnLabel(t: TokenRowLike): string {
     if (isCmpCredentialRow(t)) {
@@ -41,8 +36,9 @@ export function tokenColumnLabel(t: TokenRowLike): string {
     return `Token ${rowIdPrefix(t)}`;
 }
 
-/** The drawer title for a row. */
+/** The drawer title for a row: its name when it has one, else what the Credential column shows. */
 export function drawerTitle(t: TokenRowLike): string {
+    if (t.name && t.name.trim()) return t.name.trim();
     if (isCmpCredentialRow(t)) {
         return `CMP credential ${t.cmpReferenceValue || ''}`.trim();
     }
@@ -53,18 +49,6 @@ export function drawerTitle(t: TokenRowLike): string {
 function rowIdPrefix(t: TokenRowLike): string {
     const id = t.id || '';
     return id ? `${id.substring(0, 8)}…` : '(unidentified)';
-}
-
-/** Option label for a signing profile: the name, and the issuing CA when the API supplied it. */
-export function signingProfileLabel(p: SigningProfileLike): string {
-    const cn = p.issuer?.subjectDN ? commonNameOf(p.issuer.subjectDN) : null;
-    return cn ? `${p.name} — ${cn}` : p.name;
-}
-
-/** Extracts the CN from a DN string, or the whole DN when it has none. */
-export function commonNameOf(dn: string): string {
-    const m = /(?:^|,)\s*CN=([^,]+)/i.exec(dn);
-    return m ? m[1].trim() : dn;
 }
 
 /**
@@ -81,14 +65,15 @@ export function validateReferenceValue(value: string): string | null {
 }
 
 /**
- * An initial-request command a device operator can paste. The secret is a placeholder: the
- * panel shows it separately once, and a command line is the wrong place for it.
+ * An initial-request command a device operator can paste, against the CA's CMP address as the
+ * server gives it (on the public HTTPS name clients use, not the console's own address). The
+ * secret is a placeholder: the panel shows it separately once, and a command line is the wrong
+ * place for it. A visible placeholder stands in for an address the server could not give.
  */
-export function buildOpensslCmpCommand(origin: string, caLabel: string | null, referenceValue: string): string {
-    const label = caLabel || '<ca-label>';
+export function buildOpensslCmpCommand(cmpAddress: string | null, referenceValue: string): string {
     return [
         'openssl cmp -cmd ir',
-        `  -server ${origin}/cmp/${label}`,
+        `  -server ${cmpAddress || '<CMP address of the CA>'}`,
         `  -ref "${referenceValue}" -secret "pass:<shared secret>"`,
         '  -subject "/CN=device.example.test"',
         '  -newkey device.key -certout device.crt',

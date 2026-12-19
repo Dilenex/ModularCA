@@ -3,14 +3,16 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { CertificateInventorySummaryModel } from '@shared/generated';
 import {
-    INVENTORY_SUMMARY_PATH, caPagePath, caRowName, certificateListLink, inventorySummaryParams, inventoryTiles, keyCharts, timelineRows,
+    EXPIRY_CALENDAR_PATH, INVENTORY_SUMMARY_PATH, caPagePath, caRowName, certificateListLink, inventorySummaryParams, inventoryTiles, keyCharts,
 } from '@adminui/pages/inventorySummary';
+import { shortSerial } from '@shared/serial';
+import { HEALTH_SCORE_HINT, HEALTH_SCORE_RULES_HREF } from '@adminui/pages/certReports';
 
 const source = (file: string) => readFileSync(fileURLToPath(new URL(`../../../../modularca.adminui/src/${file}`, import.meta.url)), 'utf8');
 
 const summary: CertificateInventorySummaryModel = {
     generatedAt: '2027-03-14T06:00:00Z', timeZone: 'America/Denver',
-    total: 120, active: 90, expired: 20, revoked: 10,
+    total: 120, serviceCertificates: 0, active: 90, expired: 20, revoked: 10,
     expiring0To30Days: 4, expiring31To60Days: 0, expiring61To90Days: 7,
     keys: [], expiryTimeline: [], byCa: [], recentlyIssued: [], recentlyRevoked: [],
 };
@@ -26,28 +28,52 @@ describe('Certificate Inventory counts', () => {
         expect(inventorySummaryParams({}).toString()).toBe('');
     });
 
-    it('links Total with status=all, since a list address with no filter starts on Active', () => {
+    it('has five tiles, the three expiring bands side by side in one, and links Total with status=all', () => {
         const tiles = inventoryTiles(summary, new Date('2027-03-14T06:00:00Z'));
         expect(tiles.map((t) => [t.label, t.value])).toEqual([
-            ['Total', 120], ['Active', 90], ['Expiring 0–30 days', 4], ['Expiring 31–60 days', 0], ['Expiring 61–90 days', 7], ['Expired', 20], ['Revoked', 10],
+            ['Total', 120], ['Active', 90], ['Expiring', 11], ['Expired', 20], ['Revoked', 10],
         ]);
         expect(tiles[0].to).toBe('/certificates?status=all');
         expect(tiles[1].to).toBe('/certificates?status=active');
-        expect(tiles[5].to).toBe('/certificates?status=expired');
-        expect(tiles[6].to).toBe('/certificates?status=revoked');
-        for (const t of tiles) expect(new URLSearchParams(t.to.split('?')[1]).get('status'), t.label).not.toBeNull();
-        expect(tiles.filter((t) => t.warn).map((t) => t.label)).toEqual(['Expiring 0–30 days']);
+        expect(tiles[3].to).toBe('/certificates?status=expired');
+        expect(tiles[4].to).toBe('/certificates?status=revoked');
+        const expiring = tiles[2];
+        expect(expiring.to).toBeUndefined();
+        expect(expiring.parts?.map((p) => [p.label, p.value, !!p.warn])).toEqual([
+            ['in 0–30 days', 4, true], ['in 31–60', 0, false], ['in 61–90', 7, false],
+        ]);
+        const links = tiles.flatMap((t) => (t.parts ? t.parts.map((p) => p.to) : [t.to!]));
+        for (const to of links) expect(new URLSearchParams(to.split('?')[1]).get('status'), to).not.toBeNull();
+        expect(inventoryTiles({ ...summary, expiring0To30Days: 0 })[2].parts![0].warn).toBe(false);
+        // The CAs' own service certificates are in every count; Total says how many, when there are any.
+        expect(tiles[0].sub).toBeUndefined();
+        expect(inventoryTiles({ ...summary, serviceCertificates: 3 })[0].sub).toBe('includes 3 service certificates');
+        expect(inventoryTiles({ ...summary, serviceCertificates: 1 })[0].sub).toBe('includes 1 service certificate');
+        expect(EXPIRY_CALENDAR_PATH).toBe('/certificates/expiry');
     });
 
     it('links each expiring band to the same whole local days the server counted', () => {
         process.env.TZ = 'America/Denver';
         // 11 PM on Mar 13 in Denver.
-        const tiles = inventoryTiles(summary, new Date('2027-03-14T06:00:00Z'));
-        expect(tiles[2].to).toBe('/certificates?status=active&notAfterFrom=2027-03-13&notAfterTo=2027-04-12');
-        expect(tiles[3].to).toBe('/certificates?status=active&notAfterFrom=2027-04-13&notAfterTo=2027-05-12');
-        expect(tiles[4].to).toBe('/certificates?status=active&notAfterFrom=2027-05-13&notAfterTo=2027-06-11');
+        const bands = inventoryTiles(summary, new Date('2027-03-14T06:00:00Z'))[2].parts!;
+        expect(bands[0].to).toBe('/certificates?status=active&notAfterFrom=2027-03-13&notAfterTo=2027-04-12');
+        expect(bands[1].to).toBe('/certificates?status=active&notAfterFrom=2027-04-13&notAfterTo=2027-05-12');
+        expect(bands[2].to).toBe('/certificates?status=active&notAfterFrom=2027-05-13&notAfterTo=2027-06-11');
         process.env.TZ = 'Asia/Tokyo';
-        expect(inventoryTiles(summary, new Date('2027-03-14T06:00:00Z'))[2].to).toBe('/certificates?status=active&notAfterFrom=2027-03-14&notAfterTo=2027-04-13');
+        expect(inventoryTiles(summary, new Date('2027-03-14T06:00:00Z'))[2].parts![0].to).toBe('/certificates?status=active&notAfterFrom=2027-03-14&notAfterTo=2027-04-13');
+    });
+
+    it('shortens a serial to its first 8 and last 4 digits, in whole octets', () => {
+        expect(shortSerial('02C06A1B2C3D4E5F60718293A4B5C6D7')).toBe('02C06A1B…C6D7');
+        expect(shortSerial('2C06A1B2C3D4E5F60718293A4B5C6D7')).toBe('02C06A1B…C6D7');
+        expect(shortSerial('01AB')).toBe('01AB');
+        expect(shortSerial(null)).toBe('');
+    });
+
+    it('says what the health score measures and where its rules are', () => {
+        expect(HEALTH_SCORE_HINT).toContain('100, less points');
+        expect(HEALTH_SCORE_HINT.split(/\s+/).length).toBeLessThanOrEqual(40);
+        expect(HEALTH_SCORE_RULES_HREF).toBe('/docs/ui/admin');
     });
 
     it('builds list links with a CA when asked', () => {
@@ -68,17 +94,6 @@ describe('Certificate Inventory counts', () => {
         expect(charts.total).toBe(17);
         expect(charts.sizedTotal).toBe(12);
         expect(keyCharts([])).toEqual({ algorithms: [], keySizes: [], total: 0, sizedTotal: 0 });
-    });
-
-    it('labels the timeline months, the current one first and the next after it', () => {
-        const rows = timelineRows([
-            { period: '2026-12', year: 2026, month: 12, count: 3 },
-            { period: '2027-01', year: 2027, month: 1, count: 0 },
-            { period: '2027-02', year: 2027, month: 2, count: 9 },
-        ]);
-        expect(rows.map((r) => [r.label, r.count, r.current, r.next])).toEqual([
-            ['Dec 2026', 3, true, false], ['Jan 2027', 0, false, true], ['Feb 2027', 9, false, false],
-        ]);
     });
 
     it('names a CA row and links it to the CA page; a row with no CA has no link', () => {
@@ -103,8 +118,20 @@ describe('Certificate Inventory counts', () => {
         expect(page).toContain('Key Size Distribution (Active Certificates)');
         expect(page).toContain('{dnDisplayName(c.subjectDN)}');
         expect(page).toContain('{dnDisplayName(c.issuer)');
-        // The timeline stands right under the tiles.
-        expect(page.indexOf('Expiry Timeline')).toBeLessThan(page.indexOf('Health Scores'));
-        expect(page.indexOf('tiles.map')).toBeLessThan(page.indexOf('Expiry Timeline'));
+        // No timeline card: the Expiring tile links to the Expiry Calendar instead.
+        expect(page).not.toContain('Expiry Timeline');
+        expect(page).toContain('EXPIRY_CALENDAR_PATH');
+        // Each table carries its title in its own header, not in a second card around it.
+        for (const title of ['Per-CA Breakdown', 'Recently Issued', 'Recently Revoked']) {
+            expect(page).toContain(`title="${title}"`);
+            expect(page).not.toContain(`<Section title="${title}"`);
+        }
+        // Health Scores sits beside the key charts, before the tables; the grade legend reads "A: 3".
+        expect(page.indexOf('Health Scores')).toBeLessThan(page.indexOf('Algorithm Distribution'));
+        expect(page.indexOf('Algorithm Distribution')).toBeLessThan(page.indexOf('Per-CA Breakdown'));
+        expect(page).toContain('{g}:</span>');
+        // Subject before Serial, the serial shortened with the whole value on hover.
+        expect(page.indexOf("{ key: 'subject', header: 'Subject'")).toBeLessThan(page.indexOf("{ key: 'serial', header: 'Serial'"));
+        expect(page).toContain('{shortSerial(c.serialNumber)}');
     });
 });

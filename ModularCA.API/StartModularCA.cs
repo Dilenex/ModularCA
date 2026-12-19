@@ -3395,6 +3395,26 @@ if (!isSetupMode && controlActive)
     }
 }
 
+// 0.4.7: the Operator role no longer holds ca.manage. Name the scopes whose CAs it leaves without a manager.
+if (!isSetupMode && controlActive)
+{
+    try
+    {
+        using var managerScope = app.Services.CreateScope();
+        var managerDb = managerScope.ServiceProvider.GetRequiredService<ModularCADbContext>();
+        var managerWarning = await ModularCA.Core.Services.CaManagerPresenceCheck.WarningAsync(managerDb);
+        if (managerWarning is not null)
+        {
+            Log.Warning("{CaManagerWarning}", managerWarning);
+            Console.WriteLine($"[STARTUP] WARNING: {managerWarning}");
+        }
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"[STARTUP] CA manager check skipped: {ex.Message}");
+    }
+}
+
 // Several CAs can be marked default after the 0.4.0 fold into one instance. Name them at each start.
 if (!isSetupMode && controlActive)
 {
@@ -3828,6 +3848,11 @@ if (controlActive)
         Path.Combine(webRoot, "docs", "content", ModularCA.Auth.Docs.DocsContentManifest.FileName));
 }
 
+// The setup wizard's own files (/setup, its assets included) are refused on a configured instance
+// before the static files can serve them: they name the version the wizard was built from.
+if (controlActive)
+    app.UseMiddleware<ModularCA.API.Middleware.SetupRedirectMiddleware>(true);
+
 if (controlActive)
 app.UseStaticFiles(new StaticFileOptions
 {
@@ -4055,8 +4080,8 @@ app.MapFallback(context =>
         indexPath = Path.Combine(webRoot, "admin", "index.html");
     else if (path.StartsWith("/public"))
         indexPath = Path.Combine(webRoot, "public", "index.html");
-    else if (path.StartsWith("/setup"))
-        indexPath = Path.Combine(webRoot, "setup", "index.html");
+    // No /setup branch: the setup wizard's page is served by SetupRedirectMiddleware, and only
+    // while the instance is not set up; a fallback would hand it out for /setup.x/y and the like.
     else if (path.StartsWith("/docs"))
     {
         // The documentation shell: it holds no documentation text and is served to anyone. It

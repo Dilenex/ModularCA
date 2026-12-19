@@ -591,74 +591,63 @@ public class CmpService : ICmpService, IEnrollmentProtocol
                 var senderKidBytes = header.SenderKID.GetOctets();
                 senderKidHex = Convert.ToHexString(senderKidBytes);
                 var referenceValue = System.Text.Encoding.UTF8.GetString(senderKidBytes);
-                var tokenEntity = await _db.EnrollmentTokens
-                    .FirstOrDefaultAsync(t =>
-                        t.CmpReferenceValue == referenceValue &&
-                        t.UsedForCmp && !t.IsRevoked);
-
-                // A CMP shared secret authenticates to the CA it was minted for and to no other.
-                //
-                // This lookup used to match on the reference value alone, and `caLabel` — the only
-                // CA context the method received — was never read. Every CMP-enabled CA in the
-                // deployment therefore accepted every CMP credential in the deployment: a secret
-                // issued for a lab CA authenticated ir/cr/kur/rr against the production CA simply
-                // by POSTing to the production CA's URL. Tenancy made no difference, because the
-                // token table was never consulted for one.
-                //
-                // A token with no CertificateAuthorityId is a system-wide enrollment token, not a
-                // CA credential; it is refused here rather than treated as a wildcard. The refusal
-                // is logged distinctly so an operator can tell "wrong CA" from "wrong secret",
-                // which the generic PBMAC failure response deliberately does not reveal.
-                if (tokenEntity != null && tokenEntity.CertificateAuthorityId != caId)
+                // The usable credentials of the reference value at this CA. A CMP shared secret
+                // authenticates to the CA it was minted for and to no other: the lookup once matched
+                // the reference value alone, so every CMP-enabled CA accepted every credential. A
+                // credential bound to no CA answers only where no CA is resolved, as before. Each
+                // usable one is tried, since two
+                // made at the same moment can both stand; an expired, used-up or revoked one, or
+                // one of another CA, never answers.
+                var tokens = await EnrollmentTokenService.UsableCmpCredential(_db.EnrollmentTokens, referenceValue, DateTime.UtcNow)
+                    .Where(t => t.CertificateAuthorityId == caId)
+                    .ToListAsync();
+                if (tokens.Count == 0
+                    && await EnrollmentTokenService.UsableCmpCredential(_db.EnrollmentTokens, referenceValue, DateTime.UtcNow).AnyAsync())
                 {
+                    // Logged distinctly so an operator can tell "wrong CA" from "wrong secret",
+                    // which the generic PBMAC failure response deliberately does not reveal.
                     _logger.LogWarning(
-                        "CMP PBMAC credential {TokenId} presented to CA '{CaLabel}' but is scoped to {ScopedCa} — rejected.",
-                        tokenEntity.Id, caLabel ?? "(default)",
-                        tokenEntity.CertificateAuthorityId?.ToString() ?? "(no CA)");
-                    tokenEntity = null;
+                        "A CMP PBMAC credential for this reference value was presented to CA '{CaLabel}', which holds none — rejected.",
+                        caLabel ?? "(default)");
                 }
 
-                if (tokenEntity != null && tokenEntity.ExpiresAt >= DateTime.UtcNow
-                    && (tokenEntity.MaxUses <= 0 || tokenEntity.UsesRemaining > 0))
+                foreach (var tokenEntity in tokens)
                 {
                     // PBMAC needs the secret itself, not a hash: verification recomputes the MAC.
                     // The row holds it wrapped, under a key the signer derives from the keystore,
                     // so recovering it is a call to the signer — which this transaction is about
                     // to make anyway to sign its response. An unreachable signer therefore stops
-                    // PBMAC the same way it already stops issuance, and the secret is in this
-                    // process's memory only for as long as the MAC takes, plus the zeroing the
-                    // caller's finally does.
+                    // PBMAC the same way it already stops issuance.
                     if (string.IsNullOrEmpty(tokenEntity.CmpSecretWrapped))
                     {
                         _logger.LogWarning(
                             "CMP PBMAC credential {TokenId} has no stored shared secret — rejected.",
                             tokenEntity.Id);
+                        continue;
                     }
-                    else
-                    {
-                        byte[]? secret = null;
-                        try
-                        {
-                            secret = await _signer.UnwrapSecretAsync(
-                                Convert.FromBase64String(tokenEntity.CmpSecretWrapped),
-                                new SigningContext(SignerCaller, SigningPurpose.Cmp, tokenEntity.SpaceId, caId));
-                        }
-                        catch (SigningRefusedException ex)
-                        {
-                            _logger.LogWarning(
-                                "CMP PBMAC credential {TokenId} could not be unwrapped by the signer ({Reason}) — rejected.",
-                                tokenEntity.Id, ex.Reason);
-                        }
-                        catch (FormatException)
-                        {
-                            _logger.LogWarning(
-                                "CMP PBMAC credential {TokenId} does not hold a wrapped secret — rejected.",
-                                tokenEntity.Id);
-                        }
 
-                        if (secret != null)
-                            candidates.Add((secret, referenceValue, tokenEntity));
+                    byte[]? secret = null;
+                    try
+                    {
+                        secret = await _signer.UnwrapSecretAsync(
+                            Convert.FromBase64String(tokenEntity.CmpSecretWrapped),
+                            new SigningContext(SignerCaller, SigningPurpose.Cmp, tokenEntity.SpaceId, caId));
                     }
+                    catch (SigningRefusedException ex)
+                    {
+                        _logger.LogWarning(
+                            "CMP PBMAC credential {TokenId} could not be unwrapped by the signer ({Reason}) — rejected.",
+                            tokenEntity.Id, ex.Reason);
+                    }
+                    catch (FormatException)
+                    {
+                        _logger.LogWarning(
+                            "CMP PBMAC credential {TokenId} does not hold a wrapped secret — rejected.",
+                            tokenEntity.Id);
+                    }
+
+                    if (secret != null)
+                        candidates.Add((secret, referenceValue, tokenEntity));
                 }
             }
 

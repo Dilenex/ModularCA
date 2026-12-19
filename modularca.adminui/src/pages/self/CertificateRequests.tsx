@@ -85,7 +85,7 @@ const CertificateRequests: React.FC = () => {
                     : <span className="text-xs text-ink-muted">-</span>,
         },
         {
-            key: 'submitted', header: 'Submitted', card: 'fact', defaultWidth: 200, truncate: false,
+            key: 'submitted', header: 'Submitted', dateTime: true, card: 'fact', defaultWidth: 200, truncate: false,
             exportValue: (r) => formatDate(r.submittedAt),
             render: (r) => <span className="text-xs text-ink-muted whitespace-nowrap">{formatDate(r.submittedAt)}</span>,
         },

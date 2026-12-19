@@ -1,6 +1,6 @@
 ﻿import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
-import { API_BASE, apiGet } from '../api/client';
+import { API_BASE, apiGet, authClient } from '../api/client';
 import { createDpopProof } from '@shared-auth/api/dpop';
 import { csrfHeader } from '@shared/csrf';
 import { consumeReturnUrl, homeFor, type PortalUser } from '../portal';
@@ -48,9 +48,7 @@ const MfaVerify: React.FC = () => {
     const methods = (availableMethods || [activeMethod]).filter(m => m !== 'mtls' || mtlsInfo?.enabled);
 
     const storeTokensAndRedirect = async (data: { token: string; expiresAt: string; refreshToken: string }) => {
-        localStorage.setItem('authToken', data.token);
-        localStorage.setItem('expiresAt', data.expiresAt);
-        localStorage.setItem('refreshToken', data.refreshToken);
+        authClient.storeSession(data.token, data.expiresAt, data.refreshToken);
         // The portals live under their own basenames: a full navigation, back to where the
         // browser was bounced from or to the portal that fits the account.
         const me = await apiGet<PortalUser>('/api/v1/me').catch(() => null);

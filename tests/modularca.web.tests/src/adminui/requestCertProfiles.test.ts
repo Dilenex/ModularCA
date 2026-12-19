@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { designatedCertProfileIds, offeredCertProfiles, settleCertProfile, type CertProfileOption } from '@adminui/pages/requestCertProfiles';
+import {
+    PROTOCOL_PROFILES_GROUP, designatedCertProfileIds, groupLast, offeredCertProfiles, protocolRequestProfileIds, settleCertProfile, type CertProfileOption,
+} from '@adminui/pages/requestCertProfiles';
 
 /** The certificate profile picker of the request form, held to what the request profile designates. */
 
@@ -49,5 +51,38 @@ describe('the profile the picker holds', () => {
     it('is the first offered where the list is the designated one', () => {
         expect(settleCertProfile('gone', [all[1]], [], false)).toBe('tls');
         expect(settleCertProfile('gone', [], [], false)).toBe('');
+    });
+});
+
+describe('the groups the request form lists last', () => {
+    it('keeps the order within each group and puts the marked ones after the rest', () => {
+        const options = [{ id: 'tsa', infra: true }, { id: 'tls', infra: false }, { id: 'ocsp', infra: true }, { id: 'user', infra: false }];
+        const { first, last } = groupLast(options, (o) => o.infra);
+        expect(first.map((o) => o.id)).toEqual(['tls', 'user']);
+        expect(last.map((o) => o.id)).toEqual(['tsa', 'ocsp']);
+        expect(groupLast([], () => true)).toEqual({ first: [], last: [] });
+    });
+
+    it('keeps the extra fields of what it offers, so the picker can group by them', () => {
+        const withFlag = [{ id: 'tsa', name: 'TSA Certificate Profile', isInfrastructure: true }, { id: 'tls', name: 'TLS Server', isInfrastructure: false }];
+        expect(offeredCertProfiles(withFlag, []).map((p) => p.isInfrastructure)).toEqual([true, false]);
+        expect(offeredCertProfiles(withFlag, ['tsa'])[0].isInfrastructure).toBe(true);
+    });
+
+    it('reads the request profiles a protocol uses off the CA hierarchy, children included', () => {
+        const hierarchy = [
+            { id: 'root', protocolConfigs: [{ protocol: 'ACME', requestProfileId: 'rp-acme' }, { protocol: 'OCSP', requestProfileId: null }], children: [
+                { id: 'sub', protocolConfigs: [{ protocol: 'EST', requestProfileId: 'rp-est' }, { protocol: 'CMP', requestProfileId: 'rp-acme' }], children: [] },
+            ] },
+            { id: 'other' },
+        ];
+        expect([...protocolRequestProfileIds(hierarchy)].sort()).toEqual(['rp-acme', 'rp-est']);
+        expect(protocolRequestProfileIds({ items: hierarchy }).size).toBe(2);
+        expect(protocolRequestProfileIds(null).size).toBe(0);
+        expect(protocolRequestProfileIds('nonsense').size).toBe(0);
+    });
+
+    it('labels the protocol group', () => {
+        expect(PROTOCOL_PROFILES_GROUP).toBe('Protocol profiles');
     });
 });

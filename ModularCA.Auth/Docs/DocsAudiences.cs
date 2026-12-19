@@ -15,7 +15,7 @@ public static class DocsAudiences
     /// <summary>Reads everything, including the pages on running the instance itself.</summary>
     public const string Administrator = "administrator";
 
-    /// <summary>Approves, issues and revokes, and manages certificate authorities day to day.</summary>
+    /// <summary>Approves, issues and revokes, and approves the ceremonies about CA keys.</summary>
     public const string Operator = "operator";
 
     /// <summary>Reads the audit trail and how the instance is built.</summary>
@@ -34,7 +34,7 @@ public static class DocsAudiences
     public static readonly IReadOnlyList<string> AdministratorMarkers =
     [
         Capabilities.SystemManage, Capabilities.UserManage, Capabilities.GroupManage,
-        Capabilities.ProfileManage, Capabilities.BackupManage,
+        Capabilities.ProfileManage, Capabilities.BackupManage, Capabilities.CaManage,
     ];
 
     /// <summary>
@@ -45,7 +45,7 @@ public static class DocsAudiences
     public static readonly IReadOnlyList<string> OperatorMarkers =
     [
         Capabilities.CertApprove, Capabilities.CertRevoke, Capabilities.CertReissue,
-        Capabilities.CaManage, Capabilities.TokenManage, Capabilities.TokenCreate,
+        Capabilities.CaApprove, Capabilities.TokenManage, Capabilities.TokenCreate,
         Capabilities.ProfileAssign,
     ];
 

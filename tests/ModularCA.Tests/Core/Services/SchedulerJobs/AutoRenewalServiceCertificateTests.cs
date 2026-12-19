@@ -137,6 +137,92 @@ public sealed class AutoRenewalServiceCertificateTests
         Assert.True(await w.Db.CertificateRequests.AnyAsync(r => r.RenewalOfCertificateId == leafId));
     }
 
+    /// <summary>
+    /// A certificate the system did not issue, under a profile that has since come to list time
+    /// stamping (kept for the system's own certificates by its kind), is not renewed: no request
+    /// row, no certificate, one refusal audited and one notice, and the next run says nothing more
+    /// and tries nothing. An ordinary leaf beside it is renewed as before.
+    /// </summary>
+    [Fact]
+    public async Task A_leaf_under_a_profile_that_became_a_service_profile_is_refused_once_and_not_retried()
+    {
+        var w = new NameConstraintIssuanceTests.IssuanceWorld();
+        var ca = await w.CreateRootAsync("Kind Root", null, null);
+        var kindProfile = new CertProfileEntity
+        {
+            Name = "Later Timestamping", KeyUsages = "[\"Digital Signature\"]", ExtendedKeyUsages = "[\"1.3.6.1.5.5.7.3.1\"]",
+            AllowedKeySizes = "[]", AllowedSignatureAlgorithms = "[]", ValidityPeriodMax = "P1Y",
+        };
+        w.Db.CertProfiles.Add(kindProfile);
+        await w.Db.SaveChangesAsync();
+        var leafId = await LeafAsync(w, ca, "CN=leaf.kind.test");
+        var kindLeafId = await LeafAsync(w, ca, "CN=stamper.kind.test");
+        var kindLeaf = await w.Db.Certificates.SingleAsync(c => c.CertificateId == kindLeafId);
+        kindLeaf.CertProfileId = kindProfile.Id;
+        (await w.Db.CertificateRequests.SingleAsync(r => r.IssuedCertificateId == kindLeafId)).CertProfileId = kindProfile.Id;
+        kindProfile.ExtendedKeyUsages = "[\"1.3.6.1.5.5.7.3.8\"]";
+        await w.Db.SaveChangesAsync();
+        await ExpireSoonAsync(w, leafId, kindLeafId);
+        var certificates = await w.Db.Certificates.CountAsync();
+
+        var first = NewJob(w);
+        await first.Job.RunAsync(CancellationToken.None);
+
+        Assert.False(await w.Db.CertificateRequests.AnyAsync(r => r.RenewalOfCertificateId == kindLeafId));
+        Assert.True(await w.Db.CertificateRequests.AnyAsync(r => r.RenewalOfCertificateId == leafId));
+        Assert.Equal(certificates + 1, await w.Db.Certificates.CountAsync());
+        var refused = Assert.Single(first.Audit.Entries, e => e.Action == AutoRenewalJob.ServiceProfileRefusedAction);
+        Assert.Equal(kindLeaf.SerialNumber, refused.TargetId);
+        Assert.Contains(first.Notifications.Notices, n => n.Message.Contains("time stamping") && n.Message.Contains(kindLeaf.SerialNumber));
+        Assert.Empty(first.Alerts.Raised);
+
+        var requests = await w.Db.CertificateRequests.CountAsync();
+        var second = NewJob(w);
+        await second.Job.RunAsync(CancellationToken.None);
+
+        Assert.Equal(requests, await w.Db.CertificateRequests.CountAsync());
+        Assert.DoesNotContain(second.Audit.Entries, e => e.Action == AutoRenewalJob.ServiceProfileRefusedAction);
+        Assert.Empty(second.Notifications.Notices);
+        Assert.Single(await w.Db.NotificationLogs.Where(n => n.EventType == AutoRenewalJob.ServiceProfileRefusedEvent).ToListAsync());
+    }
+
+    /// <summary>
+    /// A certificate the system issued for itself (its request flagged) under a profile it keeps
+    /// for its own certificates and that is no CA's service certificate, as the console's Web TLS
+    /// certificate is, is renewed as the system's, with the same key or a new one: the renewal
+    /// carries the flag, so issuance does not refuse it.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_flagged_certificate_under_a_service_profile_is_renewed_as_the_systems(bool rekey)
+    {
+        var w = new NameConstraintIssuanceTests.IssuanceWorld();
+        var ca = await w.CreateRootAsync("Flagged Root", null, null);
+        var webTls = new CertProfileEntity
+        {
+            Name = SystemCertProfiles.WebTls, KeyUsages = "[\"Digital Signature\"]", ExtendedKeyUsages = "[\"1.3.6.1.5.5.7.3.2\"]",
+            AllowedKeySizes = "[]", AllowedSignatureAlgorithms = "[]", ValidityPeriodMax = "P1Y",
+        };
+        w.Db.CertProfiles.Add(webTls);
+        await w.Db.SaveChangesAsync();
+        var csr = new CsrService(w.Db, new HeldKeyService(w.Db, new EphemeralDataProtectionProvider(), new RecordingAuditService()));
+        var (requestId, _) = await csr.GenerateInfrastructureCsrAsync("CN=console.example.test", "ECDSA", 256, webTls.Id,
+            w.Db.SigningProfiles.Single(p => p.IssuerId == ca.CertificateId).Id, ["DNS:console.example.test"]);
+        await w.Issuance.IssueCertificateAsync(requestId, null, DateTime.UtcNow.AddDays(30));
+        var certificateId = (await w.Db.CertificateRequests.AsNoTracking().SingleAsync(r => r.Id == requestId)).IssuedCertificateId!.Value;
+        await ExpireSoonAsync(w, certificateId);
+
+        var run = NewJob(w, c => c.RequireKeyRotation = rekey);
+        await run.Job.RunAsync(CancellationToken.None);
+
+        var renewal = await w.Db.CertificateRequests.AsNoTracking().SingleAsync(r => r.RenewalOfCertificateId == certificateId);
+        Assert.True(renewal.IsInfrastructureCert);
+        Assert.NotNull(renewal.IssuedCertificateId);
+        Assert.DoesNotContain(run.Audit.Entries, e => e.Action == AutoRenewalJob.ServiceProfileRefusedAction);
+        Assert.Empty(run.Alerts.Raised);
+    }
+
     [Fact]
     public async Task A_superseded_service_certificate_is_told_apart_from_the_web_tls_certificate_and_a_leaf()
     {

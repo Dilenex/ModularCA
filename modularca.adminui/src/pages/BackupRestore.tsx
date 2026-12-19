@@ -163,7 +163,7 @@ const BackupHistorySection: React.FC<{
     };
 
     const columns: DataTableColumn<BackupEntry>[] = [
-        { key: 'created', header: 'Created', defaultWidth: 170, sortable: true, card: 'fact', sortValue: (b) => (b.createdUtc ? new Date(b.createdUtc) : null), exportValue: (b) => formatDate(b.createdUtc), render: (b) => <span className="text-xs text-ink-muted whitespace-nowrap">{formatDate(b.createdUtc)}</span> },
+        { key: 'created', header: 'Created', dateTime: true, defaultWidth: 170, sortable: true, card: 'fact', sortValue: (b) => (b.createdUtc ? new Date(b.createdUtc) : null), exportValue: (b) => formatDate(b.createdUtc), render: (b) => <span className="text-xs text-ink-muted whitespace-nowrap">{formatDate(b.createdUtc)}</span> },
         { key: 'fileName', header: 'Filename', defaultWidth: 380, minWidth: 220, truncate: false, sortable: true, card: 'title', exportValue: (b) => b.fileName, render: (b) => <FileNameCell entry={b} /> },
         { key: 'size', header: 'Size', defaultWidth: 100, align: 'right', sortable: true, sortValue: (b) => b.sizeBytes ?? null, exportValue: (b) => b.sizeBytes ?? '', render: (b) => <span className="text-xs text-ink-muted tabular-nums">{formatSize(b.sizeBytes)}</span> },
         {
@@ -198,37 +198,23 @@ const BackupHistorySection: React.FC<{
     ];
 
     return (
-        <div className="bg-raised border border-line rounded-lg overflow-hidden">
-            <div className="px-4 py-3 border-b border-line flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-ink">Backup History</h3>
-                <button onClick={onRefresh} className={secondaryButton}>Refresh</button>
-            </div>
+        <div className="space-y-2">
+            {downloadError && <InlineNotice notice={downloadError} className="max-w-3xl" onDismiss={() => setDownloadError(null)} />}
+            {deleteNotice && <InlineNotice notice={deleteNotice} className="max-w-3xl" onDismiss={() => setDeleteNotice(null)} />}
 
-            {loading && <div className="p-4 text-sm text-ink-muted text-center">Loading...</div>}
-            {error && <InlineNotice notice={error} />}
-            {downloadError && <InlineNotice notice={downloadError} className="m-3" onDismiss={() => setDownloadError(null)} />}
-            {deleteNotice && <InlineNotice notice={deleteNotice} className="m-3" onDismiss={() => setDeleteNotice(null)} />}
-
-            {!loading && !error && backups.length === 0 && (
-                <div className="p-4 text-sm text-ink-muted text-center">No backups found. Create one to get started.</div>
-            )}
-
-            {!loading && !error && backups.length > 0 && (
-                <div className="overflow-x-auto">
-                    <DataTable<BackupEntry>
-                        tableId="backups"
-                        title="Backups"
-                        rows={backups}
-                        rowKey={(b) => b.fileName}
-                        empty="No backups yet"
-                        sort={{ key: 'created', dir: 'desc' }}
-                        columns={columns}
-                    />
-                </div>
-            )}
-            {!loading && !error && backups.some((b) => b.uploaded) && (
-                <p className="px-4 py-2 text-xs text-ink-muted border-t border-line">{UPLOADS_NOT_PRUNED}</p>
-            )}
+            <DataTable<BackupEntry>
+                tableId="backups"
+                title="Backup History"
+                rows={backups}
+                rowKey={(b) => b.fileName}
+                loading={loading}
+                error={error}
+                onRefresh={onRefresh}
+                empty="No backups found. Create one to get started."
+                sort={{ key: 'created', dir: 'desc' }}
+                columns={columns}
+            />
+            {!loading && !error && backups.some((b) => b.uploaded) && <FieldHint>{UPLOADS_NOT_PRUNED}</FieldHint>}
 
             <ConfirmModal
                 isOpen={confirmDelete !== null}

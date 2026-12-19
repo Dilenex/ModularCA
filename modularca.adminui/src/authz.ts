@@ -102,14 +102,14 @@ export function canOnAnySshCa(caps: EffectiveCapabilities | null | undefined, ca
 export type SshTabPlace = 'keys' | 'certificates' | 'sign' | 'selfRequest' | 'selfCertificates';
 
 /**
- * Whether the caller can use an SSH tab, by the right its routes ask: listing the keys and
- * signing need cert.revoke on an SSH CA, the certificate list cert.view, and the self-service
- * tabs cert.request. A holder of system-scoped ca.manage also has the keys tab, where a new SSH
- * CA key is generated.
+ * Whether the caller can use an SSH tab, by the right its routes ask: the keys tab on
+ * Authorities is for who manages an SSH CA (ca.manage on one, or at system scope, where a new
+ * SSH CA key is generated), signing needs cert.revoke on an SSH CA, the certificate list
+ * cert.view, and the self-service tabs cert.request.
  */
 export function canUseSshTab(caps: EffectiveCapabilities | null | undefined, place: SshTabPlace): boolean {
     switch (place) {
-        case 'keys': return canOnAnySshCa(caps, Capabilities.CertRevoke) || can(caps, Capabilities.CaManage);
+        case 'keys': return canOnAnySshCa(caps, Capabilities.CaManage) || can(caps, Capabilities.CaManage);
         case 'certificates': return canOnAnySshCa(caps, Capabilities.CertView);
         case 'sign': return canOnAnySshCa(caps, Capabilities.CertRevoke);
         case 'selfRequest':

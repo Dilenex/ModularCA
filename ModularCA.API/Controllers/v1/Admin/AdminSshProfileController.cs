@@ -21,7 +21,8 @@ namespace ModularCA.API.Controllers.v1.Admin;
 /// request profiles. Cross-space fence: every handler that resolves a
 /// profile by GUID first verifies the profile's owning CA is inside the caller's
 /// <see cref="SpaceFence"/>; otherwise the call collapses to 404 (no leak that
-/// the row exists) and a failure audit row is emitted so SIEM can alert on probing.
+/// the row exists) and a failure audit row is emitted so SIEM can alert on probing. Reads need
+/// <c>cert.revoke</c>, which signing an SSH key needs too; every change needs <c>ca.manage</c>.
 /// </summary>
 [ApiController]
 [Route("api/v1/admin/ssh/profiles")]
@@ -36,13 +37,13 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
 
     /// <summary>
     /// Null when the caller may move a row of scope <paramref name="from"/> (null for a
-    /// system-wide row) to the CA of <paramref name="to"/>: 403 without cert.revoke on that CA,
+    /// system-wide row) to the CA of <paramref name="to"/>: 403 without ca.manage on that CA,
     /// 400 when it belongs to another scope (null equals null).
     /// </summary>
     private async Task<IActionResult?> RefuseRebindAsync((Guid CaId, Guid? SpaceId)? from, (Guid CaId, Guid? SpaceId) to)
     {
-        if (_currentUser.User == null || !await authService.HasCaCapabilityAsync(_currentUser.User.Id, to.CaId, Capabilities.CertRevoke))
-            return StatusCode(403, new { error = "You lack cert.revoke on the target CA." });
+        if (_currentUser.User == null || !await authService.HasCaCapabilityAsync(_currentUser.User.Id, to.CaId, Capabilities.CaManage))
+            return StatusCode(403, new { error = "You lack ca.manage on the target CA." });
         return from?.SpaceId == to.SpaceId
             ? null
             : BadRequest(new { error = "The target CA belongs to another scope than the profile." });
@@ -88,10 +89,11 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     private bool IsSystemAdmin => HttpContext.Items["IsSystemAdmin"] is true;
 
     /// <summary>
-    /// The cert.revoke fence the current request may act within, the capability every endpoint
-    /// here demands; an empty one (nothing) when none was resolved.
+    /// The fence the current request may act within: cert.revoke for a read, ca.manage for a
+    /// change, the capability each endpoint here demands; an empty one (nothing) when none was resolved.
     /// </summary>
-    private SpaceFence Fence => SpaceFence.From(HttpContext, Capabilities.CertRevoke);
+    private SpaceFence Fence => SpaceFence.From(HttpContext,
+        HttpMethods.IsGet(Request.Method) || HttpMethods.IsHead(Request.Method) ? Capabilities.CertRevoke : Capabilities.CaManage);
 
     /// <summary>
     /// Narrows <paramref name="rows"/>, already inside the caller's fence, to the console's scope,
@@ -244,7 +246,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("signing")]
     [Authorize]
-    [RequireCaCapability(Capabilities.CertRevoke, CaTarget.SshCaKey, "request.SshCaKeyId")]
+    [RequireCaCapability(Capabilities.CaManage, CaTarget.SshCaKey, "request.SshCaKeyId")]
     [RequireStepUp(StepUpOps.CreateSshProfile)]
     public async Task<IActionResult> CreateSigningProfile([FromBody] CreateSshSigningProfileRequest request)
     {
@@ -291,14 +293,14 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     /// Updates an existing SSH signing profile. Fences both the existing
     /// profile's bound SSH CA key AND any new <c>SshCaKeyId</c> in the request, so a
     /// caller cannot move a profile out of their accessible spaces nor mutate a profile
-    /// they cannot read; a new key's CA also needs cert.revoke and the profile's own scope
+    /// they cannot read; a new key's CA also needs ca.manage and the profile's own scope
     /// (<see cref="RefuseRebindAsync"/>). Failure paths emit a failure audit row. Step-up MFA is required
     /// because mutations alter validity, extensions, or CA-key binding for SSH issuance.
     /// SourceAddressRestrictions, when sent, must be a JSON array of addresses or CIDR networks sshd accepts (400).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("signing/{id:guid}")]
-    [Authorize(Policy = "CaOperator")]
+    [Authorize(Policy = "CaAdmin")]
     [RequireStepUp(StepUpOps.UpdateSshProfile, "id")]
     public async Task<IActionResult> UpdateSigningProfile(Guid id, [FromBody] UpdateSshSigningProfileRequest request)
     {
@@ -366,7 +368,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("signing/{id:guid}")]
-    [Authorize(Policy = "CaOperator")]
+    [Authorize(Policy = "CaAdmin")]
     [RequireStepUp(StepUpOps.DeleteSshProfile, "id")]
     public async Task<IActionResult> DeleteSigningProfile(Guid id)
     {
@@ -473,7 +475,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("cert")]
     [Authorize]
-    [RequireCaCapability(Capabilities.CertRevoke, CaTarget.AnyCa)]
+    [RequireCaCapability(Capabilities.CaManage, CaTarget.AnyCa)]
     [RequireStepUp(StepUpOps.CreateSshProfile)]
     public async Task<IActionResult> CreateCertProfile([FromBody] CreateSshCertProfileRequest request)
     {
@@ -526,7 +528,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("cert/{id:guid}")]
     [Authorize]
-    [RequireCaCapability(Capabilities.CertRevoke, CaTarget.AnyCa)]
+    [RequireCaCapability(Capabilities.CaManage, CaTarget.AnyCa)]
     [RequireStepUp(StepUpOps.UpdateSshProfile, "id")]
     public async Task<IActionResult> UpdateCertProfile(Guid id, [FromBody] UpdateSshCertProfileRequest request)
     {
@@ -576,7 +578,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("cert/{id:guid}")]
     [Authorize]
-    [RequireCaCapability(Capabilities.CertRevoke, CaTarget.AnyCa)]
+    [RequireCaCapability(Capabilities.CaManage, CaTarget.AnyCa)]
     [RequireStepUp(StepUpOps.DeleteSshProfile, "id")]
     public async Task<IActionResult> DeleteCertProfile(Guid id)
     {
@@ -705,7 +707,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("request")]
     [Authorize]
-    [RequireCaCapability(Capabilities.CertRevoke, CaTarget.Ca, "request.CertificateAuthorityId")]
+    [RequireCaCapability(Capabilities.CaManage, CaTarget.Ca, "request.CertificateAuthorityId")]
     [RequireStepUp(StepUpOps.CreateSshProfile)]
     public async Task<IActionResult> CreateRequestProfile([FromBody] CreateSshRequestProfileRequest request)
     {
@@ -760,7 +762,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     /// <summary>
     /// Updates an existing SSH request profile. The existing CA scope is fenced
     /// before any mutation; if the request rebinds to a new CA, the new target is also
-    /// fenced, and needs cert.revoke and the profile's own scope (<see cref="RefuseRebindAsync"/>).
+    /// fenced, and needs ca.manage and the profile's own scope (<see cref="RefuseRebindAsync"/>).
     /// Moving a profile to/from null-CA scope requires system admin. Failure paths
     /// emit a failure audit row. Step-up MFA is required because changes alter which SSH
     /// signing/cert bundles a space can invoke during enrollment.
@@ -769,7 +771,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("request/{id:guid}")]
-    [Authorize(Policy = "CaOperator")]
+    [Authorize(Policy = "CaAdmin")]
     [RequireStepUp(StepUpOps.UpdateSshProfile, "id")]
     public async Task<IActionResult> UpdateRequestProfile(Guid id, [FromBody] UpdateSshRequestProfileRequest request)
     {
@@ -836,7 +838,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("request/{id:guid}")]
-    [Authorize(Policy = "CaOperator")]
+    [Authorize(Policy = "CaAdmin")]
     [RequireStepUp(StepUpOps.DeleteSshProfile, "id")]
     public async Task<IActionResult> DeleteRequestProfile(Guid id)
     {

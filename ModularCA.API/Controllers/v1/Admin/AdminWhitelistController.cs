@@ -32,6 +32,8 @@ namespace ModularCA.API.Controllers.v1.Admin;
 /// address on the admin console or sign-in is refused with 409 and
 /// <see cref="WhitelistLockout.ProblemCode"/> unless it carries <c>acknowledgeLockout</c>;
 /// <c>caller</c>, <c>evaluate</c> and <c>lockout-check</c> are read-only aids for the page.
+/// Reads need <c>cert.revoke</c>; every change needs <c>ca.manage</c> on the rule's CA, or at
+/// system scope for a global rule.
 /// </summary>
 [ApiController]
 [Route("api/v1/admin/whitelists")]
@@ -349,7 +351,7 @@ public class AdminWhitelistController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
     [Authorize]
-    [RequireCaCapability(Capabilities.CertRevoke, CaTarget.Ca, "request.CertificateAuthorityId")]
+    [RequireCaCapability(Capabilities.CaManage, CaTarget.Ca, "request.CertificateAuthorityId")]
     public async Task<IActionResult> Create(
         [FromBody] CreateWhitelistRequest request,
         [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null,
@@ -446,7 +448,7 @@ public class AdminWhitelistController(
     /// runs before step-up so a refused attempt does not spend the token.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id:guid}")]
-    [Authorize(Policy = "CaOperator")]
+    [Authorize(Policy = "CaAdmin")]
     public async Task<IActionResult> Update(
         Guid id,
         [FromBody] UpdateWhitelistRequest request,
@@ -534,7 +536,7 @@ public class AdminWhitelistController(
     /// on the admin console or sign-in (code <see cref="WhitelistLockout.ProblemCode"/>).</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{id:guid}")]
-    [Authorize(Policy = "CaOperator")]
+    [Authorize(Policy = "CaAdmin")]
     public async Task<IActionResult> Delete(
         Guid id,
         [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null,
@@ -596,7 +598,7 @@ public class AdminWhitelistController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("bulk-delete")]
     [Authorize]
-    [RequireCaCapability(Capabilities.CertRevoke, CaTarget.Whitelists, "request.Ids")]
+    [RequireCaCapability(Capabilities.CaManage, CaTarget.Whitelists, "request.Ids")]
     public async Task<IActionResult> BulkDelete(
         [FromBody] BulkDeleteWhitelistRequest request,
         [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null,
@@ -654,7 +656,7 @@ public class AdminWhitelistController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("bulk-set-enabled")]
     [Authorize]
-    [RequireCaCapability(Capabilities.CertRevoke, CaTarget.Whitelists, "request.Ids")]
+    [RequireCaCapability(Capabilities.CaManage, CaTarget.Whitelists, "request.Ids")]
     public async Task<IActionResult> BulkSetEnabled(
         [FromBody] BulkSetEnabledWhitelistRequest request,
         [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null,

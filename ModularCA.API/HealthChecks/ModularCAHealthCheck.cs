@@ -131,7 +131,8 @@ public class ModularCAHealthCheck : IHealthCheck
         try
         {
             var (settings, cmpSecrets) = await SealedSecretReseal.CountAwaitingAsync(_db, ct);
-            data["sealedSecrets"] = new { awaitingReseal = settings + cmpSecrets, settings, cmpSecrets };
+            var eabKeys = await SealedSecretReseal.CountEabAwaitingAsync(_db, ct);
+            data["sealedSecrets"] = new { awaitingReseal = settings + cmpSecrets + eabKeys, settings, cmpSecrets, eabKeys };
         }
         catch (Exception ex) { Serilog.Log.Debug(ex, "Health check: failed to count sealed secrets awaiting re-seal"); }
 

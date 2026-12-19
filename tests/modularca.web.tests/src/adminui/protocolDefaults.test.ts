@@ -83,11 +83,13 @@ describe('the profiles offered as a default', () => {
         expect(model).not.toContain('SYSTEM_PROFILE_NAMES');
     });
 
-    it('a CA\'s protocol card offers every profile but an infrastructure one, in the order given', () => {
+    it('a CA\'s protocol card offers every profile but an infrastructure one, in the order given, narrowed by the request profile', () => {
         expect(issuableCertProfiles(profiles).map((p) => p.id)).toEqual(['1', '2', '3', '4', '5']);
         const page = read('modularca.adminui/src/pages/ProtocolConfig.tsx');
-        expect(page).toContain('{issuableCertProfiles(certProfiles).map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}');
-        expect(page).toContain('(kept for the system; choose another)');
+        expect(page).toContain('const issuable = issuableCertProfiles(certProfiles);');
+        expect(page).toContain('const offeredCerts = certProfilesFor(protocol, issuable, chosenRequest);');
+        expect(page).toContain('{offeredCerts.map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}');
+        expect(page).toContain("'kept for the system' : 'not allowed by the request profile'}; choose another)");
     });
 
     it('are listed by name, ignoring case, and leave the list given in its own order', () => {
@@ -175,6 +177,13 @@ describe('the words', () => {
         expect(builtInChoiceLabel(item({ storedCertProfileId: 'x', certProfileName: 'Web Server' }))).toBe('Built-in choice');
     });
 
+    it('say when the built-in choice is the request profile\'s default', () => {
+        expect(builtInChoiceLabel(item({ certProfileName: 'TLS Server', certProfileFromRequestProfile: true })))
+            .toBe("Built-in choice (TLS Server, the request profile's default)");
+        expect(builtInChoiceLabel(item(), 'Device Client')).toBe("Built-in choice (Device Client, the request profile's default)");
+        expect(builtInChoiceLabel(item(), null)).toBe('Built-in choice');
+    });
+
     it('offer to remove only a row of the scope\'s own', () => {
         expect(removeLabel('space', 's1')).toBe("Use the instance's default");
         expect(removeLabel('instance', 's1')).toBeNull();
@@ -212,13 +221,15 @@ describe('the defaults card', () => {
         expect(card).toMatch(/<InlineNotice\s+severity="info"/);
     });
 
-    it('has the protocol, the switch and the profiles at half width, labels its fields, gives every button a type, and keeps American spelling', () => {
+    it('packs the card left at half width with its notices inside, labels its fields, gives every button a type, and keeps American spelling', () => {
         for (const id of ['protocol-default-protocol', 'protocol-default-profile', 'protocol-default-request-profile']) {
             expect(card).toContain(`<label htmlFor="${id}"`);
             expect(card).toContain(`id="${id}"`);
         }
         expect(card).toContain('<ToggleField label="Enabled on a new CA"');
-        expect(card).toContain('<div className="lg:w-1/2 space-y-4">');
+        expect(card).toContain('className="lg:w-1/2 bg-raised border border-line rounded-lg overflow-hidden"');
+        // Every notice sits in the half-width card, so none is wider than the form.
+        expect(card).not.toContain('<div className="lg:w-1/2 space-y-4">');
         expect(card.split('<button').length - 1).toBe(card.split('<button type="button"').length - 1);
         expect(card).not.toMatch(/Modular CA|\b(enrolment|behaviour|licence|colour|centre)/i);
     });

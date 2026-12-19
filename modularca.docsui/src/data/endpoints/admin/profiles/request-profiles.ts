@@ -15,7 +15,7 @@ export const adminRequestProfiles: ApiEndpoint[] = [
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'Array of request profiles with subject DN rules, SAN rules, approval requirements, and validity constraints.',
+        responseDescription: 'Array of request profiles with subject DN rules, SAN rules, approval requirements, and validity constraints. From 0.4.7, inUse on each row says whether anything uses the profile now (what GET .../usage lists, history aside, a protocol switched off included), worked out for the whole list at once, and effectiveDefaultCertProfileId and designatedCertProfileIds, the default certificate profile and the certificate profiles the profile allows (default first; empty when it allows any), inheritance applied.',
     },
     {
         method: 'GET',
@@ -56,7 +56,7 @@ export const adminRequestProfiles: ApiEndpoint[] = [
         method: 'POST',
         path: '/api/v1/admin/request-profiles',
         summary: 'Create a new request profile with subject DN rules, SAN rules, enrollment constraints, and optional inheritance configuration.',
-        auth: 'Authorize (CaOperator)',
+        auth: 'Authorize (ca.manage on the CA named in the body, or at system scope)',
         category: 'Admin Request Profiles',
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
@@ -68,7 +68,7 @@ export const adminRequestProfiles: ApiEndpoint[] = [
         method: 'PUT',
         path: '/api/v1/admin/request-profiles/{id}',
         summary: 'Update an existing request profile with new rules, constraints, and optional inheritance configuration. Requires step-up MFA.',
-        auth: 'Authorize (CaOperator)',
+        auth: 'Authorize (CaAdmin)',
         category: 'Admin Request Profiles',
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
@@ -80,7 +80,7 @@ export const adminRequestProfiles: ApiEndpoint[] = [
         method: 'DELETE',
         path: '/api/v1/admin/request-profiles/{id}',
         summary: 'Delete a request profile by ID. Requires step-up MFA.',
-        auth: 'Authorize (CaOperator)',
+        auth: 'Authorize (CaAdmin)',
         category: 'Admin Request Profiles',
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
@@ -98,7 +98,7 @@ export const adminRequestProfiles: ApiEndpoint[] = [
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'ProfileUsageModel: users (each with kind, id, name and detail; kind is CaCertificate, IssuingCa, Protocol, ProtocolDefault, Template, SshTemplate, RequestProfile, SigningProfile, ChildCertProfile, ChildSigningProfile, ChildRequestProfile or SshRequestProfile), hiddenUsers (users in spaces the caller cannot see, counted and never named), openRequests, enrollmentTokens, bulkReissueRuns, pastRequests, issuedCertificates, systemPurpose, and deleteBlockedReason (why it cannot be deleted, or null).',
+        responseDescription: 'ProfileUsageModel: users (each with kind, id, name, detail and off, true for a protocol switched off for its CA or instance-wide, or the default of one switched off instance-wide, which still keeps the profile from deletion; an OCSP configuration is no user, as OCSP issues nothing under a profile; kind is CaCertificate, IssuingCa, Protocol, ProtocolDefault, Template, SshTemplate, RequestProfile, SigningProfile, ChildCertProfile, ChildSigningProfile, ChildRequestProfile or SshRequestProfile), hiddenUsers (users in spaces the caller cannot see, counted and never named), openRequests, enrollmentTokens, bulkReissueRuns, pastRequests, issuedCertificates, systemPurpose, and deleteBlockedReason (why it cannot be deleted, or null).',
         notes: 'The same answer a delete is refused with: the console shows it as the profile\'s Used by list and beside its disabled Delete. From 0.4.7 a protocol default for new CAs that names the profile is a user too (kind ProtocolDefault), named for the instance and for a space the caller can see.',
     },
 ];

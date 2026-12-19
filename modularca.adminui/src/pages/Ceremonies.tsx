@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import type { NoticeInput } from '@shared/notifications/notice';
+import type { NoticeInput, NoticeSeverity } from '@shared/notifications/notice';
 import { errorNotice } from '@shared-auth/api/notices';
 import { InlineNotice } from '@shared/components/InlineNotice';
 import { Drawer } from '@shared/components/Drawer';
@@ -10,12 +10,13 @@ import { USERS_PATH, stuckCeremonyNotice } from './ceremonyRefusal';
 import { apiGet, apiPostWithMfa, apiDeleteWithMfa } from '../api/client';
 import { useStepUp } from '../components/StepUpMfaContext';
 import { useToast } from '@shared/context/ToastContext';
-import { StatusBadge } from '@shared/components/cards/StatusBadge';
+import { StatusBadge, Tag } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import { algorithmDisplay } from '@shared/compositeMlDsa';
 import ConfirmModal from '../components/ConfirmModal';
 import TemporaryPasswordModal from '../components/TemporaryPasswordModal';
-import { DataTable, DataTableColumn, DataTableBulkAction } from '@shared/components/DataTable';
+import { DataTable, DataTableColumn } from '@shared/components/DataTable';
+import { actionButton, actionButtonDanger, actionButtonPrimary } from '@shared/components/actionButtons';
 import { Capabilities, StepUpOps } from '@shared/generated';
 import { useAuth } from '../context/AuthContext';
 import { can } from '../authz';
@@ -24,8 +25,21 @@ import { NameConstraintsView } from '@shared/components/NameConstraintsEditor';
 import { storedPasswordSourceName } from './passwordSource';
 import { advisoryBox } from './caLifecycle';
 import { retireCeremonyOldChains } from './caKeys';
+import { useScope } from '../context/ScopeContext';
+import {
+    CEREMONY_PAGE_SIZES, FAMILY_LABELS, ceremoniesQuery, ceremonyFamily, ceremonyStatusBadge, controlledChangeLabel,
+    emptyText, executeStepText, familyOptions, isOpenCeremony, operationName, readCeremoniesPage, requirementNotice, requirementPath, requirementSpaceId,
+    waitingOn, type CeremonyCounts, type CeremonyFamily, type CeremonyRequirement, type CeremonyRow, type CeremonyView, type CeremonyViewer,
+} from './ceremoniesPage';
+import { SYSTEM_ADMIN } from '../gates';
 
 const APPROVALS_HINT = 'Approvals collected / required. The initiator is never counted.';
+
+/* the page's one notice: the inline notice's colors, a title in the status color, normal text, and its action */
+const NOTICE_BOX: Record<NoticeSeverity, string> = {
+    info: 'bg-info-soft border-info/40', warning: 'bg-warn-soft border-warn/40', error: 'bg-crit-soft border-crit/40', success: 'bg-ok-soft border-ok/40',
+};
+const NOTICE_TITLE: Record<NoticeSeverity, string> = { info: 'text-info', warning: 'text-warn', error: 'text-crit', success: 'text-ok' };
 
 /** A CA-creation parameter, read in either case: stored parameters are PascalCase, API echoes may be camelCase. */
 const param = (params: any, camel: string): any => params?.[camel] ?? params?.[camel.charAt(0).toUpperCase() + camel.slice(1)];
@@ -41,39 +55,9 @@ function formatDate(d: string | null) {
     return new Date(d).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
-type CeremonyStatus = 'Pending' | 'Approved' | 'Rejected' | 'Executed' | 'Expired' | 'Cancelled';
-
-function ceremonyBadgeStatus(status: CeremonyStatus): 'expired' | 'active' | 'revoked' | 'pending' | 'disabled' {
-    switch (status) {
-        case 'Pending': return 'expired';
-        case 'Approved': return 'active';
-        case 'Rejected': return 'revoked';
-        case 'Executed': return 'pending';
-        case 'Expired': return 'disabled';
-        case 'Cancelled': return 'disabled';
-        default: return 'disabled';
-    }
-}
-
-type Family = 'CaCreation' | 'PolicyChange' | 'ControlledUserChange';
-
-function ceremonyFamily(c: any): Family {
-    const ct = c?.ceremonyType;
-    // The instance's policy changes (no space) belong to the same family as a space's.
-    if (ct === 'SpacePolicyChange' || ct === 'InstancePolicyChange'
-        || c?.operationType === 'SpacePolicyChange' || c?.operationType === 'InstancePolicyChange') return 'PolicyChange';
-    if (ct === 'ControlledUserChange' || c?.operationType === 'ControlledUserChange') return 'ControlledUserChange';
-    return 'CaCreation';
-}
-
-const FAMILY_META: Record<Family, { label: string; cls: string }> = {
-    CaCreation: { label: 'CA', cls: 'bg-info-soft text-info border-info/40' },
-    PolicyChange: { label: 'Policy', cls: 'bg-warn-soft text-warn border-warn/40' },
-    ControlledUserChange: { label: 'Controlled User', cls: 'bg-accent-soft text-accent-ink border-accent/40' },
-};
-
 const TIER_LABELS: Record<number, string> = {
     2: 'CA Admin', 3: 'System Admin', 4: 'System Super', 5: 'Space Operator', 6: 'Space Admin', 7: 'System Operator',
+    8: 'CA Operator', 9: 'System Manager', 10: 'Space Manager', 11: 'CA Manager',
 };
 
 /* the scope of a controlled-user ceremony's affected tier, as the server names it (CA label,
@@ -84,22 +68,6 @@ function tierScope(detail: any, params: any): string {
     if (caId) return ` (CA ${caId})`;
     const spaceId = params.mintedTierSpaceId || params.MintedTierSpaceId;
     return spaceId ? ` (space ${spaceId})` : ' (instance)';
-}
-
-function controlledChangeLabel(changeType: string): string {
-    switch (changeType) {
-        case 'GrantCapability': return 'Promote — grant capability';
-        case 'AssignRole': return 'Promote — assign role';
-        case 'AddGroupMember': return 'Promote — add to group';
-        case 'RevokeCapability': return 'Demote — revoke capability';
-        case 'UnassignRole': return 'Demote — unassign role';
-        case 'RemoveGroupMember': return 'Demote — remove from group';
-        case 'DeleteUser': return 'Delete user';
-        case 'ResetPassword': return 'Account — reset password';
-        case 'ResetMfa': return 'Account — reset MFA';
-        case 'UpdateIdentity': return 'Account — change identity or state';
-        default: return changeType || '-';
-    }
 }
 
 /* the fields an UpdateIdentity change sets, for the drawer */
@@ -141,23 +109,9 @@ const CeremonyWarnings: React.FC<{ warnings: string[]; className?: string }> = (
     </div>
 );
 
-/* ── detail drawer (fetches full ceremony by id). Read-only, except that the initiator of a
-   ceremony nobody else can approve is offered Cancel here. ───────────────── */
-const CeremonyDrawer: React.FC<{ ceremony: any; isInitiator: boolean; onCancel: () => void }> = ({ ceremony, isInitiator, onCancel }) => {
+/** The detail drawer: what the ceremony would do and where it stands. Its actions are in the drawer's footer. */
+const CeremonyDrawer: React.FC<{ ceremony: any; detail: any | null; loading: boolean; isInitiator: boolean }> = ({ ceremony, detail, loading, isInitiator }) => {
     const { capabilities } = useAuth();
-    const [detail, setDetail] = useState<any | null>(null);
-    const [loading, setLoading] = useState(true);
-
-    useEffect(() => {
-        let cancelled = false;
-        setLoading(true);
-        apiGet<any>(`/api/v1/admin/ceremonies/${ceremony.id}`)
-            .then((d) => { if (!cancelled) setDetail(d); })
-            .catch(() => { if (!cancelled) setDetail(null); })
-            .finally(() => { if (!cancelled) setLoading(false); });
-        return () => { cancelled = true; };
-    }, [ceremony.id]);
-
     const family = ceremonyFamily(ceremony);
     const params = parseJson(detail?.parametersJson);
     const approvalLog = (parseJson(detail?.approvalsJson || ceremony.approvalsJson) as any[]) || [];
@@ -165,6 +119,7 @@ const CeremonyDrawer: React.FC<{ ceremony: any; isInitiator: boolean; onCancel: 
     const approvalRefusal: string | null = ceremony.status === 'Pending' ? (detail?.approvalRefusal ?? ceremony.approvalRefusal ?? null) : null;
     // A ceremony opened before the server refused unreachable ones can sit pending with nobody to approve it.
     const stuck = stuckCeremonyNotice(detail ? { ...detail, status: ceremony.status } : null);
+    const badge = ceremonyStatusBadge(ceremony.status);
 
     return (
         <div className="text-sm space-y-4">
@@ -177,21 +132,13 @@ const CeremonyDrawer: React.FC<{ ceremony: any; isInitiator: boolean; onCancel: 
                             ? 'Cancel it, then add an administrator who can approve or turn the key ceremony requirement off, and start again.'
                             : 'Its initiator can cancel it. It needs another administrator who can approve before it can go ahead.'}
                     </p>
-                    <div className="flex flex-wrap gap-2">
-                        {isInitiator && (
-                            <button type="button" onClick={onCancel}
-                                className="px-3 py-1.5 text-xs font-medium bg-raised text-ink border border-line-strong rounded hover:bg-hover transition-colors">
-                                Cancel this ceremony
-                            </button>
-                        )}
-                        {can(capabilities, Capabilities.UserManage) && (
-                            <Link to={USERS_PATH}
-                                className="px-3 py-1.5 text-xs font-medium bg-raised text-ink border border-line-strong rounded hover:bg-hover transition-colors">
-                                Add an administrator
-                            </Link>
-                        )}
-                    </div>
+                    {can(capabilities, Capabilities.UserManage) && (
+                        <Link to={USERS_PATH} className={actionButton}>Add an administrator</Link>
+                    )}
                 </div>
+            )}
+            {ceremony.status === 'Approved' && (
+                <InlineNotice notice={{ severity: 'info', detail: executeStepText(ceremony, formatDate) }} />
             )}
             {approvalRefusal && (
                 <div className="bg-raised border border-line rounded p-3 text-xs text-ink">
@@ -199,15 +146,15 @@ const CeremonyDrawer: React.FC<{ ceremony: any; isInitiator: boolean; onCancel: 
                 </div>
             )}
             <div>
-                <DetailField label="Type" value={FAMILY_META[family].label} />
-                <DetailField label="Operation" value={ceremony.operationType} />
+                <DetailField label="Type" value={FAMILY_LABELS[family]} />
+                <DetailField label="Operation" value={ceremony.operationType} mono />
                 <DetailField label="Description" value={text} />
-                <DetailField label="Status" value={ceremony.status} />
+                <DetailField label="Status" value={<StatusBadge status={badge.tone} label={badge.label} />} />
                 <DetailField label="Initiator" value={ceremony.initiatedByUsername || '-'} />
                 <DetailField label="Approvals" value={`${ceremony.currentApprovals ?? 0} / ${ceremony.requiredApprovals ?? '-'}`} />
                 <FieldHint className="-mt-1 mb-1">{APPROVALS_HINT}</FieldHint>
                 <DetailField label="Created" value={formatDate(ceremony.createdAt)} />
-                <DetailField label="Expires" value={formatDate(ceremony.expiresAt)} />
+                <DetailField label="Expires" value={isOpenCeremony(ceremony.status) ? formatDate(ceremony.expiresAt) : '-'} />
                 {ceremony.executedAt && <DetailField label="Executed" value={formatDate(ceremony.executedAt)} />}
                 <DetailField label="ID" value={ceremony.id} mono />
             </div>
@@ -389,7 +336,6 @@ const CeremonyDrawer: React.FC<{ ceremony: any; isInitiator: boolean; onCancel: 
                 </div>
             )}
 
-            <p className="text-[11px] text-ink-muted">Select this ceremony in the table to approve, reject, cancel, or execute.</p>
         </div>
     );
 };
@@ -397,57 +343,93 @@ const CeremonyDrawer: React.FC<{ ceremony: any; isInitiator: boolean; onCancel: 
 const Ceremonies: React.FC = () => {
     const { requireStepUp } = useStepUp();
     const { showToast } = useToast();
-    const [ceremonies, setCeremonies] = useState<any[]>([]);
+    const { scope, allows } = useScope();
+    const [rows, setRows] = useState<CeremonyRow[]>([]);
+    const [totalCount, setTotalCount] = useState(0);
+    const [counts, setCounts] = useState<CeremonyCounts | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
     const [refreshTrigger, setRefreshTrigger] = useState(0);
-    // `confirmClass` distinguishes the destructive confirmations (Reject, Cancel: red) from the
-    // affirmative ones added for Approve and Execute, which used to fire with no confirmation at
-    // all while the harmless actions had one.
+    // `confirmClass` tells the destructive confirmations (Reject, Cancel: red) from the affirmative ones.
     const [confirmAction, setConfirmAction] = useState<{ action: () => Promise<void>; title: string; message: React.ReactNode; confirmLabel: string; confirmClass?: string } | null>(null);
     const [confirmLoading, setConfirmLoading] = useState(false);
     const [currentUserId, setCurrentUserId] = useState<string | null>(null);
     const [temporaryPassword, setTemporaryPassword] = useState<string | null>(null);
+    const [requirement, setRequirement] = useState<CeremonyRequirement | null>(null);
+    const [viewer, setViewer] = useState<CeremonyViewer | null>(null);
 
-    const [filterStatus, setFilterStatus] = useState<'mine' | 'pending' | 'all'>('mine');
-    const [filterType, setFilterType] = useState<'all' | Family>('all');
+    const [view, setView] = useState<CeremonyView>('mine');
+    const [family, setFamily] = useState<'all' | CeremonyFamily>('all');
+    const [page, setPage] = useState(1);
+    const [pageSize, setPageSize] = useState(CEREMONY_PAGE_SIZES[0]);
 
-    // `/ceremonies/:id` opens that ceremony's drawer; closing it returns to `/ceremonies`.
+    // `/ceremonies/:id` opens that ceremony's drawer, read by id whatever page or filter the list
+    // shows; closing it returns to `/ceremonies`.
     const { id: openId } = useParams<{ id?: string }>();
     const navigate = useNavigate();
     const location = useLocation();
-    const [linked, setLinked] = useState<any | null>(null);
-    const [linkedError, setLinkedError] = useState<NoticeInput | null>(null);
-    const openRow = (c: any) => navigate({ pathname: ceremonyPath(c.id), search: location.search });
+    const [detail, setDetail] = useState<any | null>(null);
+    const [detailLoading, setDetailLoading] = useState(false);
+    const [detailError, setDetailError] = useState<NoticeInput | null>(null);
+    const openRow = (c: CeremonyRow) => navigate({ pathname: ceremonyPath(c.id), search: location.search });
     const closeDrawer = () => navigate({ pathname: CEREMONIES_PATH, search: location.search });
 
+    const query = ceremoniesQuery({ page, pageSize, view, family });
     const fetchCeremonies = useCallback(async () => {
         try {
-            const data = await apiGet<any>('/api/v1/admin/ceremonies');
-            setCeremonies(Array.isArray(data) ? data : (data.items || data.ceremonies || []));
+            const data = readCeremoniesPage(await apiGet<any>(`/api/v1/admin/ceremonies?${query}`));
+            setRows(data.items);
+            setTotalCount(data.totalCount);
+            setCounts(data.counts);
+            setViewer(data.viewer);
+            setError(null);
         } catch (err: any) {
             setError(errorNotice(err, 'Failed to load ceremonies'));
         } finally {
             setLoading(false);
         }
-    }, []);
+    }, [query]);
 
     useEffect(() => {
         setLoading(true);
-        setError(null);
         fetchCeremonies();
-        apiGet<any>('/api/v1/account').then((me) => setCurrentUserId(me?.id || me?.userId || null)).catch(() => {});
     }, [refreshTrigger, fetchCeremonies]);
 
     useEffect(() => {
-        const hasPending = ceremonies.some((c) => c.status === 'Pending');
-        if (!hasPending) return;
+        apiGet<any>('/api/v1/account').then((me) => setCurrentUserId(me?.id || me?.userId || null)).catch(() => {});
+    }, []);
+
+    useEffect(() => {
+        if (!counts?.pending) return;
         const interval = setInterval(() => fetchCeremonies(), 30000);
         return () => clearInterval(interval);
-    }, [ceremonies, fetchCeremonies]);
+    }, [counts?.pending, fetchCeremonies]);
+
+    // Whether key ceremonies are on for the scope in the top bar: a space, a CA's space, or the instance.
+    const requirementScope = requirementSpaceId(scope);
+    useEffect(() => {
+        let gone = false;
+        setRequirement(null);
+        apiGet<CeremonyRequirement>(requirementPath(requirementScope), { toast: false })
+            .then((r) => { if (!gone) setRequirement(r); })
+            .catch(() => { if (!gone) setRequirement(null); });
+        return () => { gone = true; };
+    }, [requirementScope, refreshTrigger]);
+
+    useEffect(() => {
+        setDetail(null);
+        setDetailError(null);
+        if (!openId) return;
+        let gone = false;
+        setDetailLoading(true);
+        apiGet<any>(`/api/v1/admin/ceremonies/${encodeURIComponent(openId)}`)
+            .then((d) => { if (!gone) setDetail(d); })
+            .catch((err) => { if (!gone) setDetailError(errorNotice(err, 'Failed to load the ceremony')); })
+            .finally(() => { if (!gone) setDetailLoading(false); });
+        return () => { gone = true; };
+    }, [openId, refreshTrigger]);
 
     const primaryConfirmClass = 'px-4 py-2 text-sm bg-accent text-on-accent rounded hover:bg-accent-hover transition-colors';
-    const executeConfirmClass = 'px-4 py-2 text-sm bg-ok text-on-accent rounded hover:bg-ok-hover transition-colors';
 
     const handleApprove = (ceremony: any) => {
         const { text, warnings } = splitDescription(ceremony);
@@ -458,6 +440,7 @@ const Ceremonies: React.FC = () => {
                     <CeremonyWarnings warnings={warnings} className="mb-2" />
                     <p>Approve &ldquo;{text}&rdquo;?</p>
                     <p className="mt-2">You are one of the approvers of record for this ceremony; your approval is audited under your name.</p>
+                    <p className="mt-2">Once it has every approval it needs, it still has to be executed before anything changes.</p>
                 </>
             ),
             confirmLabel: 'Approve',
@@ -526,7 +509,7 @@ const Ceremonies: React.FC = () => {
                 </>
             ),
             confirmLabel: 'Execute',
-            confirmClass: executeConfirmClass,
+            confirmClass: primaryConfirmClass,
             action: async () => {
                 const result = await apiPostWithMfa<any>(`/api/v1/admin/ceremonies/${ceremony.id}/execute`, {}, requireStepUp, StepUpOps.ExecuteCeremony, ceremony.id);
                 if (result?.temporaryPassword) setTemporaryPassword(result.temporaryPassword);
@@ -538,50 +521,20 @@ const Ceremonies: React.FC = () => {
 
     const isInitiator = (c: any) =>
         !!currentUserId && (c.initiatedByUserId === currentUserId || c.initiatorId === currentUserId || c.initiatedBy === currentUserId);
-    const isApproverOrInitiator = (c: any) => {
-        if (isInitiator(c)) return true;
-        if (!currentUserId) return false;
-        return !!(c.approvalsJson && c.approvalsJson.includes(currentUserId));
-    };
-    const canExecute = (c: any) => c.status === 'Approved' && isApproverOrInitiator(c);
-    const needsMyAction = (c: any) => !!c.canApprove || canExecute(c);
 
-    const filtered = ceremonies.filter((c) => {
-        if (filterType !== 'all' && ceremonyFamily(c) !== filterType) return false;
-        if (filterStatus === 'pending') return c.status === 'Pending';
-        if (filterStatus === 'mine') return needsMyAction(c);
-        return true;
-    });
-    const mineCount = ceremonies.filter(needsMyAction).length;
+    const listed = openId ? rows.find((c) => c.id === openId) ?? null : null;
+    const opened: any = detail ?? listed;
+    const changeType = (() => { const p = parseJson(detail?.parametersJson); return p?.changeType ?? p?.ChangeType ?? null; })();
 
-    const listed = openId ? ceremonies.find((c) => c.id === openId) ?? null : null;
-    const opened = listed ?? linked;
+    const chooseView = (next: CeremonyView) => { setView(next); setPage(1); };
+    // The console's underlined tabs, as on a CA's page.
+    const viewTab = (active: boolean) =>
+        `px-4 py-2 text-sm font-medium transition-colors border-b-2 whitespace-nowrap ${active
+            ? 'text-accent-ink border-accent'
+            : 'text-ink-muted border-transparent hover:text-ink'}`;
 
-    // A linked ceremony missing from the list (not loaded yet, or not returned) is fetched by id.
-    useEffect(() => {
-        setLinked(null);
-        setLinkedError(null);
-        if (!openId || loading || listed) return;
-        let cancelled = false;
-        apiGet<any>(`/api/v1/admin/ceremonies/${encodeURIComponent(openId)}`)
-            .then((d) => { if (!cancelled) setLinked(d); })
-            .catch((err) => { if (!cancelled) setLinkedError(errorNotice(err, 'Failed to load the ceremony')); });
-        return () => { cancelled = true; };
-    }, [openId, loading, !!listed]); // eslint-disable-line react-hooks/exhaustive-deps
-
-    // Widen the filters once when the linked ceremony is listed but filtered out, so it can be selected to act on.
-    useEffect(() => {
-        if (listed && !filtered.some((c) => c.id === listed.id)) { setFilterStatus('all'); setFilterType('all'); }
-    }, [listed?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-    const pendingCount = ceremonies.filter((c) => c.status === 'Pending').length;
-
-    const segBtn = (active: boolean) =>
-        `px-3 py-1.5 text-xs font-medium rounded border transition-colors ${active
-            ? 'bg-accent text-on-accent border-accent'
-            : 'bg-raised text-ink border-line hover:bg-hover'}`;
-
-    const columns: DataTableColumn<any>[] = [
-        { key: 'description', header: 'Description', card: 'title', defaultWidth: 300, minWidth: 200, exportValue: (c) => c.description || c.operationType,
+    const columns: DataTableColumn<CeremonyRow>[] = [
+        { key: 'description', header: 'Description', card: 'title', defaultWidth: 300, minWidth: 200, exportValue: (c) => c.description || c.operationType || '',
             render: (c) => {
                 const { text, warnings } = splitDescription(c);
                 return (
@@ -593,70 +546,95 @@ const Ceremonies: React.FC = () => {
                     </span>
                 );
             } },
-        { key: 'type', header: 'Type', defaultWidth: 130, truncate: false, exportValue: (c) => FAMILY_META[ceremonyFamily(c)].label,
-            render: (c) => <span className={`inline-block px-2 py-0.5 text-[10px] font-semibold rounded border w-fit ${FAMILY_META[ceremonyFamily(c)].cls}`}>{FAMILY_META[ceremonyFamily(c)].label}</span> },
-        { key: 'status', header: 'Status', card: 'status', defaultWidth: 120, truncate: false, exportValue: (c) => c.status,
-            render: (c) => <StatusBadge status={ceremonyBadgeStatus(c.status)} label={c.status === 'Cancelled' ? 'Canceled' : c.status} /> },
-        { key: 'approvals', header: 'Approvals', card: 'fact', defaultWidth: 100, align: 'right', headerTitle: APPROVALS_HINT, exportValue: (c) => `${c.currentApprovals ?? 0}/${c.requiredApprovals ?? '-'}`,
+        { key: 'type', header: 'Type', defaultWidth: 150, truncate: false, exportValue: (c) => FAMILY_LABELS[ceremonyFamily(c)],
+            render: (c) => <Tag label={FAMILY_LABELS[ceremonyFamily(c)]} /> },
+        { key: 'status', header: 'Status', card: 'status', defaultWidth: 110, truncate: false, exportValue: (c) => ceremonyStatusBadge(c.status).label,
+            render: (c) => { const b = ceremonyStatusBadge(c.status); return <StatusBadge status={b.tone} label={b.label} />; } },
+        { key: 'next', header: 'Waiting on', card: 'fact', defaultWidth: 220, exportValue: (c) => waitingOn(c)?.text ?? '',
+            render: (c) => { const w = waitingOn(c); return w ? <span className={w.warn ? 'text-warn' : 'text-ink'}>{w.text}</span> : <span className="text-ink-muted">-</span>; } },
+        { key: 'approvals', header: 'Approvals', defaultWidth: 100, align: 'right', headerTitle: APPROVALS_HINT, exportValue: (c) => `${c.currentApprovals ?? 0}/${c.requiredApprovals ?? '-'}`,
             render: (c) => <span className="text-ink-muted" title={APPROVALS_HINT}>{c.currentApprovals ?? 0} / {c.requiredApprovals ?? '-'}</span> },
         { key: 'initiator', header: 'Initiator', card: 'fact', defaultWidth: 140, exportValue: (c) => c.initiatedByUsername || '',
             render: (c) => c.initiatedByUsername || '-' },
-        { key: 'created', header: 'Created', defaultWidth: 150, exportValue: (c) => c.createdAt, render: (c) => formatDate(c.createdAt) },
+        { key: 'created', header: 'Created', dateTime: true, defaultWidth: 150, exportValue: (c) => c.createdAt ?? '', render: (c) => formatDate(c.createdAt ?? null) },
+        { key: 'expires', header: 'Expires', dateTime: true, defaultWidth: 150, exportValue: (c) => (isOpenCeremony(c.status) ? c.expiresAt ?? '' : ''),
+            render: (c) => (isOpenCeremony(c.status) ? formatDate(c.expiresAt ?? null) : <span className="text-ink-muted">-</span>) },
     ];
 
-    const bulkActions: DataTableBulkAction<any>[] = [
-        { label: 'Approve', single: true, variant: 'primary', enabledFor: (c) => !!c.canApprove, onClick: (rows) => handleApprove(rows[0]) },
-        { label: 'Execute', single: true, variant: 'primary', enabledFor: (c) => canExecute(c), onClick: (rows) => handleExecute(rows[0]) },
-        { label: 'Reject', single: true, variant: 'danger', enabledFor: (c) => c.status === 'Pending' && (!!c.canApprove || isInitiator(c)), onClick: (rows) => handleReject(rows[0]) },
-        { label: 'Cancel', single: true, enabledFor: (c) => c.status === 'Pending' && isInitiator(c), onClick: (rows) => handleCancel(rows[0]) },
-    ];
+    // The drawer's actions: the next step first, the destructive one last.
+    const drawerFooter = opened && (opened.canApprove || opened.canExecute || (opened.status === 'Pending' && isInitiator(opened))) ? (
+        <div className="flex flex-wrap items-center gap-2">
+            {opened.canApprove && <button type="button" onClick={() => handleApprove(opened)} className={actionButtonPrimary}>Approve</button>}
+            {opened.canExecute && <button type="button" onClick={() => handleExecute(opened)} className={actionButtonPrimary}>Execute</button>}
+            {opened.status === 'Pending' && isInitiator(opened) && <button type="button" onClick={() => handleCancel(opened)} className={actionButton}>Cancel ceremony</button>}
+            {opened.status === 'Pending' && (opened.canApprove || isInitiator(opened)) && <button type="button" onClick={() => handleReject(opened)} className={actionButtonDanger}>Reject</button>}
+        </div>
+    ) : undefined;
+
+    // One notice at most: the requirement of the scope in the top bar, how ceremonies start while
+    // there are none, and the single-administrator case, with the settings as its action. A viewer
+    // who may not change the requirement reads what they themselves could be asked to approve.
+    // The settings are linked only for who may open them (Spaces Policy, a system administrator).
+    const requirementLine = requirementNotice(requirement, counts?.all === 0 && !error, viewer);
+    const settingsLink = requirementLine?.link && allows(SYSTEM_ADMIN) ? requirementLine.link : null;
+    const typeOptions = familyOptions(viewer);
 
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
             <h1 className="text-xl font-semibold text-ink">Ceremonies</h1>
 
-            <div className="bg-info-soft border border-info/40 rounded-lg p-4 text-xs text-info">
-                A ceremony starts by itself when an action needs more than one person:
-                creating or revoking a <Link to="/authorities/manage" className="underline">CA</Link>, lowering a
-                space's security policy, or changing a <Link to="/users" className="underline">controlled user</Link>.
-                Select one below to approve or reject.
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3">
-                <div className="flex gap-1">
-                    <button className={segBtn(filterStatus === 'mine')} onClick={() => setFilterStatus('mine')}>Needs my action ({mineCount})</button>
-                    <button className={segBtn(filterStatus === 'pending')} onClick={() => setFilterStatus('pending')}>Pending ({pendingCount})</button>
-                    <button className={segBtn(filterStatus === 'all')} onClick={() => setFilterStatus('all')}>All</button>
+            {requirementLine && (
+                <div role="status" className={`max-w-3xl flex flex-wrap items-start gap-3 px-3 py-2 rounded-md border ${NOTICE_BOX[requirementLine.notice.severity ?? 'info']}`}>
+                    <div className="flex-1 min-w-[16rem] space-y-1">
+                        {requirementLine.notice.title && <p className={`text-sm font-semibold ${NOTICE_TITLE[requirementLine.notice.severity ?? 'info']}`}>{requirementLine.notice.title}</p>}
+                        <p className="text-sm text-ink">{requirementLine.notice.detail}</p>
+                    </div>
+                    {settingsLink && <Link to={settingsLink.to} className={`${actionButton} flex-shrink-0`}>{settingsLink.label}</Link>}
                 </div>
-                <select value={filterType} onChange={(e) => setFilterType(e.target.value as any)}
-                    className="px-3 py-1.5 text-xs bg-raised border border-line-strong rounded text-ink focus:outline-none focus:border-accent">
-                    <option value="all">All types</option>
-                    <option value="CaCreation">CA</option>
-                    <option value="PolicyChange">Policy (space or instance)</option>
-                    <option value="ControlledUserChange">Controlled User</option>
-                </select>
+            )}
+
+            <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
+                <div className="tab-strip" role="tablist" aria-label="Ceremonies to show">
+                    <button type="button" role="tab" aria-selected={view === 'mine'} className={viewTab(view === 'mine')} onClick={() => chooseView('mine')}>Needs my action ({counts?.needsMyAction ?? 0})</button>
+                    <button type="button" role="tab" aria-selected={view === 'pending'} className={viewTab(view === 'pending')} onClick={() => chooseView('pending')}>Pending ({counts?.pending ?? 0})</button>
+                    <button type="button" role="tab" aria-selected={view === 'all'} className={viewTab(view === 'all')} onClick={() => chooseView('all')}>All ({counts?.all ?? 0})</button>
+                </div>
+                {/* Only the kinds this viewer can ever see; with one kind or none there is nothing to choose. */}
+                {typeOptions.length > 2 && (
+                    <>
+                        <label htmlFor="ceremony-type" className="sr-only">Type</label>
+                        <select id="ceremony-type" value={family} onChange={(e) => { setFamily(e.target.value as 'all' | CeremonyFamily); setPage(1); }}
+                            className="px-3 py-1.5 text-xs bg-raised border border-line-strong rounded text-ink focus:outline-none focus:border-accent">
+                            {typeOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                        </select>
+                    </>
+                )}
             </div>
 
-            <DataTable<any>
+            <DataTable<CeremonyRow>
                 tableId="ceremonies"
                 title="Ceremonies"
-                rows={filtered}
+                rows={rows}
                 rowKey={(c) => c.id}
                 loading={loading}
                 error={error}
-                empty={filterStatus === 'mine' ? 'Nothing needs your action right now.' : 'No ceremonies found.'}
+                empty={emptyText(view)}
                 columns={columns}
-                selectable
-                bulkActions={bulkActions}
                 exportFileName="ceremonies"
                 onRowClick={openRow}
+                page={page}
+                pageSize={pageSize}
+                totalCount={totalCount}
+                onPageChange={setPage}
+                pageSizeOptions={CEREMONY_PAGE_SIZES}
+                onPageSizeChange={(size) => { setPageSize(size); setPage(1); }}
             />
 
-            <Drawer open={!!openId} onClose={closeDrawer} title={opened ? splitDescription(opened).text : 'Ceremony'}>
+            <Drawer open={!!openId} onClose={closeDrawer} title={opened ? operationName(opened, changeType) : 'Ceremony'} footer={drawerFooter}>
                 {opened
-                    ? <CeremonyDrawer ceremony={opened} isInitiator={isInitiator(opened)} onCancel={() => handleCancel(opened)} />
-                    : linkedError
-                        ? <InlineNotice notice={linkedError} />
+                    ? <CeremonyDrawer ceremony={opened} detail={detail} loading={detailLoading} isInitiator={isInitiator(opened)} />
+                    : detailError
+                        ? <InlineNotice notice={detailError} />
                         : <div className="text-xs text-ink-muted">Loading…</div>}
             </Drawer>
 

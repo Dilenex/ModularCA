@@ -1,35 +1,65 @@
+import { useEffect, useState } from 'react';
 import { apiGet } from './api/client';
+import { useAuth } from './context/AuthContext';
+import { VERSION_RECHECK_MS, readServerVersion, serverChangedSince, type ServerVersion } from './consoleVersion';
 
-/**
- * Build-time provenance of this UI bundle, injected by Vite from the repo-root VERSION file plus git
- * (see vite.config.ts). The `typeof` guards keep these safe in any context where the Vite `define`
- * wasn't applied (e.g. unit tests) — they resolve to placeholders instead of throwing.
- */
-export const APP_VERSION: string = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : 'dev';
-export const APP_COMMIT: string = typeof __APP_COMMIT__ !== 'undefined' ? __APP_COMMIT__ : 'unknown';
-export const APP_BUILD_TIME: string = typeof __APP_BUILD_TIME__ !== 'undefined' ? __APP_BUILD_TIME__ : '';
+export type { ServerVersion } from './consoleVersion';
 
-export interface ServerVersion {
-    version: string;
-    commit: string;
-    buildTime: string | null;
-}
+/** The version read for the signed-in account, kept for its session (until another account signs in). */
+let session: { userId: string; read: Promise<ServerVersion | null> } | null = null;
+/** The first version this page read, which its code belongs to as far as the console can tell. */
+let first: ServerVersion | null = null;
+/** The latest version read, and when. */
+let latest: { version: ServerVersion; at: number } | null = null;
 
-/**
- * Fetches the running backend's version + provenance (authenticated). Because both the backend and
- * this UI read the same repo-root VERSION file at build time, a mismatch between {@link APP_VERSION}
- * and the value returned here means the deployed UI and API were built from different versions
- * (deploy drift). Returns null if the request fails.
- */
-export async function fetchServerVersion(): Promise<ServerVersion | null> {
+async function read(): Promise<ServerVersion | null> {
     try {
-        return await apiGet<ServerVersion>('/api/v1/version');
+        const version = readServerVersion(await apiGet<unknown>('/api/v1/version', { toast: false }));
+        if (version) {
+            first ??= version;
+            latest = { version, at: Date.now() };
+        }
+        return version;
     } catch {
         return null;
     }
 }
 
-/** True when the UI bundle and the running backend report different versions (deploy drift). */
-export function isVersionDrift(server: ServerVersion | null): boolean {
-    return server != null && server.version !== APP_VERSION;
+/**
+ * The server's version for the signed-in account, read once from `/api/v1/version` (which needs a
+ * signed-in caller) and kept for the session; a failed read is tried again at the next call.
+ */
+export function sessionServerVersion(userId: string): Promise<ServerVersion | null> {
+    if (session?.userId !== userId) {
+        const entry = { userId, read: read() };
+        session = entry;
+        entry.read.then((v) => { if (!v && session === entry) session = null; });
+    }
+    return session.read;
+}
+
+/**
+ * The server's version as the console shows it, null while no account is signed in or before
+ * the read answers; whether the server changed since this page first read it (looked at again
+ * when the page comes back into view, at most every {@link VERSION_RECHECK_MS}); and that first
+ * version.
+ */
+export function useServerVersion(): { version: ServerVersion | null; changed: boolean; first: ServerVersion | null } {
+    const { user } = useAuth();
+    const userId = user?.id ?? null;
+    const [version, setVersion] = useState<ServerVersion | null>(null);
+
+    useEffect(() => {
+        if (!userId) { setVersion(null); return; }
+        let cancelled = false;
+        sessionServerVersion(userId).then((v) => { if (!cancelled) setVersion(latest?.version ?? v); });
+        const recheck = () => {
+            if (document.visibilityState !== 'visible' || (latest && Date.now() - latest.at < VERSION_RECHECK_MS)) return;
+            read().then((v) => { if (!cancelled && v) setVersion(v); });
+        };
+        document.addEventListener('visibilitychange', recheck);
+        return () => { cancelled = true; document.removeEventListener('visibilitychange', recheck); };
+    }, [userId]);
+
+    return { version, changed: serverChangedSince(first, version), first };
 }

@@ -368,6 +368,87 @@ public sealed class SingleAdministratorCeremonyTests
         Assert.Contains(callerIsSuper ? "turn the key ceremony requirement off" : "Ask a system super-administrator", root.GetProperty("remediation").GetString());
     }
 
+    /// <summary>
+    /// The requirement tells a system administrator what their own change of an instance-wide
+    /// privileged account does: a lone super's applies at once (it opens no ceremony), and a lone
+    /// non-super's is refused, because nobody else could approve the ceremony it opens.
+    /// </summary>
+    [Fact]
+    public async Task The_requirement_says_what_a_lone_administrators_privileged_account_change_does()
+    {
+        var w = new SingleAdminWorld(requireCeremony: false);
+        var cache = NewCache();
+        async Task<JsonElement> Read(Guid caller)
+        {
+            var ok = Assert.IsType<OkObjectResult>(await Call(CeremonyController(w, caller, cache), "Requirement", (Guid?)null));
+            return JsonDocument.Parse(JsonSerializer.Serialize(ok.Value)).RootElement;
+        }
+
+        var super = await Read(w.Admin);
+        Assert.True(super.GetProperty("callerIsSuper").GetBoolean());
+        Assert.Equal(0, super.GetProperty("privilegedApprovers").GetInt32());
+        Assert.Equal(1, super.GetProperty("privilegedRequiredApprovals").GetInt32());
+
+        // The super cannot sign in, so the system administrator is alone.
+        var sysAdmin = w.User("sysadmin", w.SystemAdminGroup);
+        w.Db.Users.Single(u => u.Id == w.Admin).IsActive = false;
+        w.Db.SaveChanges();
+        var alone = await Read(sysAdmin);
+        Assert.False(alone.GetProperty("callerIsSuper").GetBoolean());
+        Assert.Equal(0, alone.GetProperty("privilegedApprovers").GetInt32());
+        var target = w.User("operator", w.SystemOperatorGroup);
+        await Assert.ThrowsAsync<CeremonyQuorumUnreachableException>(() => Controlled(w).InitiateChangeAsync(
+            new ControlledUserChangeParameters { ChangeType = "DeleteUser", TargetUserId = target, TargetUsername = "operator" },
+            new ModularCA.Shared.Authorization.ControlledTier(ModularCA.Shared.Authorization.ControlledTierLevel.SystemAdmin, null), sysAdmin, "sysadmin"));
+        Assert.Empty(w.Db.KeyCeremonies);
+
+        // A second system administrator can approve it; an operator, who holds no admin tier, cannot.
+        w.User("second", w.SystemAdminGroup);
+        Assert.Equal(1, (await Read(sysAdmin)).GetProperty("privilegedApprovers").GetInt32());
+
+        // Anyone else is told nothing about it.
+        var spaceOperator = w.User("spaceop", w.SpaceOperatorGroup);
+        var other = Assert.IsType<OkObjectResult>(await Call(CeremonyController(w, spaceOperator, cache), "Requirement", (Guid?)w.Space));
+        using var otherJson = JsonDocument.Parse(JsonSerializer.Serialize(other.Value));
+        Assert.Equal(JsonValueKind.Null, otherJson.RootElement.GetProperty("callerIsSuper").ValueKind);
+        Assert.Equal(JsonValueKind.Null, otherJson.RootElement.GetProperty("privilegedApprovers").ValueKind);
+    }
+
+    /// <summary>
+    /// The Dashboard's administrators read says when more than one administrator exists, counted
+    /// with the ceremony guard's eligibility function (no target, system-admin tier): one
+    /// administrator, no; a second system administrator, yes; an operator or a disabled account
+    /// does not count.
+    /// </summary>
+    [Fact]
+    public async Task The_administrators_read_says_when_more_than_one_administrator_exists()
+    {
+        var w = new SingleAdminWorld();
+        var cache = NewCache();
+        async Task<JsonElement> Read()
+        {
+            var controller = New(w, Ns + "AdminSecurityPolicyController", w.Admin,
+                w.Db, InstanceCeremonyEndpointTests.Fake<ModularCA.Shared.Interfaces.ISecurityPolicyService>.Create(),
+                new RecordingAuditService(), new CurrentUserStub(w.Admin), Controlled(w), GroupAuth(w), PolicyChanges(w), cache);
+            var ok = Assert.IsType<OkObjectResult>(await Call(controller, "Administrators"));
+            return JsonDocument.Parse(JsonSerializer.Serialize(ok.Value)).RootElement;
+        }
+
+        var alone = await Read();
+        Assert.Equal(1, alone.GetProperty("privilegedAdministrators").GetInt32());
+        Assert.Equal(1, alone.GetProperty("userQuorum").GetInt32());
+        Assert.False(alone.GetProperty("moreThanOneAdministrator").GetBoolean());
+
+        w.User("operator", w.SystemOperatorGroup);
+        w.User("disabled", u => u.IsActive = false, w.SystemAdminGroup);
+        Assert.False((await Read()).GetProperty("moreThanOneAdministrator").GetBoolean());
+
+        w.User("second", w.SystemAdminGroup);
+        var two = await Read();
+        Assert.Equal(2, two.GetProperty("privilegedAdministrators").GetInt32());
+        Assert.True(two.GetProperty("moreThanOneAdministrator").GetBoolean());
+    }
+
     /// <summary>A ceremony no switch governs offers none, whoever asks.</summary>
     [Fact]
     public async Task A_refusal_no_requirement_governs_offers_no_switch()

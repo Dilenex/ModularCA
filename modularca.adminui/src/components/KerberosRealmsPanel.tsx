@@ -1,3 +1,5 @@
+import { actionButton } from '@shared/components/actionButtons';
+import { consoleDateTime } from '@shared/consoleDate';
 import React, { useCallback, useEffect, useState } from 'react';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { errorNotice } from '@shared-auth/api/notices';
@@ -31,7 +33,7 @@ interface UserOption { id: string; username: string; isActive?: boolean; service
 const blankRealm = { realm: '', dnsDomain: '', servicePrincipal: `HTTP/${window.location.hostname}`, enrollmentUserId: '', allowMachines: true, allowUsers: true, notes: '' };
 const blankKey = { source: 'Password', accountName: 'svc-modularca-enroll', accountKind: 'User', password: '', kvno: '1', keytab: '' };
 
-const fmt = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : '-');
+const fmt = (iso?: string | null) => consoleDateTime(iso) || '-';
 const isLive = (k: RealmKey) => !k.retireAfter || new Date(k.retireAfter) > new Date();
 
 const KerberosRealmsPanel: React.FC<{ spaceId: string | null; spaceName: string; caLabels: string[] }> = ({ spaceId, spaceName, caLabels }) => {
@@ -107,7 +109,7 @@ const KerberosRealmsPanel: React.FC<{ spaceId: string | null; spaceName: string;
                 ))}
             </span>
         ) },
-        { key: 'lastUsed', header: 'Last used', defaultWidth: 160, exportValue: (r) => r.lastUsedAt || '', render: (r) => <span className="text-xs text-ink-muted">{fmt(r.lastUsedAt)}</span> },
+        { key: 'lastUsed', header: 'Last used', dateTime: true, defaultWidth: 160, exportValue: (r) => r.lastUsedAt || '', render: (r) => <span className="text-xs text-ink-muted">{fmt(r.lastUsedAt)}</span> },
         { key: 'status', header: 'Status', defaultWidth: 100, truncate: false, exportValue: (r) => (r.isEnabled ? 'Enabled' : 'Disabled'), render: (r) => <StatusBadge status={r.isEnabled ? 'enabled' : 'disabled'} label={r.isEnabled ? 'Enabled' : 'Disabled'} /> },
     ];
 
@@ -152,7 +154,8 @@ const KerberosRealmsPanel: React.FC<{ spaceId: string | null; spaceName: string;
                         <ToggleField size="md" labelSide="left" label="Machines may enroll" description="Computer accounts (name$)" checked={form.allowMachines} onChange={(v) => setForm({ ...form, allowMachines: v })} />
                         <ToggleField size="md" labelSide="left" label="Users may enroll" description="User accounts" checked={form.allowUsers} onChange={(v) => setForm({ ...form, allowUsers: v })} />
                     </div>
-                    <div className="flex justify-end">
+                    <div className="flex justify-end gap-2">
+                        <button type="button" onClick={() => setAdding(false)} className={actionButton}>Cancel</button>
                         <button disabled={busy || !form.realm || !form.servicePrincipal || !form.enrollmentUserId} onClick={create} className="px-3 py-1.5 text-xs font-semibold rounded bg-accent text-on-accent hover:bg-accent-hover disabled:opacity-50">Bind</button>
                     </div>
                 </div>

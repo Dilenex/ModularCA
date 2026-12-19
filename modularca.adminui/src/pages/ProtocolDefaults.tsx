@@ -14,7 +14,8 @@ import {
     type DefaultableProfile, type DefaultableRequestProfile, type DefaultsForm, type ProtocolDefault,
 } from './protocolDefaultsModel';
 import { classicalOnlyNotice } from './protocolAdvisories';
-import { noRequestProfileNotice } from './protocolSettingsForm';
+import { certProfilesFor, leadCertProfile, noRequestProfileNotice, requestProfileLeads, requestProfilePairNotice } from './protocolSettingsForm';
+import { requestProfileOptionLabel } from './requestProfileLabel';
 
 /**
  * What each protocol starts with on a CA created from now on, for the instance or for one space:
@@ -100,8 +101,25 @@ const ProtocolDefaults: React.FC<ProtocolDefaultsProps> = ({
         }
     };
 
-    const choices = defaultableProfiles(certProfiles, spaceId);
+    const defaultable = defaultableProfiles(certProfiles, spaceId);
     const requestChoices = defaultableRequestProfiles(requestProfiles);
+    // The request profile leads: the picker offers what it allows, and the built-in choice follows it.
+    const chosenRequest = requestProfiles.find((p) => p.id === form.requestProfileId) ?? null;
+    const choices = certProfilesFor(protocol, defaultable, chosenRequest);
+    const requestChanged = !!loaded && form.requestProfileId !== loaded.requestProfileId;
+    const changedLead = requestChanged && requestProfileLeads(protocol)
+        ? defaultable.find((p) => p.id === leadCertProfile(protocol, '', chosenRequest, choices))?.name ?? null
+        : undefined;
+    const heldOutside = !!form.certProfileId && !choices.some((p) => p.id === form.certProfileId);
+    const notAllowed = heldOutside && defaultable.some((p) => p.id === form.certProfileId);
+    const pairNotice = requestProfilePairNotice({ protocol, certProfileId: form.certProfileId, requestProfile: chosenRequest, certProfiles, where: 'a new CA', state: 'default' });
+    const chooseRequestProfile = (requestProfileId: string) => {
+        const next = requestProfiles.find((p) => p.id === requestProfileId) ?? null;
+        const allowed = certProfilesFor(protocol, defaultable, next);
+        // A stored profile the new request profile does not allow gives way to the built-in choice, which follows it.
+        const certProfileId = form.certProfileId && !certProfilesFailed && !allowed.some((p) => p.id === form.certProfileId) ? '' : form.certProfileId;
+        setForm({ ...form, requestProfileId, certProfileId });
+    };
     const removeText = item ? removeLabel(item.source, spaceId) : null;
     const changed = !!loaded && defaultsFormChanged(form, loaded);
     const open = item?.takesProfile && form.enabled && !form.requestProfileId ? noRequestProfileNotice(protocol, 'a new CA') : null;
@@ -109,7 +127,7 @@ const ProtocolDefaults: React.FC<ProtocolDefaultsProps> = ({
     const requestSetAside = item ? setAsideRequestNotice(item) : null;
 
     return (
-        <section aria-labelledby="protocol-defaults-heading" className="bg-raised border border-line rounded-lg overflow-hidden">
+        <section aria-labelledby="protocol-defaults-heading" className="lg:w-1/2 bg-raised border border-line rounded-lg overflow-hidden">
             <div className="px-4 py-3 border-b border-line flex flex-wrap items-center justify-between gap-2">
                 <h2 id="protocol-defaults-heading" className="text-sm font-semibold text-ink">
                     {spaceId ? `Defaults for new CAs in ${spaceName ?? 'this space'}` : 'Defaults for new CAs of the instance'}
@@ -124,7 +142,7 @@ const ProtocolDefaults: React.FC<ProtocolDefaultsProps> = ({
                         detail: `A new CA starts with these settings. CAs that already exist keep their own: open a cell of the table to change them. A space's defaults replace the instance's there.`,
                     }}
                 />
-                <div className="lg:w-1/2 space-y-4">
+                <div className="space-y-4">
                     <div>
                         <label htmlFor="protocol-default-protocol" className={labelClass}>Protocol</label>
                         <select id="protocol-default-protocol" value={protocol} onChange={(e) => setProtocol(e.target.value)} className={inputClass}>
@@ -148,36 +166,38 @@ const ProtocolDefaults: React.FC<ProtocolDefaultsProps> = ({
                             {item.takesProfile && (
                                 <>
                                     <div>
-                                        <label htmlFor="protocol-default-profile" className={labelClass}>Certificate Profile</label>
-                                        {/* Locked while the list is unreadable: the stored choice is kept and sent back unchanged. */}
-                                        <select id="protocol-default-profile" value={form.certProfileId} disabled={certProfilesFailed}
-                                            onChange={(e) => setForm({ ...form, certProfileId: e.target.value })} className={inputClass}>
-                                            <option value="">{builtInChoiceLabel(item)}</option>
-                                            {form.certProfileId && !choices.some((p) => p.id === form.certProfileId) && (
-                                                <option value={form.certProfileId}>
-                                                    {item.certProfileName || form.certProfileId}{certProfilesFailed ? ' (profile list unavailable)' : ''}
-                                                </option>
-                                            )}
-                                            {choices.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                                        </select>
-                                        <FieldHint>The signing profile is always the new CA&apos;s own.</FieldHint>
-                                    </div>
-                                    <div>
                                         <label htmlFor="protocol-default-request-profile" className={labelClass}>Request Profile</label>
                                         {/* Locked while the list is unreadable: the stored choice is kept and sent back unchanged. */}
                                         <select id="protocol-default-request-profile" value={form.requestProfileId} disabled={requestProfilesFailed}
-                                            onChange={(e) => setForm({ ...form, requestProfileId: e.target.value })} className={inputClass}>
+                                            onChange={(e) => chooseRequestProfile(e.target.value)} className={inputClass}>
                                             <option value="">None</option>
                                             {form.requestProfileId && !requestChoices.some((p) => p.id === form.requestProfileId) && (
                                                 <option value={form.requestProfileId}>
                                                     {item.requestProfileName || form.requestProfileId}{requestProfilesFailed ? ' (profile list unavailable)' : ''}
                                                 </option>
                                             )}
-                                            {requestChoices.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                                            {requestChoices.map((p) => <option key={p.id} value={p.id}>{requestProfileOptionLabel(p)}</option>)}
                                         </select>
                                         <FieldHint>Only a request profile bound to no CA can be a default.</FieldHint>
                                     </div>
+                                    <div>
+                                        <label htmlFor="protocol-default-profile" className={labelClass}>Certificate Profile</label>
+                                        {/* Locked while the list is unreadable: the stored choice is kept and sent back unchanged. */}
+                                        <select id="protocol-default-profile" value={form.certProfileId} disabled={certProfilesFailed}
+                                            onChange={(e) => setForm({ ...form, certProfileId: e.target.value })} className={inputClass}>
+                                            <option value="">{builtInChoiceLabel(item, changedLead)}</option>
+                                            {heldOutside && (
+                                                <option value={form.certProfileId} disabled={notAllowed}>
+                                                    {defaultable.find((p) => p.id === form.certProfileId)?.name || item.certProfileName || form.certProfileId}
+                                                    {certProfilesFailed ? ' (profile list unavailable)' : notAllowed ? ' (not allowed by the request profile; choose another)' : ''}
+                                                </option>
+                                            )}
+                                            {choices.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                                        </select>
+                                        <FieldHint>The signing profile is always the new CA&apos;s own. The built-in choice takes the request profile&apos;s default when the new CA can use it.</FieldHint>
+                                    </div>
                                     {open && <InlineNotice severity="warning" notice={open} />}
+                                    {pairNotice && <InlineNotice severity="warning" notice={pairNotice} />}
                                 </>
                             )}
                             <div className="flex flex-wrap gap-2">

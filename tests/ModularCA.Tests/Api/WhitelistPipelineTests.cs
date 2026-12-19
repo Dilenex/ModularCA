@@ -37,8 +37,8 @@ namespace ModularCA.Tests.Api;
 /// the real <c>IpWhitelistMiddleware</c> over a real <see cref="WhitelistService"/> with the
 /// seeded rules, and MVC routing, model binding and <c>AdminWhitelistController</c>. The test
 /// client connects from loopback and plays the reverse proxy with <c>X-Forwarded-For</c>.
-/// Authentication and the <c>CaOperator</c> policy are stand-ins (any signed-in user; the real
-/// policy is covered elsewhere), as is the space fence (instance-wide).
+/// Authentication and the <c>CaOperator</c> and <c>CaAdmin</c> policies are stand-ins (any signed-in
+/// user; the real policies are covered elsewhere), as is the space fence (instance-wide).
 /// </summary>
 public sealed class WhitelistPipelineTests
 {
@@ -96,7 +96,11 @@ public sealed class WhitelistPipelineTests
         builder.Services.AddSingleton<IAuditService>(new RecordingAuditService());
         builder.Services.AddScoped(_ => scopes.CreateScope().ServiceProvider.GetRequiredService<ModularCADbContext>());
         builder.Services.AddAuthentication();
-        builder.Services.AddAuthorization(o => o.AddPolicy("CaOperator", p => p.RequireAuthenticatedUser()));
+        builder.Services.AddAuthorization(o =>
+        {
+            o.AddPolicy("CaOperator", p => p.RequireAuthenticatedUser());
+            o.AddPolicy("CaAdmin", p => p.RequireAuthenticatedUser());
+        });
         builder.Services.AddControllers()
             .AddJsonOptions(o => o.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()))
             .ConfigureApplicationPartManager(parts =>

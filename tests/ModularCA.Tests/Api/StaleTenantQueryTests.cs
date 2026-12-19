@@ -23,6 +23,8 @@ public sealed class StaleTenantQueryTests
     /// <summary>The actions whose query key was renamed from <c>tenantId</c> in 0.4.0, and the new key.</summary>
     public static TheoryData<string, string, string> RenamedActions() => new()
     {
+        // New in 0.4.7, never took tenantId; refused all the same.
+        { Admin + "AdminAcmeController", "ListAccounts", "spaceId" },
         { Admin + "AdminAuditController", "GetAuditLogs", "spaceId" },
         // The protocol and request audit lists took spaceId only in 0.4.7, never tenantId; refused all the same.
         { Admin + "AdminAuditController", "GetEstAudit", "spaceId" },
@@ -48,7 +50,7 @@ public sealed class StaleTenantQueryTests
         { Admin + "AdminComplianceController", "GetFindings", "spaceId" },
         { Admin + "AdminComplianceController", "GetSummary", "spaceId" },
         // Took spaceId only in 0.4.4, never tenantId; refused all the same so every spaceId binder answers alike.
-        { Admin + "AdminEnrollmentTokenController", "GetActiveTokens", "spaceId" },
+        { Admin + "AdminEnrollmentTokenController", "ListTokens", "spaceId" },
         // New in 0.4.7, never took tenantId; refused all the same.
         { Admin + "AdminPostQuantumReadinessController", "GetReadiness", "spaceId" },
         // New in 0.4.6, never took tenantId; refused all the same.

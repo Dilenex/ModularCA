@@ -3,7 +3,6 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Identity.Data;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Distributed;
@@ -586,11 +585,21 @@ namespace ModularCA.API.Controllers.v1.Auth
         /// account has enrolled by <see cref="SignInFactors.SetupRequired"/>, as at every sign-in,
         /// with a security key counted only while WebAuthn is on.
         /// </para>
+        /// <para>
+        /// A rotation is not activity by itself: the successor carries the session's last activity
+        /// forward, moved only by how long ago the client reports the user's last input
+        /// (<see cref="SessionRefreshRequest.IdleMs"/>, held by <see cref="SessionIdle.LastActivity"/>).
+        /// A session idle for longer than the security policy's idle timeout
+        /// (<see cref="SessionIdle.IsOver"/>, where the server last saw it in use is the later of
+        /// the token's issue and its stored last activity, which a badge switch sets) is refused
+        /// with 401 <c>SESSION_IDLE</c>, carrying the timeout as <c>idleMinutes</c>, and its token
+        /// revoked. This check comes before the proof-of-possession check, as it did before.
+        /// </para>
         /// </summary>
         [AllowAnonymous]
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
         [HttpPost("refresh")]
-        public async Task<IActionResult> Refresh([FromBody] RefreshRequest request)
+        public async Task<IActionResult> Refresh([FromBody] SessionRefreshRequest request)
         {
             if (string.IsNullOrWhiteSpace(request.RefreshToken))
                 return Unauthorized(new { error = "Invalid or expired refresh token" });
@@ -659,14 +668,15 @@ namespace ModularCA.API.Controllers.v1.Auth
             if (user == null)
                 return Unauthorized(new { error = "User associated with refresh token not found" });
 
-            // Idle timeout check — reject if the session has been inactive too long
-            if ((await _securityPolicy.GetAsync()).SessionIdleTimeoutMinutes > 0 &&
-                stored.LastActivityAt.AddMinutes((await _securityPolicy.GetAsync()).SessionIdleTimeoutMinutes) < DateTime.UtcNow)
+            var idleMinutes = (await _securityPolicy.GetAsync()).SessionIdleTimeoutMinutes;
+            var lastActivity = SessionIdle.LastActivity(stored.LastActivityAt, request.IdleMs, DateTime.UtcNow);
+            var lastSeen = stored.LastActivityAt > stored.CreatedAt ? stored.LastActivityAt : stored.CreatedAt;
+            if (SessionIdle.IsOver(DateTime.UtcNow, lastActivity, lastSeen, idleMinutes))
             {
                 stored.IsRevoked = true;
                 stored.RevokedAt = DateTime.UtcNow;
                 await _db.SaveChangesAsync();
-                return Unauthorized(new { error = "Session expired due to inactivity" });
+                return Unauthorized(new { error = "Session expired due to inactivity", code = "SESSION_IDLE", idleMinutes });
             }
 
             // Enforce account status on refresh — locked/disabled users can't refresh
@@ -774,7 +784,7 @@ namespace ModularCA.API.Controllers.v1.Auth
             var newRefreshToken = _jwt.GenerateRefreshToken(stored.UserId, sourceIp, maxSessionHours, currentUaHashForNew, proofJkt ?? stored.CnfJkt, sessionStartedAt, sessionFactors);
             newRefreshToken.FamilyId = stored.FamilyId;
             newRefreshToken.AccessBadgeId = carriedBadge?.Id;
-            newRefreshToken.LastActivityAt = DateTime.UtcNow;
+            newRefreshToken.LastActivityAt = lastActivity;
 
             // The returned plaintext goes to the client; the entity's Token column stores
             // the SHA-256 hash of the same plaintext.

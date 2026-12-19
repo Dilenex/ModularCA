@@ -59,10 +59,15 @@ public class EnrollmentPipelineTests
         /// </summary>
         public string? RefuseWith { get; set; }
 
+        /// <summary>When set, issuance throws this, as the real one does for a refusal of its own.</summary>
+        public Exception? Throw { get; set; }
+
         public Task<IssuanceResult> IssueCertificateAsync(Guid csrId, DateTime? notBefore, DateTime? notAfter,
             ValidityCeilingEnforcement ceilingEnforcement = ValidityCeilingEnforcement.AlwaysShorten,
             CancellationToken cancellationToken = default)
         {
+            if (Throw != null)
+                throw Throw;
             if (RefuseWith != null)
                 throw new ModularCA.Shared.Errors.InvalidRequestException(RefuseWith);
             Windows.Add((notBefore, notAfter));
@@ -479,6 +484,46 @@ public class EnrollmentPipelineTests
     }
 
     /// <summary>
+    /// A protocol configuration saved before its certificate profile became one the system keeps
+    /// for its own certificates (it now lists OCSP signing) is refused for every protocol before
+    /// any request row is written, and the refusal is audited. Issuance is never asked.
+    /// </summary>
+    [Fact]
+    public async Task A_stored_profile_that_became_a_service_profile_is_refused_before_the_row_is_written()
+    {
+        var h = Build();
+        h.CertProfile.ExtendedKeyUsages = "[\"1.3.6.1.5.5.7.3.9\"]";
+        await h.Db.SaveChangesAsync();
+
+        var refused = Assert.IsType<EnrollmentOutcome.Refused>(await h.Pipeline.SubmitAsync(Submission(h)));
+
+        Assert.Equal(EnrollmentRefusalReason.IssuanceRefusedByProfile, refused.Reason);
+        Assert.Contains("OCSP signing", refused.Message);
+        Assert.Empty(await h.Db.CertificateRequests.ToListAsync());
+        Assert.Empty(h.Issuance.IssuedCsrIds);
+        Assert.Equal(EnrollmentRefusalReason.IssuanceRefusedByProfile, Assert.Single(h.Audit).Reason);
+    }
+
+    /// <summary>
+    /// Should issuance still refuse a request under such a profile (one that became one after the
+    /// pipeline looked), the row it wrote is closed as rejected for every protocol, not left
+    /// pending, and the client is told: the backstop's refusal is a refusal even where the
+    /// protocol did not ask for issuance refusals to be.
+    /// </summary>
+    [Fact]
+    public async Task Issuance_refusing_a_service_profile_closes_the_row_for_every_protocol()
+    {
+        var h = Build();
+        h.Issuance.Throw = new ModularCA.Shared.Errors.ConfigurationValidationException(
+            "'Device' lists OCSP signing.", ModularCA.Shared.Errors.ErrorCodes.InfrastructureProfileAsDefault);
+
+        var refused = Assert.IsType<EnrollmentOutcome.Refused>(await h.Pipeline.SubmitAsync(Submission(h)));
+
+        Assert.Equal(EnrollmentRefusalReason.IssuanceRefusedByProfile, refused.Reason);
+        Assert.Equal("Rejected", Assert.Single(await h.Db.CertificateRequests.ToListAsync()).Status);
+    }
+
+    /// <summary>
     /// Issuance refusing the request on the profile's rules is a refusal only for a protocol that
     /// asked for that; for every other protocol the exception propagates, as it always has.
     /// </summary>
@@ -506,11 +551,11 @@ public class EnrollmentPipelineTests
     }
 
     /// <summary>
-    /// A protocol that names neither end of the window gets the default one: a backdated start and
-    /// the certificate profile's maximum measured from it.
+    /// A protocol that names neither end of the window gets the default one: a backdated start and,
+    /// for a profile with no default validity, its maximum measured from it, as before 0.4.7.
     /// </summary>
     [Fact]
-    public async Task A_request_that_asks_for_no_window_is_issued_for_the_cert_profiles_maximum()
+    public async Task A_request_that_asks_for_no_window_is_issued_for_the_cert_profiles_maximum_when_it_has_no_default()
     {
         var h = Build();
 
@@ -521,6 +566,69 @@ public class EnrollmentPipelineTests
         Assert.NotNull(notAfter);
         // Backdated by the skew allowance, and P30D from there: the harness profile's maximum.
         Assert.True(notBefore < DateTime.UtcNow);
+        Assert.Equal(TimeSpan.FromDays(30), notAfter!.Value - notBefore!.Value);
+    }
+
+    /// <summary>
+    /// A profile with a default validity, its own or its parent's: the middle names no expiry, and
+    /// issuance gives the default from the start.
+    /// </summary>
+    [Fact]
+    public async Task A_request_that_asks_for_no_window_leaves_a_default_validity_to_issuance()
+    {
+        var h = Build();
+        h.CertProfile.ValidityPeriodDefault = "P10D";
+        h.Db.SaveChanges();
+
+        Assert.IsType<EnrollmentOutcome.Issued>(await h.Pipeline.SubmitAsync(Submission(h)));
+
+        var (notBefore, notAfter) = Assert.Single(h.Issuance.Windows);
+        Assert.NotNull(notBefore);
+        Assert.Null(notAfter);
+    }
+
+    /// <summary>
+    /// A profile that inherits a longer maximum and leaves its own blank was issued a year by the
+    /// protocols until 0.4.7, from its stored row; it still is, and a default on the parent applies.
+    /// </summary>
+    [Theory]
+    [InlineData("P397D", null)]
+    [InlineData("P2Y", null)]
+    [InlineData("P2Y", "P90D")]
+    public async Task A_profile_with_a_blank_maximum_is_issued_what_it_was_before_unless_a_default_applies(string parentMax, string? parentDefault)
+    {
+        var h = Build();
+        var parent = new CertProfileEntity { Name = "Parent", ValidityPeriodMax = parentMax, ValidityPeriodDefault = parentDefault };
+        h.Db.CertProfiles.Add(parent);
+        h.CertProfile.ValidityPeriodMax = null;
+        h.CertProfile.InheritanceEnabled = true;
+        h.CertProfile.InheritsFromId = parent.Id;
+        h.Db.SaveChanges();
+
+        Assert.IsType<EnrollmentOutcome.Issued>(await h.Pipeline.SubmitAsync(Submission(h)));
+
+        var (notBefore, notAfter) = Assert.Single(h.Issuance.Windows);
+        if (parentDefault != null)
+        {
+            Assert.Null(notAfter);
+            return;
+        }
+        Assert.InRange((notAfter!.Value - notBefore!.Value).TotalDays, 365, 366);
+    }
+
+    /// <summary>
+    /// The clamp a protocol asks for applies to an expiry its client named, never to one it left
+    /// out: a CMP request with no OptionalValidity gets the same expiry as any other.
+    /// </summary>
+    [Fact]
+    public async Task The_clamp_does_not_change_an_expiry_the_client_did_not_name()
+    {
+        var h = Build();
+
+        Assert.IsType<EnrollmentOutcome.Issued>(await h.Pipeline.SubmitAsync(
+            Submission(h) with { ClampRequestedNotAfterToProfileMax = true }));
+
+        var (notBefore, notAfter) = Assert.Single(h.Issuance.Windows);
         Assert.Equal(TimeSpan.FromDays(30), notAfter!.Value - notBefore!.Value);
     }
 

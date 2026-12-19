@@ -23,7 +23,10 @@ namespace ModularCA.API.Controllers.v1.Admin;
 /// Admin endpoints for managing key ceremony workflows. Key ceremonies enforce multi-party
 /// approval (quorum) for catastrophic CA operations such as root CA creation and CA revocation.
 /// Self-approval is forbidden and the ceremony audit trail is permanent.
-/// Scoped to space: CA admins see ceremonies for their space(s); system admins see all.
+/// Scoped to space: holders of <c>ca.approve</c> see the ceremonies of their space(s) and approve,
+/// reject and execute them, and a holder of <c>ca.approve</c> on one CA of a space those of that
+/// space acting on that CA (<see cref="CeremonySubjectCas"/>); starting one needs <c>ca.manage</c>;
+/// system admins see all.
 /// </summary>
 [ApiController]
 [Route("api/v1/admin/ceremonies")]
@@ -249,67 +252,76 @@ public class AdminKeyCeremonyController : ControllerBase
     /// <summary>The operation types the generic <see cref="Initiate"/> accepts.</summary>
     private static readonly HashSet<string> GenericOperationTypes = new(StringComparer.Ordinal) { "CreateRootCA", "CreateIntermediateCA" };
 
+    /// <summary>The ceremony families the list filters on, as the console names them.</summary>
+    internal const string FamilyCa = "CaCreation", FamilyPolicy = "PolicyChange", FamilyControlledUser = "ControlledUserChange";
+
     /// <summary>
-    /// Lists key ceremonies scoped by space. System admins see all ceremonies; system-wide
-    /// <c>ca.manage</c> holders see every other ceremony, and space-level CA admins those of their
-    /// space(s). Controlled-user ceremonies are shown only to a system admin, their initiator, and
-    /// whoever holds a tier that could approve them (see <c>CanAccessCeremonyAsync</c>), all under
-    /// the worn badge. Each row carries <c>canApprove</c> for the caller and, for a controlled-user
-    /// ceremony they may not approve, the reason (<c>approvalRefusal</c>). Authorization is per ceremony, so the route carries plain <c>[Authorize]</c>: a CA-scoped
-    /// policy cannot resolve a CA here.
+    /// One page of the key ceremonies the caller may see, newest first, as
+    /// <c>{ items, totalCount, page, pageSize, totalPages, counts }</c>. System admins see all
+    /// ceremonies; system-wide <c>ca.approve</c> holders see every other ceremony, and space-wide
+    /// holders those of their space(s); a <c>ca.manage</c> holder also sees the ones they started
+    /// (see <c>CanAccessCeremonyAsync</c>). Controlled-user ceremonies are shown only to a system
+    /// admin, their initiator, and whoever holds a tier that could approve them (see
+    /// <c>CanAccessCeremonyAsync</c>), all under the worn badge. The filters, the paging and every
+    /// count apply to those ceremonies only, so neither a row nor a count tells of one the caller
+    /// may not see. <c>counts</c> gives <c>needsMyAction</c> (pending ones the caller may approve
+    /// and approved ones they may execute), <c>pending</c> and <c>all</c>, whatever the filters.
+    /// Each row carries <c>canApprove</c> and <c>canExecute</c> for the caller, for a ceremony they
+    /// may not approve the reason (<c>approvalRefusal</c>), and for a pending one whether it can
+    /// still reach its quorum (<c>quorumReachable</c>), how many approvals it still needs
+    /// (<c>approvalsStillNeeded</c>) and how many accounts could still give one
+    /// (<c>eligibleApprovers</c>), as <see cref="GetById"/> reports them. <c>viewer</c> says which
+    /// families the caller could ever see (<c>families</c>) and ever approve (<c>approves</c>), the
+    /// CAs they approve for through a grant on that CA alone (<c>cas</c>) and how far their
+    /// privileged-account approvals reach (<c>reach</c>), from their own grants alone
+    /// (<see cref="ViewerAsync"/>), so the page offers and describes only those. Authorization is per ceremony, so the route carries plain <c>[Authorize]</c>: a
+    /// CA-scoped policy cannot resolve a CA here.
     /// </summary>
+    /// <param name="status">Optional: only ceremonies in this status (Pending, Approved, Rejected, Executed, Cancelled, Expired).</param>
+    /// <param name="view"><c>mine</c>: those that need the caller's action; <c>pending</c>: pending ones; anything else: all.</param>
+    /// <param name="family">Optional: <c>CaCreation</c> (CA and SSH CA operations), <c>PolicyChange</c> (security settings of the instance or a space) or <c>ControlledUserChange</c> (privileged accounts).</param>
+    /// <param name="page">1-based page. Defaults to 1.</param>
+    /// <param name="pageSize">Ceremonies per page. Defaults to 25, clamped to 1-100.</param>
     [HttpGet]
-    public async Task<IActionResult> List([FromQuery] string? status = null)
+    public async Task<IActionResult> List([FromQuery] string? status = null, [FromQuery] string? view = null,
+        [FromQuery] string? family = null, [FromQuery] int page = 1, [FromQuery] int pageSize = 25)
     {
         await _currentUser.EnsureLoadedAsync();
         if (_currentUser.User == null) return Unauthorized();
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 1, 100);
 
         // Expire stale ceremonies before listing
         await _ceremonySvc.ExpireStaleCeremoniesAsync();
 
-        List<KeyCeremonyEntity> ceremonies;
-
-        if (await _groupAuth.IsSystemAdminAsync(_currentUser.User.Id))
-        {
-            ceremonies = new List<KeyCeremonyEntity>();
-            foreach (var c in await _ceremonySvc.ListAsync(status))
-                if (!IsControlledUserChange(c) || await CanAccessCeremonyAsync(c))
-                    ceremonies.Add(c);
-        }
-        else if (await _groupAuth.HasSystemCapabilityAsync(_currentUser.User.Id, Capabilities.CaManage))
-        {
-            ceremonies = new List<KeyCeremonyEntity>();
-            foreach (var c in await _ceremonySvc.ListAsync(status))
-                if (!IsControlledUserChange(c) || await CanAccessCeremonyAsync(c))
-                    ceremonies.Add(c);
-        }
-        else
-        {
-            var spaceIds = await GetUserCeremonySpaceIdsAsync(_currentUser.User.Id);
-            var tiers = await _controlledUserSvc.GetActorTiersAsync(_currentUser.User.Id);
-            var tierSpaceIds = tiers.Where(t => t.SpaceId != null).Select(t => t.SpaceId!.Value);
-            var candidateSpaces = spaceIds.Union(tierSpaceIds).ToList();
-            // Instance ceremonies (no space) are candidates for a caller with instance scope or a
-            // tier on an instance CA; CanAccessCeremonyAsync decides each one.
-            var includeInstance = (ModularCA.Auth.Authorization.SpaceFence.From(HttpContext)?.Allows(null) ?? false) || tiers.Any(t => t.SpaceId == null);
-            if (candidateSpaces.Count == 0 && !includeInstance)
-                return Ok(Array.Empty<object>());
-
-            var fullSpaces = spaceIds.ToHashSet();
-            ceremonies = new List<KeyCeremonyEntity>();
-            foreach (var c in await _ceremonySvc.ListBySpacesAsync(candidateSpaces, status, includeInstance))
-                if ((!IsControlledUserChange(c) && c.SpaceId is Guid ct && fullSpaces.Contains(ct)) || await CanAccessCeremonyAsync(c))
-                    ceremonies.Add(c);
-        }
-
+        var ceremonies = await VisibleCeremoniesAsync();
         var viewerId = _currentUser.User.Id;
         var approvalMap = new Dictionary<Guid, (bool CanApprove, string? Refusal)>();
+        var executeMap = new Dictionary<Guid, bool>();
         foreach (var c in ceremonies)
         {
             approvalMap[c.Id] = await ComputeCanApproveAsync(c, viewerId);
+            executeMap[c.Id] = await MayExecuteAsync(c, viewerId);
         }
+        bool NeedsAction(KeyCeremonyEntity c) => approvalMap[c.Id].CanApprove || executeMap[c.Id];
 
-        var result = ceremonies.Select(c => new
+        var filtered = ceremonies.Where(c =>
+            (string.IsNullOrWhiteSpace(status) || c.Status == status)
+            && (string.IsNullOrWhiteSpace(family) || FamilyOf(c) == family)
+            && view switch
+            {
+                "mine" => NeedsAction(c),
+                "pending" => c.Status == "Pending",
+                _ => true,
+            }).ToList();
+        var pageRows = filtered.Skip((page - 1) * pageSize).Take(pageSize).ToList();
+
+        var guard = new CeremonyQuorumGuard(_db);
+        var reachMap = new Dictionary<Guid, CeremonyReach?>();
+        foreach (var c in pageRows)
+            reachMap[c.Id] = c.Status == "Pending" ? await guard.AssessPendingAsync(c) : null;
+
+        var items = pageRows.Select(c => new
         {
             c.Id,
             c.OperationType,
@@ -327,15 +339,192 @@ public class AdminKeyCeremonyController : ControllerBase
             c.ApprovalsJson,
             CanApprove = approvalMap[c.Id].CanApprove,
             ApprovalRefusal = approvalMap[c.Id].Refusal,
+            CanExecute = executeMap[c.Id],
+            QuorumReachable = reachMap[c.Id]?.Reachable,
+            ApprovalsStillNeeded = reachMap[c.Id]?.RequiredApprovals,
+            EligibleApprovers = reachMap[c.Id]?.EligibleApprovers,
         });
 
-        return Ok(result);
+        var viewer = await ViewerAsync(viewerId);
+        return Ok(new
+        {
+            items,
+            totalCount = filtered.Count,
+            page,
+            pageSize,
+            totalPages = (int)Math.Ceiling((double)filtered.Count / pageSize),
+            counts = new
+            {
+                needsMyAction = ceremonies.Count(NeedsAction),
+                pending = ceremonies.Count(c => c.Status == "Pending"),
+                all = ceremonies.Count,
+            },
+            viewer,
+        });
     }
 
     /// <summary>
-    /// Retrieves full detail for a single key ceremony, including the approval records, and for a
-    /// controlled-user ceremony the named scope of its affected tier (<c>tierScope</c>) and why the
-    /// caller may not approve it (<c>approvalRefusal</c>), if so. A pending ceremony also reports
+    /// What the ceremony families <paramref name="userId"/> could ever see and ever approve, from
+    /// their own grants under the worn badge, as <see cref="CanAccessCeremonyAsync"/> and
+    /// <see cref="ComputeCanApproveAsync"/> decide them per ceremony, naming no ceremony:
+    /// <list type="bullet">
+    /// <item><c>families</c>, <c>approves</c>: each in the order CA, policy, privileged. A system
+    /// administrator has all three of each. A CA ceremony is approved with <c>ca.approve</c> at
+    /// system scope, space-wide, or on a CA of a space (that CA's ceremonies,
+    /// <see cref="CeremonySubjectCas"/>), and also seen by its initiator holding <c>ca.manage</c>
+    /// there. A policy change is seen with <c>ca.approve</c> across its scope or by its initiator,
+    /// and approved with <c>system.manage</c> together with <c>ca.approve</c> across its space. A
+    /// privileged-account change is seen and approved by a holder of an administrator or manager
+    /// tier (<see cref="ControlledTier.Dominates"/>; an operator tier dominates none).</item>
+    /// <item><c>cas</c>: the display names of the CAs whose ceremonies the caller approves only
+    /// through a grant on that CA, not across its space or the instance.</item>
+    /// <item><c>reach</c>: what the privileged-account changes the caller approves cover:
+    /// <c>admin</c> (every tier of their scope, up to their own), <c>manager</c> (manager and
+    /// operator tiers of exactly their scope), <c>mixed</c> (both kinds of tier), or null.</item>
+    /// </list>
+    /// </summary>
+    private async Task<object> ViewerAsync(Guid userId)
+    {
+        if (await _groupAuth.IsSystemAdminAsync(userId))
+            return new
+            {
+                families = new[] { FamilyCa, FamilyPolicy, FamilyControlledUser },
+                approves = new[] { FamilyCa, FamilyPolicy, FamilyControlledUser },
+                cas = Array.Empty<string>(),
+                reach = "admin",
+            };
+
+        var systemApprove = await _groupAuth.HasSystemCapabilityAsync(userId, Capabilities.CaApprove);
+        var approveSpaces = (await _groupAuth.GetSpaceIdsWithCapabilityAsync(userId, Capabilities.CaApprove)).ToHashSet();
+        var caScoped = new List<string>();
+        if (!systemApprove)
+        {
+            var caIds = await _groupAuth.GetAccessibleCaIdsAsync(userId, Capabilities.CaApprove);
+            caScoped = await _db.CertificateAuthorities.AsNoTracking()
+                .Where(c => caIds.Contains(c.Id) && c.SpaceId != null && !c.IsSshCa && !c.IsDeleted && !approveSpaces.Contains(c.SpaceId.Value))
+                .OrderBy(c => c.Name)
+                .Select(c => c.Name)
+                .ToListAsync();
+        }
+        var approvesCaWide = systemApprove || approveSpaces.Count > 0;
+        var approvesCa = approvesCaWide || caScoped.Count > 0;
+        var startsCa = await _groupAuth.HasSystemCapabilityAsync(userId, Capabilities.CaManage)
+            || (await _groupAuth.GetSpaceIdsWithCapabilityAsync(userId, Capabilities.CaManage)).Count > 0;
+        var approvesPolicy = false;
+        foreach (var space in await _groupAuth.GetSpaceIdsWithCapabilityAsync(userId, Capabilities.SystemManage))
+            if (await _groupAuth.HasScopeCapabilityAsync(userId, space, Capabilities.CaApprove)) { approvesPolicy = true; break; }
+        var dominating = (await _controlledUserSvc.GetActorTiersAsync(userId))
+            .Where(t => t.Level is not (ControlledTierLevel.SystemOperator or ControlledTierLevel.SpaceOperator or ControlledTierLevel.CaOperator))
+            .ToList();
+        var isAdmin = (ControlledTier t) => t.Level is ControlledTierLevel.SystemSuper or ControlledTierLevel.SystemAdmin or ControlledTierLevel.SpaceAdmin or ControlledTierLevel.CaAdmin;
+        // A tier another of the caller's tiers dominates adds no reach (a CA administrator's manager tier).
+        var widest = dominating.Where(t => !dominating.Any(o => o.Dominates(t) && !t.Covers(o))).ToList();
+        string? reach = widest.Count == 0 ? null : widest.All(isAdmin) ? "admin" : widest.Any(isAdmin) ? "mixed" : "manager";
+
+        var families = new List<string>();
+        var approves = new List<string>();
+        if (approvesCa || startsCa) families.Add(FamilyCa);
+        if (approvesCa) approves.Add(FamilyCa);
+        if (approvesCaWide || startsCa || approvesPolicy) families.Add(FamilyPolicy);
+        if (approvesPolicy) approves.Add(FamilyPolicy);
+        if (dominating.Count > 0) { families.Add(FamilyControlledUser); approves.Add(FamilyControlledUser); }
+        return new { families, approves, cas = caScoped, reach };
+    }
+
+    /// <summary>
+    /// Every ceremony the caller may see, newest first: all of them for a system admin or a
+    /// system-wide <c>ca.approve</c> holder (a controlled-user ceremony only through
+    /// <c>CanAccessCeremonyAsync</c>), otherwise those of the spaces where the caller holds
+    /// <c>ca.approve</c> space-wide, those their tiers could approve, those acting on a CA they hold
+    /// <c>ca.approve</c> on in that CA's space, and those they started where they hold <c>ca.manage</c>.
+    /// </summary>
+    private async Task<List<KeyCeremonyEntity>> VisibleCeremoniesAsync()
+    {
+        var userId = _currentUser.User!.Id;
+        var ceremonies = new List<KeyCeremonyEntity>();
+        var systemApprover = await _groupAuth.IsSystemAdminAsync(userId) || await _groupAuth.HasSystemCapabilityAsync(userId, Capabilities.CaApprove);
+        if (systemApprover || await _groupAuth.HasSystemCapabilityAsync(userId, Capabilities.CaManage))
+        {
+            foreach (var c in await _ceremonySvc.ListAsync())
+                if ((systemApprover && !IsControlledUserChange(c)) || await CanAccessCeremonyAsync(c))
+                    ceremonies.Add(c);
+            return ceremonies;
+        }
+
+        var spaceIds = await GetUserCeremonySpaceIdsAsync(userId);
+        var initiatorSpaceIds = await _groupAuth.GetSpaceIdsWithCapabilityAsync(userId, Capabilities.CaManage);
+        var tiers = await _controlledUserSvc.GetActorTiersAsync(userId);
+        var tierSpaceIds = tiers.Where(t => t.SpaceId != null).Select(t => t.SpaceId!.Value);
+        // The spaces of the CAs the caller approves for through a grant on that CA, whose
+        // ceremonies of that same space it may approve (CeremonySubjectCas).
+        var approvedCaIds = await _groupAuth.GetAccessibleCaIdsAsync(userId, Capabilities.CaApprove);
+        var caSpaceIds = await _db.CertificateAuthorities.AsNoTracking()
+            .Where(c => approvedCaIds.Contains(c.Id) && c.SpaceId != null && !c.IsSshCa && !c.IsDeleted)
+            .Select(c => c.SpaceId!.Value)
+            .Distinct()
+            .ToListAsync();
+        var candidateSpaces = spaceIds.Union(initiatorSpaceIds).Union(tierSpaceIds).Union(caSpaceIds).ToList();
+        // Instance ceremonies (no space) are candidates for a caller with instance scope or a
+        // tier on an instance CA; CanAccessCeremonyAsync decides each one.
+        var includeInstance = (ModularCA.Auth.Authorization.SpaceFence.From(HttpContext)?.Allows(null) ?? false) || tiers.Any(t => t.SpaceId == null);
+        if (candidateSpaces.Count == 0 && !includeInstance)
+            return ceremonies;
+
+        var fullSpaces = spaceIds.ToHashSet();
+        foreach (var c in await _ceremonySvc.ListBySpacesAsync(candidateSpaces, null, includeInstance))
+            if ((!IsControlledUserChange(c) && c.SpaceId is Guid ct && fullSpaces.Contains(ct)) || await CanAccessCeremonyAsync(c))
+                ceremonies.Add(c);
+        return ceremonies;
+    }
+
+    /// <summary>
+    /// The family a ceremony is listed under: <see cref="FamilyPolicy"/> for a change to the
+    /// instance's or a space's policy, <see cref="FamilyControlledUser"/> for a controlled-user
+    /// change, <see cref="FamilyCa"/> for everything else (CA and SSH CA operations).
+    /// </summary>
+    internal static string FamilyOf(KeyCeremonyEntity ceremony)
+    {
+        if (ceremony.CeremonyType is CeremonyType.SpacePolicyChange or CeremonyType.InstancePolicyChange
+            || ceremony.OperationType is nameof(CeremonyType.SpacePolicyChange) or nameof(CeremonyType.InstancePolicyChange))
+            return FamilyPolicy;
+        if (ceremony.CeremonyType == CeremonyType.ControlledUserChange || IsControlledUserChange(ceremony))
+            return FamilyControlledUser;
+        return FamilyCa;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="viewerId"/> may execute <paramref name="ceremony"/> now, as
+    /// <see cref="Execute"/> decides it: approved, and the caller is its initiator or recorded an
+    /// approval, and for a controlled-user change still holds a tier that covers it
+    /// (<see cref="MayExecuteControlledUserChangeAsync"/>). Unreadable approval records count as none.
+    /// </summary>
+    private async Task<bool> MayExecuteAsync(KeyCeremonyEntity ceremony, Guid viewerId)
+    {
+        if (ceremony.Status != "Approved")
+            return false;
+        var recorded = false;
+        if (ceremony.InitiatedByUserId != viewerId && !string.IsNullOrEmpty(ceremony.ApprovalsJson))
+        {
+            try
+            {
+                recorded = (JsonSerializer.Deserialize<List<ApprovalRecord>>(ceremony.ApprovalsJson,
+                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? []).Any(a => a.UserId == viewerId);
+            }
+            catch (JsonException)
+            {
+                recorded = false;
+            }
+        }
+        if (ceremony.InitiatedByUserId != viewerId && !recorded)
+            return false;
+        return !IsControlledUserChange(ceremony) || await MayExecuteControlledUserChangeAsync(ceremony);
+    }
+
+    /// <summary>
+    /// Retrieves full detail for a single key ceremony, including the approval records, whether the
+    /// caller may execute it (<c>canExecute</c>), and for a controlled-user ceremony the named scope
+    /// of its affected tier (<c>tierScope</c>) and why the caller may not approve it
+    /// (<c>approvalRefusal</c>), if so. A pending ceremony also reports
     /// whether it can still reach its quorum (<c>quorumReachable</c>), from the approvals it still
     /// needs (<c>approvalsStillNeeded</c>) and the accounts that could still give one
     /// (<c>eligibleApprovers</c>, see <see cref="CeremonyQuorumGuard"/>); all three are null otherwise.
@@ -375,6 +564,7 @@ public class AdminKeyCeremonyController : ControllerBase
             ceremony.ApprovalsJson,
             CanApprove = approval.CanApprove,
             ApprovalRefusal = approval.Refusal,
+            CanExecute = await MayExecuteAsync(ceremony, _currentUser.User.Id),
             QuorumReachable = reach?.Reachable,
             ApprovalsStillNeeded = reach?.RequiredApprovals,
             EligibleApprovers = reach?.EligibleApprovers,
@@ -387,7 +577,7 @@ public class AdminKeyCeremonyController : ControllerBase
     /// <summary>
     /// Reports whether a key ceremony the caller opened in a scope could be approved: the scope's
     /// requirement and quorum, and how many accounts other than the caller could approve
-    /// (<c>eligibleApprovers</c>, see <see cref="CeremonyQuorumGuard"/>). The scope is the space
+    /// (<c>eligibleApprovers</c>, holders of <c>ca.approve</c>, see <see cref="CeremonyQuorumGuard"/>). The scope is the space
     /// in the route, or the instance without one. The console reads it to warn before the
     /// requirement is turned on where nobody else could approve, and to say beside the setting how
     /// many can approve. Needs a system administrator (<c>system.manage</c> at system scope), the
@@ -419,6 +609,79 @@ public class AdminKeyCeremonyController : ControllerBase
             requiredApprovals = required,
             eligibleApprovers = eligible.Count,
             reachable = eligible.Count >= required,
+        });
+    }
+
+    /// <summary>
+    /// Whether key ceremonies are required in a scope, for the Ceremonies page to say when they
+    /// are off: the requirement (<c>requireKeyCeremony</c>) and quorum (<c>requiredApprovals</c>)
+    /// of the space in the route, or of the instance without one. Open to a system administrator
+    /// and to a holder of <c>ca.manage</c> or <c>ca.approve</c> across the scope (space-wide for a
+    /// space, at system scope for the instance), who is held to it, and for a space to a holder of
+    /// <c>ca.approve</c> on one of its X.509 CAs, who may approve that CA's ceremonies; 403 for anyone else,
+    /// before the space is looked up, so a space out of reach is not confirmed to exist. Only a system administrator, who may
+    /// change the requirement (<c>canChange</c>), is also told how many accounts other than the
+    /// caller could approve (<c>eligibleApprovers</c>, <c>reachable</c>, as <see cref="Approvers"/>
+    /// reports them); both are null for anyone else. An unknown space is 404.
+    /// <para>
+    /// A system administrator is also told about their own changes to privileged accounts, which
+    /// no <c>RequireKeyCeremony</c> switch governs: <c>callerIsSuper</c>, true when they are
+    /// system-super under the badge they wear, whose changes apply at once and open no ceremony;
+    /// <c>privilegedApprovers</c>, the accounts other than the caller that the ceremony guard's
+    /// eligibility function counts at the system-admin tier with no target
+    /// (<see cref="CeremonyQuorumGuard.SystemTierChangeApproversAsync"/>), an upper bound for a
+    /// change to a system administrator and not a decision for any one change; and
+    /// <c>privilegedRequiredApprovals</c>, the instance's user quorum. A non-super's change opens
+    /// a ceremony or is refused with 409 depending on who it is about. All three are null for
+    /// anyone else. Read only: nothing here changes who may approve.
+    /// </para>
+    /// </summary>
+    [HttpGet("requirement")]
+    [HttpGet("requirement/{spaceId:guid}")]
+    public async Task<IActionResult> Requirement([FromRoute] Guid? spaceId = null)
+    {
+        await _currentUser.EnsureLoadedAsync();
+        if (_currentUser.User == null) return Unauthorized();
+        var userId = _currentUser.User.Id;
+        var systemAdmin = await _groupAuth.IsSystemAdminAsync(userId);
+        if (!systemAdmin && !await _groupAuth.HasScopeCapabilityAsync(userId, spaceId, Capabilities.CaApprove)
+            && !await _groupAuth.HasScopeCapabilityAsync(userId, spaceId, Capabilities.CaManage)
+            && !(spaceId is Guid space && await ApprovesOnACaOfAsync(userId, space)))
+            return StatusCode(403, new { error = "You neither manage CAs nor approve their ceremonies across this scope." });
+
+        var policy = await new ModularCA.Database.EffectivePolicyResolver(_db).ResolveAsync(spaceId);
+        if (!policy.Found)
+            return NotFound(new { error = $"Space '{spaceId}' not found." });
+
+        var required = Math.Max(1, policy.CeremonyRequiredApprovals);
+        var guard = new CeremonyQuorumGuard(_db);
+        int? eligible = systemAdmin
+            ? (await guard.EligibleApproversAsync("CreateIntermediateCA", spaceId, null, userId)).Count
+            : null;
+
+        bool? callerIsSuper = null;
+        int? privilegedApprovers = null;
+        int? privilegedRequired = null;
+        if (systemAdmin)
+        {
+            callerIsSuper = await _controlledUserSvc.IsSuperAsync(userId);
+            privilegedApprovers = (await guard.SystemTierChangeApproversAsync(userId)).Count;
+            privilegedRequired = Math.Max(1, (await _db.SecurityPolicies.AsNoTracking().FirstOrDefaultAsync())?.UserQuorum ?? 1);
+        }
+
+        return Ok(new
+        {
+            scope = spaceId == null ? "instance" : "space",
+            spaceId,
+            spaceName = spaceId == null ? null : policy.Scope,
+            requireKeyCeremony = policy.RequireKeyCeremony,
+            requiredApprovals = required,
+            eligibleApprovers = eligible,
+            reachable = eligible is int count ? count >= required : (bool?)null,
+            canChange = systemAdmin,
+            callerIsSuper,
+            privilegedApprovers,
+            privilegedRequiredApprovals = privilegedRequired,
         });
     }
 
@@ -465,7 +728,8 @@ public class AdminKeyCeremonyController : ControllerBase
 
     /// <summary>
     /// Approves a pending key ceremony. Requires step-up MFA verification.
-    /// Self-approval is forbidden: the initiator cannot approve their own ceremony. A controlled-user
+    /// Self-approval is forbidden: the initiator cannot approve their own ceremony. A CA ceremony
+    /// needs <c>ca.approve</c> across its scope (<see cref="CanAccessCeremonyAsync"/>). A controlled-user
     /// ceremony the caller may not approve is 403 with the reason: no approving tier, or, for a
     /// promotion, a recent reset by the caller of the credentials of an account it promotes. A
     /// policy-change ceremony needs admin rank at its scope (403 for an operator of that scope).
@@ -637,7 +901,9 @@ public class AdminKeyCeremonyController : ControllerBase
 
     /// <summary>
     /// Executes an approved key ceremony, triggering the actual CA creation.
-    /// Only the initiator or an approver may execute. Parameters are locked from initiation.
+    /// Only the initiator or an approver may execute, while they still reach the ceremony
+    /// (<see cref="CanAccessCeremonyAsync"/>); the recorded approvals are not checked again.
+    /// Parameters are locked from initiation.
     /// A label or name another CA took meanwhile is 409, an invalid or reserved label 400, and a
     /// CA certificate profile outside the new CA's scope 404. A CA or SSH CA that PQC Only mode
     /// refuses (the mode was turned on after the ceremony was approved) is 400 with its
@@ -1330,20 +1596,23 @@ public class AdminKeyCeremonyController : ControllerBase
         => new(_currentUser.User?.Id, _currentUser.User?.Username, HttpContext.Connection.RemoteIpAddress?.ToString());
 
     /// <summary>
-    /// The spaces whose ceremonies the caller may see: those where they hold <c>ca.manage</c>
-    /// space-wide, from any grant source. A system-scoped holder is handled by the caller.
+    /// The spaces whose ceremonies the caller may see in full: those where they hold
+    /// <c>ca.approve</c> space-wide, from any grant source. A system-scoped holder is handled by the caller.
     /// </summary>
     private Task<List<Guid>> GetUserCeremonySpaceIdsAsync(Guid userId)
-        => _groupAuth.GetSpaceIdsWithCapabilityAsync(userId, Capabilities.CaManage);
+        => _groupAuth.GetSpaceIdsWithCapabilityAsync(userId, Capabilities.CaApprove);
 
     /// <summary>
     /// Checks if the current user can access the given ceremony, all under the worn badge. A
     /// controlled-user ceremony is open to a system admin, its initiator, and anyone whose tier could
-    /// approve it (which excludes its target), barred from approving or not, so a CA admin reaches the changes on their CA and a
-    /// space-wide <c>ca.manage</c> holder does not see changes above their rank. Its target gets no
+    /// approve it (which excludes its target), barred from approving or not, so a CA admin reaches the changes on their CA and
+    /// an operator, whose tier dominates none, sees none it did not start. Its target gets no
     /// access as such: a pending demotion or deletion must not tip off the account it removes. Any
-    /// other ceremony is open to a system admin or a holder of <c>ca.manage</c> space-wide in its
-    /// space, or at system scope for an instance ceremony (no space).
+    /// other ceremony is open to a system admin or a holder of <c>ca.approve</c> space-wide in its
+    /// space, or at system scope for an instance ceremony (no space); a ceremony of a space acting
+    /// on an existing CA of that space (<see cref="CeremonySubjectCas"/>) also to a holder of
+    /// <c>ca.approve</c> on that CA, a CA-scoped grant included; and to its initiator while they hold
+    /// <c>ca.manage</c> there, so they can follow, cancel and execute what they started.
     /// </summary>
     private async Task<bool> CanAccessCeremonyAsync(KeyCeremonyEntity ceremony)
     {
@@ -1358,9 +1627,45 @@ public class AdminKeyCeremonyController : ControllerBase
         if (IsControlledUserChange(ceremony))
             return ceremony.InitiatedByUserId == userId || await _controlledUserSvc.HoldsApprovingTierAsync(userId, ceremony);
 
-        // An instance ceremony (no space) is open to ca.manage at system scope, as the System
-        // space's were.
-        return await _groupAuth.HasScopeCapabilityAsync(userId, ceremony.SpaceId, Capabilities.CaManage);
+        // An instance ceremony (no space) is open at system scope, as the System space's were.
+        if (await _groupAuth.HasScopeCapabilityAsync(userId, ceremony.SpaceId, Capabilities.CaApprove))
+            return true;
+        if (await ApprovesSubjectCasAsync(ceremony, userId))
+            return true;
+        return ceremony.InitiatedByUserId == userId
+            && await _groupAuth.HasScopeCapabilityAsync(userId, ceremony.SpaceId, Capabilities.CaManage);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="userId"/> holds <c>ca.approve</c> on an X.509 CA of
+    /// <paramref name="spaceId"/>, which lets them approve that CA's ceremonies; an SSH CA's grant
+    /// approves none.
+    /// </summary>
+    private async Task<bool> ApprovesOnACaOfAsync(Guid userId, Guid spaceId)
+    {
+        var held = await _groupAuth.GetAccessibleCaIdsAsync(userId, Capabilities.CaApprove, spaceId);
+        return held.Count > 0 && await _db.CertificateAuthorities.AsNoTracking()
+            .AnyAsync(c => held.Contains(c.Id) && c.SpaceId == spaceId && !c.IsSshCa && !c.IsDeleted);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="userId"/> holds <c>ca.approve</c> on the existing CA a CA ceremony of
+    /// a space acts on, that CA being of the ceremony's own space (<see cref="CeremonySubjectCas"/>,
+    /// resolved exactly as the quorum guard resolves it), a grant scoped to that CA included; false
+    /// for a ceremony with no such CA (an instance ceremony, a new root, a cross-certification, an SSH
+    /// CA, a policy or privileged-account change, a subordinate for another space).
+    /// </summary>
+    private async Task<bool> ApprovesSubjectCasAsync(KeyCeremonyEntity ceremony, Guid userId)
+    {
+        if (IsControlledUserChange(ceremony) || !CeremonyQuorumGuard.IsGovernedByRequirement(ceremony.OperationType))
+            return false;
+        var subjects = await CeremonySubjectCas.ResolveAsync(_db, ceremony.OperationType, ceremony.SpaceId, ceremony.ParametersJson, ceremony.TargetEntityId);
+        if (subjects == null)
+            return false;
+        foreach (var subject in subjects)
+            if (!await _groupAuth.HasCaCapabilityAsync(userId, subject.CaId, Capabilities.CaApprove))
+                return false;
+        return true;
     }
 
     /// <summary>

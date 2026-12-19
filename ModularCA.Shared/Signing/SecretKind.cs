@@ -46,4 +46,13 @@ public enum SecretKind
     /// setting's row does not unwrap there.
     /// </summary>
     SettingSecret = 5,
+
+    /// <summary>
+    /// The HMAC key of an ACME external account binding key (RFC 8555 section 7.3.4). The binding
+    /// a client presents is a MAC, so the authority has to recover the key to verify it. Wrapped
+    /// and unwrapped under <see cref="SigningPurpose.AcmeExternalAccount"/> only, always bound to
+    /// its row (<see cref="ISigningService.WrapBoundSecretAsync"/>), and erased from the row once
+    /// it has bound an account.
+    /// </summary>
+    AcmeEabKey = 6,
 }

@@ -471,6 +471,73 @@ public sealed class ProtocolConfigEndpointTests
         Assert.Empty(est.GetProperty("advisories").EnumerateArray().ToList());
     }
 
+    /// <summary>
+    /// The Dashboard's Needs attention reads the hierarchy feed, so an enabled protocol whose
+    /// request profile does not allow its certificate profile carries the same advice there as on
+    /// the protocol page, for a caller who manages the CA; none for a disabled row, none for an
+    /// auditor (the sentence names the request profile and what it allows), and none once the pair
+    /// is allowed.
+    /// </summary>
+    [Fact]
+    public async Task The_ca_hierarchy_carries_the_advice_for_a_certificate_profile_the_request_profile_does_not_allow()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var caId = SeedCa(db, RsaCaPem(), "EST", "SCEP");
+        var tlsServer = new CertProfileEntity { Id = Guid.NewGuid(), Name = "TLS Server", KeyUsages = "[]", ExtendedKeyUsages = """["1.3.6.1.5.5.7.3.1"]""" };
+        db.CertProfiles.Add(tlsServer);
+        var servers = new RequestProfileEntity { Name = "Enterprise Server (EST)", DefaultCertProfileId = tlsServer.Id };
+        db.RequestProfiles.Add(servers);
+        var est = db.CaProtocolConfigs.Single(c => c.Protocol == "EST");
+        est.RequestProfileId = servers.Id;
+        var scep = db.CaProtocolConfigs.Single(c => c.Protocol == "SCEP");
+        scep.RequestProfileId = servers.Id;
+        scep.IsEnabled = false;
+        Guid Member(string name, string capability)
+        {
+            var group = new CaGroupEntity { Id = Guid.NewGuid(), Name = name, DisplayName = name, IsSystemGroup = true };
+            var user = new UserEntity { Id = Guid.NewGuid(), Username = name, Email = $"{name}@example.com", IsActive = true };
+            db.CaGroups.Add(group);
+            db.CapabilityGrants.Add(new CapabilityGrantEntity { GroupId = group.Id, Capability = capability });
+            db.Users.Add(user);
+            db.CaGroupMembers.Add(new CaGroupMemberEntity { GroupId = group.Id, UserId = user.Id });
+            return user.Id;
+        }
+        var manager = Member("managers", ModularCA.Shared.Authorization.Capabilities.CaManage);
+        var auditor = Member("auditors", ModularCA.Shared.Authorization.Capabilities.CertView);
+        db.SaveChanges();
+        var type = ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Admin.AdminCaController");
+        var flags = new FlagStub("EST.Enabled", "SCEP.Enabled");
+
+        async Task<Dictionary<string, JsonElement>> Rows(Guid caller)
+        {
+            var controller = Activator.CreateInstance(
+                type, null, new CurrentUserStub(caller), db, null, null, null, null,
+                new ModularCA.Auth.Authorization.CaGroupAuthorizationService(db, Microsoft.Extensions.Logging.Abstractions.NullLogger<ModularCA.Auth.Authorization.CaGroupAuthorizationService>.Instance),
+                null, flags,
+                new ModularCA.Core.Services.Ocsp.OcspResponderReadiness(db, new StubSecurityPolicyService(), flags))!;
+            GiveHttpContext(controller);
+            ModularCA.Auth.Authorization.SpaceFence.Store(((ControllerBase)controller).HttpContext,
+                ModularCA.Auth.Authorization.SpaceFence.Of([], instanceScope: true,
+                    systemCapabilities: [ModularCA.Shared.Authorization.Capabilities.CertView]));
+            var result = await (Task<IActionResult>)type.GetMethod("GetHierarchy")!.Invoke(controller, null)!;
+            var json = JsonSerializer.Serialize(Assert.IsType<OkObjectResult>(result).Value,
+                new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+            var ca = JsonDocument.Parse(json).RootElement.EnumerateArray().Single(c => c.GetProperty("id").GetGuid() == caId);
+            return ca.GetProperty("protocolConfigs").EnumerateArray().ToDictionary(p => p.GetProperty("protocol").GetString()!, p => p.GetProperty("certProfileNotAllowed"));
+        }
+
+        var managed = await Rows(manager);
+        Assert.Contains("Allowed: TLS Server", managed["EST"].GetString());
+        Assert.Equal(JsonValueKind.Null, managed["SCEP"].ValueKind);
+
+        var audited = await Rows(auditor);
+        Assert.Equal(JsonValueKind.Null, audited["EST"].ValueKind);
+
+        est.CertProfileId = tlsServer.Id;
+        db.SaveChanges();
+        Assert.Equal(JsonValueKind.Null, (await Rows(manager))["EST"].ValueKind);
+    }
+
     // ---- 4. "Show on Public Portal" is gone ------------------------------------------------
 
     /// <summary>
@@ -800,6 +867,125 @@ public sealed class ProtocolConfigEndpointTests
     [Fact]
     public void A_CA_with_no_label_has_no_client_address()
         => Assert.Null(ModularCA.Core.Services.ProtocolClientAddress.For("ACME", null, "https://ca.example.test", null, false, null));
+
+    // ---- the request profile leads the certificate profile ---------------------------------
+
+    /// <summary>
+    /// A pair the request profile does not allow is refused with MCA-CFG-022 when it is new or
+    /// either profile changes. A row stored that way earlier is reported, never rewritten, and
+    /// still saves while its pair is left as it is. MSAE is not held to it.
+    /// </summary>
+    [Fact]
+    public async Task A_new_pair_the_request_profile_does_not_allow_is_refused_and_a_stored_one_still_saves()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var caId = SeedCa(db, RsaCaPem(), "EST", "MSAE");
+        var tlsServer = new CertProfileEntity { Id = Guid.NewGuid(), Name = "TLS Server", KeyUsages = "[]", ExtendedKeyUsages = """["1.3.6.1.5.5.7.3.1"]""" };
+        var other = new CertProfileEntity { Id = Guid.NewGuid(), Name = "Other", KeyUsages = "[]", ExtendedKeyUsages = """["1.3.6.1.5.5.7.3.2"]""" };
+        db.CertProfiles.AddRange(tlsServer, other);
+        var servers = new RequestProfileEntity { Name = "Enterprise Server (EST)", DefaultCertProfileId = tlsServer.Id };
+        db.RequestProfiles.Add(servers);
+        db.SaveChanges();
+        var cache = new StubCache();
+        var controller = NewController(db, new FlagStub("EST.Enabled", "MSAE.Enabled"), cache);
+        GiveHttpContext(controller);
+        var est = db.CaProtocolConfigs.Single(c => c.Protocol == "EST");
+        var seededLeaf = est.CertProfileId;
+
+        async Task<IActionResult> Upsert(string protocol, Guid? certProfile, Guid? requestProfile, bool? enabled = null)
+        {
+            var request = Activator.CreateInstance(ApiAssembly.TypeNamed(RequestName))!;
+            request.GetType().GetProperty("Enabled")!.SetValue(request, enabled);
+            request.GetType().GetProperty("CertProfileId")!.SetValue(request, certProfile);
+            request.GetType().GetProperty("RequestProfileId")!.SetValue(request, requestProfile);
+            return await (Task<IActionResult>)controller.GetType().GetMethod("Upsert")!
+                .Invoke(controller, new object?[] { caId, protocol, request, SeedStepUp(cache, caId) })!;
+        }
+
+        // Naming the request profile beside a certificate profile it does not allow: refused, nothing written.
+        var refused = BadRequestBody(await Upsert("EST", null, servers.Id));
+        Assert.Equal(ModularCA.Shared.Errors.ErrorCodes.RequestProfileRefused, refused.GetProperty("code").GetString());
+        Assert.StartsWith("The request profile 'Enterprise Server (EST)' does not permit this request: the certificate profile is not one it allows. Allowed: TLS Server.",
+            refused.GetProperty("error").GetString());
+        Assert.Null(est.RequestProfileId);
+        Assert.Equal(seededLeaf, est.CertProfileId);
+
+        // The pair it allows is saved; changing the certificate profile away from it is refused.
+        Assert.IsType<OkObjectResult>(await Upsert("EST", tlsServer.Id, servers.Id));
+        Assert.Equal(ModularCA.Shared.Errors.ErrorCodes.RequestProfileRefused, BadRequestBody(await Upsert("EST", other.Id, null)).GetProperty("code").GetString());
+        Assert.Equal(tlsServer.Id, est.CertProfileId);
+
+        // A row an earlier version stored with a pair it does not allow: listed with the advice, and a switch still saves.
+        est.CertProfileId = seededLeaf;
+        db.SaveChanges();
+        var row = Rows(await GetByCaAsync(controller, caId)).EnumerateArray().Single(r => r.GetProperty("protocol").GetString() == "EST");
+        Assert.Contains("Allowed: TLS Server", row.GetProperty("certProfileNotAllowed").GetString());
+        Assert.IsType<OkObjectResult>(await Upsert("EST", null, null, enabled: false));
+        Assert.IsType<OkObjectResult>(await Upsert("EST", seededLeaf, servers.Id, enabled: true));
+        Assert.True(est.IsEnabled);
+        Assert.Equal(seededLeaf, est.CertProfileId);
+        Assert.Equal(servers.Id, est.RequestProfileId);
+
+        // MSAE keeps its own pairing rules.
+        Assert.IsType<OkObjectResult>(await Upsert("MSAE", null, servers.Id));
+        var msae = Rows(await GetByCaAsync(controller, caId)).EnumerateArray().Single(r => r.GetProperty("protocol").GetString() == "MSAE");
+        Assert.Equal(JsonValueKind.Null, msae.GetProperty("certProfileNotAllowed").ValueKind);
+    }
+
+    /// <summary>A protocol name that is not one of the six is refused before anything is read or written.</summary>
+    [Fact]
+    public async Task An_unknown_protocol_is_refused()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var caId = SeedCa(db, RsaCaPem(), "EST");
+        var cache = new StubCache();
+        var controller = NewController(db, new FlagStub("EST.Enabled"), cache);
+        GiveHttpContext(controller);
+
+        var refused = BadRequestBody(await UpsertAsync(controller, caId, "TLS-ALPN", enabled: true, SeedStepUp(cache, caId)));
+        Assert.Equal(ModularCA.Shared.Errors.ErrorCodes.RequestInvalid, refused.GetProperty("code").GetString());
+        Assert.Contains("TLS-ALPN", refused.GetProperty("error").GetString());
+        Assert.Single(db.CaProtocolConfigs);
+        Assert.IsType<OkObjectResult>(await UpsertAsync(controller, caId, " est ", enabled: true, SeedStepUp(cache, caId)));
+        Assert.Single(db.CaProtocolConfigs);
+    }
+
+    /// <summary>
+    /// The advice names only the allowed profiles this CA can use; a stored request profile that
+    /// no longer exists is refused when the certificate profile changes, never saved as a dangling id.
+    /// </summary>
+    [Fact]
+    public async Task The_advice_names_only_what_this_CA_can_use_and_a_vanished_request_profile_is_refused()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var caId = SeedCa(db, RsaCaPem(), "EST");
+        var secret = new CertProfileEntity { Id = Guid.NewGuid(), Name = "Other space secret", SpaceId = Guid.NewGuid(), KeyUsages = "[]", ExtendedKeyUsages = "[]" };
+        var mine = new CertProfileEntity { Id = Guid.NewGuid(), Name = "Mine", KeyUsages = "[]", ExtendedKeyUsages = "[]" };
+        db.CertProfiles.AddRange(secret, mine);
+        var hidden = new RequestProfileEntity { Name = "Hidden", DefaultCertProfileId = secret.Id };
+        db.RequestProfiles.Add(hidden);
+        var est = db.CaProtocolConfigs.Single();
+        est.RequestProfileId = hidden.Id;
+        db.SaveChanges();
+        var cache = new StubCache();
+        var controller = NewController(db, new FlagStub("EST.Enabled"), cache);
+        GiveHttpContext(controller);
+
+        var row = Rows(await GetByCaAsync(controller, caId)).EnumerateArray().Single();
+        var advice = row.GetProperty("certProfileNotAllowed").GetString()!;
+        Assert.Contains(ModularCA.Core.Helpers.RequestProfileCertProfiles.NoneThisCaCanUse, advice);
+        Assert.DoesNotContain("secret", advice);
+
+        // An id no request profile has any more, as a row could hold one written around the key.
+        est.RequestProfileId = Guid.NewGuid();
+        db.SaveChanges();
+        var request = Activator.CreateInstance(ApiAssembly.TypeNamed(RequestName))!;
+        request.GetType().GetProperty("CertProfileId")!.SetValue(request, mine.Id);
+        var refused = BadRequestBody(await (Task<IActionResult>)controller.GetType().GetMethod("Upsert")!
+            .Invoke(controller, new object?[] { caId, "EST", request, SeedStepUp(cache, caId) })!);
+        Assert.Equal(ModularCA.Shared.Errors.ErrorCodes.ProtocolRequestProfileNotUsable, refused.GetProperty("code").GetString());
+        Assert.NotEqual(mine.Id, est.CertProfileId);
+    }
 
     // ---- stubs -----------------------------------------------------------------------------
 

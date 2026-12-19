@@ -1,5 +1,7 @@
+using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using ModularCA.Core.Services.Acme;
 using ModularCA.Database;
 using ModularCA.Shared.Entities;
 using ModularCA.Shared.Enums;
@@ -10,7 +12,7 @@ using ModularCA.Shared.Signing;
 namespace ModularCA.Core.Services;
 
 /// <summary>A sealed secret a pass left as it was, and why.</summary>
-/// <param name="Where">The place the secret is kept: <c>setting:KEY</c> or <c>cmp-token:ID</c>.</param>
+/// <param name="Where">The place the secret is kept: <c>setting:KEY</c>, <c>cmp-token:ID</c> or <c>acme-eab-key:ID</c>.</param>
 /// <param name="Reason">The signer's refusal reason, or one of the pass's own (<see cref="SealedSecretResealReport"/>).</param>
 /// <param name="Detail">A sentence. It names kinds, places and key ids, never anything of a secret or an envelope.</param>
 public sealed record SealedSecretLeft(string Where, string Reason, string Detail);
@@ -25,6 +27,11 @@ public sealed record SealedSecretLeft(string Where, string Reason, string Detail
 /// <param name="SignerState">Why the pass waits on the signer, as a sentence; null otherwise.</param>
 /// <param name="HeldByAnotherNode">Another process of this instance is running the pass; this one touched nothing.</param>
 /// <param name="StoppedEarly">The signer answered "unsupported" for every secret of a whole batch, so the rest were not offered to it.</param>
+/// <param name="AwaitingEabKeys">
+/// Unused ACME external account binding keys still in the clear, as a build before 0.4.7 stored
+/// them, or in a legacy envelope, after the pass.
+/// </param>
+/// <param name="ErasedEabKeys">Used ACME external account binding keys whose material the pass erased.</param>
 public sealed record SealedSecretResealReport(
     int Resealed,
     IReadOnlyDictionary<string, int> Left,
@@ -34,7 +41,9 @@ public sealed record SealedSecretResealReport(
     bool WaitingOnSigner = false,
     string? SignerState = null,
     bool HeldByAnotherNode = false,
-    bool StoppedEarly = false)
+    bool StoppedEarly = false,
+    int AwaitingEabKeys = 0,
+    int ErasedEabKeys = 0)
 {
     /// <summary>The <see cref="Left"/> entry for a secret whose call failed without the signer refusing it.</summary>
     public const string Failed = "Failed";
@@ -54,8 +63,8 @@ public sealed record SealedSecretResealReport(
     /// <summary>Secrets the pass looked at.</summary>
     public int Examined => Resealed + Left.Values.Sum();
 
-    /// <summary>Secrets still in a legacy envelope after the pass.</summary>
-    public int Awaiting => AwaitingSettings + AwaitingCmpSecrets;
+    /// <summary>Secrets still in a legacy envelope, or EAB keys still in the clear, after the pass.</summary>
+    public int Awaiting => AwaitingSettings + AwaitingCmpSecrets + AwaitingEabKeys;
 
     /// <summary>Whether the pass has to be run again without waiting for the next start.</summary>
     public bool RunAgain => WaitingOnSigner || HeldByAnotherNode;
@@ -63,13 +72,14 @@ public sealed record SealedSecretResealReport(
 
 /// <summary>
 /// The start-time re-seal of the secrets the node keeps in its database behind the signer: the
-/// secret settings (<c>SettingsSecrets.Value</c>) and the CMP shared secrets
-/// (<c>EnrollmentTokens.CmpSecretWrapped</c>). A build up to 0.4.6 sealed them under a key
+/// secret settings (<c>SettingsSecrets.Value</c>), the CMP shared secrets
+/// (<c>EnrollmentTokens.CmpSecretWrapped</c>) and the ACME external account binding keys
+/// (<c>AcmeEabKeys.HmacKeyWrapped</c>). A build up to 0.4.6 sealed the first two under a key
 /// derived from the system key alone (envelope versions 1 and 2), which whoever can compute
 /// that key from its certificate can derive. This finds every such envelope and asks the signer
 /// for the same secret under the current seal (<see cref="ISigningService.ResealSecretAsync"/>),
 /// which also needs the keystore's secondary passphrase. It runs in the control role and sees
-/// no secret: an envelope goes to the signer and an envelope comes back.
+/// no secret of those: an envelope goes to the signer and an envelope comes back.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -87,6 +97,17 @@ public sealed record SealedSecretResealReport(
 /// and stops neither the others nor the start. A locked or unreachable signer stops the pass,
 /// which is run again when the signer answers. Two processes do not run the pass at once
 /// (<see cref="StartupPassLock"/>).
+/// </para>
+/// <para>
+/// A build before 0.4.7 stored the ACME external account binding keys in the clear
+/// (<c>AcmeEabKeys.HmacKey</c>). The pass seals each unused one (<see cref="AcmeEabKeyMaterial"/>),
+/// opens the new envelope to check it holds the same key, and then writes the envelope and
+/// clears the key in the clear with one statement that changes the row only while it is still
+/// unused and still holds what was read, reading the row back before it commits. A row is
+/// therefore always either in the clear, which new-account still reads, or sealed, never
+/// neither; a pass that stops leaves the rest in the clear for the next. The material of a used
+/// key, which nothing reads again, is erased (the migration erases it on upgrade; a restore of
+/// an older backup can bring it back).
 /// </para>
 /// </remarks>
 public sealed class SealedSecretReseal
@@ -134,8 +155,31 @@ public sealed class SealedSecretReseal
         _batchSize = batchSize;
     }
 
-    private static string CmpPrefix(byte version)
-        => Convert.ToBase64String([.. WrappedSecretEnvelope.Magic, version, (byte)SecretKind.CmpSharedSecret]);
+    private static string CmpPrefix(byte version) => Prefix(version, SecretKind.CmpSharedSecret);
+
+    private static string Prefix(byte version, SecretKind kind)
+        => Convert.ToBase64String([.. WrappedSecretEnvelope.Magic, version, (byte)kind]);
+
+    private static readonly string LegacyEabPrefixV1 = Prefix(WrappedSecretEnvelope.Version1, SecretKind.AcmeEabKey);
+    private static readonly string LegacyEabPrefixV2 = Prefix(WrappedSecretEnvelope.Version2, SecretKind.AcmeEabKey);
+
+    /// <summary>The unused EAB keys still in the clear, as a build before 0.4.7 stored them.</summary>
+    public static IQueryable<AcmeEabKeyEntity> UnsealedEab(IQueryable<AcmeEabKeyEntity> rows)
+        => rows.Where(k => !k.IsUsed && k.HmacKey != null && k.HmacKeyWrapped == null);
+
+    /// <summary>The unused EAB keys in a legacy envelope.</summary>
+    public static IQueryable<AcmeEabKeyEntity> AwaitingEab(IQueryable<AcmeEabKeyEntity> rows)
+        => rows.Where(k => !k.IsUsed && k.HmacKeyWrapped != null
+            && (k.HmacKeyWrapped.StartsWith(LegacyEabPrefixV1) || k.HmacKeyWrapped.StartsWith(LegacyEabPrefixV2)));
+
+    /// <summary>The used EAB keys that still hold material, in the clear or sealed.</summary>
+    public static IQueryable<AcmeEabKeyEntity> SpentEabWithMaterial(IQueryable<AcmeEabKeyEntity> rows)
+        => rows.Where(k => k.IsUsed && (k.HmacKey != null || k.HmacKeyWrapped != null));
+
+    /// <summary>How many unused EAB keys are still in the clear or in a legacy envelope.</summary>
+    public static async Task<int> CountEabAwaitingAsync(ModularCADbContext db, CancellationToken cancellationToken = default)
+        => await UnsealedEab(db.AcmeEabKeys.AsNoTracking()).CountAsync(cancellationToken)
+            + await AwaitingEab(db.AcmeEabKeys.AsNoTracking()).CountAsync(cancellationToken);
 
     /// <summary>Whether <paramref name="envelope"/> is a legacy envelope: one sealed under the system key alone.</summary>
     public static bool IsLegacy(ReadOnlySpan<byte> envelope)
@@ -175,7 +219,10 @@ public sealed class SealedSecretReseal
     public async Task<SealedSecretResealReport> RunAsync(CancellationToken cancellationToken = default)
     {
         var settings = await LegacySettingsAsync(_db, cancellationToken);
-        if (settings.Count == 0 && !await AwaitingCmp(_db.EnrollmentTokens.AsNoTracking()).AnyAsync(cancellationToken))
+        if (settings.Count == 0 && !await AwaitingCmp(_db.EnrollmentTokens.AsNoTracking()).AnyAsync(cancellationToken)
+            && !await UnsealedEab(_db.AcmeEabKeys.AsNoTracking()).AnyAsync(cancellationToken)
+            && !await AwaitingEab(_db.AcmeEabKeys.AsNoTracking()).AnyAsync(cancellationToken)
+            && !await SpentEabWithMaterial(_db.AcmeEabKeys.AsNoTracking()).AnyAsync(cancellationToken))
         {
             _logger.LogDebug("Sealed secrets: none awaits a re-seal.");
             return SealedSecretResealReport.Nothing;
@@ -188,7 +235,7 @@ public sealed class SealedSecretReseal
             return await ReportAsync(new Tally(), cancellationToken) with { HeldByAnotherNode = true };
         }
 
-        var tally = new Tally();
+        var tally = new Tally { Erased = await EraseSpentEabAsync(cancellationToken) };
         SignerHealth health;
         try
         {
@@ -206,6 +253,10 @@ public sealed class SealedSecretReseal
             await SettingsPassAsync(tally, cancellationToken);
         if (tally.SignerState == null)
             await CmpPassAsync(tally, cancellationToken);
+        if (tally.SignerState == null)
+            await EabSealPassAsync(tally, cancellationToken);
+        if (tally.SignerState == null)
+            await EabResealPassAsync(tally, cancellationToken);
 
         var report = await ReportAsync(tally, cancellationToken);
         Log(report);
@@ -221,6 +272,7 @@ public sealed class SealedSecretReseal
         public readonly List<SealedSecretLeft> Examples = [];
         public string? SignerState;
         public bool StoppedEarly;
+        public int Erased;
 
         public void Leave(string where, string reason, string detail)
         {
@@ -339,21 +391,212 @@ public sealed class SealedSecretReseal
         {
             throw;
         }
-        catch (SigningRefusedException ex) when (ex.Reason is SigningRefusalReason.SignerLocked or SigningRefusalReason.SignerUnavailable)
+        catch (Exception ex)
         {
-            tally.SignerState = ex.Reason == SigningRefusalReason.SignerLocked ? "the signer is locked" : "the signer cannot be reached";
-            return Step.SignerGone;
+            return Failed(where, ex, tally);
         }
-        catch (SigningRefusedException ex)
+    }
+
+    /// <summary>
+    /// What a call to the signer that threw means for the pass: a locked or unreachable signer
+    /// stops it; a refusal leaves the one secret, as does any other failure, which is logged.
+    /// </summary>
+    private Step Failed(string where, Exception ex, Tally tally)
+    {
+        switch (ex)
         {
-            tally.Leave(where, ex.Reason.ToString(), ex.Message);
-            return ex.Reason == SigningRefusalReason.OperationUnsupported ? Step.Unsupported : Step.Left;
+            case SigningRefusedException gone when gone.Reason is SigningRefusalReason.SignerLocked or SigningRefusalReason.SignerUnavailable:
+                tally.SignerState = gone.Reason == SigningRefusalReason.SignerLocked ? "the signer is locked" : "the signer cannot be reached";
+                return Step.SignerGone;
+            case SigningRefusedException refused:
+                tally.Leave(where, refused.Reason.ToString(), refused.Message);
+                return refused.Reason == SigningRefusalReason.OperationUnsupported ? Step.Unsupported : Step.Left;
+            default:
+                _logger.LogError("Sealed secrets: the re-seal of {Where} failed with {Error}; it was left as it is.", where, ex.GetType().Name);
+                tally.Leave(where, SealedSecretResealReport.Failed, $"The call failed ({ex.GetType().Name}).");
+                return Step.Left;
+        }
+    }
+
+    /// <summary>
+    /// Erases the material of every used EAB key that still holds some, and returns how many.
+    /// Nothing reads a used key again, so this needs no signer.
+    /// </summary>
+    private async Task<int> EraseSpentEabAsync(CancellationToken cancellationToken)
+    {
+        if (_db.Database.IsRelational())
+            return await SpentEabWithMaterial(_db.AcmeEabKeys)
+                .ExecuteUpdateAsync(s => s.SetProperty(k => k.HmacKey, (string?)null).SetProperty(k => k.HmacKeyWrapped, (string?)null), cancellationToken);
+
+        var rows = await SpentEabWithMaterial(_db.AcmeEabKeys).ToListAsync(cancellationToken);
+        foreach (var row in rows)
+        {
+            row.HmacKey = null;
+            row.HmacKeyWrapped = null;
+        }
+        await _db.SaveChangesAsync(cancellationToken);
+        _db.ChangeTracker.Clear();
+        return rows.Count;
+    }
+
+    /// <summary>
+    /// Seals every unused EAB key still in the clear, a batch at a time in id order. A key the
+    /// signer seals leaves the set; one it refuses stays in the clear and is passed by the id it
+    /// was read at, so the pass ends.
+    /// </summary>
+    private async Task EabSealPassAsync(Tally tally, CancellationToken cancellationToken)
+    {
+        Guid? after = null;
+        while (true)
+        {
+            var rows = UnsealedEab(_db.AcmeEabKeys.AsNoTracking());
+            if (after is Guid last)
+                rows = rows.Where(k => k.Id.CompareTo(last) > 0);
+            var batch = await rows.OrderBy(k => k.Id).Take(_batchSize).Select(k => new { k.Id, k.HmacKey, k.CertificateAuthorityId }).ToListAsync(cancellationToken);
+            if (batch.Count == 0)
+                return;
+            after = batch[^1].Id;
+
+            var done = 0;
+            var unsupported = 0;
+            foreach (var row in batch)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                switch (await SealEabAsync(row.Id, row.HmacKey!, row.CertificateAuthorityId, tally, cancellationToken))
+                {
+                    case Step.SignerGone: return;
+                    case Step.Done: done++; break;
+                    case Step.Unsupported: unsupported++; break;
+                }
+            }
+
+            if (batch.Count < _batchSize)
+                return;
+            if (done == 0 && unsupported == batch.Count)
+            {
+                tally.StoppedEarly = true;
+                return;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Seals one EAB key that is in the clear: the signer seals it, the new envelope is opened
+    /// and compared with the key, and only then does one statement put the envelope in and the
+    /// key in the clear out. The key's bytes are zeroed whatever happens.
+    /// </summary>
+    private async Task<Step> SealEabAsync(Guid id, string plain, Guid? caId, Tally tally, CancellationToken cancellationToken)
+    {
+        var where = $"acme-eab-key:{id:D}";
+        byte[] key;
+        try
+        {
+            key = AcmeEabKeyMaterial.Base64UrlDecode(plain);
+        }
+        catch (FormatException)
+        {
+            tally.Leave(where, SealedSecretResealReport.Unreadable, "The stored key is not base64url.");
+            return Step.Left;
+        }
+        if (key.Length < AcmeEabKeyMaterial.MinimumKeyLength)
+        {
+            CryptographicOperations.ZeroMemory(key);
+            tally.Leave(where, SealedSecretResealReport.Unreadable,
+                $"The stored key is shorter than {AcmeEabKeyMaterial.MinimumKeyLength} bytes; it is not sealed, and new-account refuses it.");
+            return Step.Left;
+        }
+
+        byte[]? check = null;
+        try
+        {
+            var sealedText = await AcmeEabKeyMaterial.SealAsync(_signer, key, id, caId, null, cancellationToken);
+            check = await _signer.UnwrapBoundSecretAsync(Convert.FromBase64String(sealedText), AcmeEabKeyMaterial.Binding(id),
+                AcmeEabKeyMaterial.Context(caId, null), cancellationToken);
+            if (!CryptographicOperations.FixedTimeEquals(key, check))
+            {
+                tally.Leave(where, SealedSecretResealReport.NotWritten, "The new envelope did not open to the same key; nothing was written and the key stays as it was.");
+                return Step.Left;
+            }
+
+            switch (await ReplaceEabAsync(id, plain, null, sealedText, cancellationToken))
+            {
+                case Write.Written:
+                    tally.Resealed++;
+                    return Step.Done;
+                case Write.Changed:
+                    tally.Leave(where, SealedSecretResealReport.Changed, "The key was used or changed while it was being sealed; nothing was written.");
+                    return Step.Left;
+                default:
+                    tally.Leave(where, SealedSecretResealReport.NotWritten, "The new envelope did not read back as it was written; the write was undone and the row is as it was.");
+                    return Step.Left;
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
-            _logger.LogError("Sealed secrets: the re-seal of {Where} failed with {Error}; it was left as it is.", where, ex.GetType().Name);
-            tally.Leave(where, SealedSecretResealReport.Failed, $"The call failed ({ex.GetType().Name}).");
-            return Step.Left;
+            return Failed(where, ex, tally);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            if (check != null) CryptographicOperations.ZeroMemory(check);
+        }
+    }
+
+    /// <summary>
+    /// Offers every unused EAB key in a legacy envelope to the signer for the current seal, a
+    /// batch at a time in id order, as <see cref="CmpPassAsync"/> does for the CMP shared secrets.
+    /// </summary>
+    private async Task EabResealPassAsync(Tally tally, CancellationToken cancellationToken)
+    {
+        Guid? after = null;
+        while (true)
+        {
+            var rows = AwaitingEab(_db.AcmeEabKeys.AsNoTracking());
+            if (after is Guid last)
+                rows = rows.Where(k => k.Id.CompareTo(last) > 0);
+            var batch = await rows.OrderBy(k => k.Id).Take(_batchSize).Select(k => new { k.Id, k.HmacKeyWrapped }).ToListAsync(cancellationToken);
+            if (batch.Count == 0)
+                return;
+            after = batch[^1].Id;
+
+            var done = 0;
+            var unsupported = 0;
+            foreach (var row in batch)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var where = $"acme-eab-key:{row.Id:D}";
+                byte[] envelope;
+                try
+                {
+                    envelope = Convert.FromBase64String(row.HmacKeyWrapped!);
+                }
+                catch (FormatException)
+                {
+                    tally.Leave(where, SealedSecretResealReport.Unreadable, "The stored text is not base64.");
+                    continue;
+                }
+
+                var text = row.HmacKeyWrapped!;
+                switch (await ResealAsync(where, envelope, AcmeEabKeyMaterial.Binding(row.Id), tally,
+                    sealedAgain => ReplaceEabAsync(row.Id, null, text, Convert.ToBase64String(sealedAgain), cancellationToken), cancellationToken))
+                {
+                    case Step.SignerGone: return;
+                    case Step.Done: done++; break;
+                    case Step.Unsupported: unsupported++; break;
+                }
+            }
+
+            if (batch.Count < _batchSize)
+                return;
+            if (done == 0 && unsupported == batch.Count)
+            {
+                tally.StoppedEarly = true;
+                return;
+            }
         }
     }
 
@@ -458,16 +701,74 @@ public sealed class SealedSecretReseal
     private Task<string?> CmpTextAsync(Guid id, CancellationToken cancellationToken)
         => _db.EnrollmentTokens.AsNoTracking().Where(t => t.Id == id).Select(t => t.CmpSecretWrapped).FirstOrDefaultAsync(cancellationToken);
 
+    /// <summary>
+    /// Puts the envelope <paramref name="sealedText"/> on the EAB key <paramref name="id"/> and
+    /// clears its key in the clear, only while the key is unused and still holds
+    /// <paramref name="oldPlain"/> in the clear and <paramref name="oldWrapped"/> sealed, and reads
+    /// the row back before the transaction commits, as <see cref="ReplaceCmpAsync"/> does.
+    /// </summary>
+    private async Task<Write> ReplaceEabAsync(Guid id, string? oldPlain, string? oldWrapped, string sealedText, CancellationToken cancellationToken)
+    {
+        if (!_db.Database.IsRelational())
+        {
+            var row = await _db.AcmeEabKeys.FirstOrDefaultAsync(k => k.Id == id, cancellationToken);
+            if (row == null || row.IsUsed || row.HmacKey != oldPlain || row.HmacKeyWrapped != oldWrapped)
+            {
+                _db.ChangeTracker.Clear();
+                return Write.Changed;
+            }
+            row.HmacKeyWrapped = sealedText;
+            row.HmacKey = null;
+            await _db.SaveChangesAsync(cancellationToken);
+            _db.ChangeTracker.Clear();
+            if (await EabWrittenAsync(id, sealedText, cancellationToken))
+                return Write.Written;
+            row = await _db.AcmeEabKeys.FirstAsync(k => k.Id == id, CancellationToken.None);
+            row.HmacKeyWrapped = oldWrapped;
+            row.HmacKey = oldPlain;
+            await _db.SaveChangesAsync(CancellationToken.None);
+            _db.ChangeTracker.Clear();
+            return Write.DidNotVerify;
+        }
+
+        await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
+        var changed = await _db.AcmeEabKeys
+            .Where(k => k.Id == id && !k.IsUsed && k.HmacKey == oldPlain && k.HmacKeyWrapped == oldWrapped)
+            .ExecuteUpdateAsync(s => s.SetProperty(k => k.HmacKeyWrapped, sealedText).SetProperty(k => k.HmacKey, (string?)null), cancellationToken);
+        if (changed != 1)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return Write.Changed;
+        }
+        if (!await EabWrittenAsync(id, sealedText, cancellationToken))
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return Write.DidNotVerify;
+        }
+        await transaction.CommitAsync(cancellationToken);
+        return Write.Written;
+    }
+
+    /// <summary>Whether EAB key <paramref name="id"/> holds <paramref name="sealedText"/> sealed and nothing in the clear.</summary>
+    private async Task<bool> EabWrittenAsync(Guid id, string sealedText, CancellationToken cancellationToken)
+    {
+        var row = await _db.AcmeEabKeys.AsNoTracking().Where(k => k.Id == id).Select(k => new { k.HmacKey, k.HmacKeyWrapped }).FirstOrDefaultAsync(cancellationToken);
+        return row != null && row.HmacKey == null && string.Equals(row.HmacKeyWrapped, sealedText, StringComparison.Ordinal);
+    }
+
     /// <summary>Counts what still awaits the re-seal, from the database.</summary>
     private async Task<SealedSecretResealReport> ReportAsync(Tally tally, CancellationToken cancellationToken)
     {
         var (settings, cmp) = await CountAwaitingAsync(_db, cancellationToken);
         return new SealedSecretResealReport(tally.Resealed, tally.Left, tally.Examples, settings, cmp,
-            WaitingOnSigner: tally.SignerState != null, SignerState: tally.SignerState, StoppedEarly: tally.StoppedEarly);
+            WaitingOnSigner: tally.SignerState != null, SignerState: tally.SignerState, StoppedEarly: tally.StoppedEarly,
+            AwaitingEabKeys: await CountEabAwaitingAsync(_db, cancellationToken), ErasedEabKeys: tally.Erased);
     }
 
     private void Log(SealedSecretResealReport report)
     {
+        if (report.ErasedEabKeys > 0)
+            _logger.LogInformation("Sealed secrets: the material of {Erased} used ACME external account binding key(s) was erased.", report.ErasedEabKeys);
         if (report.Examined > 0)
             _logger.LogInformation(
                 "Sealed secrets: {Resealed} sealed again under the keystore's secondary passphrase and the system key together, {Left} left as they are.",
@@ -486,12 +787,17 @@ public sealed class SealedSecretReseal
             _logger.LogWarning("Sealed secrets: {Awaiting} secret(s) await the re-seal and {SignerState}; the pass runs again when it answers.",
                 report.Awaiting, report.SignerState);
 
-        if (report.Awaiting > 0)
+        var legacy = report.AwaitingSettings + report.AwaitingCmpSecrets;
+        if (legacy > 0)
             _logger.LogWarning(
                 "Sealed secrets: {Awaiting} secret(s) are still sealed under the system key alone ({Settings} secret setting(s), {CmpSecrets} CMP shared secret(s)). "
                 + "Whoever can compute that key from its certificate, which is in the database, can open them.",
-                report.Awaiting, report.AwaitingSettings, report.AwaitingCmpSecrets);
-        else if (report.Examined > 0)
+                legacy, report.AwaitingSettings, report.AwaitingCmpSecrets);
+        if (report.AwaitingEabKeys > 0)
+            _logger.LogWarning(
+                "Sealed secrets: {EabKeys} unused ACME external account binding key(s) are kept in the clear or sealed under the system key alone; the pass seals them when the signer can.",
+                report.AwaitingEabKeys);
+        if (report.Awaiting == 0 && report.Examined > 0)
             _logger.LogInformation("Sealed secrets: every secret the database holds sealed is under the current seal.");
     }
 
@@ -512,7 +818,7 @@ public sealed class SealedSecretReseal
 
     private async Task AuditAsync(SealedSecretResealReport report)
     {
-        if (report.Examined == 0)
+        if (report.Examined == 0 && report.ErasedEabKeys == 0)
             return;
         try
         {
@@ -523,6 +829,8 @@ public sealed class SealedSecretReseal
                     Left = report.Left,
                     report.AwaitingSettings,
                     report.AwaitingCmpSecrets,
+                    report.AwaitingEabKeys,
+                    report.ErasedEabKeys,
                     report.StoppedEarly,
                     report.WaitingOnSigner,
                     EnvelopeVersion = (int)WrappedSecretEnvelope.CurrentVersion,

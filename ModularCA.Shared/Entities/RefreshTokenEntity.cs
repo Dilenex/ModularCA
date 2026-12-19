@@ -72,7 +72,9 @@ namespace ModularCA.Shared.Entities
         public string? CnfJkt { get; set; }
 
         /// <summary>
-        /// Last time this session was active (token refresh or API call).
+        /// When the user last did something in this session: the sign-in, a badge switch, or the
+        /// last input the client reported with a refresh. A refresh alone does not move it; the
+        /// idle timeout is counted from it (<see cref="ModularCA.Shared.Utils.SessionIdle"/>).
         /// </summary>
         public DateTime LastActivityAt { get; set; } = DateTime.UtcNow;
 

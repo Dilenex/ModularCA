@@ -28,6 +28,51 @@ public class PostgresAcmeEabTests
     /// refused with <c>unauthorized</c>, and the key names the one account created.
     /// </summary>
     [RequiresEnvironmentFact(ServerVariable)]
+    public async Task Of_several_deactivations_at_once_one_takes_effect_and_pending_work_is_cancelled()
+    {
+        var server = Environment.GetEnvironmentVariable(ServerVariable)!;
+        var name = await PostgresTestDatabase.CreateMigratedAsync(server, "modularca_acmedeact");
+        try
+        {
+            var connection = new NpgsqlConnectionStringBuilder(server) { Database = name }.ConnectionString;
+            ModularCADbContext Open() => new(new DbContextOptionsBuilder<ModularCADbContext>().UseNpgsql(connection).Options);
+
+            var account = new ModularCA.Shared.Entities.AcmeAccountEntity { JwkJson = "{}", JwkThumbprint = Guid.NewGuid().ToString("N"), Status = "Valid" };
+            AcmeDeactivationWork work;
+            await using (var seed = Open())
+            {
+                seed.AcmeAccounts.Add(account);
+                work = AcmeDeactivationWork.Seed(seed, account.Id);
+                await seed.SaveChangesAsync();
+            }
+
+            var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(i => Task.Run(async () =>
+            {
+                await using var db = Open();
+                return await new ModularCA.Core.Services.Acme.AcmeAccountService(db).DeactivateAsync(account.Id, byAdministrator: i % 2 == 0);
+            })));
+            Assert.Single(results, r => r != null);
+
+            await using var read = Open();
+            Assert.Contains((await read.AcmeAccounts.AsNoTracking().SingleAsync()).Status, new[] { "Deactivated", "Revoked" });
+            work.AssertCancelled(read);
+
+            // The accounts list counts orders in the database.
+            var counted = await read.AcmeOrders.AsNoTracking()
+                .Where(o => o.AccountId == account.Id)
+                .GroupBy(o => o.AccountId)
+                .Select(g => new { AccountId = g.Key, Count = g.Count(), Last = g.Max(o => o.CreatedAt) })
+                .ToDictionaryAsync(g => g.AccountId);
+            Assert.Equal(4, counted[account.Id].Count);
+        }
+        finally
+        {
+            NpgsqlConnection.ClearAllPools();
+            await PostgresTestDatabase.DropAsync(server, name);
+        }
+    }
+
+    [RequiresEnvironmentFact(ServerVariable)]
     public async Task Concurrent_new_accounts_with_one_eab_key_create_one_account()
     {
         var server = Environment.GetEnvironmentVariable(ServerVariable)!;

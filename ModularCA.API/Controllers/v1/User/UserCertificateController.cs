@@ -369,7 +369,9 @@ public class UserCertificateController(
     /// <summary>
     /// Initiates renewal of an existing certificate by creating a new CSR request
     /// pre-filled with the same subject, SANs, cert profile, and signing profile.
-    /// The user must own the certificate and it must not be revoked.
+    /// The user must own the certificate and it must not be revoked. A certificate under a
+    /// profile the system keeps for its own certificates is refused before any request is written
+    /// (<see cref="ModularCA.Core.Services.InfrastructureCertProfiles.EnsureRequestableAsync"/>, 400 <c>MCA-CFG-025</c>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("{serial}/renew")]
@@ -422,6 +424,9 @@ public class UserCertificateController(
 
         if (certProfileId == null || signingProfileId == null)
             return BadRequest(new { error = "Cannot determine certificate or signing profile for renewal." });
+
+        // A certificate under a profile the system keeps for its own is renewed by the system, not by a request.
+        await ModularCA.Core.Services.InfrastructureCertProfiles.EnsureRequestableAsync(_dbContext, certProfileId, HttpContext.RequestAborted);
 
         // Carry forward key parameters from the original request when available
         var keyAlgorithm = originalRequest?.KeyAlgorithm ?? string.Empty;

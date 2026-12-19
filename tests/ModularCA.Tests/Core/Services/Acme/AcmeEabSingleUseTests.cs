@@ -60,6 +60,12 @@ internal static class AcmeEabHarness
         return ca;
     }
 
+    /// <summary>Answers one service, the signer, for a controller that asks the request for it.</summary>
+    private sealed class SignerOnly(ModularCA.Shared.Signing.ISigningService signer) : IServiceProvider
+    {
+        public object? GetService(Type serviceType) => serviceType == typeof(ModularCA.Shared.Signing.ISigningService) ? signer : null;
+    }
+
     /// <summary>An unused EAB key named <paramref name="keyId"/> in the store; returns its HMAC key.</summary>
     public static async Task<byte[]> SeedEabKeyAsync(ModularCADbContext db, string keyId)
     {
@@ -92,10 +98,11 @@ internal static class AcmeEabHarness
     /// <summary>
     /// Posts new-account to <paramref name="ca"/> as the JWS filter would hand it over: signed by
     /// <paramref name="jwk"/> (an existing account's when <paramref name="accountId"/> is set) and
-    /// carrying <paramref name="binding"/>. <paramref name="jws"/> replaces the real JWS service.
+    /// carrying <paramref name="binding"/>. <paramref name="jws"/> replaces the real JWS service;
+    /// <paramref name="signer"/>, when given, is the signer the request's services answer with.
     /// </summary>
     public static async Task<ObjectResult> NewAccountAsync(ModularCADbContext db, CertificateAuthorityEntity ca, string jwk, string thumbprint,
-        JsonElement binding, Guid? accountId = null, IAcmeJwsService? jws = null)
+        JsonElement binding, Guid? accountId = null, IAcmeJwsService? jws = null, ModularCA.Shared.Signing.ISigningService? signer = null)
     {
         var config = new SystemConfig();
         config.Https.PublicDomain = Domain;
@@ -103,6 +110,8 @@ internal static class AcmeEabHarness
         var controller = Activator.CreateInstance(type, new AcmeAccountService(db), jws ?? new AcmeJwsService(null!, null!), db, config,
             new RecordingAuditService(), new NoAudit())!;
         var http = new DefaultHttpContext();
+        if (signer != null)
+            http.RequestServices = new SignerOnly(signer);
         http.Request.RouteValues["caLabel"] = ca.Label;
         http.Items["AcmeJws"] = new AcmeJwsPayload
         {

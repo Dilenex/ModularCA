@@ -108,7 +108,7 @@ const TopBar: React.FC<{ onOpenSidebar: () => void; sidebarOpen?: boolean }> = (
                         className="tap-target px-2.5 py-1 text-xs rounded border border-line-strong bg-raised text-ink hover:bg-hover transition-colors whitespace-nowrap"
                     >
                         <span aria-hidden="true" className="mr-1">{'⇄'}</span>
-                        {PORTAL === 'admin' ? 'Self-service' : 'Administration'}
+                        {PORTAL === 'admin' ? 'Self-service' : 'Management Console'}
                     </a>
                 )}
             </div>

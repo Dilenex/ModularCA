@@ -157,7 +157,7 @@ describe('docs catalog: the navigation shows only what the account may read', ()
         expect(labels(OPERATOR)).toEqual([
             'Overview', 'Quick Start', 'Quick Start: self-service',
             'Authentication', 'Certificates', 'Certificate Requests', 'CA Management', 'Profiles', 'Protocols',
-            'Admin UI', 'User UI',
+            'Management Console', 'User UI',
             'Auth Flow', 'Certificate Issuance', 'CA Hierarchy', 'Space Model',
         ]);
     });

@@ -27,6 +27,10 @@ namespace ModularCA.Shared.Models.Issuance;
 /// The profile's configured ISO-8601 maximum as written, or null when it is unset — in which case
 /// the effective value is <c>P1Y</c>, the default every issuance path applies.
 /// </param>
+/// <param name="CertProfileValidityPeriodDefault">
+/// The profile's effective default validity, the one a request that names no expiry is issued
+/// for; null when it has none, and the maximum then applies.
+/// </param>
 /// <param name="IssuingCaName">The CA that would sign, or null when the signing profile has no CA.</param>
 /// <param name="IssuingCaNotAfter">That CA certificate's own expiry, or null when unresolved.</param>
 /// <param name="SpaceName">The owning space, or null when the signing profile has no CA.</param>
@@ -42,6 +46,7 @@ public sealed record ValidityCeilingPreflight(
     string SigningProfileName,
     string CertProfileName,
     string? CertProfileValidityPeriodMax,
+    string? CertProfileValidityPeriodDefault,
     string? IssuingCaName,
     DateTime? IssuingCaNotAfter,
     string? SpaceName,

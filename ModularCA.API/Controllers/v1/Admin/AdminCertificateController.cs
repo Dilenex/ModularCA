@@ -812,7 +812,8 @@ public class AdminCertificateController(
     /// <paramref name="spaceId"/>) and counted in the database, so each count equals the list it links
     /// to: the states, the expiring bands of whole local days, active certificates by key, the expiry
     /// timeline, the counts per issuing CA and the recently issued and revoked certificates
-    /// (<see cref="CertificateInventoryCounts.SummarizeAsync"/>).
+    /// (<see cref="CertificateInventoryCounts.SummarizeAsync"/>), and how many of them are a CA's
+    /// service certificates (<see cref="InfrastructureCertificates.CountServiceCertificatesAsync"/>).
     /// </summary>
     /// <param name="caId">Optional issuing-CA filter (same semantics as the certificate list).</param>
     /// <param name="spaceId">Optional space filter (same semantics as the certificate list).</param>
@@ -845,6 +846,7 @@ public class AdminCertificateController(
         var summary = await CertificateInventoryCounts.SummarizeAsync(query, await IssuingCaMapAsync(), caNames,
             raw => { var (algorithm, keySize, _) = ParseKeyInfo(raw); return (algorithm, keySize); },
             DateTime.UtcNow, zone, zoneName, HttpContext?.RequestAborted ?? default);
+        summary.ServiceCertificates = await InfrastructureCertificates.CountServiceCertificatesAsync(_dbContext, query, HttpContext?.RequestAborted ?? default);
         return Ok(summary);
     }
 
@@ -1046,7 +1048,9 @@ public class AdminCertificateController(
     /// Initiates renewal of an existing certificate by creating a new CSR request
     /// pre-filled with the same subject, SANs, cert profile, and signing profile.
     /// Requires CaOperator authorization and verifies certificate access ownership.
-    /// The audit record names the serial in its stored form, however it was typed.
+    /// The audit record names the serial in its stored form, however it was typed. A certificate
+    /// under a profile the system keeps for its own certificates is refused before any request is
+    /// written (<see cref="ModularCA.Core.Services.InfrastructureCertProfiles.EnsureRequestableAsync"/>, 400 <c>MCA-CFG-025</c>).
     /// </summary>
     /// <param name="serial">The serial number of the certificate to renew.</param>
     /// <returns>The new request ID for tracking the renewal.</returns>
@@ -1100,6 +1104,9 @@ public class AdminCertificateController(
 
         if (certProfileId == null || signingProfileId == null)
             return BadRequest(new { error = "Cannot determine certificate or signing profile for renewal." });
+
+        // A certificate under a profile the system keeps for its own is renewed by the system, not by a request.
+        await ModularCA.Core.Services.InfrastructureCertProfiles.EnsureRequestableAsync(_dbContext, certProfileId, HttpContext.RequestAborted);
 
         // Carry forward key parameters from the original request when available
         var keyAlgorithm = originalRequest?.KeyAlgorithm ?? string.Empty;

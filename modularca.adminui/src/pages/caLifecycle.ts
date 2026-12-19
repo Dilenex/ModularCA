@@ -101,6 +101,8 @@ export interface CaCryptoperiod {
     certificateNotAfter?: string | null;
     daysRemaining?: number | null;
     latestIssuedNotAfter?: string | null;
+    /** True when that latest certificate is one of the CA's own service certificates (OCSP responder, TSA, CMP signer). */
+    latestIssuedIsServiceCertificate?: boolean;
     longestProfileValidityDays?: number | null;
     longestProfileName?: string | null;
     /** True when the CA has no end-entity profile with a maximum and the one shown is one of its own infrastructure profiles. */
@@ -154,15 +156,19 @@ export function cryptoperiodRows(period: CaCryptoperiod | null | undefined): Cry
             value: typeof left === 'number' ? (left < 0 ? `${end} (expired ${daysPhrase(left)} ago)` : `${end} (in ${daysPhrase(left)})`) : end,
         });
     }
+    // Two different reaches, labeled so they do not read as a contradiction: what it issued counts
+    // its own service certificates, which end with the CA; the profile figure counts end-entity profiles.
     const latest = day(period.latestIssuedNotAfter);
     rows.push({
         label: 'Latest expiry it has issued',
-        value: latest || 'No unexpired certificate',
-        hint: 'The latest end of validity among the unexpired, unrevoked certificates issued under this key.',
+        value: latest ? `${latest}${period.latestIssuedIsServiceCertificate ? ' (a service certificate)' : ''}` : 'No unexpired certificate',
+        hint: period.latestIssuedIsServiceCertificate
+            ? 'The latest end of validity among the unexpired, unrevoked certificates issued under this key. It is one of the CA\'s own service certificates (OCSP responder, TSA, CMP signer), which end with the CA.'
+            : 'The latest end of validity among the unexpired, unrevoked certificates issued under this key.',
     });
     if (typeof period.longestProfileValidityDays === 'number')
         rows.push({
-            label: period.longestProfileIsInfrastructure ? 'Longest validity its profiles allow (infrastructure only)' : 'Longest validity its profiles allow',
+            label: period.longestProfileIsInfrastructure ? 'Longest validity its service certificate profiles allow' : 'Longest validity its end-entity profiles allow',
             value: `${daysPhrase(period.longestProfileValidityDays)}${period.longestProfileName ? ` (${period.longestProfileName})` : ''}`,
             hint: period.longestProfileIsInfrastructure
                 ? 'No end-entity profile linked to this CA sets a maximum. This is one of the CA\'s own infrastructure profiles (OCSP responder, timestamp, CMP signer), whose certificates are issued to end with the CA\'s.'

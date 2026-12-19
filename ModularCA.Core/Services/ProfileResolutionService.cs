@@ -300,6 +300,7 @@ public class ProfileResolutionService : IProfileResolutionService
         ExtendedKeyUsages = effective.ExtendedKeyUsages,
         ValidityPeriodMin = effective.ValidityPeriodMin,
         ValidityPeriodMax = effective.ValidityPeriodMax,
+        ValidityPeriodDefault = effective.ValidityPeriodDefault,
         AllowedKeyAlgorithms = effective.AllowedKeyAlgorithms,
         AllowedKeySizes = effective.AllowedKeySizes,
         AllowedSignatureAlgorithms = effective.AllowedSignatureAlgorithms,
@@ -349,7 +350,9 @@ public class ProfileResolutionService : IProfileResolutionService
     /// <summary>
     /// What makes <paramref name="childProfileId"/> looser than the profile it inherits from, judged
     /// against that parent's effective values (<see cref="EffectiveParentOfAsync(CertProfileEntity, CancellationToken)"/>),
-    /// so a limit the parent only inherits from further up binds the child too.
+    /// so a limit the parent only inherits from further up binds the child too. A default validity
+    /// outside the child's own effective limits is reported as the save refuses it
+    /// (<see cref="ValidityDefaultRule.Problem"/>).
     /// </summary>
     /// <inheritdoc />
     public async Task<List<string>> ValidateCertProfileInheritanceAsync(Guid childProfileId)
@@ -387,6 +390,12 @@ public class ProfileResolutionService : IProfileResolutionService
         ValidateMinDuration(child.ValidityPeriodMin, parent.ValidityPeriodMin,
             "ValidityPeriodMin", errors);
 
+        // ValidityPeriodDefault: within the child's own effective limits, as the save refuses it.
+        var effective = MergeCertProfiles(child, parent);
+        if (ValidityDefaultRule.Problem(child.ValidityPeriodDefault, child.Name, child.IsCaProfile,
+                effective.ValidityPeriodMin, effective.ValidityPeriodMax) is string defaultProblem)
+            errors.Add($"ValidityPeriodDefault: {defaultProblem}");
+
         // JSON array subset checks
         ValidateJsonArraySubset(child.KeyUsages, parent.KeyUsages,
             "KeyUsages", errors, BuildUsageComparisonKey("Standard"));
@@ -410,7 +419,8 @@ public class ProfileResolutionService : IProfileResolutionService
     /// <summary>
     /// What makes <paramref name="childProfileId"/> looser than the request profile it inherits from,
     /// judged against that parent's effective values (<see cref="EffectiveParentOfAsync(RequestProfileEntity, CancellationToken)"/>).
-    /// A required approval count of 0 inherits the parent's, as resolution reads it, and is not an error.
+    /// A required approval count of 0 inherits the parent's, as resolution reads it, and is not an error. A child
+    /// may list the parent's default beside its allowed list (<see cref="AllowedWithDefault"/>).
     /// </summary>
     /// <inheritdoc />
     public async Task<List<string>> ValidateRequestProfileInheritanceAsync(Guid childProfileId)
@@ -439,8 +449,8 @@ public class ProfileResolutionService : IProfileResolutionService
             return errors;
         }
 
-        // AllowedCertProfileIds: child must be subset of parent
-        ValidateJsonArraySubset(child.AllowedCertProfileIds, parent.AllowedCertProfileIds,
+        // AllowedCertProfileIds: child must be a subset of what the parent designates
+        ValidateJsonArraySubset(child.AllowedCertProfileIds, AllowedWithDefault(parent),
             "AllowedCertProfileIds", errors);
 
         // RequiredApprovalCount: child must be >= parent (stricter); 0 inherits the parent's.
@@ -472,6 +482,7 @@ public class ProfileResolutionService : IProfileResolutionService
             ExtendedKeyUsages = entity.ExtendedKeyUsages,
             ValidityPeriodMin = entity.ValidityPeriodMin,
             ValidityPeriodMax = entity.ValidityPeriodMax,
+            ValidityPeriodDefault = entity.ValidityPeriodDefault,
             AllowedKeyAlgorithms = entity.AllowedKeyAlgorithms,
             AllowedKeySizes = entity.AllowedKeySizes,
             AllowedSignatureAlgorithms = entity.AllowedSignatureAlgorithms,
@@ -518,7 +529,8 @@ public class ProfileResolutionService : IProfileResolutionService
     /// parent (system) profile. If a CA profile attempts to weaken a constraint,
     /// the stricter parent value is used and a warning is logged. The expiry warning settings
     /// follow <see cref="ExpiryWarningRule.Merge"/>: clamped the same way unless the child declares
-    /// <see cref="CertProfileEntity.ExpiryWarningOverridesParent"/>.
+    /// <see cref="CertProfileEntity.ExpiryWarningOverridesParent"/>. The default validity is the
+    /// child's, or the parent's when the child sets none, held within the merged minimum and maximum.
     /// </summary>
     private EffectiveCertProfile MergeCertProfiles(CertProfileEntity child, CertProfileEntity parent)
     {
@@ -574,6 +586,14 @@ public class ProfileResolutionService : IProfileResolutionService
         var mergedValidityMin = MergeNullableString(child.ValidityPeriodMin, parent.ValidityPeriodMin, nameof(EffectiveCertProfile.ValidityPeriodMin), sources);
         mergedValidityMin = ClampMinDuration(mergedValidityMin, parent.ValidityPeriodMin,
             nameof(EffectiveCertProfile.ValidityPeriodMin), child.Id, parent.Id);
+
+        // The default is the child's or the parent's, held within the merged limits: a child's
+        // default is bounded by its own effective maximum and minimum, not by the parent's default.
+        var mergedValidityDefault = MergeNullableString(child.ValidityPeriodDefault, parent.ValidityPeriodDefault, nameof(EffectiveCertProfile.ValidityPeriodDefault), sources);
+        mergedValidityDefault = ClampMaxDuration(mergedValidityDefault, mergedValidityMax,
+            nameof(EffectiveCertProfile.ValidityPeriodDefault), child.Id, parent.Id);
+        mergedValidityDefault = ClampMinDuration(mergedValidityDefault, mergedValidityMin,
+            nameof(EffectiveCertProfile.ValidityPeriodDefault), child.Id, parent.Id);
 
         // CLM-002: Enforce JSON array subset — child must be a subset of parent
         var mergedKeyAlgorithms = ClampJsonArraySubset(
@@ -637,6 +657,7 @@ public class ProfileResolutionService : IProfileResolutionService
             // String fields: merge with fallback to parent
             ValidityPeriodMin = mergedValidityMin,
             ValidityPeriodMax = mergedValidityMax,
+            ValidityPeriodDefault = mergedValidityDefault,
             CtLogIds = MergeNullableString(child.CtLogIds, parent.CtLogIds, nameof(EffectiveCertProfile.CtLogIds), sources),
 
             // JSON array fields — clamped above
@@ -663,7 +684,9 @@ public class ProfileResolutionService : IProfileResolutionService
     /// where child overrides take precedence and unset child fields inherit from parent.
     /// CLM-002: Enforces that CA request profile overrides are equal or stricter than
     /// the parent. If a CA profile attempts to weaken a constraint, the stricter parent
-    /// value is used and a warning is logged.
+    /// value is used and a warning is logged. The allowed certificate profiles are held to the
+    /// parent's allowed list plus its default (<see cref="AllowedWithDefault"/>); a child list none
+    /// of which the parent designates takes that set rather than an empty, unrestricted list.
     /// </summary>
     private EffectiveRequestProfile MergeRequestProfiles(RequestProfileEntity child, RequestProfileEntity parent)
     {
@@ -689,10 +712,12 @@ public class ProfileResolutionService : IProfileResolutionService
             effectiveApprovalCount = parent.RequiredApprovalCount;
         }
 
-        // CLM-002: Enforce AllowedCertProfileIds — child must be a subset of parent
+        // CLM-002: Enforce AllowedCertProfileIds — child must be a subset of what the parent
+        // designates: its allowed list and, when that list is not empty, its default. A child list
+        // nothing of which survives takes that set, never an empty (unrestricted) list.
         var mergedCertProfileIds = ClampJsonArraySubset(
             MergeJsonArray(child.AllowedCertProfileIds, parent.AllowedCertProfileIds, nameof(EffectiveRequestProfile.AllowedCertProfileIds), sources),
-            parent.AllowedCertProfileIds, nameof(EffectiveRequestProfile.AllowedCertProfileIds), child.Id, parent.Id);
+            AllowedWithDefault(parent), nameof(EffectiveRequestProfile.AllowedCertProfileIds), child.Id, parent.Id);
 
         var result = new EffectiveRequestProfile
         {
@@ -739,6 +764,30 @@ public class ProfileResolutionService : IProfileResolutionService
             child.RequiredApprovalCount > 0 ? "overridden" : "inherited";
 
         return result;
+    }
+
+    /// <summary>
+    /// The certificate profiles <paramref name="parent"/> lets a child list: its allowed list, with
+    /// its default added when that list is not empty. An empty list stays empty, which means no
+    /// restriction; an unreadable one is returned as it is.
+    /// </summary>
+    internal static string AllowedWithDefault(RequestProfileEntity parent)
+    {
+        var allowed = parent.AllowedCertProfileIds;
+        if (parent.DefaultCertProfileId is not Guid designatedDefault || string.IsNullOrWhiteSpace(allowed) || allowed.Trim() == "[]")
+            return allowed;
+        try
+        {
+            var items = JsonSerializer.Deserialize<List<string>>(allowed) ?? [];
+            if (items.Count == 0 || items.Any(i => string.Equals(i, designatedDefault.ToString(), StringComparison.OrdinalIgnoreCase)))
+                return allowed;
+            items.Add(designatedDefault.ToString());
+            return JsonSerializer.Serialize(items);
+        }
+        catch (JsonException)
+        {
+            return allowed;
+        }
     }
 
     /// <summary>

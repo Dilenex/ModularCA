@@ -52,6 +52,13 @@ public class ProfileUserModel
 
     /// <summary>How it uses the profile, in a few words ("ACME", "OCSP Responder certificate", "default").</summary>
     public string? Detail { get; set; }
+
+    /// <summary>
+    /// Whether the user is a protocol switched off, for its CA or instance-wide, or the default of
+    /// a protocol switched off instance-wide: it issues nothing now, yet still names the profile
+    /// and keeps it from deletion.
+    /// </summary>
+    public bool Off { get; set; }
 }
 
 /// <summary>The values of <see cref="ProfileUserModel.Kind"/>.</summary>

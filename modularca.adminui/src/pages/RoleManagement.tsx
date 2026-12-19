@@ -1,153 +1,123 @@
 import React, { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import type { NoticeInput } from '@shared/notifications/notice';
-import { errorNotice } from '@shared-auth/api/notices';
+import { errorNotice, STEP_UP_CANCELLED } from '@shared-auth/api/notices';
 import { apiGet, apiPostWithMfa, apiDeleteWithMfa } from '../api/client';
 import { useToast } from '@shared/context/ToastContext';
 import { useStepUp } from '../components/StepUpMfaContext';
 import { Tag } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
+import { InlineNotice } from '@shared/components/InlineNotice';
 import ConfirmModal from '../components/ConfirmModal';
 import { DataTable, DataTableColumn, DataTableBulkAction } from '@shared/components/DataTable';
 import { NewButton } from '@shared/components/NewButton';
+import { FieldHint, inputClass, labelClass } from '@shared/components/forms';
+import { actionButton, actionButtonPrimary } from '@shared/components/actionButtons';
 import { StepUpOps } from '@shared/generated';
+import { catalogByArea, roleSummary, type CapabilityCatalog } from './accessText';
+import { deleteRolesText, holdersText } from './roleModel';
 
-/// <summary>
-/// Returns the display category for a capability string.
-/// </summary>
-function capabilityCategory(cap: string): string {
-    if (cap.startsWith('cert.')) return 'Certificate';
-    if (cap.startsWith('profile.')) return 'Profile';
-    if (cap.startsWith('token.')) return 'Token';
-    if (cap.startsWith('ca.')) return 'CA';
-    return 'Admin';
-}
-
-
-interface RoleSummary {
+/** A role as the list returns it. */
+export interface RoleSummary {
     id: string;
     name: string;
     description: string;
     isBuiltIn: boolean;
     spaceId: string | null;
     capabilityCount: number;
+    capabilityNames?: string[];
+    groupCount?: number;
+    userCount?: number;
     createdAt: string;
 }
 
-interface RoleCapability {
-    id: string;
-    capability: string;
-    resourceType: string | null;
-    resourceId: string | null;
-}
+/** What a role is, against a group's base role: shown above the list. */
+const ROLES_EXPLAINED = {
+    title: 'Roles reach people through groups',
+    detail: 'A role is a named set of capabilities. Each group has a base role, its template, and may be given extra roles on its page; members hold them where the group applies.',
+};
 
-interface RoleDetail {
-    id: string;
-    name: string;
-    description: string;
-    isBuiltIn: boolean;
-    spaceId: string | null;
-    createdAt: string;
-    capabilities: RoleCapability[];
-}
-
-/* ── read-only drawer (fetches role detail incl. capabilities) ───────────────── */
-const RoleDrawer: React.FC<{ role: RoleSummary }> = ({ role }) => {
-    const [detail, setDetail] = useState<RoleDetail | null>(null);
-    const [detailError, setDetailError] = useState<string | null>(null);
-    useEffect(() => {
-        let cancelled = false;
-        setDetail(null);
-        setDetailError(null);
-        apiGet<RoleDetail>(`/api/v1/admin/roles/${role.id}`)
-            .then((d) => { if (!cancelled) setDetail(d); })
-            .catch((err) => { if (!cancelled) setDetailError(err.message || 'request failed'); });
-        return () => { cancelled = true; };
-    }, [role.id]);
-    const caps: RoleCapability[] = detail?.capabilities || [];
+/* ── read-only drawer: what the role gives and who holds it ──────────────────── */
+const RoleDrawer: React.FC<{ role: RoleSummary; catalog: CapabilityCatalog | null }> = ({ role, catalog }) => {
+    const held = new Set(role.capabilityNames ?? []);
     return (
-        <div className="text-sm">
-            <DetailField label="Name" value={role.name} mono />
-            <DetailField label="Description" value={role.description || '-'} />
-            <DetailField label="Type" value={role.isBuiltIn ? 'Built-in' : 'Custom'} />
-            {detail?.spaceId && <DetailField label="Space" value={detail.spaceId} mono />}
-            <div className="mt-3">
-                <span className="text-xs text-ink-muted">Capabilities ({detail ? caps.length : detailError ? 'unavailable' : '…'})</span>
-                <div className="mt-1 space-y-0.5">
-                    {detailError && <span className="text-xs text-crit" role="status">Unavailable: could not load the capability list ({detailError}).</span>}
-                    {detail && caps.length === 0 && <span className="text-xs text-ink-muted">No capabilities.</span>}
-                    {caps.map((c) => (
-                        <div key={c.id} className="text-ink data-mono">
-                            {c.capability}{c.resourceType ? <span className="text-ink-muted"> · {c.resourceType}</span> : null}
-                        </div>
-                    ))}
-                </div>
+        <div className="text-sm space-y-3">
+            <div>
+                <DetailField label="Description" value={role.description || '-'} />
+                <DetailField label="Kind" value={role.isBuiltIn ? 'Built-in: the same on every instance' : 'Custom'} />
+                <DetailField label="Held by" value={holdersText(role.groupCount ?? 0, role.userCount ?? 0)} />
             </div>
-            <p className="text-[11px] text-ink-muted pt-3">Open the full page to edit or manage capabilities.</p>
+            <div className="space-y-2">
+                {catalogByArea(catalog).map((s) => {
+                    const inArea = s.entries.filter((e) => held.has(e.capability));
+                    if (inArea.length === 0) return null;
+                    return (
+                        <div key={s.area}>
+                            <div className="label-caps text-ink-muted">{s.area}</div>
+                            <ul className="text-sm text-ink space-y-1">{inArea.map((e) => <li key={e.capability}>{e.label}</li>)}</ul>
+                        </div>
+                    );
+                })}
+                {held.size === 0 && <p className="text-ink-muted">No capabilities.</p>}
+            </div>
         </div>
     );
 };
 
-/// <summary>
-/// Role management page with a reusable DataTable list, read-only drawer peek, and an editable
-/// detail page at /roles/:id. Built-in roles are read-only.
-/// </summary>
+/**
+ * Roles: every role with a short summary of what it gives, who holds it and whether it is
+ * built-in. A system administrator creates custom roles here and gives them to groups on the
+ * group's page; built-in roles are the same on every instance and cannot be changed.
+ */
 const RoleManagement: React.FC = () => {
     const { showToast } = useToast();
-    // These endpoints carry [RequireStepUp]; the plain api helpers never attach
-    // X-MFA-Token and never retry, so role create/delete always 403'd with an MFA error
-    // and no modal to satisfy it.
     const { requireStepUp } = useStepUp();
     const [roles, setRoles] = useState<RoleSummary[]>([]);
+    const [catalog, setCatalog] = useState<CapabilityCatalog | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
     const [refreshTrigger, setRefreshTrigger] = useState(0);
-    const [search, setSearch] = useState('');
 
     const [showCreate, setShowCreate] = useState(false);
     const [createForm, setCreateForm] = useState({ name: '', description: '' });
     const [creating, setCreating] = useState(false);
+    const [createError, setCreateError] = useState<NoticeInput | null>(null);
 
     const [confirmBulk, setConfirmBulk] = useState<RoleSummary[] | null>(null);
     const [confirmLoading, setConfirmLoading] = useState(false);
+    const [deleteProblems, setDeleteProblems] = useState<string[]>([]);
 
     useEffect(() => {
         let cancelled = false;
         setLoading(true);
         setError(null);
-        apiGet<any>('/api/v1/admin/roles')
-            .then((data) => {
-                if (cancelled) return;
-                setRoles(Array.isArray(data) ? data : (data.items || data.roles || []));
-                setLoading(false);
-            })
-            .catch((err) => {
-                if (!cancelled) {
-                    setError(errorNotice(err, 'Failed to load roles'));
-                    setLoading(false);
-                }
-            });
+        Promise.all([
+            apiGet<any>('/api/v1/admin/roles'),
+            apiGet<CapabilityCatalog>('/api/v1/admin/roles/capability-catalog', { toast: false }).catch(() => null),
+        ]).then(([data, cat]) => {
+            if (cancelled) return;
+            setRoles(Array.isArray(data) ? data : (data.items || data.roles || []));
+            setCatalog(cat);
+            setLoading(false);
+        }).catch((err) => { if (!cancelled) { setError(errorNotice(err, 'Failed to load roles')); setLoading(false); } });
         return () => { cancelled = true; };
     }, [refreshTrigger]);
 
-    const filteredRoles = roles.filter((r) => {
-        if (!search) return true;
-        const s = search.toLowerCase();
-        return (r.name || '').toLowerCase().includes(s) || (r.description || '').toLowerCase().includes(s);
-    });
+    const openCreate = () => { setShowCreate((v) => !v); setCreateForm({ name: '', description: '' }); setCreateError(null); };
 
     const handleCreate = async (e: React.FormEvent) => {
         e.preventDefault();
         setCreating(true);
+        setCreateError(null);
         try {
-            await apiPostWithMfa('/api/v1/admin/roles', {
-                name: createForm.name,
-                description: createForm.description,
-            }, requireStepUp, StepUpOps.CreateRole);
+            const name = createForm.name.trim();
+            await apiPostWithMfa('/api/v1/admin/roles', { name, description: createForm.description }, requireStepUp, StepUpOps.CreateRole);
             setShowCreate(false);
             setCreateForm({ name: '', description: '' });
+            showToast('success', `Role ${name} created. Choose its capabilities on its page.`);
             setRefreshTrigger((t) => t + 1);
         } catch (err: any) {
-            showToast('error', err.message || 'Failed to create role');
+            if (err.message !== STEP_UP_CANCELLED) setCreateError(errorNotice(err, 'The role was not created'));
         } finally {
             setCreating(false);
         }
@@ -156,14 +126,19 @@ const RoleManagement: React.FC = () => {
     const performBulkDelete = async () => {
         if (!confirmBulk) return;
         setConfirmLoading(true);
-        let ok = 0, failed = 0;
+        const problems: string[] = [];
+        let ok = 0;
         try {
             for (const r of confirmBulk) {
                 if (r.isBuiltIn) continue;
-                try { await apiDeleteWithMfa(`/api/v1/admin/roles/${r.id}`, requireStepUp, StepUpOps.DeleteRole, r.id); ok++; } catch { failed++; }
+                try { await apiDeleteWithMfa(`/api/v1/admin/roles/${r.id}`, requireStepUp, StepUpOps.DeleteRole, r.id); ok++; }
+                catch (err: any) {
+                    if (err.message === STEP_UP_CANCELLED) break;
+                    problems.push(`${r.name}: ${err.message || 'refused'}`);
+                }
             }
             if (ok) showToast('success', `Deleted ${ok} role${ok !== 1 ? 's' : ''}.`);
-            if (failed) showToast('error', `${failed} failed to delete.`);
+            setDeleteProblems(problems);
             setRefreshTrigger((t) => t + 1);
         } finally {
             setConfirmLoading(false);
@@ -172,10 +147,14 @@ const RoleManagement: React.FC = () => {
     };
 
     const columns: DataTableColumn<RoleSummary>[] = [
-        { key: 'name', header: 'Name', defaultWidth: 220, minWidth: 140, truncate: false, exportValue: (r) => r.name, render: (r) => <span className="text-ink font-medium truncate">{r.name}</span> },
-        { key: 'description', header: 'Description', defaultWidth: 280, exportValue: (r) => r.description || '', render: (r) => <span className="text-xs text-ink-muted truncate">{r.description || '-'}</span> },
-        { key: 'type', header: 'Type', defaultWidth: 110, truncate: false, exportValue: (r) => (r.isBuiltIn ? 'Built-in' : 'Custom'), render: (r) => <Tag label={r.isBuiltIn ? 'Built-in' : 'Custom'} /> },
-        { key: 'capabilities', header: 'Capabilities', defaultWidth: 120, exportValue: (r) => (r.capabilityCount ?? 0), render: (r) => <span className="text-xs text-ink-muted">{r.capabilityCount ?? 0}</span> },
+        { key: 'name', header: 'Name', defaultWidth: 200, minWidth: 140, truncate: false, exportValue: (r) => r.name, render: (r) => <span className="text-ink font-medium truncate">{r.name}</span> },
+        { key: 'gives', header: 'Gives', defaultWidth: 420, truncate: false, exportValue: (r) => roleSummary(r.capabilityNames ?? [], catalog?.capabilities ?? []),
+            render: (r) => <span className="text-xs text-ink whitespace-normal">{roleSummary(r.capabilityNames ?? [], catalog?.capabilities ?? [])}</span> },
+        { key: 'held', header: 'Held by', defaultWidth: 170, exportValue: (r) => holdersText(r.groupCount ?? 0, r.userCount ?? 0),
+            render: (r) => <Link to={`/roles/${r.id}#held-by`} className="text-xs text-accent-ink hover:underline">{holdersText(r.groupCount ?? 0, r.userCount ?? 0)}</Link> },
+        { key: 'kind', header: 'Kind', defaultWidth: 90, truncate: false, exportValue: (r) => (r.isBuiltIn ? 'Built-in' : 'Custom'),
+            render: (r) => (r.isBuiltIn ? <Tag label="Built-in" /> : <span className="text-xs text-ink-muted">Custom</span>) },
+        { key: 'description', header: 'Description', defaultWidth: 260, defaultHidden: true, exportValue: (r) => r.description || '', render: (r) => <span className="text-xs text-ink-muted truncate">{r.description || '-'}</span> },
     ];
 
     const bulkActions: DataTableBulkAction<RoleSummary>[] = [
@@ -185,67 +164,60 @@ const RoleManagement: React.FC = () => {
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
             <h1 className="text-xl font-semibold text-ink">Roles</h1>
+            <InlineNotice severity="info" notice={ROLES_EXPLAINED} className="max-w-3xl" />
 
-            {/* Create Role Form */}
             {showCreate && (
-                <form onSubmit={handleCreate} className="bg-raised border border-line rounded-lg p-4 space-y-3">
-                    <h3 className="text-sm font-semibold text-ink">New Role</h3>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                        <input
-                            type="text"
-                            placeholder="Role name (e.g., certificate-manager)"
-                            required
-                            value={createForm.name}
-                            onChange={(e) => setCreateForm({ ...createForm, name: e.target.value })}
-                            className="px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink placeholder-ink-faint focus:outline-none focus:border-accent"
-                        />
-                        <input
-                            type="text"
-                            placeholder="Description"
-                            value={createForm.description}
-                            onChange={(e) => setCreateForm({ ...createForm, description: e.target.value })}
-                            className="px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink placeholder-ink-faint focus:outline-none focus:border-accent"
-                        />
+                <form onSubmit={handleCreate} className="bg-raised border border-line rounded-lg p-4 space-y-3 max-w-3xl">
+                    <h3 className="text-sm font-semibold text-ink">New role</h3>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                            <label htmlFor="role-name" className={labelClass}>Name</label>
+                            <input id="role-name" type="text" required maxLength={100} value={createForm.name}
+                                onChange={(e) => setCreateForm({ ...createForm, name: e.target.value })} className={inputClass} />
+                        </div>
+                        <div>
+                            <label htmlFor="role-description" className={labelClass}>Description (optional)</label>
+                            <input id="role-description" type="text" maxLength={500} value={createForm.description}
+                                onChange={(e) => setCreateForm({ ...createForm, description: e.target.value })} className={inputClass} />
+                        </div>
                     </div>
-                    <button
-                        type="submit"
-                        disabled={creating}
-                        className="px-4 py-2 text-sm bg-ok text-on-accent rounded hover:bg-ok-hover disabled:opacity-50 transition-colors"
-                    >
-                        {creating ? 'Creating...' : 'Create'}
-                    </button>
+                    <FieldHint>A new role holds nothing. Choose its capabilities on its page, then give it to a group.</FieldHint>
+                    {createError && <InlineNotice notice={createError} />}
+                    <div className="flex gap-2">
+                        <button type="submit" disabled={creating || !createForm.name.trim()} className={actionButtonPrimary}>{creating ? 'Creating…' : 'Create role'}</button>
+                        <button type="button" onClick={openCreate} className={actionButton}>Cancel</button>
+                    </div>
                 </form>
             )}
 
-            <input type="text" placeholder="Search by name or description..." value={search} onChange={(e) => setSearch(e.target.value)}
-                className="w-full max-w-md px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink placeholder-ink-faint focus:outline-none focus:border-accent" />
+            {deleteProblems.length > 0 && (
+                <InlineNotice severity="warning" onDismiss={() => setDeleteProblems([])} notice={{ title: 'Some roles were not deleted', items: deleteProblems }} />
+            )}
 
             <DataTable<RoleSummary>
                 tableId="roles"
-                toolbarAction={<NewButton what="role" open={showCreate} onClick={() => setShowCreate(!showCreate)} />}
+                toolbarAction={<NewButton what="role" open={showCreate} onClick={openCreate} />}
                 title="Roles"
-                rows={filteredRoles}
+                rows={roles}
                 rowKey={(r) => r.id}
                 loading={loading}
                 error={error}
-                empty={search ? 'No roles match this search' : 'No roles found'}
+                findable
+                empty="No roles."
                 columns={columns}
                 selectable
+                rowSelectable={(r) => !r.isBuiltIn}
                 bulkActions={bulkActions}
                 exportFileName="roles"
-                renderDrawer={(r) => <RoleDrawer role={r} />}
+                renderDrawer={(r) => <RoleDrawer role={r} catalog={catalog} />}
                 drawerTitle={(r) => r.name}
                 detailPath={(r) => `/roles/${r.id}`}
             />
 
             <ConfirmModal
                 isOpen={!!confirmBulk}
-                title="Delete Roles"
-                message={confirmBulk ? (() => {
-                    const deletable = confirmBulk.filter((r) => !r.isBuiltIn).length;
-                    const skipped = confirmBulk.length - deletable;
-                    return `Delete ${deletable} role${deletable !== 1 ? 's' : ''}?${skipped ? ` ${skipped} built-in role${skipped !== 1 ? 's' : ''} will be skipped.` : ''} This cannot be undone.`;
-                })() : ''}
+                title="Delete roles"
+                message={confirmBulk ? deleteRolesText(confirmBulk) : ''}
                 confirmLabel="Delete"
                 loading={confirmLoading}
                 onConfirm={performBulkDelete}
@@ -256,6 +228,3 @@ const RoleManagement: React.FC = () => {
 };
 
 export default RoleManagement;
-
-export { capabilityCategory };
-export type { RoleSummary, RoleCapability, RoleDetail };

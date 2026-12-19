@@ -167,8 +167,8 @@ const RequestProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
     );
 
     const p = profile ?? {};
-    // An instance-wide profile is read-only without CertRevoke at system scope, as the server requires.
-    const readOnly = !isNew && !mayChangeProfile(isUnboundRequestProfile(p), can(Capabilities.CertRevoke));
+    // An instance-wide profile is read-only without CaManage at system scope, as the server requires.
+    const readOnly = !isNew && !mayChangeProfile(isUnboundRequestProfile(p), can(Capabilities.CaManage));
     const dnRules: any[] = p.subjectDnRules || [];
     const title = isNew ? 'New request profile' : p.name;
 

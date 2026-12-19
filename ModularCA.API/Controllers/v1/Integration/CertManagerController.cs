@@ -61,7 +61,11 @@ public class CertManagerController : ControllerBase
     /// validates it against the specified (or default) certificate and signing profiles,
     /// issues the certificate, and returns the signed certificate and CA chain in base64 PEM format.
     /// A PQC Only refusal (a key or a CA chain that is not post-quantum) is 400 with its
-    /// <c>MCA-POL</c> code; any other issuance failure stays 500.
+    /// <c>MCA-POL</c> code; any other issuance failure stays 500. A certificate profile the
+    /// system keeps for its own certificates is 400 with <c>MCA-CFG-025</c> before the request row
+    /// is written (<see cref="ModularCA.Core.Services.InfrastructureCertProfiles.RequestRefusalAsync"/>).
+    /// Without a duration the certificate gets the profile's default validity, or with none the
+    /// length it was given before 0.4.7 (<see cref="ModularCA.Core.Services.UnnamedExpiry"/>).
     /// </summary>
     /// <param name="request">The signing request containing the CSR and metadata.</param>
     /// <returns>The signed certificate and CA certificate in base64 PEM format.</returns>
@@ -120,6 +124,10 @@ public class CertManagerController : ControllerBase
         if (certProfile == null)
             return BadRequest(new { error = $"Certificate profile not found: {certProfileId}" });
 
+        // A profile the system keeps for its own certificates is refused before the request row is written.
+        if (await ModularCA.Core.Services.InfrastructureCertProfiles.RequestRefusalAsync(_db, certProfile.Id, HttpContext.RequestAborted) is string serviceProfile)
+            return BadRequest(new { error = serviceProfile, code = ModularCA.Shared.Errors.ErrorCodes.InfrastructureProfileAsDefault });
+
         // Resolve signing profile from config default
         var signingProfileId = _config.CertManager.DefaultSigningProfileId;
         if (signingProfileId == null)
@@ -134,9 +142,9 @@ public class CertManagerController : ControllerBase
         if (spaceCheck != null)
             return spaceCheck;
 
-        // Calculate validity period
+        // The duration asked for, or the expiry for one that names none (UnnamedExpiry).
         var notBefore = DateTime.UtcNow;
-        DateTime notAfter;
+        DateTime? notAfter;
 
         if (!string.IsNullOrWhiteSpace(request.Duration))
         {
@@ -147,9 +155,7 @@ public class CertManagerController : ControllerBase
         }
         else
         {
-            // Fall back to profile max validity
-            var maxValidity = Iso8601ParserUtil.ParseIso8601(certProfile.ValidityPeriodMax ?? "P1Y");
-            notAfter = notBefore.Add(maxValidity);
+            notAfter = await ModularCA.Core.Services.UnnamedExpiry.NotAfterAsync(_db, certProfile, notBefore, HttpContext.RequestAborted);
         }
 
         // Create the CSR entity in the database

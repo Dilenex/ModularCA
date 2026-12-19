@@ -34,8 +34,9 @@ public class PublicEnrollmentController(
 {
     /// <summary>
     /// Validates an enrollment token and returns the enrollment context (CA name, cert profile info,
-    /// subject restrictions) so the client can render an enrollment form. Without a signing profile
-    /// the CA name shown is the default CA's (<see cref="CaResolverService.DefaultCandidates"/>).
+    /// subject restrictions) so the client can render an enrollment form. The CA name is the
+    /// token's own CA's; for a token made before 0.4.7 without a signing profile it is the default
+    /// CA's (<see cref="CaResolverService.DefaultCandidates"/>), as it was.
     /// </summary>
     [HttpGet("{token}")]
     public async Task<IActionResult> GetEnrollmentInfo(string token)
@@ -58,6 +59,9 @@ public class PublicEnrollmentController(
             certProfileDescription = cp?.Description;
         }
 
+        if (entity.NamedTarget && entity.CertificateAuthorityId != null)
+            caName = await TokenCaNameAsync(entity);
+
         if (entity.SigningProfileId != null)
         {
             var sp = await db.SigningProfiles.AsNoTracking()
@@ -65,7 +69,7 @@ public class PublicEnrollmentController(
             signingProfileName = sp?.Name;
 
             // Try to resolve the CA name from the signing profile's issuer
-            if (sp?.IssuerId != null)
+            if (caName == null && sp?.IssuerId != null)
             {
                 var caCert = await db.Certificates.AsNoTracking()
                     .FirstOrDefaultAsync(c => c.CertificateId == sp.IssuerId);
@@ -104,8 +108,16 @@ public class PublicEnrollmentController(
     /// issues the certificate (or queues it for approval), and returns the PEM certificate chain.
     /// The enrollment token is consumed (one use deducted) on successful submission, and only when
     /// it is scoped to the CA that will issue, the signing profile's issuer
-    /// (<see cref="EnrollmentTokenService.ScopeRefusal"/>). A token without profiles falls back to
-    /// its own CA's protocol configuration, or to the default CA's when it names no CA.
+    /// (<see cref="EnrollmentTokenService.ScopeRefusal"/>). A token made from 0.4.7 on
+    /// (<see cref="EnrollmentTokenEntity.NamedTarget"/>) issues under exactly the signing,
+    /// certificate and request profiles it names; one restricted to another protocol is refused
+    /// first, and what it names is checked again before it is spent (<see cref="NamedTargetRefusalAsync"/>,
+    /// 503 on a refusal). A token made before keeps the earlier resolution
+    /// (<see cref="LegacyProfilesAsync"/>) until it expires, is used up or is revoked; a request
+    /// profile it names that no longer exists is a 503 too, and so is, for either kind of token, a
+    /// certificate profile the system keeps for its own certificates
+    /// (<see cref="InfrastructureCertProfiles.WhyInfrastructureAsync"/>), refused before the token
+    /// is spent. The request row records the token's id.
     /// Returns 400 on invalid token or CSR input, and on a key the system key policy refuses
     /// (MCA-POL-000), which is checked before the token is spent and again at issuance; 503 when
     /// the operator has not finished configuring a CA or enrollment profile (setup incomplete);
@@ -188,45 +200,32 @@ public class PublicEnrollmentController(
             return BadRequest(new { error = $"Enrollment rejected: {sanFailure}." });
         }
 
-        // Resolve profiles: token's explicit profiles take priority, then fall back to default CA config
         Guid signingProfileId;
         Guid certProfileId;
+        Guid? requestProfileId;
 
-        if (entity.SigningProfileId != null && entity.CertProfileId != null)
+        if (entity.NamedTarget)
         {
-            signingProfileId = entity.SigningProfileId.Value;
-            certProfileId = entity.CertProfileId.Value;
+            // A token made from 0.4.7 on names everything it issues under, and nothing is chosen
+            // for it here. One restricted to another protocol is refused before anything is read.
+            if (!EnrollmentTokenService.ProtocolAccepts(entity.Protocol, EnrollmentTokenService.QrProtocol))
+            {
+                await AuditRejectionAsync(entity, subject, $"Enrollment token is restricted to protocol '{entity.Protocol}'.");
+                return BadRequest(new { error = $"Enrollment token is restricted to protocol '{entity.Protocol}'" });
+            }
+            if (entity.SigningProfileId is not Guid namedSigning || entity.CertProfileId is not Guid namedCert || entity.RequestProfileId is not Guid namedRequest)
+            {
+                await AuditRejectionAsync(entity, subject, "The enrollment token names no signing, certificate or request profile.");
+                return StatusCode(503, new { error = "This enrollment token names no profiles to issue under. Ask the administrator for a new one." });
+            }
+            (signingProfileId, certProfileId, requestProfileId) = (namedSigning, namedCert, namedRequest);
         }
         else
         {
-            // Fall back to a protocol configuration of the token's own CA, or, for a token bound
-            // to no CA, of the default CA.
-            var defaultCa = entity.CertificateAuthorityId != null
-                ? await db.CertificateAuthorities.AsNoTracking()
-                    .FirstOrDefaultAsync(ca => ca.Id == entity.CertificateAuthorityId && ca.IsEnabled)
-                : await CaResolverService.DefaultCandidates(db.CertificateAuthorities.AsNoTracking()).FirstOrDefaultAsync();
-
-            if (defaultCa == null)
-            {
-                await AuditRejectionAsync(entity, subject, "No enabled Certificate Authority is configured.");
-                return StatusCode(503, new { error = "No enabled Certificate Authority is configured. The system is not ready to accept enrollments." });
-            }
-
-            // Try to find a protocol config with profiles, preferring EST as the most common enrollment protocol
-            var protocolConfig = await db.CaProtocolConfigs.AsNoTracking()
-                .Where(c => c.CaId == defaultCa.Id && c.IsEnabled &&
-                            c.SigningProfileId != null && c.CertProfileId != null)
-                .OrderByDescending(c => c.Protocol == "EST")
-                .FirstOrDefaultAsync();
-
-            if (protocolConfig?.SigningProfileId == null || protocolConfig?.CertProfileId == null)
-            {
-                await AuditRejectionAsync(entity, subject, "No signing or certificate profile is configured for enrollment.", defaultCa);
-                return StatusCode(503, new { error = "No signing or certificate profile is configured for enrollment. The system is not ready to accept enrollments." });
-            }
-
-            signingProfileId = entity.SigningProfileId ?? protocolConfig.SigningProfileId.Value;
-            certProfileId = entity.CertProfileId ?? protocolConfig.CertProfileId.Value;
+            var legacy = await LegacyProfilesAsync(entity, subject);
+            if (legacy.Refusal != null)
+                return legacy.Refusal;
+            (signingProfileId, certProfileId, requestProfileId) = (legacy.SigningProfileId, legacy.CertProfileId, entity.RequestProfileId);
         }
 
         var signingProfile = await db.SigningProfiles.FindAsync(signingProfileId);
@@ -252,13 +251,29 @@ public class PublicEnrollmentController(
             return StatusCode(503, new { error = "Configured certificate profile not found. The system is not ready to accept enrollments." });
         }
 
+        // What a token names is checked again here, before anything is spent: the CA or a profile
+        // may have changed since it was made.
+        var unusable = entity.NamedTarget
+            ? await NamedTargetRefusalAsync(issuingCa.Id, certProfile.Id, requestProfileId!.Value)
+            : requestProfileId is Guid legacyRequestProfile && !await db.RequestProfiles.AsNoTracking().AnyAsync(p => p.Id == legacyRequestProfile)
+                ? "The request profile the token names no longer exists."
+                : null;
+        // A token made before 0.4.7, or one whose profile became one the system keeps for its own
+        // certificates since, is refused before it is spent or any row is written.
+        unusable ??= await InfrastructureCertProfiles.WhyInfrastructureAsync(db, certProfile);
+        if (unusable != null)
+        {
+            await AuditRejectionAsync(entity, subject, unusable, issuingCa);
+            return StatusCode(503, new { error = "This enrollment token can no longer be used: what it issues under has changed. Ask the administrator for a new one." });
+        }
+
         // Validate against request profile if one is configured on the token
         bool requireApproval = false;
         string? subjectOverrides = null;
-        if (entity.RequestProfileId != null)
+        if (requestProfileId != null)
         {
             var (isValid, error, modifiedSubject) = await requestProfileValidation
-                .ValidateAsync(entity.RequestProfileId.Value, subject, sanJson);
+                .ValidateAsync(requestProfileId.Value, subject, sanJson);
             if (!isValid)
             {
                 await AuditRejectionAsync(entity, subject, $"Request profile: {error ?? "validation failed"}", issuingCa);
@@ -271,7 +286,7 @@ public class PublicEnrollmentController(
             // child can set RequireApproval=false under a parent that requires it, and the
             // inheritance clamp never runs — so anonymous token enrollment would issue without
             // the approval the parent policy mandates.
-            var requestProfile = await profileResolution.ResolveRequestProfileAsync(entity.RequestProfileId.Value);
+            var requestProfile = await profileResolution.ResolveRequestProfileAsync(requestProfileId.Value);
             if (requestProfile.RequireApproval)
                 requireApproval = true;
 
@@ -308,9 +323,11 @@ public class PublicEnrollmentController(
             CertProfile = certProfile,
             SigningProfileId = signingProfileId,
             SigningProfile = signingProfile,
-            RequestProfileId = entity.RequestProfileId,
-            SubjectOverrides = subjectOverrides
+            RequestProfileId = requestProfileId,
+            SubjectOverrides = subjectOverrides,
+            EnrollmentTokenId = entity.Id,
         };
+        ModularCA.Core.Services.Journal.IssuanceNotes.TakeUsedEnrollmentTokenId(db);
 
         db.CertificateRequests.Add(csrEntity);
         await db.SaveChangesAsync();
@@ -332,10 +349,9 @@ public class PublicEnrollmentController(
             });
         }
 
-        // Issue the certificate immediately
-        var maxValidity = Iso8601ParserUtil.ParseIso8601(certProfile.ValidityPeriodMax ?? "P1Y");
+        // Issue the certificate immediately; the client names no expiry (UnnamedExpiry).
         var notBefore = DateTime.UtcNow;
-        var notAfter = notBefore.Add(maxValidity);
+        var notAfter = await UnnamedExpiry.NotAfterAsync(db, certProfile, notBefore);
 
         string certPem;
         try
@@ -377,10 +393,96 @@ public class PublicEnrollmentController(
             certificatePem = certPem,
             serialNumber = issuedCert?.SerialNumber,
             subject = issuedCert?.SubjectDN,
-            notBefore,
-            notAfter
+            notBefore = issuedCert?.NotBefore ?? notBefore,
+            notAfter = issuedCert?.NotAfter
         });
     }
+
+    /// <summary>The profiles a token made before 0.4.7 issues under, or the refusal that ends the enrollment.</summary>
+    /// <param name="SigningProfileId">The signing profile.</param>
+    /// <param name="CertProfileId">The certificate profile.</param>
+    /// <param name="Refusal">The answer to give instead, already audited; null when the profiles were found.</param>
+    private sealed record LegacyProfiles(Guid SigningProfileId, Guid CertProfileId, IActionResult? Refusal);
+
+    /// <summary>
+    /// The resolution a token made before 0.4.7 (<see cref="EnrollmentTokenEntity.NamedTarget"/>
+    /// false) keeps until it expires, is used up or is revoked, unchanged: the token's own signing
+    /// and certificate profiles when it names both; otherwise an enabled protocol configuration
+    /// with both profiles, EST first, of the token's own CA, or of the default CA when the token
+    /// names no CA, with the token's own profile taking the place of either one it names. A token
+    /// made since never reaches this.
+    /// </summary>
+    /// <param name="entity">The token.</param>
+    /// <param name="subject">The requested subject, for the audit of a refusal.</param>
+    private async Task<LegacyProfiles> LegacyProfilesAsync(EnrollmentTokenEntity entity, string? subject)
+    {
+        if (entity.SigningProfileId != null && entity.CertProfileId != null)
+            return new LegacyProfiles(entity.SigningProfileId.Value, entity.CertProfileId.Value, null);
+
+        var defaultCa = entity.CertificateAuthorityId != null
+            ? await db.CertificateAuthorities.AsNoTracking()
+                .FirstOrDefaultAsync(ca => ca.Id == entity.CertificateAuthorityId && ca.IsEnabled)
+            : await CaResolverService.DefaultCandidates(db.CertificateAuthorities.AsNoTracking()).FirstOrDefaultAsync();
+
+        if (defaultCa == null)
+        {
+            await AuditRejectionAsync(entity, subject, "No enabled Certificate Authority is configured.");
+            return new LegacyProfiles(default, default,
+                StatusCode(503, new { error = "No enabled Certificate Authority is configured. The system is not ready to accept enrollments." }));
+        }
+
+        var protocolConfig = await db.CaProtocolConfigs.AsNoTracking()
+            .Where(c => c.CaId == defaultCa.Id && c.IsEnabled &&
+                        c.SigningProfileId != null && c.CertProfileId != null)
+            .OrderByDescending(c => c.Protocol == "EST")
+            .FirstOrDefaultAsync();
+
+        if (protocolConfig?.SigningProfileId == null || protocolConfig?.CertProfileId == null)
+        {
+            await AuditRejectionAsync(entity, subject, "No signing or certificate profile is configured for enrollment.", defaultCa);
+            return new LegacyProfiles(default, default,
+                StatusCode(503, new { error = "No signing or certificate profile is configured for enrollment. The system is not ready to accept enrollments." }));
+        }
+
+        return new LegacyProfiles(entity.SigningProfileId ?? protocolConfig.SigningProfileId.Value,
+            entity.CertProfileId ?? protocolConfig.CertProfileId.Value, null);
+    }
+
+    /// <summary>
+    /// Why a token made from 0.4.7 on can no longer issue under what it names, or null when it
+    /// can: its CA is disabled, or its certificate is missing, revoked or outside its validity;
+    /// the certificate profile is no longer a leaf profile of the CA's scope that is not kept for
+    /// the system's own certificates; the request profile is gone or bound to another CA; or the
+    /// request profile does not allow the certificate profile
+    /// (<see cref="EnrollmentTokenRules.CertProfileRefusalAsync"/>). The reason goes to the audit,
+    /// never to the anonymous caller.
+    /// </summary>
+    /// <param name="caId">The CA that would issue: the signing profile's issuer.</param>
+    /// <param name="certProfileId">The certificate profile the token names.</param>
+    /// <param name="requestProfileId">The request profile the token names.</param>
+    private async Task<string?> NamedTargetRefusalAsync(Guid caId, Guid certProfileId, Guid requestProfileId)
+    {
+        var ca = await db.CertificateAuthorities.AsNoTracking().Include(c => c.Certificate).FirstOrDefaultAsync(c => c.Id == caId);
+        if (ca == null || !ca.IsEnabled)
+            return "The CA the token names is disabled or gone.";
+        if (ca.Certificate == null || ca.Certificate.Revoked)
+            return "The CA's certificate is missing or revoked.";
+        var now = DateTime.UtcNow;
+        if (ModularCA.Shared.Enrollment.ProtocolRunnability.ValidityOf(ca.Certificate) is { } validity && (now < validity.NotBefore || now > validity.NotAfter))
+            return "The CA's certificate is outside its validity.";
+        if (!await EnrollmentTokenRules.CertProfileUsableAsync(db, ca, certProfileId))
+            return "The certificate profile the token names is no longer one this CA can issue under.";
+        if (!await EnrollmentTokenRules.RequestProfileUsableAsync(db, ca, requestProfileId))
+            return "The request profile the token names no longer exists or is bound to another CA.";
+        return await EnrollmentTokenRules.CertProfileRefusalAsync(db, requestProfileId, certProfileId);
+    }
+
+    /// <summary>The name of the CA a token is bound to, or null when it is bound to none or that CA is gone.</summary>
+    /// <param name="entity">The token.</param>
+    private async Task<string?> TokenCaNameAsync(EnrollmentTokenEntity entity)
+        => entity.CertificateAuthorityId is Guid caId
+            ? await db.CertificateAuthorities.AsNoTracking().Where(c => c.Id == caId).Select(c => c.Name).FirstOrDefaultAsync()
+            : null;
 
     /// <summary>
     /// Why the CSR's public key is refused by the system key policy
@@ -435,7 +537,8 @@ public class PublicEnrollmentController(
     /// <summary>
     /// Serves a minimal, mobile-friendly HTML enrollment page for the given token.
     /// This standalone page validates the token, accepts a CSR paste, and returns the issued certificate.
-    /// Without a signing profile the CA name shown is the default CA's (<see cref="CaResolverService.DefaultCandidates"/>).
+    /// The CA name shown is the token's own CA's; for a token made before 0.4.7 without a signing
+    /// profile it is the default CA's (<see cref="CaResolverService.DefaultCandidates"/>), as it was.
     /// </summary>
     [HttpGet("{token}/page")]
     [Produces("text/html")]
@@ -456,7 +559,9 @@ public class PublicEnrollmentController(
             certType = cp?.Name ?? "Certificate";
         }
 
-        if (entity.SigningProfileId != null)
+        if (entity.NamedTarget && await TokenCaNameAsync(entity) is string tokenCaName)
+            caName = tokenCaName;
+        else if (entity.SigningProfileId != null)
         {
             var sp = await db.SigningProfiles.AsNoTracking()
                 .FirstOrDefaultAsync(p => p.Id == entity.SigningProfileId);

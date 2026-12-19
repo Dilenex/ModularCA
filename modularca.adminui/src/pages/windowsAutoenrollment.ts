@@ -12,10 +12,91 @@ import { explainMsaeFailure, type MsaeAuditRow } from './msaeRefusals';
 /** The key of the step that is information for the operator rather than a check. */
 export const CLIENT_STEP = 'client-policy';
 
-/** The checks, in order: every step but the information one. */
+/** The checks, in order: every step but the information one and the blocking conditions. */
 export function checkSteps(steps: readonly MsaeReadinessStep[]): MsaeReadinessStep[] {
-    return steps.filter((s) => s.state !== 'Info');
+    return steps.filter((s) => s.state !== 'Info' && s.state !== 'Blocked');
 }
+
+/**
+ * The conditions that stop enrollment and are set elsewhere, not steps to take on this page:
+ * today PQC Only. Shown apart from the checklist, with where they are set.
+ */
+export function blockingConditions(steps: readonly MsaeReadinessStep[]): MsaeReadinessStep[] {
+    return steps.filter((s) => s.state === 'Blocked');
+}
+
+/** What a blocking condition is called in the summary line. */
+const BLOCKED_BY: Record<string, string> = { 'pqc-only': 'PQC Only' };
+
+/**
+ * The summary line above the checklist: ready, or not ready and why, the conditions that block
+ * first and then every step not done, in parts ("not ready: blocked by PQC Only; 5 to do, 2
+ * waiting on earlier steps, 1 to check"). The server's `ready` decides; the counts only say why.
+ */
+export function readinessSummary(readiness: Pick<MsaeReadiness, 'caName' | 'ready' | 'steps'>): string {
+    if (readiness.ready) return `${readiness.caName} is ready for Windows autoenrollment.`;
+    const blocked = blockingConditions(readiness.steps).map((s) => BLOCKED_BY[s.key] ?? s.title);
+    const checks = checkSteps(readiness.steps);
+    const count = (state: MsaeReadinessStep['state']) => checks.filter((s) => s.state === state).length;
+    const toDo = count('Fail');
+    const waiting = count('Skip');
+    const toCheck = count('Warn');
+    const open = [
+        ...(toDo > 0 ? [`${toDo} to do`] : []),
+        ...(waiting > 0 ? [`${waiting} waiting on ${waiting === 1 ? 'an earlier step' : 'earlier steps'}`] : []),
+        ...(toCheck > 0 ? [`${toCheck} to check`] : []),
+    ].join(', ');
+    const why = [...(blocked.length > 0 ? [`blocked by ${blocked.join(' and ')}`] : []), ...(open ? [open] : [])].join('; ');
+    return why ? `${readiness.caName} is not ready: ${why}.` : `${readiness.caName} is not ready.`;
+}
+
+/** The step a waiting step depends on, by key, where the server's order alone does not say it. */
+const WAITS_ON: Record<string, string> = { 'realm-keys': 'realms', 'enrollment-identity': 'realms' };
+
+/**
+ * For a step that waits on an earlier one (state Skip), the number of that step in the checklist
+ * (1-based, as the page numbers `checks`): the step it depends on when known, else the nearest
+ * earlier step not met. Null for any other step, or when no such step is found.
+ */
+export function waitsOnStep(step: Pick<MsaeReadinessStep, 'key' | 'state'>, checks: readonly Pick<MsaeReadinessStep, 'key' | 'state'>[]): number | null {
+    if (step.state !== 'Skip') return null;
+    const at = checks.findIndex((s) => s.key === step.key);
+    const known = WAITS_ON[step.key];
+    const index = known
+        ? checks.findIndex((s) => s.key === known)
+        : checks.slice(0, Math.max(at, 0)).map((s, i) => ({ s, i })).reverse().find(({ s }) => s.state === 'Fail' || s.state === 'Warn')?.i ?? -1;
+    return index >= 0 ? index + 1 : null;
+}
+
+/** The tag of a step's state, as the checklist shows it; a waiting step names the step it waits on. */
+export function stepTag(step: Pick<MsaeReadinessStep, 'key' | 'state'>, checks: readonly Pick<MsaeReadinessStep, 'key' | 'state'>[]): string {
+    switch (step.state) {
+        case 'Pass': return 'Done';
+        case 'Warn': return 'Check';
+        case 'Fail': return 'To do';
+        case 'Blocked': return 'Blocked';
+        case 'Skip': {
+            const n = waitsOnStep(step, checks);
+            return n ? `Waits on step ${n}` : 'Waits on an earlier step';
+        }
+        default: return '';
+    }
+}
+
+/** A time as the console writes it, without seconds: "Dec 18, 2026, 05:00 PM". */
+export function consoleDateTime(iso: string | null | undefined): string {
+    if (!iso) return '-';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    return d.toLocaleString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+/**
+ * Whether the client details box ("Clients point at this policy service") starts open: only once
+ * the CA is ready, since before then there is nothing for a client to point at. It can be opened
+ * by hand at any time.
+ */
+export const clientDetailsOpenByDefault = (readiness: Pick<MsaeReadiness, 'ready'>): boolean => readiness.ready;
 
 /** Whether a step is done (met, or not applicable) and so shown on one line. */
 export function isDone(step: Pick<MsaeReadinessStep, 'state'>): boolean {

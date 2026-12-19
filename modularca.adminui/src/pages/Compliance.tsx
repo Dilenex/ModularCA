@@ -243,12 +243,12 @@ const Compliance: React.FC = () => {
         { key: 'type', header: 'Type', defaultWidth: 180, sortable: true, exportValue: (v) => v.type, render: (v) => <span className="text-ink whitespace-nowrap" title={v.type}>{findingTypeLabel(v.type)}</span> },
         { key: 'description', header: 'Description', defaultWidth: 300, minWidth: 200, exportValue: (v) => v.description, render: (v) => <span className="text-ink-muted truncate" title={v.description}>{truncate(v.description, 80)}</span> },
         { key: 'certificate', header: 'Certificate', defaultWidth: 240, exportValue: (v) => displaySerial(v.certificateSerial ?? ''), render: (v) => <span className="data-mono text-ink-muted truncate" title={displaySerial(v.certificateSerial ?? '')}>{displaySerial(v.certificateSerial ?? '') || '—'}</span> },
-        { key: 'detectedAt', header: 'Detected', defaultWidth: 180, sortable: true, exportValue: (v) => listDate(v.detectedAt), render: (v) => <span className="text-ink-muted whitespace-nowrap">{listDate(v.detectedAt)}</span> },
+        { key: 'detectedAt', header: 'Detected', dateTime: true, defaultWidth: 180, sortable: true, exportValue: (v) => listDate(v.detectedAt), render: (v) => <span className="text-ink-muted whitespace-nowrap">{listDate(v.detectedAt)}</span> },
         ...(state === 'accepted' ? [
             { key: 'acceptedUntil', header: 'Accepted until', defaultWidth: 150, exportValue: (v: ComplianceFinding) => (v.acceptedUntil ? localDay(v.acceptedUntil) : 'No end date'), render: (v: ComplianceFinding) => <span className="text-ink-muted whitespace-nowrap">{v.acceptedUntil ? localDay(v.acceptedUntil) : 'No end date'}</span> },
         ] : []),
         ...(state === 'closed' ? [
-            { key: 'resolvedAt', header: 'Closed', defaultWidth: 180, exportValue: (v: ComplianceFinding) => listDate(v.resolvedAt), render: (v: ComplianceFinding) => <span className="text-ink-muted whitespace-nowrap">{listDate(v.resolvedAt)}</span> },
+            { key: 'resolvedAt', header: 'Closed', dateTime: true, defaultWidth: 180, exportValue: (v: ComplianceFinding) => listDate(v.resolvedAt), render: (v: ComplianceFinding) => <span className="text-ink-muted whitespace-nowrap">{listDate(v.resolvedAt)}</span> },
         ] : []),
         ...(canAct && state !== 'closed' ? [
             { key: 'actions', header: '', defaultWidth: 110, align: 'right' as const, truncate: false, hideable: false, render: (v: ComplianceFinding) => {

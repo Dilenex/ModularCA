@@ -1,3 +1,5 @@
+import { CA_MANAGE, CERT_VIEW, USER_MANAGE, type Gate } from './gates';
+
 /**
  * Page matching for the global search. Pure, so the test project covers it.
  *
@@ -15,6 +17,27 @@ export interface SearchablePage {
 
 export interface PageHit extends SearchablePage {
     score: number;
+}
+
+/** Which record searches the viewer has, beside the page search everyone has. */
+export interface RecordSearches {
+    certificates: boolean;
+    cas: boolean;
+    users: boolean;
+}
+
+/** The record searches a viewer has in the console: each needs the gate of the page it opens. */
+export function recordSearches(allows: (gate: Gate) => boolean): RecordSearches {
+    return { certificates: allows(CERT_VIEW), cas: allows(CA_MANAGE), users: allows(USER_MANAGE) };
+}
+
+/**
+ * The search box's placeholder: pages always, then only the records this viewer's search
+ * actually looks up, so it never promises users to someone who cannot search them.
+ */
+export function searchPlaceholder(records: RecordSearches): string {
+    const kinds = ['pages', records.certificates && 'certificates', records.cas && 'CAs', records.users && 'users'].filter(Boolean);
+    return `Search ${kinds.join(', ')}…  (Ctrl+K)`;
 }
 
 export function searchPages<T extends SearchablePage>(pages: T[], query: string, limit = 8): Array<T & PageHit> {

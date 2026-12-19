@@ -274,6 +274,8 @@ public static class StepUpOps
     public const string CreateEnrollmentSecret = "create-enrollment-secret";
     /// <summary>Creating an ACME external account binding key.</summary>
     public const string CreateEabKey = "create-eab-key";
+    /// <summary>An administrator deactivating an ACME account, which its client can no longer use.</summary>
+    public const string DeactivateAcmeAccount = "deactivate-acme-account";
     /// <summary>Creating, changing or deleting another user's access badge.</summary>
     public const string ManageUserBadge = "manage-user-badge";
     /// <summary>Creating a space.</summary>
@@ -363,7 +365,7 @@ public static class StepUpOps
         WebAuthnRegister, WebAuthnDelete,
         MtlsEnroll, MtlsDelete,
         EnableSpace, DisableSpace, UpdateSpaceSettings, ChangePqcOnly,
-        RestartAuditChain, RevokeSshCert, CreateEnrollmentSecret, CreateEabKey, ManageUserBadge,
+        RestartAuditChain, RevokeSshCert, CreateEnrollmentSecret, CreateEabKey, DeactivateAcmeAccount, ManageUserBadge,
         CreateSpace, CreateCertProfile, CreateRequestProfile, CreateSigningProfile, ApproveRequest, RejectRequest,
         ManageSshLoginNames, SignSshCert,
         RetireCert, UndoRetireCert,

@@ -27,7 +27,7 @@ export const adminServiceUrls: ApiEndpoint[] = [
         method: 'PUT',
         path: '/api/v1/admin/ca-service-urls/{caCertificateId}',
         summary: 'Update service URLs for a CA certificate.',
-        auth: 'Authorize (CaOperator)',
+        auth: 'Authorize (CaAdmin)',
         category: 'Admin CA Service URLs',
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
@@ -39,7 +39,7 @@ export const adminServiceUrls: ApiEndpoint[] = [
         method: 'DELETE',
         path: '/api/v1/admin/ca-service-urls/{caCertificateId}',
         summary: 'Delete service URL configuration for a CA certificate.',
-        auth: 'Authorize (CaOperator)',
+        auth: 'Authorize (CaAdmin)',
         category: 'Admin CA Service URLs',
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },

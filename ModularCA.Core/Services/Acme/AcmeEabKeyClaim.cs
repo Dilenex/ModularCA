@@ -4,7 +4,8 @@ using ModularCA.Database;
 namespace ModularCA.Core.Services.Acme;
 
 /// <summary>
-/// Spends an ACME external account binding key (RFC 8555 §7.3.4) on one account. A key binds one
+/// Spends an ACME external account binding key (RFC 8555 §7.3.4) on one account, and erases its
+/// material: a key that has bound an account is never used again, so nothing of it is kept. A key binds one
 /// account: of several new-account requests that present the same key at once, every one can pass
 /// the check that it is unused, so the key is claimed with a conditional UPDATE and only the
 /// request whose UPDATE changes the row may go on. On PostgreSQL a second UPDATE of the row waits
@@ -15,7 +16,8 @@ public static class AcmeEabKeyClaim
 {
     /// <summary>
     /// Marks EAB key <paramref name="eabKeyId"/> used at <paramref name="nowUtc"/> if, and only if,
-    /// it is not used yet. Returns whether this call claimed it; false means another request did.
+    /// it is not used yet, and erases its material, sealed or in the clear, in the same statement,
+    /// so a rolled-back claim puts both back. Returns whether this call claimed it; false means another request did.
     /// The in-memory provider, which cannot execute ExecuteUpdate, gets a tracked check-and-set
     /// with no such guarantee; it serves the unit tests only.
     /// </summary>
@@ -31,7 +33,9 @@ public static class AcmeEabKeyClaim
                 .Where(k => k.Id == eabKeyId && !k.IsUsed)
                 .ExecuteUpdateAsync(s => s
                     .SetProperty(k => k.IsUsed, true)
-                    .SetProperty(k => k.UsedAt, (DateTime?)nowUtc), ct) == 1;
+                    .SetProperty(k => k.UsedAt, (DateTime?)nowUtc)
+                    .SetProperty(k => k.HmacKey, (string?)null)
+                    .SetProperty(k => k.HmacKeyWrapped, (string?)null), ct) == 1;
             if (claimed)
                 await QueueSpentFactAsync(db, eabKeyId, nowUtc, ct);
             return claimed;
@@ -42,6 +46,8 @@ public static class AcmeEabKeyClaim
             return false;
         key.IsUsed = true;
         key.UsedAt = nowUtc;
+        key.HmacKey = null;
+        key.HmacKeyWrapped = null;
         await db.SaveChangesAsync(ct);
         return true;
     }

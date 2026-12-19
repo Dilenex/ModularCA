@@ -213,7 +213,14 @@ namespace ModularCA.API.Controllers.v1.Admin
 
         /// <summary>
         /// Issues a certificate from an approved CSR. Enforces space access and profile.use
-        /// capability checks before delegating to the issuance service.
+        /// capability checks before delegating to the issuance service. A person's request under a
+        /// certificate profile the system keeps for its own certificates is refused, whenever it
+        /// was made (<see cref="InfrastructureCertProfiles.EnsureRequestableAsync"/>, 400
+        /// <c>MCA-CFG-025</c>); a CA's own certificates are issued from its page instead. A request
+        /// the system wrote for one of its own certificates (flagged
+        /// <see cref="ModularCA.Shared.Entities.CertRequestEntity.IsInfrastructureCert"/>) is refused outright, 409
+        /// <c>MCA-RES-017</c> (<see cref="CaServiceCertificates.ServiceRequestRefusal"/>): the
+        /// paths that write such rows issue them through the issuance service, never through here.
         /// </summary>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
         [HttpPost("issue")]
@@ -230,18 +237,23 @@ namespace ModularCA.API.Controllers.v1.Admin
             if (fenceResult != null)
                 return fenceResult;
 
-            // Enforce profile.use capability on both the cert profile and signing profile
-            var profileCheck = await EnforceProfileUseForCsrAsync(_currentUser.User.Id, req.CsrId);
-            if (profileCheck != null)
-                return profileCheck;
-
             // Fall back to the window recorded when the request was submitted. An issuer who
             // passes an explicit window still wins; this only fills in what was asked for.
             var requested = await _dbContext.CertificateRequests
                 .AsNoTracking()
                 .Where(c => c.Id == req.CsrId)
-                .Select(c => new { c.RequestedNotBefore, c.RequestedNotAfter })
+                .Select(c => new { c.RequestedNotBefore, c.RequestedNotAfter, c.CertProfileId, c.IsInfrastructureCert })
                 .FirstOrDefaultAsync();
+            if (requested?.IsInfrastructureCert == true)
+                throw CaServiceCertificates.ServiceRequestRefusal();
+
+            // Enforce profile.use capability on both the cert profile and signing profile
+            var profileCheck = await EnforceProfileUseForCsrAsync(_currentUser.User.Id, req.CsrId);
+            if (profileCheck != null)
+                return profileCheck;
+
+            if (requested != null)
+                await InfrastructureCertProfiles.EnsureRequestableAsync(_dbContext, requested.CertProfileId, HttpContext.RequestAborted);
 
             // HonourSpacePolicy: this is the interactive admin path, so a space configured to
             // refuse over-long validity refuses here rather than handing back a certificate quietly
@@ -476,6 +488,38 @@ namespace ModularCA.API.Controllers.v1.Admin
             });
         }
 
+        /// <summary>
+        /// Refuses a reissue, from this console, of a certificate issued under a profile the system
+        /// keeps for its own certificates (<see cref="InfrastructureCertProfiles.EnsureRequestableAsync"/>).
+        /// The certificate is named by id, serial or the request that issued it; the profile is the
+        /// request's, or the certificate's when no request is found. A certificate a CA uses now is
+        /// left to the issuance service, whose refusal (<c>MCA-RES-017</c>) names the CA's page.
+        /// </summary>
+        private async Task EnsureReissuableProfileAsync(Guid? certificateId, string? serial, Guid? csrId)
+        {
+            Guid? certId = certificateId;
+            Guid? profileId = null;
+            if (csrId is Guid requestId)
+            {
+                var row = await _dbContext.CertificateRequests.AsNoTracking().Where(c => c.Id == requestId)
+                    .Select(c => new { c.IssuedCertificateId, c.CertProfileId }).FirstOrDefaultAsync(HttpContext.RequestAborted);
+                (certId, profileId) = (row?.IssuedCertificateId, row?.CertProfileId);
+            }
+            else
+            {
+                var cert = certId is Guid id
+                    ? await _dbContext.Certificates.AsNoTracking().FirstOrDefaultAsync(c => c.CertificateId == id, HttpContext.RequestAborted)
+                    : string.IsNullOrWhiteSpace(serial) ? null : await _dbContext.Certificates.AsNoTracking().ResolveBySerialOrNullAsync(serial);
+                certId = cert?.CertificateId;
+                profileId = cert == null ? null
+                    : await _dbContext.CertificateRequests.AsNoTracking().ThatIssued(cert.CertificateId)
+                        .Select(c => c.CertProfileId).FirstOrDefaultAsync(HttpContext.RequestAborted) ?? cert.CertProfileId;
+            }
+            if (certId is Guid issued && await CaServiceCertificates.UseOfAsync(_dbContext, issued, HttpContext.RequestAborted) != null)
+                return;
+            await InfrastructureCertProfiles.EnsureRequestableAsync(_dbContext, profileId, HttpContext.RequestAborted);
+        }
+
         /// <summary>What the admin issue-with-key answers for an ML-KEM key, which no CSR is made for.</summary>
         internal const string KeyEstablishmentSubmittedMessage =
             "Certificate request submitted with a server-generated ML-KEM key pair. An ML-KEM key cannot sign, so no CSR was made. "
@@ -581,7 +625,9 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// <see cref="AuditActionType.CertificateReissued"/> record after the new cert is
         /// persisted. Enforces space fence, profile.use capability, and step-up MFA before
         /// delegating to the issuance service. A body <c>CertificateId</c> must be empty or
-        /// match the route: the route is what the CA-scoped policy authorized.
+        /// match the route: the route is what the CA-scoped policy authorized. A certificate under
+        /// a profile the system keeps for its own certificates is refused here, as on the serial
+        /// and request routes (<see cref="EnsureReissuableProfileAsync"/>, 400 <c>MCA-CFG-025</c>).
         /// </summary>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
         [HttpPost("{certId:guid}/reissue")]
@@ -609,6 +655,8 @@ namespace ModularCA.API.Controllers.v1.Admin
             var profileCheckReissue = await EnforceProfileUseForCertAsync(_currentUser.User.Id, request.CertificateId, null);
             if (profileCheckReissue != null)
                 return profileCheckReissue;
+
+            await EnsureReissuableProfileAsync(request.CertificateId, null, null);
 
             if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.ReissueCert, request.CertificateId.ToString()))
                 return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
@@ -716,6 +764,8 @@ namespace ModularCA.API.Controllers.v1.Admin
             if (profileCheckReissueSn != null)
                 return profileCheckReissueSn;
 
+            await EnsureReissuableProfileAsync(null, request.SerialNumber, null);
+
             if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.ReissueCert, request.SerialNumber))
                 return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
 
@@ -818,6 +868,8 @@ namespace ModularCA.API.Controllers.v1.Admin
             var profileCheckReissueCsr = await EnforceProfileUseForCsrAsync(_currentUser.User.Id, request.CsrId);
             if (profileCheckReissueCsr != null)
                 return profileCheckReissueCsr;
+
+            await EnsureReissuableProfileAsync(null, null, request.CsrId);
 
             if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.ReissueCert, request.CsrId.ToString()))
                 return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });

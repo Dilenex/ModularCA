@@ -45,6 +45,13 @@ public class CertProfileDto
     public string? ValidityPeriodMax { get; set; }
 
     /// <summary>
+    /// The validity a certificate gets when its request names none, in ISO 8601 duration format
+    /// (e.g., "P365D"). Null means the maximum. Not set on a CA profile or a profile the application
+    /// finds by name.
+    /// </summary>
+    public string? ValidityPeriodDefault { get; set; }
+
+    /// <summary>
     /// JSON array of allowed key algorithms (e.g., ["RSA", "ECDSA"]).
     /// </summary>
     public string AllowedKeyAlgorithms { get; set; } = "[]";
@@ -98,6 +105,12 @@ public class CertProfileDto
     /// inheritance. Such a profile cannot be the one a protocol issues end-entity certificates under.
     /// </summary>
     public bool IsInfrastructure { get; set; }
+
+    /// <summary>
+    /// Whether anything uses the profile now (<see cref="ModularCA.Shared.Models.ProfileUsage.ProfileUsageModel"/>'s
+    /// users and counts, history aside): set on the admin list only, false elsewhere.
+    /// </summary>
+    public bool InUse { get; set; }
 
     /// <summary>
     /// Share of a certificate's lifetime, 1 to 100, that remains when its soft expiry warning

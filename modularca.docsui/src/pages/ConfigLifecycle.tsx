@@ -554,7 +554,16 @@ Acme:
                     archive&rsquo;s install.sh. The installer rehearses the database migrations first: if
                     they would fail, nothing changes and the current version keeps running. The service
                     restarts, and sessions on the node drop for about a minute. The page follows the restart
-                    and shows the outcome. Take a backup first.
+                    and shows the outcome. Take a backup first: the Apply dialog says how old the last
+                    backup of this instance is, or that there is none.
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    Last Update shows the helper&apos;s last result: Installed (green), Refused (amber) or
+                    Failed (red), the versions, its result message, when it finished, whether the helper
+                    verified the signature, and the installer&apos;s output. Earlier Updates lists the runs
+                    before it, from their UpdateApplied and UpdateFailed audit records. Copy fingerprint
+                    copies the release key&apos;s SHA-256, to compare with the one the release page
+                    publishes.
                 </p>
                 <h3 className="text-lg font-semibold text-ink mb-2">Turning it off</h3>
                 <p className="text-ink leading-relaxed mb-3">
@@ -1341,7 +1350,7 @@ PUT  /api/v1/admin/config/ldap-auth
                     Before 0.4.2 each SSH CA key was a plaintext file on the node. Since then the signer holds
                     the keys in a keystore file of its own,{' '}
                     <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">keystores/ssh-ca.keystore</code>, and signs every SSH
-                    certificate itself. The Admin UI guide describes how SSH works now, under SSH: where keys
+                    certificate itself. The Management Console guide describes how SSH works now, under SSH: where keys
                     are held, login names, exact extensions and the revocation list.
                 </p>
 
@@ -1360,7 +1369,7 @@ PUT  /api/v1/admin/config/ldap-auth
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li><span className="font-semibold">SSH CA keys:</span> the keys that will be imported into the signer. A key file that is missing or does not hold its SSH CA&apos;s key refuses the upgrade; put the file in place and run the check again.</li>
                     <li><span className="font-semibold">SSH signing profiles:</span> a note. It lists the signing profiles whose user certificates will carry fewer permits, because none of permit-X11-forwarding, permit-agent-forwarding, permit-port-forwarding, permit-pty and permit-user-rc is added by default any more. To keep a permit, name it in the signing profile&apos;s default extensions.</li>
-                    <li><span className="font-semibold">SSH login names:</span> a note about what a request may name from now on. See Login names in the Admin UI guide.</li>
+                    <li><span className="font-semibold">SSH login names:</span> a note about what a request may name from now on. See Login names in the Management Console guide.</li>
                 </ul>
 
                 <h3 className="text-lg font-semibold text-ink mb-2">The import at first start</h3>

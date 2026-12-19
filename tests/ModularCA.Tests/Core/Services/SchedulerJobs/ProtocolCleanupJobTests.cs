@@ -7,6 +7,7 @@ using ModularCA.Database;
 using ModularCA.Shared.Entities;
 using ModularCA.Shared.Interfaces;
 using ModularCA.Shared.Models.Config;
+using ModularCA.Shared.Utils;
 using ModularCA.Tests.TestUtils;
 using Xunit;
 
@@ -208,5 +209,83 @@ public class ProtocolCleanupJobTests
 
         Assert.Equal(0, result.Total);
         Assert.Empty(audit.Entries);
+    }
+
+    /// <summary>
+    /// A request the system wrote for one of its own certificates whose issuance failed stays
+    /// Approved with no certificate, and nothing issues it later: it is removed once a day old.
+    /// A younger one, an issued one, a Web TLS one (the provisioning at start tries the same row
+    /// again while the signer is out) and an unflagged Approved one are kept.
+    /// </summary>
+    [Fact]
+    public async Task A_day_old_unissued_request_for_a_service_certificate_is_removed_and_the_rest_kept()
+    {
+        var (job, db, audit) = Build();
+        var service = new CertProfileEntity { Id = Guid.NewGuid(), Name = SystemCertProfiles.OcspResponder };
+        var webTls = new CertProfileEntity { Id = Guid.NewGuid(), Name = SystemCertProfiles.WebTls };
+        db.CertProfiles.AddRange(service, webTls);
+        CertRequestEntity Flagged(int ageMinutes, Guid profile, Guid? issued = null)
+        {
+            var r = Request("Approved", ageMinutes, issued: issued);
+            r.IsInfrastructureCert = true;
+            r.CertProfileId = profile;
+            return r;
+        }
+        var leftover = Flagged(25 * 60, service.Id);
+        var pendingLeftover = Flagged(25 * 60, service.Id);
+        pendingLeftover.Status = "Pending";
+        pendingLeftover.RequestorUserId = Guid.NewGuid();
+        var young = Flagged(23 * 60, service.Id);
+        var issued = Flagged(25 * 60, service.Id, issued: Guid.NewGuid());
+        var tls = Flagged(48 * 60, webTls.Id);
+        var person = Request("Approved", 48 * 60, requestor: Guid.NewGuid());
+        db.CertificateRequests.AddRange(leftover, pendingLeftover, young, issued, tls, person);
+        await db.SaveChangesAsync();
+
+        var result = await job.RunOnceAsync(CancellationToken.None);
+
+        Assert.Equal(2, result.ServiceRequests);
+        Assert.Equal(2, result.Total);
+        Assert.Equal(new[] { young.Id, issued.Id, tls.Id, person.Id }.Order(), db.CertificateRequests.Select(r => r.Id).ToList().Order());
+        // The audit row names each request removed, so a failed CA creation leaves its evidence.
+        var (action, details) = Assert.Single(audit.Entries);
+        Assert.Equal("ProtocolCleanupCompleted", action);
+        var named = System.Text.Json.JsonSerializer.Serialize(details);
+        foreach (var removed in new[] { leftover, pendingLeftover })
+            Assert.Contains(removed.Id.ToString(), named);
+        Assert.Contains(SystemCertProfiles.OcspResponder, named);
+        Assert.Contains(leftover.Subject, named);
+    }
+
+    /// <summary>
+    /// A Web TLS request may be the one the provisioning at start still retries, in whatever
+    /// process runs it, and nothing tells when that ended: an unissued one is never removed,
+    /// however old, and whatever Web TLS requests came after it.
+    /// </summary>
+    [Fact]
+    public async Task An_unissued_web_tls_request_is_never_removed()
+    {
+        var (job, db, _) = Build();
+        var webTls = new CertProfileEntity { Id = Guid.NewGuid(), Name = SystemCertProfiles.WebTls };
+        db.CertProfiles.Add(webTls);
+        CertRequestEntity Tls(int ageMinutes)
+        {
+            var r = Request("Approved", ageMinutes);
+            r.IsInfrastructureCert = true;
+            r.CertProfileId = webTls.Id;
+            return r;
+        }
+        var held = Tls(3 * 24 * 60);
+        db.CertificateRequests.Add(held);
+        await db.SaveChangesAsync();
+
+        Assert.Equal(0, (await job.RunOnceAsync(CancellationToken.None)).ServiceRequests);
+        Assert.Single(db.CertificateRequests);
+
+        var later = Tls(2 * 24 * 60);
+        db.CertificateRequests.Add(later);
+        await db.SaveChangesAsync();
+        Assert.Equal(0, (await job.RunOnceAsync(CancellationToken.None)).ServiceRequests);
+        Assert.Equal(2, db.CertificateRequests.Count());
     }
 }

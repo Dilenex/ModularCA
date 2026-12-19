@@ -26,6 +26,7 @@ export const adminCsr: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: 'Object with csrId (GUID) and csr (PEM-encoded CSR string).',
+        notes: 'From 0.4.7 a request under a certificate profile the system keeps for its own certificates (a CA\'s OCSP responder, TSA or CMP signer profile, found by name or by its usage) is refused with 400 and code MCA-CFG-025: a certificate request cannot name a service certificate profile. A CA\'s service certificates are issued on its page.',
     },
     {
         method: 'POST',
@@ -75,13 +76,13 @@ export const adminCsr: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: 'Success confirmation.',
-        notes: 'The CSR must be signed by the key it asks to have certified. One that cannot be read (not a PKCS#10, or a public key that does not decode) is refused with 400 and code MCA-REQ-005; one whose signature does not verify with 400 and code MCA-REQ-001; one over an ML-KEM key, which cannot sign, with 400 and code MCA-REQ-006 (an ML-KEM certificate is requested with a key the CA generates, from POST /api/v1/admin/certificates/issue-with-key). Nothing is stored for any of them. From 0.4.7 the key may be a Composite ML-DSA key: both halves of the signature must verify, and the request is stored with the composite\'s name as its key algorithm and its signature algorithm. The signing profile and the certificate profile must list that name (400, code MCA-PRF-000, otherwise), and the smallest RSA size the certificate profile names applies to the RSA half of a composite.',
+        notes: 'The CSR must be signed by the key it asks to have certified. One that cannot be read (not a PKCS#10, or a public key that does not decode) is refused with 400 and code MCA-REQ-005; one whose signature does not verify with 400 and code MCA-REQ-001; one over an ML-KEM key, which cannot sign, with 400 and code MCA-REQ-006 (an ML-KEM certificate is requested with a key the CA generates, from POST /api/v1/admin/certificates/issue-with-key). Nothing is stored for any of them. From 0.4.7 the key may be a Composite ML-DSA key: both halves of the signature must verify, and the request is stored with the composite\'s name as its key algorithm and its signature algorithm. The signing profile and the certificate profile must list that name (400, code MCA-PRF-000, otherwise), and the smallest RSA size the certificate profile names applies to the RSA half of a composite. From 0.4.7 a request under a certificate profile the system keeps for its own certificates (a CA\'s OCSP responder, TSA or CMP signer profile, found by name or by its usage) is refused with 400 and code MCA-CFG-025: a certificate request cannot name a service certificate profile. A CA\'s service certificates are issued on its page.',
     },
     {
         method: 'POST',
         path: '/api/v1/admin/requests/{id}/approve',
         summary: 'Record an approval for a pending CSR. When the required approval count is met, the CSR transitions to Approved.',
-        auth: 'Authorize (CaOperator)',
+        auth: 'Authorize (cert.approve on the request\'s CA; a system administrator for a request that names no CA)',
         category: 'Admin CSR',
         requestBody: [
             { name: 'comment', type: 'string', required: false, description: 'Optional comment explaining the approval decision' },
@@ -91,7 +92,7 @@ export const adminCsr: ApiEndpoint[] = [
             { name: 'X-MFA-Token', type: 'string', required: false, description: 'Step-up MFA token from /api/v1/auth/mfa/verify-stepup for approve-request, issued for the request id. Required for this operation.' },
         ],
         responseDescription: 'Approval status including message, status (Approved or PartiallyApproved), approvalCount, requiredCount, and selfApproved.',
-        notes: 'Prevents self-approval of own requests unless the caller is a system-super and AllowSystemSuperSelfApproval is on; such a self-approval completes the request whatever its count, and is audited as SelfApproved. Prevents duplicate approvals. Enforces profile.use capability and space isolation.',
+        notes: 'Prevents self-approval of own requests unless the caller is a system-super and AllowSystemSuperSelfApproval is on; such a self-approval completes the request whatever its count, and is audited as SelfApproved. Prevents duplicate approvals. Enforces profile.use capability and space isolation. From 0.4.7 a request under a certificate profile the system keeps for its own certificates (a CA\'s OCSP responder, TSA or CMP signer profile, found by name or by its usage) is refused with 400 and code MCA-CFG-025: a certificate request cannot name a service certificate profile. A CA\'s service certificates are issued on its page. From 0.4.7 a request the system wrote for one of its own certificates (flagged as infrastructure; the console never lists one) is refused with 409 and code MCA-RES-017, whatever its profile: the path that wrote it issues it.',
     },
     {
         method: 'GET',
@@ -114,7 +115,7 @@ export const adminCsr: ApiEndpoint[] = [
         headers: [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
-        responseDescription: 'requiredCount, approvalCount, othersWhoCanApprove (active accounts other than the requester with cert.revoke on the CA and profile.use on its profiles, that have not approved yet), requesterMaySelfApprove, canComplete, and selfApproved.',
+        responseDescription: 'requiredCount, approvalCount, othersWhoCanApprove (active accounts other than the requester with cert.approve on the CA and profile.use on its profiles, that have not approved yet; cert.revoke before 0.4.7), requesterMaySelfApprove, canComplete, and selfApproved.',
         notes: 'Enforces space isolation via the CSR signing profile.',
     },
     {
@@ -137,7 +138,7 @@ export const adminCsr: ApiEndpoint[] = [
         method: 'POST',
         path: '/api/v1/admin/requests/{id}/reject',
         summary: 'Reject a pending certificate signing request with a reason.',
-        auth: 'Authorize (CaOperator)',
+        auth: 'Authorize (cert.approve on the request\'s CA; a system administrator for a request that names no CA)',
         category: 'Admin CSR',
         requestBody: [
             { name: 'reason', type: 'string', required: false, description: 'Reason for the rejection (defaults to Unspecified)' },

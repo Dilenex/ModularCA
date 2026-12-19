@@ -53,7 +53,8 @@ namespace ModularCA.Core.Services
 
         /// <summary>
         /// Resolves the effective cert profile ID using the fallback chain:
-        /// 1. Requester's explicit choice (validated against request profile's AllowedCertProfileIds)
+        /// 1. Requester's explicit choice (validated against request profile's AllowedCertProfileIds;
+        ///    a non-empty list also allows the request profile's default, an empty one allows any)
         /// 2. Protocol config default (CaProtocolConfig.CertProfileId — per CA + protocol)
         /// 3. Request profile default (RequestProfile.DefaultCertProfileId — catch-all)
         /// Returns the resolved cert profile ID, or null if nothing resolved.
@@ -73,7 +74,12 @@ namespace ModularCA.Core.Services
                 {
                     var parsed = JsonSerializer.Deserialize<List<Guid>>(profile.AllowedCertProfileIds ?? "[]");
                     if (parsed != null && parsed.Count > 0)
+                    {
                         allowedIds = parsed;
+                        // The default is a profile the request profile designates, as everywhere else.
+                        if (profile.DefaultCertProfileId is Guid designatedDefault && !allowedIds.Contains(designatedDefault))
+                            allowedIds.Add(designatedDefault);
+                    }
                     requestProfileDefault = profile.DefaultCertProfileId;
                 }
             }

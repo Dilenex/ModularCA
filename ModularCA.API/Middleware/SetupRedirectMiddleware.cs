@@ -5,24 +5,73 @@ namespace ModularCA.API.Middleware;
 
 /// <summary>
 /// Redirects all requests to /setup/ when the system is unconfigured (no CAs exist).
-/// After setup completes, this middleware returns 404 for /setup/ and /api/v1/setup/ routes.
-/// Uses a cached flag to avoid DB queries on every request.
+/// After setup completes, this middleware returns 404 for every /setup path, the wizard's own
+/// files included (which name the version it was built from), and for /api/v1/setup/ routes.
+/// Uses a cached flag to avoid DB queries on every request. It runs twice in the pipeline: once
+/// before the static files for /setup paths alone (<c>setupPathsOnly</c>), so the wizard's
+/// files are never served on a configured instance, and once after them for everything else.
+/// Nothing reaches /setup after configuration legitimately: the wizard loads all its files at
+/// its start, and once initialization succeeds the server restarts into production mode and the
+/// wizard's last page links to the sign-in page.
 /// </summary>
 public class SetupRedirectMiddleware
 {
     private readonly RequestDelegate _next;
     private readonly ILogger<SetupRedirectMiddleware> _logger;
+    private readonly bool _setupPathsOnly;
+    private readonly Func<bool> _setupMode;
     private static bool? _isConfigured;
     private static bool _staleDbWarned;
     private static readonly object _lock = new();
 
     /// <summary>
-    /// Initializes the middleware with the next request delegate in the pipeline.
+    /// Initializes the middleware with the next request delegate in the pipeline. With
+    /// <paramref name="setupPathsOnly"/> it acts on /setup paths alone and passes every other
+    /// request on untouched. <paramref name="setupMode"/> says whether the install is fresh (no
+    /// <c>config/config.yaml</c>); null reads the file.
     /// </summary>
-    public SetupRedirectMiddleware(RequestDelegate next, ILogger<SetupRedirectMiddleware> logger)
+    public SetupRedirectMiddleware(RequestDelegate next, ILogger<SetupRedirectMiddleware> logger, bool setupPathsOnly = false, Func<bool>? setupMode = null)
     {
         _next = next;
         _logger = logger;
+        _setupPathsOnly = setupPathsOnly;
+        _setupMode = setupMode ?? IsSetupMode;
+    }
+
+    /// <summary>
+    /// True for /setup and every path under it, however it is spelled to reach the wizard's files:
+    /// the path is URL-decoded once more (an encoded <c>%2F</c> or <c>%5C</c> is a separator to the
+    /// file provider), split on both <c>/</c> and <c>\</c> with empty and dot segments skipped (the
+    /// static files trim leading separators), and its first segment, cut at <c>;</c> and <c>:</c>
+    /// and with trailing dots and white space dropped, compared without regard to case. A route
+    /// that only begins with the letters, such as <c>/setup-kit</c>, is not one.
+    /// </summary>
+    /// <param name="path">The request path, as the pipeline holds it.</param>
+    public static bool IsSetupPath(string? path)
+    {
+        if (string.IsNullOrEmpty(path))
+            return false;
+        string decoded;
+        try
+        {
+            decoded = Uri.UnescapeDataString(path);
+        }
+        catch (UriFormatException)
+        {
+            decoded = path;
+        }
+        foreach (var raw in decoded.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var segment = raw;
+            var cut = segment.IndexOfAny([';', ':']);
+            if (cut >= 0)
+                segment = segment[..cut];
+            segment = segment.Trim().TrimEnd('.', ' ');
+            if (segment.Length == 0)
+                continue;
+            return segment.Equals("setup", StringComparison.OrdinalIgnoreCase);
+        }
+        return false;
     }
 
     /// <summary>
@@ -48,6 +97,11 @@ public class SetupRedirectMiddleware
     public async Task InvokeAsync(HttpContext context, ModularCADbContext db)
     {
         var path = context.Request.Path.Value ?? "";
+        if (_setupPathsOnly && !IsSetupPath(path))
+        {
+            await _next(context);
+            return;
+        }
 
         // Check cached state, query DB if needed.
         //
@@ -85,10 +139,16 @@ public class SetupRedirectMiddleware
         if (dbUnreadable)
         {
             // config.yaml present → already bootstrapped → let the request through untouched, so
-            // setup routes stay closed. Absent → genuinely a fresh install, fall through to the
-            // normal unconfigured handling below.
-            if (!IsSetupMode())
+            // setup routes stay closed, except the wizard's own pages and files, which are refused
+            // here rather than left to the static files. Absent → genuinely a fresh install, fall
+            // through to the normal unconfigured handling below.
+            if (!_setupMode())
             {
+                if (IsSetupPath(path))
+                {
+                    context.Response.StatusCode = 404;
+                    return;
+                }
                 await _next(context);
                 return;
             }
@@ -104,7 +164,7 @@ public class SetupRedirectMiddleware
         // Stale-DB recovery: if the DB has CAs but on-disk state is fresh (no config.yaml), the
         // previous install left rows behind. Treat this as unconfigured so the wizard loads and
         // can offer the operator a "drop databases" recovery action. Log loudly once.
-        var staleDb = isConfigured && IsSetupMode();
+        var staleDb = isConfigured && _setupMode();
         if (staleDb && !_staleDbWarned)
         {
             lock (_lock)
@@ -169,10 +229,11 @@ public class SetupRedirectMiddleware
         }
         else
         {
-            // Configured: block setup routes
+            // Configured: block setup routes, and the wizard's files, which carry the version it
+            // was built from and are no one's business once it has done its work.
             if (path.StartsWith("/api/v1/setup", StringComparison.OrdinalIgnoreCase)
-                || (path.StartsWith("/setup", StringComparison.OrdinalIgnoreCase)
-                    && !path.Contains('.')))
+                || IsSetupPath(path)
+                || (path.StartsWith("/setup", StringComparison.OrdinalIgnoreCase) && !path.Contains('.')))
             {
                 context.Response.StatusCode = 404;
                 return;

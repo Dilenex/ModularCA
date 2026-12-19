@@ -25,6 +25,7 @@ import { rateLimitMessage } from './rateLimit';
 import { problemNotice } from './notices';
 import { ApiError, parseProblem, type ApiProblem } from './problem';
 import { restoreGateToasts } from './restoreGate';
+import { browserStorage, clearSignedOut, createActivityRecorder, isIdleSignOutEvent, markSignedOutIdle } from './activity';
 import type { NoticeInput, NoticeSeverity } from '@shared/notifications/notice';
 import { noteReported } from '@shared/notifications/reported';
 import { readCsrfCookie as readSharedCsrfCookie } from '@shared/csrf';
@@ -114,12 +115,30 @@ export class SessionRequestTimeoutError extends Error {
     }
 }
 
+/**
+ * Builds an authenticated API client bound to one SPA's basename. It also records the user's
+ * input for the idle timeout (./activity) and reports it with each refresh; input while the access
+ * token is due for renewal refreshes at once, so a page that never polls reports it too. When the
+ * server ends the session for idleness, every tab of the origin outside the sign-in pages goes to
+ * sign-in.
+ */
 export function createAuthClient(config: AuthClientConfig) {
     const basename = config.basename;
     const loginPathConfig = config.loginPath ?? `${basename}/login`;
     const loginPath = () => (typeof loginPathConfig === 'function' ? loginPathConfig() : loginPathConfig);
     const mfaSetupPath = config.mfaSetupPath ?? `${basename}/mfa-setup`;
     const globalToast: ToastFn = config.toast ?? (() => { /* no notifier configured */ });
+
+    const activity = createActivityRecorder(browserStorage, Date.now, () => {
+      if (inRefreshWindow()) refreshIfNeeded().catch(() => undefined);
+    });
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      activity.attach(window);
+      // The sign-in pages (basename '') stay where they are.
+      window.addEventListener('storage', (e) => {
+        if (basename !== '' && isIdleSignOutEvent(e.key, e.newValue)) window.location.href = loginPath();
+      });
+    }
 
     // When served from the same origin (Staging/Release), use empty base (relative paths).
     // In dev mode, use the VITE_API_URL env variable. There is no longer a hardcoded
@@ -156,10 +175,12 @@ export function createAuthClient(config: AuthClientConfig) {
       return exp ? new Date(exp).getTime() : 0;
     }
 
+    /** Stores a session's tokens, from a sign-in or a refresh, and clears the idle sign-out marker. */
     function setTokens(token: string, expiresAt: string, refreshToken: string) {
       localStorage.setItem('authToken', token);
       localStorage.setItem('expiresAt', expiresAt);
       localStorage.setItem('refreshToken', refreshToken);
+      clearSignedOut(browserStorage());
     }
 
     /**
@@ -208,8 +229,10 @@ export function createAuthClient(config: AuthClientConfig) {
 
     /**
      * Rotates `intended` unless another tab already did (stored token changed or the access
-     * token is fresh again; `force` skips the freshness check). Only 400/401/403 end the session;
-     * anything else throws {@link SessionRefreshError} and leaves the shared tokens alone.
+     * token is fresh again; `force` skips the freshness check), reporting how long ago the user's
+     * last input was as `idleMs`. Only 400/401/403 end the session; a 401 `SESSION_IDLE` first leaves the
+     * idle sign-out marker for the sign-in page and the other tabs. Anything else throws
+     * {@link SessionRefreshError} and leaves the shared tokens alone.
      */
     async function rotate(intended: string, force = false): Promise<string | null> {
       const stored = getRefreshToken();
@@ -234,7 +257,7 @@ export function createAuthClient(config: AuthClientConfig) {
             method: 'POST',
             headers: refreshHeaders,
             credentials: 'same-origin',
-            body: JSON.stringify({ refreshToken: stored }),
+            body: JSON.stringify({ refreshToken: stored, idleMs: activity.idleMs() }),
             signal: abort.signal,
           }));
         } catch {
@@ -249,6 +272,12 @@ export function createAuthClient(config: AuthClientConfig) {
         }
 
         if (resp.status === 400 || resp.status === 401 || resp.status === 403) {
+          if (resp.status === 401) {
+            const refusal = await bounded(resp.json()).catch(() => null);
+            if (refusal?.code === 'SESSION_IDLE') {
+              markSignedOutIdle(browserStorage(), typeof refusal.idleMinutes === 'number' ? refusal.idleMinutes : null);
+            }
+          }
           clearTokens();
           window.location.href = loginPath();
           return null;
@@ -823,6 +852,7 @@ export function createAuthClient(config: AuthClientConfig) {
         forceRefresh,
         withSessionRefreshToken,
         storeAccessToken,
+        storeSession: setTokens,
         readCsrfCookie,
         api,
         apiGet,

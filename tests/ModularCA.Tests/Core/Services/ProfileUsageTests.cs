@@ -62,7 +62,7 @@ public sealed class ProfileUsageTests
         Assert.Contains("template 'Web Server'", refused.Message);
         Assert.Contains("request profile 'Web requests'", refused.Message);
         Assert.Contains("1 more", refused.Message);
-        Assert.Contains("1 enrollment token", refused.Message);
+        Assert.Contains("1 enrollment credential", refused.Message);
         Assert.Contains("1 request waiting for approval or issuance", refused.Message);
         Assert.Contains(db.CertProfiles, p => p.Id == profile.Id);
         Assert.Single(db.CertificateTemplates);
@@ -274,4 +274,95 @@ public sealed class ProfileUsageTests
         Assert.Equal(0, usage.HiddenUsers);
         Assert.Equal(0, usage.EnrollmentTokens);
     }
+
+    [Fact]
+    public async Task A_usable_token_with_no_use_limit_keeps_its_request_profile_from_being_deleted()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var request = new RequestProfileEntity { Name = "Kiosk requests" };
+        db.RequestProfiles.Add(request);
+        db.EnrollmentTokens.Add(new EnrollmentTokenEntity { Token = "unlimited", ExpiresAt = DateTime.UtcNow.AddDays(1), MaxUses = 0, UsesRemaining = 0, RequestProfileId = request.Id });
+        await db.SaveChangesAsync();
+
+        var usage = (await ProfileUsage.ForAsync(db, ProfileKind.Request, request.Id))!;
+        Assert.Equal(1, usage.EnrollmentTokens);
+        Assert.Contains("1 enrollment credential", usage.DeleteBlockedReason);
+    }
+
+    [Fact]
+    public async Task OCSP_is_no_user_and_a_protocol_switched_off_is_marked_off_but_still_keeps_the_profile()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var (ca, _) = Ca(db, "Root");
+        var ocspOnly = CertProfile("Named by OCSP");
+        var main = CertProfile("Main");
+        db.CertProfiles.AddRange(ocspOnly, main);
+        db.CaProtocolConfigs.AddRange(
+            new CaProtocolConfigEntity { CaId = ca.Id, Protocol = "OCSP", CertProfileId = ocspOnly.Id },
+            new CaProtocolConfigEntity { CaId = ca.Id, Protocol = "EST", CertProfileId = main.Id },
+            new CaProtocolConfigEntity { CaId = ca.Id, Protocol = "SCEP", CertProfileId = main.Id, IsEnabled = false },
+            new CaProtocolConfigEntity { CaId = ca.Id, Protocol = "MSAE", CertProfileId = main.Id });
+        db.ProtocolDefaults.Add(new ProtocolDefaultEntity { Protocol = "MSAE", CertProfileId = main.Id });
+        await db.SaveChangesAsync();
+
+        var none = (await ProfileUsage.ForAsync(db, ProfileKind.Certificate, ocspOnly.Id))!;
+        Assert.Empty(none.Users);
+        Assert.Null(none.DeleteBlockedReason);
+
+        var usage = (await ProfileUsage.ForAsync(db, ProfileKind.Certificate, main.Id, protocolOn: p => p != "MSAE"))!;
+        Assert.Equal(
+            [("EST", false), ("SCEP", true), ("MSAE", true), ("MSAE", true)],
+            usage.Users.Select(u => (u.Detail!, u.Off)));
+        Assert.Contains("SCEP on Root (off)", usage.DeleteBlockedReason);
+        Assert.Contains("the MSAE default for new CAs of the instance (off)", usage.DeleteBlockedReason);
+
+        // Switched off for the CA alone still keeps the profile from deletion.
+        db.CaProtocolConfigs.RemoveRange(db.CaProtocolConfigs.Where(c => c.Protocol != "SCEP"));
+        db.ProtocolDefaults.RemoveRange(db.ProtocolDefaults);
+        await db.SaveChangesAsync();
+        var refused = await Assert.ThrowsAsync<ResourceConflictException>(() => new CertProfileService(db).DeleteAsync(main.Id));
+        Assert.Contains("SCEP on Root", refused.Message);
+    }
+
+    [Fact]
+    public async Task The_list_mark_counts_every_live_user_and_leaves_out_history_and_OCSP()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var (ca, caCert) = Ca(db, "Issuing CA");
+        var byProtocol = CertProfile("By protocol");
+        var byOffProtocol = CertProfile("By an off protocol");
+        var byOcsp = CertProfile("By OCSP");
+        var byRequestList = CertProfile("By a request profile");
+        var withHistory = CertProfile("History only");
+        var unused = CertProfile("Unused");
+        var system = CertProfile(ModularCA.Shared.Utils.SystemCertProfiles.Names.First());
+        db.CertProfiles.AddRange(byProtocol, byOffProtocol, byOcsp, byRequestList, withHistory, unused, system);
+        db.CaProtocolConfigs.AddRange(
+            new CaProtocolConfigEntity { CaId = ca.Id, Protocol = "EST", CertProfileId = byProtocol.Id },
+            new CaProtocolConfigEntity { CaId = ca.Id, Protocol = "CMP", CertProfileId = byOffProtocol.Id, IsEnabled = false },
+            new CaProtocolConfigEntity { CaId = ca.Id, Protocol = "OCSP", CertProfileId = byOcsp.Id });
+        db.RequestProfiles.Add(new RequestProfileEntity { Name = "Requests", AllowedCertProfileIds = $"[\"{byRequestList.Id}\"]" });
+        db.CertificateRequests.Add(new CertRequestEntity { CSR = "x", Subject = "CN=a", Status = "Issued", CertProfileId = withHistory.Id });
+
+        var only = new SigningProfileEntity { Name = "Only one", IssuerId = caCert };
+        var spare = new SigningProfileEntity { Name = "No issuer" };
+        db.SigningProfiles.AddRange(only, spare);
+        await db.SaveChangesAsync();
+
+        var all = new[] { byProtocol, byOffProtocol, byOcsp, byRequestList, withHistory, unused, system }.Select(p => p.Id).ToList();
+        var used = await ProfileUsage.InUseAsync(db, ProfileKind.Certificate, all);
+        Assert.Equal(new[] { byProtocol.Id, byOffProtocol.Id, byRequestList.Id, system.Id }.ToHashSet(), used);
+        foreach (var id in all)
+        {
+            var usage = (await ProfileUsage.ForAsync(db, ProfileKind.Certificate, id))!;
+            Assert.Equal(used.Contains(id), ProfileUsageHasLiveUsers(usage));
+        }
+
+        var signing = await ProfileUsage.InUseAsync(db, ProfileKind.Signing, [only.Id, spare.Id]);
+        Assert.Equal([only.Id], signing);
+        Assert.Empty(await ProfileUsage.InUseAsync(db, ProfileKind.Request, []));
+    }
+
+    private static bool ProfileUsageHasLiveUsers(ProfileUsageModel u) =>
+        u.Users.Count + u.HiddenUsers + u.OpenRequests + u.EnrollmentTokens + u.BulkReissueRuns > 0 || u.SystemPurpose != null;
 }

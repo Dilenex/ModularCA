@@ -25,7 +25,20 @@ public sealed class EnrollmentTokenProtocolTests
     private static Guid SystemAdmin(World w)
         => w.User("sys-admin", w.Group("system-admin", null, null, Capabilities.AdministratorTemplate, system: true));
 
-    /// <summary>POST for a token accepted at space A's CA, restricted to <paramref name="protocol"/>.</summary>
+    /// <summary>A world in which SCEP is switched on instance-wide, so a SCEP token can be made.</summary>
+    private static World NewWorld()
+    {
+        var w = new World();
+        w.Db.FeatureFlags.Add(new FeatureFlagEntity { Name = "SCEP.Enabled", Enabled = true });
+        w.Db.SaveChanges();
+        return w;
+    }
+
+    /// <summary>
+    /// POST for a token accepted at space A's CA, restricted to <paramref name="protocol"/>. A token
+    /// the public enrollment page accepts names A's certificate and request profiles; a SCEP token
+    /// names none.
+    /// </summary>
     private static Call Generate(World w, string? protocol)
     {
         var type = ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Admin.GenerateEnrollmentTokenRequest");
@@ -33,6 +46,11 @@ public sealed class EnrollmentTokenProtocolTests
         type.GetProperty("Protocol")!.SetValue(request, protocol);
         type.GetProperty("Scope")!.SetValue(request, EnrollmentTokenScope.Ca);
         type.GetProperty("ScopeId")!.SetValue(request, (Guid?)w.A.CaId);
+        if (!string.Equals(protocol?.Trim(), "SCEP", StringComparison.OrdinalIgnoreCase))
+        {
+            type.GetProperty("CertProfileId")!.SetValue(request, (Guid?)w.A.SpaceProfile);
+            type.GetProperty("RequestProfileId")!.SetValue(request, (Guid?)w.A.RequestProfile);
+        }
         return Send("POST", Controller, "GenerateToken", Path, ("request", request));
     }
 
@@ -51,7 +69,7 @@ public sealed class EnrollmentTokenProtocolTests
     [InlineData("QR-code")]
     public async Task A_protocol_nothing_reads_a_token_under_is_a_400_and_no_token_is_made(string protocol)
     {
-        var w = new World();
+        var w = NewWorld();
         var before = Tokens(w).Count;
 
         var (status, body) = await SendAsync(w, SystemAdmin(w), Generate(w, protocol));
@@ -73,7 +91,7 @@ public sealed class EnrollmentTokenProtocolTests
     [InlineData("   ", null)]
     public async Task A_protocol_a_token_is_read_under_is_stored_in_its_one_spelling_and_none_is_no_restriction(string? protocol, string? stored)
     {
-        var w = new World();
+        var w = NewWorld();
         var before = Tokens(w).Select(t => t.Id).ToHashSet();
 
         var (status, body) = await SendAsync(w, SystemAdmin(w), Generate(w, protocol));
@@ -97,9 +115,9 @@ public sealed class EnrollmentTokenProtocolTests
         w.Db.SaveChanges();
         var admin = SystemAdmin(w);
 
-        var (listStatus, list) = await SendAsync(w, admin, Get(Controller, "GetActiveTokens", Path));
+        var (listStatus, list) = await SendAsync(w, admin, Get(Controller, "ListTokens", Path));
         Assert.Equal(200, listStatus);
-        var row = JsonDocument.Parse(list).RootElement.EnumerateArray()
+        var row = JsonDocument.Parse(list).RootElement.GetProperty("items").EnumerateArray()
             .Single(e => string.Equals(e.GetProperty("Id").GetString(), old.Id.ToString(), StringComparison.OrdinalIgnoreCase));
         Assert.Equal("EST", row.GetProperty("Protocol").GetString());
 

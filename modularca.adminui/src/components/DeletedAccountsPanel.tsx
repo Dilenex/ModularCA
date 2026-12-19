@@ -48,7 +48,7 @@ const DeletedAccountsPanel: React.FC = () => {
     const columns: DataTableColumn<RetainedAccount>[] = [
         { key: 'username', header: 'Username', defaultWidth: 260, minWidth: 140, exportValue: (a) => a.username, sortValue: (a) => a.username, render: (a) => <span className="font-medium text-ink">{a.username}</span> },
         { key: 'displayName', header: 'Name', defaultWidth: 240, exportValue: (a) => a.displayName || '', sortValue: (a) => a.displayName || '', render: (a) => a.displayName || '-' },
-        { key: 'deletedAt', header: 'Deleted', defaultWidth: 200, exportValue: (a) => a.deletedAt || '', sortValue: (a) => a.deletedAt || '', render: (a) => formatDate(a.deletedAt) },
+        { key: 'deletedAt', header: 'Deleted', dateTime: true, defaultWidth: 200, exportValue: (a) => a.deletedAt || '', sortValue: (a) => a.deletedAt || '', render: (a) => formatDate(a.deletedAt) },
         { key: 'history', header: 'Still named by', defaultWidth: 220, exportValue: (a) => retainedHistory(a), sortValue: (a) => a.requests + a.approvals, render: (a) => retainedHistory(a) },
     ];
 

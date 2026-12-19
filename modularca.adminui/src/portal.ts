@@ -24,8 +24,11 @@ export const BASENAME = PORTAL === 'auth' ? '' : `/${PORTAL}`;
 /** The other portal's basename, for the cross-link in the sidebar. */
 export const OTHER_BASENAME = PORTAL === 'admin' ? '/user' : '/admin';
 
-/** Short label shown under the wordmark and in the mobile header. */
-export const PORTAL_LABEL = PORTAL === 'admin' ? 'Administration' : 'Self-Service';
+/**
+ * Short label shown under the wordmark and in the top bar. The console is the Management
+ * Console for every viewer, administrator or not.
+ */
+export const PORTAL_LABEL = PORTAL === 'admin' ? 'Management Console' : 'Self-Service';
 
 /** The sign-in pages. Site-root paths, identical from every portal. */
 export const LOGIN_PATH = '/login';

@@ -19,7 +19,7 @@ import {
     DEFAULT_CHOICE, changedRoles, choicesFor, otherDefaultNames, roleConstraintGroups, roleLabel, savedChoices, sharedConstraintGroup, toRequest,
     type InfrastructureChoices, type InfrastructureProfilesAnswer,
 } from '../pages/infrastructureProfiles';
-import { offersRevokeReplaced, reissueBody, reissueLabel, serviceState, type ServiceRole } from '../pages/caServiceCertificates';
+import { cmpSignerNotice, offersRevokeReplaced, reissueBody, reissueLabel, serviceState, type ServiceRole } from '../pages/caServiceCertificates';
 
 type ServiceAnswer = Omit<InfrastructureProfilesAnswer, 'roles'> & { roles: ServiceRole[] };
 
@@ -67,7 +67,7 @@ const CaServiceCertificatesPanel: React.FC<{ ca: any; caKey: string; onChanged: 
 
     const changed = changedRoles(answer.roles, choices);
     const ocspProblem: string | null = ca.ocspResponder?.problem ?? null;
-    const cert = ca.certificate;
+    const cmpNotice = cmpSignerNotice(ca);
 
     const save = async () => {
         setSaving(true);
@@ -156,7 +156,7 @@ const CaServiceCertificatesPanel: React.FC<{ ca: any; caKey: string; onChanged: 
             ),
         },
         {
-            key: 'expires', header: 'Expires', defaultWidth: 180, exportValue: (r) => r.certificate?.notAfter ?? '',
+            key: 'expires', header: 'Expires', dateTime: true, defaultWidth: 180, exportValue: (r) => r.certificate?.notAfter ?? '',
             render: (r) => <span className="text-ink-muted">{r.certificate ? listDate(r.certificate.notAfter) : '-'}</span>,
         },
         {
@@ -187,19 +187,8 @@ const CaServiceCertificatesPanel: React.FC<{ ca: any; caKey: string; onChanged: 
                 running service, live at once with no restart. Reissue them here, never from a certificate's own page.
             </p>
 
-            {/* The CMP signer is the one of the three that is not issued at CA creation, so its absence is a state the operator has to be told about here. */}
-            {!ca.cmpSigningCertificateId && cert?.carriesDigitalSignature !== true && (
-                <InlineNotice severity="warning" notice={{
-                    title: 'No CMP signing certificate',
-                    detail: 'CMP responses are signed with the CA certificate, which OpenSSL-based clients reject. Shared-secret clients are unaffected. Issue the CMP signer below.',
-                }} />
-            )}
-            {!ca.cmpSigningCertificateId && cert?.carriesDigitalSignature === true && (
-                <p className="text-xs text-ink-muted max-w-3xl">
-                    No CMP signing certificate: if CMP is enabled on this CA, its signature-protected responses are signed with the CA's own key.
-                    Issue the CMP signer to give CMP a certificate that can be replaced without touching the CA.
-                </p>
-            )}
+            {/* The CMP signer is the one of the three that is not issued at CA creation: its absence matters only while CMP is enabled. */}
+            {cmpNotice && <InlineNotice severity="warning" notice={cmpNotice} className="max-w-3xl" />}
 
             <DataTable<ServiceRole>
                 tableId="ca-service-certificates"

@@ -25,7 +25,7 @@ export const est: ApiEndpoint[] = [
         auth: 'EST Client Auth',
         category: 'EST',
         responseDescription: 'Re-issued certificate in PKCS#7 format.',
-        notes: 'From 0.4.7 the new key may be a Composite ML-DSA key, as on simpleenroll. A re-enrollment that presents the certificate the device holds meets the limit described there: under an ML-DSA or Composite ML-DSA CA, on a Windows server, the TLS handshake fails before the request is read.',
+        notes: 'From 0.4.7 the new key may be a Composite ML-DSA key, as on simpleenroll. A re-enrollment that presents the certificate the device holds meets the limit described there: under an ML-DSA or Composite ML-DSA CA, on a Windows server, the TLS handshake fails before the request is read. The certificate presented must allow client authentication (or carry no extended key usage). From 0.4.7 a first setup has EST issue under TLS Server and Client, the default of its request profile Enterprise Server (EST), which allows server and client authentication, so the certificate a device holds re-enrolls it; the request profile also allows TLS Server. An upgraded install gets the TLS Server and Client profile, but nothing points at it: its EST keeps issuing TLS Server, which allows server authentication only and cannot re-enroll. Renew such a certificate through simpleenroll with HTTP authentication, or set the default of Enterprise Server (EST), or the CA\'s EST certificate profile under Protocol Config, to TLS Server and Client. A request that names no validity gets the certificate profile\'s default validity.',
     },
     {
         method: 'GET',

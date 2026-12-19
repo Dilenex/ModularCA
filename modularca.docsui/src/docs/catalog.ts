@@ -133,7 +133,7 @@ export const PAGES: readonly DocPage[] = [
     { route: '/api/setup', label: 'Setup', section: 'api', kind: 'api', content: ['api-setup'] },
     { route: '/api/public', label: 'Public', section: 'api', kind: 'api', content: ['api-public'], hidden: true },
 
-    { route: '/ui/admin', label: 'Admin UI', section: 'ui', kind: 'page', content: ['ui-admin'] },
+    { route: '/ui/admin', label: 'Management Console', section: 'ui', kind: 'page', content: ['ui-admin'] },
     { route: '/ui/user', label: 'User UI', section: 'ui', kind: 'page', content: ['ui-user'] },
     { route: '/ui/public', label: 'Public UI', section: 'ui', kind: 'page', content: ['ui-public'] },
     { route: '/ui/setup', label: 'Setup UI', section: 'ui', kind: 'page', content: ['ui-setup'] },

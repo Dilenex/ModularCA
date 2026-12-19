@@ -2,6 +2,7 @@
  * How the certificate and CA lists show a distinguished name, a fingerprint and a date. No JSX,
  * so the web tests can cover it.
  */
+import { consoleDateTime } from '@shared/consoleDate';
 
 /** One attribute of a DN, with its value unescaped. */
 export interface DnAttribute {
@@ -145,7 +146,5 @@ export function listDate(value: string | Date | null | undefined, now: Date = ne
     const yearAhead = new Date(now); yearAhead.setFullYear(now.getFullYear() + 1);
     const yearBack = new Date(now); yearBack.setFullYear(now.getFullYear() - 1);
     const far = d > yearAhead || d < yearBack;
-    return d.toLocaleDateString('en-US', far
-        ? { year: 'numeric', month: 'short', day: 'numeric' }
-        : { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    return far ? d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' }) : consoleDateTime(d);
 }

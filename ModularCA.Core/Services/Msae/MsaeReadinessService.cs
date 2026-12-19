@@ -440,7 +440,7 @@ public sealed class MsaeReadinessService(
             ],
         });
 
-        result.Ready = steps.All(s => s.State != MsaeReadinessState.Fail);
+        result.Ready = steps.All(s => s.State is not (MsaeReadinessState.Fail or MsaeReadinessState.Blocked));
         return result;
     }
 
@@ -466,33 +466,44 @@ public sealed class MsaeReadinessService(
 
     /// <summary>
     /// Whether PQC Only leaves Windows clients able to enroll from <paramref name="ca"/>, whose
-    /// certificate must be loaded. Outside the mode it passes. In it, the step fails either way:
-    /// a CA whose key or chain is classical issues nothing, and a post-quantum CA refuses the RSA
-    /// keys the policy service asks Windows clients for (<see cref="XcepPolicyService"/> offers
+    /// certificate must be loaded. Outside the mode it passes. In it, the step is
+    /// <see cref="MsaeReadinessState.Blocked"/> either way, not a step to take on the readiness
+    /// page: a CA whose key or chain is classical issues nothing, and a post-quantum CA refuses the
+    /// RSA keys the policy service asks Windows clients for (<see cref="XcepPolicyService"/> offers
     /// RSA templates only), so only a request carrying a post-quantum key, under a template whose
-    /// certificate profile accepts one, is issued.
+    /// certificate profile accepts one, is issued. A blocked step's title says what is wrong, and
+    /// its detail names once where the mode is set: the instance when the instance puts the CA in
+    /// the mode (with the space too when both do), else the CA's space; its fix opens that place,
+    /// Settings or the space's page.
     /// </summary>
     private async Task<MsaeReadinessStep> PqcOnlyStepAsync(ModularCA.Shared.Entities.CertificateAuthorityEntity ca, bool hasSpace, CancellationToken cancellation)
     {
-        const string title = "PQC Only leaves Windows keys usable";
         var guard = new ModularCA.Core.Services.PqcOnly.PqcOnlyGuard(db);
         if (await guard.InModeAsync([ca.SpaceId], cancellation) is not { } mode)
         {
             var scopeName = hasSpace ? $"space '{ca.Space?.Name}'" : "the instance";
             return new MsaeReadinessStep
             {
-                Key = "pqc-only", Title = title, State = MsaeReadinessState.Pass,
+                Key = "pqc-only", Title = "PQC Only leaves Windows keys usable", State = MsaeReadinessState.Pass,
                 Detail = $"PQC Only is off for {scopeName}, so the RSA keys Windows clients generate are accepted.",
             };
         }
         var stops = ca.Certificate == null || await guard.ChainFindingAsync(ca.Certificate, cancellation) is not null;
+        var byInstance = mode.IsPqcOnlyByInstance || mode.SpaceId == null;
+        var scope = ModularCA.Core.Services.PqcOnly.PqcOnlyWhereSet.Describe(mode);
+        var fix = byInstance
+            ? new MsaeReadinessFix { Label = "Open PQC Only in Settings", Path = "/settings?tab=Certificates" }
+            : new MsaeReadinessFix { Label = "Open the space", Path = $"/spaces/{mode.SpaceId}" };
         return new MsaeReadinessStep
         {
-            Key = "pqc-only", Title = title, State = MsaeReadinessState.Fail,
+            Key = "pqc-only",
+            Title = stops ? "PQC Only stops this CA from issuing" : "PQC Only refuses the keys Windows clients use",
+            State = MsaeReadinessState.Blocked,
             Detail = stops
-                ? $"PQC Only is on for {mode.Describe()}, and this CA's key or a CA above it is classical, so it issues nothing and every Windows request is refused."
-                : ProtocolRunnability.PqcOnlyMsaeAdvisory(mode.Describe())
-                    + " The policy service offers Windows clients RSA templates only, so Group Policy autoenrollment cannot enroll here.",
+                ? $"PQC Only is on for {scope}, and this CA's key or a CA above it is classical, so it issues nothing and every Windows request is refused."
+                : ProtocolRunnability.PqcOnlyMsaeAdvisory(scope)
+                    + " The policy service offers Windows clients RSA templates only, so Group Policy autoenrollment cannot enroll here while PQC Only is on.",
+            Fix = fix,
         };
     }
 }

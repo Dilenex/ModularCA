@@ -1170,10 +1170,14 @@ public class BootstrapModularCA
     /// Auto-generates the four space-level permission groups, <c>space-&lt;slug&gt;-admin</c>,
     /// <c>-operator</c>, <c>-auditor</c> and <c>-user</c> (display names <c>Space &lt;name&gt; Admin</c>
     /// and so on), for the given space. These groups have <c>CertificateAuthorityId = null</c> (not CA-scoped)
-    /// and grant access to ALL CAs within the space.
+    /// and grant access to ALL CAs within the space. Each holds the built-in role of its template, as
+    /// system and CA groups do; the built-in roles are seeded first when they are not there yet,
+    /// since bootstrap makes the first space before it seeds them.
     /// </summary>
     public static void CreateSpaceGroups(ModularCADbContext dbContext, SpaceEntity space)
     {
+        BootstrapProfileSeeder.SeedBuiltInRoles(dbContext);
+
         var spaceRoles = new[]
         {
             ("Administrator", "admin", "Admin"),
@@ -1201,18 +1205,7 @@ public class BootstrapModularCA
                 dbContext.CaGroups.Add(group);
                 dbContext.SaveChanges();
 
-                var capabilities = templateName switch
-                {
-                    "Administrator" => Capabilities.AdministratorTemplate,
-                    "Operator" => Capabilities.OperatorTemplate,
-                    "Auditor" => Capabilities.AuditorTemplate,
-                    _ => Capabilities.RequesterTemplate,
-                };
-                foreach (var cap in capabilities)
-                {
-                    dbContext.CapabilityGrants.Add(new CapabilityGrantEntity { GroupId = group.Id, Capability = cap });
-                }
-                dbContext.SaveChanges();
+                BootstrapProfileSeeder.AssignBuiltInRoleToGroup(dbContext, group, templateName);
             }
         }
         Console.WriteLine($"✓ Space-level groups created for '{space.Name}'.");

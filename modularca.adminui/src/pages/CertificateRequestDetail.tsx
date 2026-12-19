@@ -14,8 +14,12 @@ import { HeldKeyDownload } from '../components/HeldKeyDownload';
 import { FieldHint } from '@shared/components/forms';
 import {
     type ApprovalRecord, csrId, csrStatus, csrStatusLabel, decisionBadgeStatus,
-    parseJsonSafe, canApprove, canIssue, canCancel,
+    parseJsonSafe, canIssue, canCancel,
 } from './CertificateRequests';
+import { mayDecide, mayIssueOrCancel } from './requestQueue';
+import { useAuth } from '../context/AuthContext';
+import { useScope } from '../context/ScopeContext';
+import { CA_MANAGE } from '../gates';
 import type { ValidityCeilingPreflight } from '@shared/generated';
 import { describeValidUntilLimit, toDateInputValue, validityCeilingUrl, validUntilLimit, validUntilNotAfter } from './validUntil';
 import { readDiagnostics } from '@shared-auth/api/problem';
@@ -41,9 +45,11 @@ interface ApprovalOutlook {
     selfApproved: boolean;
 }
 
-/** A profile named and linked to its page, or its id while the name is unknown. */
-const ProfileLink: React.FC<{ kind: 'request' | 'cert' | 'signing'; id: string; name?: string }> = ({ kind, id, name }) => (
-    <Link to={`/profiles/${kind}/${id}`} className={`text-accent-ink hover:underline ${name ? '' : 'data-mono break-all'}`}>{name || id}</Link>
+/** A profile named, and linked to its page for who may open Profiles, or its id while the name is unknown. */
+const ProfileLink: React.FC<{ kind: 'request' | 'cert' | 'signing'; id: string; name?: string; linked: boolean }> = ({ kind, id, name, linked }) => (
+    linked
+        ? <Link to={`/profiles/${kind}/${id}`} className={`text-accent-ink hover:underline ${name ? '' : 'data-mono break-all'}`}>{name || id}</Link>
+        : <span className={name ? '' : 'data-mono break-all'}>{name || id}</span>
 );
 
 const REJECT_REASONS = ['Policy violation', 'Invalid subject', 'Weak key', 'Duplicate request', 'Unauthorized requestor', 'Incorrect profile', 'Other'];
@@ -59,6 +65,8 @@ const CertificateRequestDetail: React.FC = () => {
     const navigate = useNavigate();
     const { showToast } = useToast();
     const { requireStepUp } = useStepUp();
+    const { capabilities } = useAuth();
+    const { allows } = useScope();
 
     const [csr, setCsr] = useState<any | null>(null);
     const [loading, setLoading] = useState(true);
@@ -254,12 +262,16 @@ const CertificateRequestDetail: React.FC = () => {
     if (!csr) return (
         <div className="p-6 space-y-3">
             <p className="text-sm text-ink-muted">Certificate request not found.</p>
-            <button onClick={() => navigate('/certificates/requests')} className="px-3 py-1.5 text-sm bg-sunken rounded">Back to Pending Requests</button>
+            <button onClick={() => navigate('/certificates/requests')} className="px-3 py-1.5 text-sm bg-sunken rounded">Back to Certificate Requests</button>
         </div>
     );
 
     const s = (csr.status || '').toLowerCase();
     const busyAny = busy !== null;
+    const mayApprove = mayDecide(capabilities, csr);
+    const mayIssue = canIssue(csr) && mayIssueOrCancel(capabilities, csr);
+    const mayCancel = canCancel(csr) && mayIssueOrCancel(capabilities, csr);
+    const profilesLinked = allows(CA_MANAGE);
     const requiredCount: number | undefined = outlook?.requiredCount ?? csr.requiredCount ?? undefined;
     const isSelfApproval = (a: ApprovalRecord) =>
         a.decision?.toLowerCase() === 'approved' && !!a.approverId && a.approverId === csr.requestorUserId;
@@ -267,14 +279,14 @@ const CertificateRequestDetail: React.FC = () => {
 
     return (
         <DetailPage
-            breadcrumbs={[{ label: 'Pending Requests', to: '/certificates/requests' }, { label: title }]}
+            breadcrumbs={[{ label: 'Certificate Requests', to: '/certificates/requests' }, { label: title }]}
             title={title}
             status={<StatusBadge status={csrStatus(csr)} label={csrStatusLabel(csr)} />}
             backTo="/certificates/requests"
             modeToggle={false}
             actions={
                 <div className="flex items-center gap-2 flex-wrap">
-                    {canCancel(csr) && <button onClick={() => { setCancelReason(''); setCancelCustom(''); setCancelOpen(true); }} disabled={busyAny} className={actionButtonDanger}>Cancel Request</button>}
+                    {mayCancel && <button onClick={() => { setCancelReason(''); setCancelCustom(''); setCancelOpen(true); }} disabled={busyAny} className={actionButtonDanger}>Cancel Request</button>}
                 </div>
             }
         >
@@ -301,7 +313,7 @@ const CertificateRequestDetail: React.FC = () => {
                         )}
                         {outlook && !outlook.canComplete && (
                             <p className="text-xs text-crit mt-2">
-                                Nobody can complete this approval. It needs {Math.max(0, outlook.requiredCount - outlook.approvalCount)} more, and {outlook.othersWhoCanApprove === 1 ? '1 other account' : `${outlook.othersWhoCanApprove} other accounts`} can approve requests on this CA. Reject it, or give another account cert.revoke on the CA and profile.use on its profiles.
+                                Nobody can complete this approval. It needs {Math.max(0, outlook.requiredCount - outlook.approvalCount)} more, and {outlook.othersWhoCanApprove === 1 ? '1 other account' : `${outlook.othersWhoCanApprove} other accounts`} can approve requests on this CA. Reject it, or give another account cert.approve on the CA and profile.use on its profiles.
                             </p>
                         )}
                     </div>
@@ -324,9 +336,9 @@ const CertificateRequestDetail: React.FC = () => {
                     {csr.requestorUsername && <DetailField label="Requested by" value={csr.requestorUsername} />}
                     {csr.renewalOfCertificateId && <DetailField label="Renews certificate" value={csr.renewalOfCertificateId} mono />}
                     <DetailField label="Certificate Authority" value={csr.certificateAuthorityName} />
-                    {csr.requestProfileId && <DetailField label="Request Profile" value={<ProfileLink kind="request" id={csr.requestProfileId} name={profileNames[csr.requestProfileId]} />} />}
-                    {(csr.certificateProfileId || csr.certProfileId) && <DetailField label="Certificate Profile" value={<ProfileLink kind="cert" id={csr.certificateProfileId || csr.certProfileId} name={certProfile?.name} />} />}
-                    {csr.signingProfileId && <DetailField label="Signing Profile" value={<ProfileLink kind="signing" id={csr.signingProfileId} name={profileNames[csr.signingProfileId]} />} />}
+                    {csr.requestProfileId && <DetailField label="Request Profile" value={<ProfileLink kind="request" id={csr.requestProfileId} name={profileNames[csr.requestProfileId]} linked={profilesLinked} />} />}
+                    {(csr.certificateProfileId || csr.certProfileId) && <DetailField label="Certificate Profile" value={<ProfileLink kind="cert" id={csr.certificateProfileId || csr.certProfileId} name={certProfile?.name} linked={profilesLinked} />} />}
+                    {csr.signingProfileId && <DetailField label="Signing Profile" value={<ProfileLink kind="signing" id={csr.signingProfileId} name={profileNames[csr.signingProfileId]} linked={profilesLinked} />} />}
                     <DetailField label="Request ID" value={csrId(csr)} mono />
                 </DetailSection>
 
@@ -355,9 +367,9 @@ const CertificateRequestDetail: React.FC = () => {
 
                 <DetailSection title="Action History">
                     {/* Workflow actions live here: approve (+comment) / reject when pending, issue when approved. */}
-                    {(canApprove(csr) || canIssue(csr)) && (
+                    {(mayApprove || mayIssue) && (
                         <div className="max-w-xl mb-4 pb-4 border-b border-line space-y-2">
-                            {canApprove(csr) && (<>
+                            {mayApprove && (<>
                                 <label className="block text-xs font-semibold text-ink-muted">Approval comment (optional)</label>
                                 <input type="text" value={approveComment} onChange={(e) => setApproveComment(e.target.value)} placeholder="Add a comment..." className="w-full px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink placeholder-ink-faint focus:outline-none focus:border-ok" />
                                 <div className="flex gap-2 flex-wrap">
@@ -365,7 +377,7 @@ const CertificateRequestDetail: React.FC = () => {
                                     <button onClick={() => { setRejectReason(''); setRejectCustom(''); setRejectOpen(true); }} disabled={busyAny} className="px-4 py-2 text-sm bg-crit-soft text-crit border border-crit/40 rounded hover:bg-crit/15 disabled:opacity-50 transition-colors">Reject</button>
                                 </div>
                             </>)}
-                            {canIssue(csr) && (
+                            {mayIssue && (
                                 <button onClick={() => { setIssueValidUntil(''); setIssueOpen(true); }} disabled={busyAny} className="px-4 py-2 text-sm font-semibold bg-accent text-on-accent rounded hover:bg-accent-hover disabled:opacity-50 transition-colors">{busy === 'issue' ? 'Issuing…' : 'Issue Certificate'}</button>
                             )}
                         </div>

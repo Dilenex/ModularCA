@@ -1,4 +1,5 @@
 import React from 'react';
+import { consoleDateTime } from '../consoleDate';
 
 /**
  * Form field primitives, shared by every SPA.
@@ -293,5 +294,20 @@ export const ToggleField: React.FC<{
             </div>
             {desc && <div className="pl-10">{desc}</div>}
         </div>
+    );
+};
+
+/**
+ * A date-and-time field: the browser's own `datetime-local` control for entry, and under it the
+ * value read back as the console writes dates ("Dec 18, 2026, 05:37 PM"), since the control draws
+ * in the operating system's format. The value is the control's ("2026-12-18T17:37", local time).
+ */
+export const DateTimeInput: React.FC<Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type' | 'value'> & { value: string }> = ({ value, className = inputClass, ...rest }) => {
+    const readBack = consoleDateTime(value);
+    return (
+        <>
+            <input type="datetime-local" value={value} className={className} {...rest} />
+            {readBack && <p className="mt-1 text-xs text-ink-muted tabular-nums">{readBack}</p>}
+        </>
     );
 };

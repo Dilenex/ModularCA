@@ -13,15 +13,16 @@ import TopBar from './TopBar';
 import ContinuityNoticeBanner from './ContinuityNoticeBanner';
 import { switchBadge } from './BadgeSwitcher';
 import { useStepUp } from './StepUpMfaContext';
-import { APP_VERSION, fetchServerVersion, isVersionDrift, type ServerVersion } from '../version';
-import { SourceNotice } from '@shared/components/SourceNotice';
+import { useServerVersion } from '../version';
+import { ConsoleSourceNotice } from './ConsoleSourceNotice';
 import { useNarrowScreen } from '@shared/hooks/useNarrowScreen';
 import type { InstanceModeStatus } from '@shared/generated';
 import { apiGet } from '../api/client';
 import { SYSTEM_ADMIN } from '../gates';
 import { INSTANCE_MODE_CHANGED_EVENT, INSTANCE_MODE_PATH, instanceModeBanner } from '../pages/instanceMode';
 
-import { navSections } from '../nav';
+import { navSections, showsEventsBar, visibleNavSections } from '../nav';
+import { timeZoneNote } from '../timeZoneNote';
 
 const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     const location = useLocation();
@@ -42,30 +43,18 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
         return () => window.removeEventListener('keydown', onKey);
     }, [sidebarOpen]);
 
-    // Deploy-drift detection: the UI bundle and the API both stamp their version from the same
-    // repo-root VERSION file, so a mismatch means they were deployed from different builds — which can
-    // surface as subtle "endpoint missing / payload shape changed" bugs. Fetch the server version once
-    // and warn if it differs from this bundle's build-time version.
-    const [serverVersion, setServerVersion] = useState<ServerVersion | null>(null);
+    // The server's version, read after sign-in and kept for the session (the built files carry
+    // none). When the server runs another version than this page first read, it was updated under
+    // the open page, whose code is the earlier version's: say so until it is reloaded or dismissed.
+    const { version: serverVersion, changed: serverChanged, first: firstVersion } = useServerVersion();
     const [driftDismissed, setDriftDismissed] = useState(false);
-
+    const driftKey = firstVersion && serverVersion ? `modca:driftDismissed:${firstVersion.version}:${serverVersion.version}` : null;
     useEffect(() => {
-        let cancelled = false;
-        fetchServerVersion().then((sv) => {
-            if (cancelled || !sv) return;
-            setServerVersion(sv);
-            // Honour a prior dismissal for this exact UI/server pair so the banner doesn't nag every
-            // load — but a NEW mismatch (either side bumped) re-shows it.
-            try {
-                if (localStorage.getItem(`modca:driftDismissed:${APP_VERSION}:${sv.version}`) === '1') {
-                    setDriftDismissed(true);
-                }
-            } catch { /* private mode / quota — just show the banner */ }
-        });
-        return () => { cancelled = true; };
-    }, []);
+        if (!driftKey) return;
+        try { setDriftDismissed(localStorage.getItem(driftKey) === '1'); } catch { /* private mode: show the banner */ }
+    }, [driftKey]);
 
-    const showDrift = isVersionDrift(serverVersion) && !driftDismissed;
+    const showDrift = serverChanged && !driftDismissed;
 
     // The instance mode: a standing banner whenever it is not full. It cannot be dismissed; it
     // goes when the mode is full again. Read at load, again every minute (the hub can change the
@@ -92,7 +81,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     const dismissDrift = () => {
         setDriftDismissed(true);
         try {
-            if (serverVersion) localStorage.setItem(`modca:driftDismissed:${APP_VERSION}:${serverVersion.version}`, '1');
+            if (driftKey) localStorage.setItem(driftKey, '1');
         } catch { /* ignore */ }
     };
 
@@ -107,16 +96,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     // Hide nav items the user cannot reach under the selected scope. While the auth
     // context hydrates we render every link to avoid a content flash; the
     // ProtectedRoute gate and the API remain authoritative.
-    const visibleSections = navSections
-        .map(section => ({
-            ...section,
-            items: section.items.filter(item => {
-                if (!item.gate) return true;
-                if (authLoading) return true;
-                return allows(item.gate);
-            }),
-        }))
-        .filter(section => section.items.length > 0);
+    const visibleSections = visibleNavSections(navSections, item => !item.gate || authLoading || allows(item.gate));
 
     const sidebarContent = (
         <nav className="w-56 h-full bg-raised text-ink flex flex-col border-r border-line overflow-y-auto">
@@ -232,9 +212,12 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     // Pinned under the page on a wide screen. On a phone it wraps to two lines, and pinned it
     // would hold that height on every page; there it is the last thing in the page's own scroll,
     // where it is still on every page. One copy is rendered, in one place or the other.
+    // Dates in the console carry no zone; the footer says once which zone they are in. Worked
+    // out on every render, so it follows a daylight-saving change.
     const sourceFooter = (
-        <footer className={narrow ? 'flex-shrink-0 border-t border-line bg-raised px-4 py-3' : 'flex-shrink-0 border-t border-line bg-raised px-4 py-2'}>
-            <SourceNotice version={__APP_VERSION__} commit={__APP_COMMIT__} />
+        <footer className={`flex-shrink-0 border-t border-line bg-raised px-4 ${narrow ? 'py-3' : 'py-2'} flex flex-wrap items-baseline gap-x-4 gap-y-1`}>
+            <ConsoleSourceNotice server={serverVersion} />
+            <span data-time-zone-note className="text-xs text-ink-faint">{timeZoneNote()}</span>
         </footer>
     );
 
@@ -278,17 +261,16 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
                     copied state. It cannot be dismissed: it stands until a system administrator
                     acknowledges it with step-up. */}
                 {PORTAL === 'admin' && <ContinuityNoticeBanner />}
-                {/* Deploy-drift banner: UI bundle and API report different versions. */}
-                {showDrift && serverVersion && (
+                {/* The server was updated while this page stayed open. */}
+                {showDrift && serverVersion && firstVersion && (
                     <div
                         role="alert"
                         className="flex items-center justify-between gap-3 px-4 py-1.5 flex-shrink-0 bg-warn-soft border-b border-warn/40 text-xs text-warn"
                     >
                         <span>
-                            <span className="font-semibold">Version mismatch.</span>{' '}
-                            This console is <span className="font-mono">v{APP_VERSION}</span> but the server is{' '}
-                            <span className="font-mono">v{serverVersion.version}</span>. Reload once the deploy finishes;
-                            if it persists, the UI and API were built from different versions.
+                            <span className="font-semibold">The server was updated.</span>{' '}
+                            This page was loaded under <span className="font-mono">v{firstVersion.version}</span> and the server now runs{' '}
+                            <span className="font-mono">v{serverVersion.version}</span>. Reload to load the console that matches it.
                         </span>
                         <div className="flex items-center gap-3 flex-shrink-0">
                             <button
@@ -299,7 +281,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
                             </button>
                             <button
                                 onClick={dismissDrift}
-                                aria-label="Dismiss version mismatch warning"
+                                aria-label="Dismiss the server-updated warning"
                                 className="text-warn opacity-70 hover:opacity-100 transition-opacity"
                             >
                                 {'✕'}
@@ -365,8 +347,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
                     {narrow && <div className="flex-1 min-h-4" aria-hidden="true" />}
                     {narrow && sourceFooter}
                 </main>
-                {/* The live audit tail reads admin audit endpoints; self-service users cannot. */}
-                {PORTAL === 'admin' && <LogPanel />}
+                {showsEventsBar(PORTAL, allows) && <LogPanel />}
                 {!narrow && sourceFooter}
             </div>
         </div>

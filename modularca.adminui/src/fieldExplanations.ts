@@ -26,8 +26,9 @@ export interface FieldExplanation {
 
 /**
  * The request form (components/CertificateRequestForm.tsx), the same on both sides of the
- * console: the four fields of step 1 and the three ways step 2 takes a key. These are also the
- * parts of the Request Certificate stops of the tours.
+ * console: the four fields of step 1 and the three ways step 2 takes a key. That form carries no
+ * (i): each text is the hint line under its field, and under the key tabs for the chosen way.
+ * These are also the parts of the Request Certificate stops of the tours.
  */
 export const REQUEST_FIELD_EXPLANATIONS = {
     ca: {

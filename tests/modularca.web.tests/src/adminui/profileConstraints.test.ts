@@ -131,6 +131,11 @@ describe('the issuing CA and the certificate', () => {
         expect(value(group, 'Wildcard names')).toEqual(['Allowed']);
     });
 
+    it('names the default validity when the profile has one, and says nothing of it otherwise', () => {
+        expect(value(certificateGroup('TLS Server', constraints({ validityPeriodDefault: 'P365D' })), 'Default validity')).toEqual(['365 days']);
+        expect(value(certificateGroup('TLS Server', constraints()), 'Default validity')).toEqual([]);
+    });
+
     it('labels a usage it knows and keeps the catalog name of one it does not', () => {
         expect(keyUsageWords('keyCertSign')).toBe('Key Cert Sign');
         expect(keyUsageWords('CRL Sign')).toBe('CRL Sign');

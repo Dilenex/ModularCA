@@ -47,7 +47,9 @@ public interface ISealedSecretReadiness
 
 /// <summary>
 /// Counts the sealed secrets still in an envelope of version 1 or 2, which rest on the system
-/// signing key alone: the rows <see cref="SealedSecretReseal"/> has not yet sealed again.
+/// signing key alone: the rows <see cref="SealedSecretReseal"/> has not yet sealed again. The
+/// ACME external account binding keys it has not sealed at all, still in the clear, are counted
+/// with them.
 /// </summary>
 public sealed class SealedSecretReadiness(ModularCADbContext db) : ISealedSecretReadiness
 {
@@ -55,7 +57,7 @@ public sealed class SealedSecretReadiness(ModularCADbContext db) : ISealedSecret
     public async Task<int?> CountUnderSignerKeyAloneAsync(CancellationToken cancellationToken = default)
     {
         var (settings, cmpSecrets) = await SealedSecretReseal.CountAwaitingAsync(db, cancellationToken);
-        return settings + cmpSecrets;
+        return settings + cmpSecrets + await SealedSecretReseal.CountEabAwaitingAsync(db, cancellationToken);
     }
 }
 

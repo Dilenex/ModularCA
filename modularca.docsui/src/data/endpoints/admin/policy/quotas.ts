@@ -37,6 +37,6 @@ export const adminQuotas: ApiEndpoint[] = [
             { name: 'Authorization', type: 'Bearer token', required: true, description: 'JWT access token from /api/v1/auth/login' },
         ],
         responseDescription: 'Updated group with id, name, maxCertificates, and maxPendingRequests.',
-        notes: 'Only admin-level groups (template=Administrator or with CaManage capability) can have quotas. Returns 400 for non-admin groups or negative values.',
+        notes: 'Only a CA\'s Administrator-template group takes quotas; any other group, a group holding ca.manage included, is 400 since 0.4.7, and so are negative values. A CA\'s limits are read from its Administrator group; a limit saved on its Operator group before 0.4.7 still applies while the Administrator group sets none, and saving the CA\'s limits clears it.',
     },
 ];

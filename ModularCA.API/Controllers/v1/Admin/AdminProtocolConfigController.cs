@@ -15,11 +15,12 @@ namespace ModularCA.API.Controllers.v1.Admin;
 /// <summary>
 /// Admin endpoints for managing per-CA protocol configurations (ACME, EST, SCEP, CMP, MSAE and
 /// OCSP): whether each is on, the signing, certificate and request profiles it uses, and its own
-/// settings.
+/// settings. Reads need <c>cert.revoke</c> (the <c>CaOperator</c> policy), since the request and
+/// Enrollment pages read them; a change needs <c>ca.manage</c> on the CA (the <c>CaAdmin</c> policy).
 /// </summary>
 [ApiController]
 [Route("api/v1/admin/protocol-configs")]
-[Authorize(Policy = "CaOperator")]
+[Authorize]
 [NodeRole(ProcessRole.Control)]
 public class AdminProtocolConfigController(
     ModularCADbContext db,
@@ -79,6 +80,7 @@ public class AdminProtocolConfigController(
     /// <c>/api/v1/public/info</c> used to carry. A read under the controller's policy.
     /// </summary>
     [HttpGet("system-protocols")]
+    [Authorize(Policy = "CaOperator")]
     public IActionResult GetSystemProtocols()
         => Ok(new
         {
@@ -96,7 +98,11 @@ public class AdminProtocolConfigController(
     /// system keeps for its own certificates
     /// (<see cref="ModularCA.Core.Services.InfrastructureCertProfiles.InfrastructureIdsAsync"/>).
     /// Each row also carries <c>requestProfileId</c> and <c>requestProfileName</c>, the request
-    /// profile that holds the protocol's requests to name rules and approval (null for none), and
+    /// profile that holds the protocol's requests to name rules and approval (null for none);
+    /// <c>certProfileNotAllowed</c>, for ACME, EST, SCEP and CMP, the MCA-CFG-022 sentence when that
+    /// request profile does not allow the row's certificate profile, naming the allowed profiles
+    /// this CA can use (advice only: the protocol
+    /// still issues under it), null otherwise; and
     /// <c>clientAddress</c>, the absolute address clients are pointed at
     /// (<see cref="ModularCA.Core.Services.ProtocolClientAddress"/>), null when there is none to
     /// give.
@@ -108,6 +114,7 @@ public class AdminProtocolConfigController(
     /// restores the configuration exactly as it was.
     /// </remarks>
     [HttpGet("{caId:guid}")]
+    [Authorize(Policy = "CaOperator")]
     public async Task<IActionResult> GetByCa(Guid caId)
     {
         // SSH CAs don't use X.509 protocols
@@ -142,6 +149,16 @@ public class AdminProtocolConfigController(
         var now = DateTime.UtcNow;
         var (pqcOnlyScope, pqcOnlyCaStops) = await PqcOnlyFactsAsync(ca);
         var addresses = await AddressBasesAsync(ca);
+        var notAllowed = new Dictionary<Guid, string>();
+        var leading = rows.Where(c => ModularCA.Core.Services.ProtocolDefaults.RequestProfileLeads(c.Protocol)
+            && c.CertProfileId != null && c.RequestProfileId != null).ToList();
+        if (leading.Count > 0)
+        {
+            var usable = await ModularCA.Core.Helpers.RequestProfileCertProfiles.UsableIdsAsync(_db, ca.Id, ca.SpaceId);
+            foreach (var row in leading)
+                if ((await ModularCA.Core.Helpers.RequestProfileCertProfiles.CheckAsync(_db, row.RequestProfileId!.Value, row.CertProfileId!.Value, usable)).Refusal is string refusal)
+                    notAllowed[row.Id] = refusal;
+        }
 
         // What each protocol can do, from the protocol itself; see CapabilitiesOf.
         return Ok(rows.Select(c => new
@@ -157,6 +174,7 @@ public class AdminProtocolConfigController(
                 CertProfileInfrastructure = c.CertProfileId is Guid profileId && infrastructure.Contains(profileId),
                 c.RequestProfileId,
                 RequestProfileName = c.RequestProfile?.Name,
+                CertProfileNotAllowed = notAllowed.GetValueOrDefault(c.Id),
                 ClientAddress = addresses is { } bases
                     ? ModularCA.Core.Services.ProtocolClientAddress.For(c.Protocol, ca.Label, bases.Https, bases.EstHost, c.EstRequireClientCert, bases.CaPublic)
                     : null,
@@ -184,7 +202,8 @@ public class AdminProtocolConfigController(
     }
 
     /// <summary>
-    /// Create or update a protocol config for a CA. A body that still sends
+    /// Create or update a protocol config for a CA. A protocol that is not one of ACME, EST, SCEP,
+    /// CMP, OCSP and MSAE is 400 (<c>MCA-REQ-000</c>), before the step-up token is read. A body that still sends
     /// <c>isPublicVisible</c> is accepted and the field ignored. A certificate profile outside the CA's scope
     /// (<see cref="ModularCA.Core.Authorization.CertProfileScope"/>) is refused (400), and so is a
     /// signing profile that does not issue from this CA's certificate. So is an infrastructure
@@ -194,14 +213,20 @@ public class AdminProtocolConfigController(
     /// stays off; an explicit <c>false</c> turns it off. A request profile must exist and be
     /// unbound or bound to this CA (400, <c>MCA-CFG-039</c>, worded alike for both, so a profile
     /// of a CA the caller cannot see is not told); the all-zero id sets none, and OCSP ignores
-    /// the field. While the CA's scope is in PQC Only mode,
+    /// the field. For ACME, EST, SCEP and CMP, a new row, or one whose certificate or request
+    /// profile changes, must pair them as the request profile allows (400, <c>MCA-CFG-022</c>,
+    /// <see cref="ModularCA.Core.Helpers.RequestProfileCertProfiles.CheckAsync"/>, naming only the
+    /// allowed profiles this CA can use), and a request profile that no longer exists is refused
+    /// (400, <c>MCA-CFG-039</c>); a row saved
+    /// with its stored pair unchanged still saves. While the CA's scope is in PQC Only mode,
     /// turning SCEP on is refused (400, <c>MCA-POL-004</c>): it enrolls RSA keys only. Turning MSAE on
     /// there is allowed, and the answer's <c>advisories</c> says that Windows clients' classical keys
-    /// are refused; ACME, EST and CMP are unchanged. Requires step-up MFA verification via the
-    /// X-MFA-Token header.
+    /// are refused; ACME, EST and CMP are unchanged. Needs <c>ca.manage</c> on the CA. Requires
+    /// step-up MFA verification via the X-MFA-Token header.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{caId:guid}/{protocol}")]
+    [Authorize(Policy = "CaAdmin")]
     public async Task<IActionResult> Upsert(Guid caId, string protocol, [FromBody] ProtocolConfigUpdateRequest request, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
         await currentUser.EnsureLoadedAsync();
@@ -221,10 +246,16 @@ public class AdminProtocolConfigController(
         // validation must look it up under the same scope. Omitting caId here built a
         // target-less cache key that never matched the issued token — every save 403'd
         // even after a successful TOTP/WebAuthn step-up.
+        var normalizedProtocol = protocol.Trim().ToUpperInvariant();
+        if (!ConfigurableProtocols.Contains(normalizedProtocol))
+            return BadRequest(new
+            {
+                error = $"'{protocol}' is not a protocol with a per-CA configuration. Use one of: {string.Join(", ", ConfigurableProtocols)}.",
+                code = ModularCA.Shared.Errors.ErrorCodes.RequestInvalid,
+            });
+
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.UpdateProtocolConfig, caId.ToString()))
             return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
-
-        var normalizedProtocol = protocol.ToUpperInvariant();
 
         // Refuse a combination the protocol itself cannot express — today, SCEP on a non-RSA
         // authority. Only when the request turns the protocol ON: an already-stored row is left
@@ -305,6 +336,30 @@ public class AdminProtocolConfigController(
 
         var config = await _db.CaProtocolConfigs
             .FirstOrDefaultAsync(c => c.CaId == caId && c.Protocol == normalizedProtocol);
+
+        if (ModularCA.Core.Services.ProtocolDefaults.RequestProfileLeads(normalizedProtocol))
+        {
+            var pairCert = request.CertProfileId ?? config?.CertProfileId;
+            var pairRequest = request.RequestProfileId is Guid chosen ? (chosen == Guid.Empty ? null : chosen) : config?.RequestProfileId;
+            var pairChanged = config == null || pairCert != config.CertProfileId || pairRequest != config.RequestProfileId;
+            if (pairChanged && pairCert is Guid cert && pairRequest is Guid rp)
+            {
+                var usable = await ModularCA.Core.Helpers.RequestProfileCertProfiles.UsableIdsAsync(_db, ca.Id, ca.SpaceId);
+                var check = await ModularCA.Core.Helpers.RequestProfileCertProfiles.CheckAsync(_db, rp, cert, usable);
+                if (!check.RequestProfileFound)
+                    return BadRequest(new
+                    {
+                        error = $"Request profile not found among those {normalizedProtocol} on CA '{ca.Label ?? ca.Name}' can use. Choose an unbound request profile, one bound to this CA, or none.",
+                        code = ModularCA.Shared.Errors.ErrorCodes.ProtocolRequestProfileNotUsable,
+                    });
+                if (check.Refusal is string notAllowed)
+                    return BadRequest(new
+                    {
+                        error = $"{notAllowed} {normalizedProtocol} on CA '{ca.Label ?? ca.Name}' was not saved: choose a certificate profile it allows, or another request profile, then save.",
+                        code = ModularCA.Shared.Errors.ErrorCodes.RequestProfileRefused,
+                    });
+            }
+        }
 
         if (config == null)
         {
@@ -407,11 +462,7 @@ public class AdminProtocolConfigController(
     {
         if (HttpContext?.RequestServices?.GetService(typeof(ModularCA.Shared.Models.Config.SystemConfig)) is not ModularCA.Shared.Models.Config.SystemConfig config)
             return null;
-        var https = !string.IsNullOrWhiteSpace(config.Https.PublicDomain)
-            ? config.Https.GetPublicHttpsBaseUrl()
-            : Request.IsHttps
-                ? $"https://{Request.Host}"
-                : ModularCA.Core.Services.Hostnames.HttpsRedirectTarget.Build(Request.Host.Host, string.Empty, config);
+        var https = ModularCA.Core.Services.ProtocolClientAddress.HttpsBase(config, Request.IsHttps, Request.Host.ToString(), Request.Host.Host);
         var estHost = ModularCA.Shared.Utils.SubdomainUtil.ResolveFqdn(config.Est.AuthSubdomain, config.Https.PublicDomain);
         var caPublic = ca.CertificateId is Guid certificateId
             ? await _db.CaServiceUrls.AsNoTracking().Where(u => u.CaCertificateId == certificateId).Select(u => u.PublicBaseUrl).FirstOrDefaultAsync()
@@ -420,10 +471,11 @@ public class AdminProtocolConfigController(
     }
 
     /// <summary>
-    /// The PQC Only facts of <paramref name="ca"/> for <see cref="ProtocolRunFacts"/>: its scope as a
-    /// message names it when the scope is in the mode (null otherwise), and whether its key or a
-    /// CA above it is classical. A CA whose space no longer exists is not described as in the mode
-    /// here; issuance from it still fails closed.
+    /// The PQC Only facts of <paramref name="ca"/> for <see cref="ProtocolRunFacts"/>: where the mode
+    /// is set when the CA's scope is in it (<see cref="ModularCA.Core.Services.PqcOnly.PqcOnlyWhereSet"/>:
+    /// the instance when the instance set it, null when the scope is not in the mode), and whether
+    /// its key or a CA above it is classical. A CA whose space no longer exists is not described as
+    /// in the mode here; issuance from it still fails closed.
     /// </summary>
     private async Task<(string? Scope, bool CaStops)> PqcOnlyFactsAsync(ModularCA.Shared.Entities.CertificateAuthorityEntity ca)
     {
@@ -431,7 +483,7 @@ public class AdminProtocolConfigController(
         if (await guard.InModeAsync([ca.SpaceId]) is not { Found: true } mode)
             return (null, false);
         var stops = ca.Certificate == null || await guard.ChainFindingAsync(ca.Certificate) is not null;
-        return (mode.Describe(), stops);
+        return (ModularCA.Core.Services.PqcOnly.PqcOnlyWhereSet.Describe(mode), stops);
     }
 
     /// <summary>

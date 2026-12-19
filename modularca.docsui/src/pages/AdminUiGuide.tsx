@@ -2,10 +2,11 @@ export default function AdminUiGuide() {
     return (
         <div className="max-w-4xl mx-auto">
             <h1 className="text-2xl font-semibold text-ink mb-4">
-                Admin UI Guide
+                Management Console Guide
             </h1>
             <p className="text-lg text-ink-muted leading-relaxed mb-8">
-                The management console is served at <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/admin</code>. Every page needs a sign-in, and an account
+                The Management Console is served at <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/admin</code>, and the line under ModularCA at the top left
+                names it. Every page needs a sign-in, and an account
                 that still has to set up MFA is sent to do that first. Most pages also need a capability: an
                 account without it sees an Access Denied panel in the page&apos;s place. Sensitive actions ask
                 for step-up MFA, described next.
@@ -39,7 +40,7 @@ export default function AdminUiGuide() {
                         <li><strong>Spaces:</strong> create, enable, disable and change settings</li>
                         <li><strong>Settings:</strong> every save on the Settings page, the security and password policies, rate limits, feature flags, the instance mode (on System Health), the instance CA policy (on Spaces Policy), the ACME policies (on ACME) and the backup settings (on Backup &amp; Restore), replacing the JWT secret and restarting the application</li>
                         <li><strong>Operations:</strong> create a backup, restore one and change backup encryption; change or run a scheduled job; create, change or delete an IP access list rule, and the IP access master switch and exempt paths; the Web TLS certificate reissue</li>
-                        <li><strong>Enrollment:</strong> create an enrollment credential; create or delete an ACME EAB key</li>
+                        <li><strong>Enrollment:</strong> create an enrollment credential; create or delete an ACME account key (EAB); deactivate an ACME account</li>
                         <li><strong>Your own account:</strong> change the password or email; set up or remove the authenticator app, a security key or a client certificate</li>
                     </ul>
                     <p className="text-ink leading-relaxed mb-3">
@@ -88,14 +89,38 @@ export default function AdminUiGuide() {
                 </p>
                 <div className="bg-sunken rounded p-4 data-mono leading-relaxed">
                     <strong>Overview:</strong> Dashboard, System Health<br />
-                    <strong>Certificates:</strong> Leaf Certificates, Request Certificate, Pending Requests,
+                    <strong>Certificates:</strong> Leaf Certificates, Request Certificate, Certificate Requests,
                         Certificate Inventory, Compliance, Post-Quantum Readiness, Expiry Calendar<br />
                     <strong>CA Management:</strong> Authorities, Profiles, CA Distribution,
                         Protocol Config, Windows Autoenrollment<br />
-                    <strong>Access &amp; Identity:</strong> Users, Groups, Roles, Enrollment, ACME<br />
+                    <strong>Access &amp; Identity:</strong> Users, Groups, Roles, Enrollment Credentials, ACME<br />
                     <strong>Administration:</strong> Ceremonies, Spaces Policy, Settings, Audit Logs,
-                        Notifications, IP Access Lists, Backup &amp; Restore, Schedules, Web TLS Certificate
+                        Notifications, IP Access Lists, Backup &amp; Restore, Schedules, Web TLS Certificate,
+                        Software Update
                 </div>
+                <p className="text-ink leading-relaxed mt-3 mb-3">
+                    An operator (the Operator role) sees Dashboard, Leaf Certificates, Request Certificate,
+                    Certificate Requests, Certificate Inventory, Post-Quantum Readiness, Expiry Calendar,
+                    Enrollment Credentials and Ceremonies. Since 0.4.7 it changes no CA and none of its
+                    settings, so the CA Management pages, Compliance and ACME are not shown to it, and the
+                    pages it opens offer no link to them. Revoking, holding or releasing a CA&apos;s own
+                    certificate, or the OCSP responder, TSA or CMP signer certificate a CA uses, needs
+                    ca.manage on that CA, so those buttons are not offered to an operator. When Ceremonies
+                    is the only page an account has in the last section, as for an operator, that section is
+                    titled Approvals instead of Administration.
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    Scope, in the top bar, narrows the pages to all CAs, one space or one CA, each CA by its
+                    display name. An account that can see only one CA has nothing to choose there: Scope
+                    shows that CA&apos;s name as plain text. The search box beside it says what it searches
+                    for you: pages always, and certificates, CAs and users only where you may open them.
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    The Events bar at the foot of each page, the latest audit entries, is shown to accounts
+                    that may open Audit Logs. The footer names the time zone the console&apos;s dates are
+                    shown in, your browser&apos;s, with its offset from UTC, such as &quot;Times are shown in
+                    MST (UTC-07:00)&quot;.
+                </p>
             </section>
 
             {/* Dashboard */}
@@ -110,13 +135,14 @@ export default function AdminUiGuide() {
                 </p>
                 <h3 className="text-lg font-semibold text-ink mb-2">What it shows</h3>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>System Health:</strong> whether the database answers, and how many certificates are expiring or expired. For a system administrator, a first line, Overall, gives System Health&apos;s own headline and opens it</li>
-                    <li><strong>Counts:</strong> Total Certs, Active, Expiring, Expired, Revoked, Pending CSRs and Groups. Under Groups, how many are system, CA, space and instance groups; the parts add up to the total</li>
-                    <li><strong>Needs attention:</strong> certificates in their expiry warning or alert, and recently expired ones, with no replacement; and each CA whose own certificate is in its expiry warning (30 days by default) or has expired. A row has View, Dismiss and Reissue. For a system administrator it also lists what System Health lists, read after the rest of the page with a &ldquo;Checking System Health&rdquo; line meanwhile; a check that did not load is listed as such, and a certificate or CA already listed is not listed again. Empty, it says what was checked: &ldquo;No certificate needs attention&rdquo;, or &ldquo;Nothing needs attention&rdquo; once System Health has been read too</li>
-                    <li><strong>CA Overview:</strong> up to eight CAs, each as Root or Sub, with its name, its number of certificates and Enabled or Disabled. View All opens Authorities</li>
-                    <li><strong>Recent Certificates:</strong> the five latest, by common name. A row opens the certificate&apos;s details, with Revoke and Reissue for an active one. Revoking a CA&apos;s OCSP responder, TSA or CMP signer warns first and can issue its replacement first, as on the certificate&apos;s page</li>
-                    <li><strong>Pending Certificate Requests:</strong> the waiting requests, as a list. Approve, deny and issue them under Pending Requests</li>
-                    <li><strong>Recent Activity</strong>, from the audit log by plain action name, leaving out routine rows as Audit Logs does, and the lists <strong>Signing Profiles</strong> and <strong>Certificate Profiles</strong></li>
+                    <li><strong>Start here:</strong> only while the scope in the top bar has no CA other than the system signing CA, or no certificate yet. It offers the first steps you may take: Create a CA, Request a certificate, Set up enrollment protocols, Add administrators</li>
+                    <li><strong>System Health:</strong> how many certificates are expiring or expired, and, for whoever may read the readiness check (a system auditor or administrator), whether the database answers, from that check. For a system administrator, a first line, Overall, gives System Health&apos;s own headline and opens it</li>
+                    <li><strong>Counts:</strong> Expiring, Expired and Pending Requests as tiles that open their lists, then the number of certificates, the active and revoked ones, and groups. Each count is shown only to a viewer who may open the page it opens: the certificate counts need cert.view, Pending Requests the same, and Groups group.manage</li>
+                    <li><strong>Needs attention:</strong> certificates in their expiry warning or alert, and recently expired ones, with no replacement; and each CA whose own certificate is in its expiry warning (30 days by default) or has expired. A row has View, Dismiss and Reissue. For a system administrator it also lists what System Health lists, such as an enrollment protocol that is on but refuses every client, read after the rest of the page with a &ldquo;Checking System Health&rdquo; line meanwhile; a check that did not load is listed as such, and a certificate or CA already listed is not listed again. Empty, it says what was checked: &ldquo;No certificate needs attention&rdquo;, or &ldquo;Nothing needs attention&rdquo; once System Health has been read too</li>
+                    <li><strong>CA Overview:</strong> up to eight CAs, each as Root or Sub, with its name, its number of certificates and Enabled or Disabled. The internal system signing CA is left out. View All opens Authorities</li>
+                    <li><strong>Recent Certificates:</strong> the five latest, by common name, leaving out a CA&apos;s own OCSP responder, TSA and CMP signer certificates. A row opens the certificate&apos;s details, with Revoke and Reissue for an active one. Revoking a CA&apos;s OCSP responder, TSA or CMP signer warns first and can issue its replacement first, as on the certificate&apos;s page</li>
+                    <li><strong>Pending Certificate Requests:</strong> the waiting requests, as a list. Approve, deny and issue them under Certificate Requests</li>
+                    <li><strong>Recent Activity</strong>, from the audit log by plain action name, leaving out routine rows as Audit Logs does. It is shown only to a viewer who may read the audit log (audit.view), as the Events bar is, and the other cards close up without it</li>
                 </ul>
                 <h3 className="text-lg font-semibold text-ink mb-2">When a certificate warns of its expiry</h3>
                 <p className="text-ink leading-relaxed mb-3">
@@ -143,6 +169,16 @@ export default function AdminUiGuide() {
                     value inherited, overridden or clamped. Saving a change re-computes the instants of the profile&apos;s valid
                     certificates, and of the profiles inheriting from it, in the same transaction as the save; the audit entry
                     records how many.
+                </p>
+                <h3 className="text-lg font-semibold text-ink mb-2">How long a certificate lasts</h3>
+                <p className="text-ink leading-relaxed mb-3">
+                    A certificate profile has a Shortest, a Default and a Longest validity, under Expiry on its page. A request
+                    that names no validity gets the default: an ACME order without a notAfter, EST, SCEP, CMP and Windows
+                    autoenrollment requests, renewals and reissues, and a console request whose Not After is left as filled in.
+                    An empty default means the longest; with an empty default the enrollment protocols, the public enrollment page and cert-manager give a profile that leaves its own longest validity blank a year, as they always have. A profile that inherits takes its parent&apos;s default when it sets none,
+                    held within its own shortest and longest. CA certificates, a CA&apos;s own timestamp, OCSP and CMP signer
+                    certificates and the console&apos;s TLS certificate always take the longest. A new install sets 365 days on
+                    each built-in end-entity profile whose longest allows it; an upgraded install sets none, so it issues as before.
                 </p>
                 <h3 className="text-lg font-semibold text-ink mb-2">Clearing an expiry warning</h3>
                 <p className="text-ink leading-relaxed mb-3">
@@ -327,7 +363,7 @@ export default function AdminUiGuide() {
                     <li>Selecting a row shows a summary beside the table, with the certificate profile it was issued under and its SANs one to a line</li>
                     <li>Tick rows to revoke them together, or to export them as CSV</li>
                     <li>A row opens the certificate&apos;s page: subject, issuer, SANs, serial, validity, when its expiry warning and alert start, key and signature algorithms and thumbprints. Under Extensions: Basic Constraints, Key Usage, Extended Key Usage, Subject Key ID, Authority Key ID, the OCSP and CA Issuer addresses, CRL Distribution Point and Certificate Policies</li>
-                    <li>The certificate&apos;s page downloads it as PEM, DER or Full Chain. A certificate download never holds a private key: a key the server generated is handed over once, with its certificate, from the request it belongs to (see Pending Requests)</li>
+                    <li>The certificate&apos;s page downloads it as PEM, DER or Full Chain. A certificate download never holds a private key: a key the server generated is handed over once, with its certificate, from the request it belongs to (see Certificate Requests)</li>
                     <li>Revoke asks for a reason and for step-up MFA. A hold is a revocation with the reason Certificate Hold; a certificate on hold offers Lift hold and Revoke permanently</li>
                     <li>Revoking or holding a CA&apos;s OCSP responder, TSA or CMP signer is never refused, since a leaked key must be revocable at once, but an amber notice first names the CA and what stops working: OCSP status checks for the CA&apos;s certificates are refused, verifiers that check revocation reject its new timestamps, or its signature-protected CMP answers are signed with the CA certificate, which OpenSSL-based clients reject when it lacks digitalSignature</li>
                     <li>For one that the CA&apos;s current key uses, <strong>Issue a replacement first</strong> is on by default for whoever may reissue it there (ca.manage at system scope), and never offered for a hold. It issues the new certificate and points the CA at it, then revokes the old one with the reason you chose (Key Compromise stays Key Compromise): two step-up confirmations, one for each step. If the second is cancelled or fails, the dialog says the replacement is in use and the old certificate is not revoked yet, and Revoke then runs only the revocation. One that only an older key of the CA uses is warned about and not replaced: it ends with that key</li>
@@ -361,7 +397,7 @@ export default function AdminUiGuide() {
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
                     Make a certificate request. The form does not issue the certificate: the request goes to
-                    Pending Requests, where it is approved if its request profile requires that, and then
+                    Certificate Requests, where it is approved if its request profile requires that, and then
                     issued. The form has four steps.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
@@ -369,9 +405,9 @@ export default function AdminUiGuide() {
                     <li>What These Profiles Allow gives a name rule in words, such as &ldquo;a host name in lower case&rdquo;, with the pattern itself on hover. Once a key is chosen or a CSR is read, its key usages are those that key can perform, as issuance writes them: an ML-DSA, SLH-DSA, Ed25519 or Ed448 key leaves out Key Encipherment, Data Encipherment and Key Agreement, an ECDSA key the first two, and a line names what is left out</li>
                     <li><strong>Step 2: Key.</strong> Paste CSR, Upload CSR File, or Generate Key Pair, which has the server make the key</li>
                     <li><strong>Step 3: Certificate Fields.</strong> The subject (CN, O, OU, L, ST, C) and the Subject Alternative Names: DNS, IP, email, URI and UPN. Each box shows the field&apos;s full name until you type, and a required field is marked with an asterisk. A field&apos;s errors appear once you leave it or press Request Certificate, not while you type. A field the request profile does not allow is not offered, unless a pasted CSR carries it</li>
-                    <li><strong>Step 4: Validity.</strong> Not Before and Not After, within the ceiling the form shows. Not After is filled in from the chosen profiles and follows Not Before until you change it</li>
+                    <li><strong>Step 4: Validity.</strong> Not Before and Not After, within the ceiling the form shows. Not After is filled in from the certificate profile&apos;s default validity, within the profiles&apos; limits, and follows Not Before until you change it</li>
                     <li>While Request Certificate cannot be pressed, a line beside it names the first thing still missing</li>
-                    <li>A key the server generated is held with the request. Once the certificate is issued, both are downloaded once from the request (see Pending Requests)</li>
+                    <li>A key the server generated is held with the request. Once the certificate is issued, both are downloaded once from the request (see Certificate Requests)</li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
                     The page has two tabs, X.509 and SSH, for whoever can use both. The SSH tab
@@ -412,12 +448,14 @@ export default function AdminUiGuide() {
                     early.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>A calendar of one month, starting on the current month, with the number of certificates that expire on each day. The arrows move a month at a time, and This month comes back</li>
+                    <li>Under the title, one line says which months the page counts, with the Range and Show revoked controls beside it</li>
+                    <li>A calendar of one month, starting on the current month, with the number of certificates that expire on each day. The days take the height of the window. The arrows move a month at a time, and This month comes back. Today&apos;s date is a dark disc, explained under the calendar</li>
+                    <li>When the month shown has nothing expiring and a later month of the range has, <strong>Next expiry</strong> beside the month&apos;s name jumps to that month</li>
                     <li>Beside it, as tall as the calendar, a bar for each month: 18 months when they fit, else 12, or the range you pick (12, 18 or 24 months, 5 years or All). Click a bar to show that month in the calendar</li>
-                    <li>A bar is colored by status, not by urgency: In expiry warning, Active, Expired and Revoked. The tiles above give the same counts for the months the bars show and carry the colors; the line above them names those months</li>
+                    <li>A bar is colored by status, not by urgency: In expiry warning, Active, Expired and Revoked. The tiles above the calendar, labeled Expiring in this range, give the same counts for the months the bars show and carry the colors. The month shown in the calendar has a teal outline among the bars</li>
                     <li>Revoked certificates are left out of the counts and the bars until you turn on Show revoked</li>
                     <li>When no certificate expires in the months shown, the page gives the next expiry date and a button that shows its month</li>
-                    <li>Click a day to open Leaf Certificates with the certificates that expire on it, or Open in Leaf Certificates for the whole month</li>
+                    <li>Click a day to open Leaf Certificates with the certificates that expire on it, or Open in Leaf Certificates for the whole month; the button is there only when the month has something expiring</li>
                     <li>The range, the month and Show revoked are kept in the page address, so a reload or a shared link shows the same view</li>
                     <li>On a narrow screen the bars stand under the calendar. The arrow keys, Home and End move between days</li>
                     <li>Days and months are those of your browser&apos;s time zone, the dates the certificate list shows, so a certificate that expires just after midnight UTC can fall on the day before</li>
@@ -432,7 +470,7 @@ export default function AdminUiGuide() {
 
             {/* Certificate Requests */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Pending Requests</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">Certificate Requests</h2>
                 <div className="bg-sunken rounded p-4 data-mono mb-3">
                     Route: /admin/certificates/requests
                 </div>
@@ -445,9 +483,10 @@ export default function AdminUiGuide() {
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>The columns are Status, Subject (the common name, the full name on hover), Requested By, CA, Algorithm and Submitted. Size is hidden until you show it from the columns menu. The find box searches every request in the list for the chosen status</li>
                     <li>A request shows its subject, its SANs, when it was submitted, and its key and signature algorithms. An issued request links to its certificate, with the certificate&apos;s status now beside the link, so a revoked or expired certificate shows as such</li>
-                    <li><strong>Approve</strong> and <strong>Deny</strong> are for a request whose request profile requires approval. Approving records the approval; it does not issue. Both are on ticked rows and in the side panel of one request, with the same dialog and step-up MFA</li>
-                    <li><strong>Issue</strong> signs the certificate. A request whose profile requires approval is refused here until it is approved; one whose profile does not can be issued as it is</li>
-                    <li><strong>Cancel</strong> withdraws a request that is still waiting</li>
+                    <li><strong>Approve</strong> and <strong>Deny</strong> are for a request whose request profile requires approval. Approving records the approval; it does not issue. Both are on ticked rows and in the side panel of one request, with the same dialog and step-up MFA. They need cert.approve on the request&apos;s CA and are shown only to who holds it (cert.revoke before 0.4.7). A request that names no CA is decided by a system administrator only</li>
+                    <li><strong>Issue</strong> signs the certificate. A request whose profile requires approval is refused here until it is approved; one whose profile does not can be issued as it is. Issuing needs cert.revoke on the CA</li>
+                    <li><strong>Cancel</strong> withdraws a request that is still waiting. It needs cert.revoke on the CA</li>
+                    <li>A request the system writes for one of its own certificates (a CA&apos;s OCSP responder, TSA or CMP signer, an intermediate CA&apos;s certificate, the console&apos;s Web TLS certificate) is not listed here, and approving or issuing one through the API is refused (409, MCA-RES-017): the path that wrote it issues it. One a failed issuance left behind is removed by the protocol cleanup after a day, and named in its audit row; a Web TLS one is never removed there, since the provisioning at start may still be trying it</li>
                     <li>For a request whose key the server generated, the certificate and key are downloaded once from the request, as a PKCS#12 file with a password you choose, with step-up MFA</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
@@ -476,7 +515,7 @@ export default function AdminUiGuide() {
                     <li>Root CA is offered only to whoever manages the whole system</li>
                     <li>An intermediate CA is created under a root CA; a CA under an intermediate is refused</li>
                     <li>On a new install the table holds the root and, under it, the Issuing CA that setup made, unless setup was told not to make one. The Issuing CA is the default CA and signs the console&apos;s certificate; the root starts with only its OCSP responder on among its protocols</li>
-                    <li>A CA&apos;s page starts with a summary (label, space, default, key, parent CA, expiry) and what keeps the CA from working: key notices, PQC Only stops, OCSP refusing, protocols that cannot run. Four tabs follow, the open one kept in the address as <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">?tab=</code>: <strong>Overview</strong> (Key and Certificate Lifetime, Certificate Details, Service URLs with the CA&apos;s LDAP publishers), <strong>Keys &amp; Renewal</strong> (Certificate History and Renewal, Keys, cross-certificates), <strong>Services</strong> (Protocol Configurations, OCSP Responder, Service Certificates) and <strong>Issued Certificates</strong> (bulk reissue, revoking or adopting a certificate the CA does not hold)</li>
+                    <li>A CA&apos;s page starts with a summary (label, space, default, key, parent CA, expiry) and what keeps the CA from working: key notices, PQC Only stops, OCSP refusing, protocols that cannot run. Four tabs follow, the open one kept in the address as <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">?tab=</code>: <strong>Overview</strong> (Key and Certificate Lifetime, Certificate Details, Service URLs with the CA&apos;s LDAP publishers), <strong>Keys &amp; Renewal</strong> (Certificate History and Renewal, Keys, cross-certificates), <strong>Services</strong> (Protocol Configurations, OCSP Responder, Service Certificates) and <strong>Issued Certificates</strong> (how many end-entity certificates the CA issued, active, expiring, expired and revoked, each a link to Leaf Certificates filtered to the CA; bulk reissue; revoking or adopting a certificate the CA does not hold)</li>
                     <li>Service Certificates is one table of the CA&apos;s OCSP responder, TSA signer and CMP signer: the certificate (linked), its certificate profile, which is changed there and saved for all three, its expiry, its state and Reissue. Reissue confirms first, with Revoke the replaced certificate on by default, then asks for the second factor; the CA points at the new certificate at once</li>
                     <li>These three certificates are reissued there and nowhere else. A certificate&apos;s own page shows Reissue on the CA page in their place, and the ordinary reissue refuses them (409, MCA-RES-017), because it would leave the CA pointing at a revoked certificate</li>
                     <li>Download PEM, in the certificate history, downloads a CA certificate</li>
@@ -698,8 +737,8 @@ export default function AdminUiGuide() {
                 </p>
                 <p className="text-ink leading-relaxed mb-3">
                     The page is a table of the CAs in the top-bar scope, one column per protocol. Each cell
-                    says On, Off or Cannot run (in red: the protocol is on but cannot serve a request there,
-                    for the reason System Health gives), and an enabled protocol that holds its requests to
+                    says On, Off or Cannot run (in amber: the protocol is on but cannot serve a request there,
+                    for the reason System Health gives, which lists it as a warning too), and an enabled protocol that holds its requests to
                     no request profile says so in amber under it. A cell opens that protocol&apos;s settings
                     for the CA below the table. To find a CA, change the scope in the top bar or use the
                     table&apos;s find box. A link that names one CA in its scope and a protocol
@@ -711,7 +750,9 @@ export default function AdminUiGuide() {
                     Signing Profile is one of the CA&apos;s own; a Certificate Profile the system keeps for
                     its own certificates is not offered, and a protocol that already names one warns. The
                     Request Profile, one bound to no CA or to this CA, holds the protocol&apos;s requests to
-                    its name rules and approval. Without one, ACME issues any name a client proves it
+                    its name rules and approval, and leads the Certificate Profile: for ACME, EST, SCEP and
+                    CMP, choosing one selects its default certificate profile and offers only the profiles
+                    it allows (all of them when it names none). Without one, ACME issues any name a client proves it
                     controls, EST the names that match the identity the client authenticated with, and SCEP
                     and CMP any names a client asks for, none of them waiting for approval; the settings
                     warn in amber while such a protocol is on. MSAE uses its request profile only for a
@@ -720,6 +761,8 @@ export default function AdminUiGuide() {
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>The protocols are EST, SCEP, CMP, ACME, OCSP and MSAE (Windows autoenrollment). SCEP can be served only by a CA whose key is RSA</li>
+                    <li>For ACME, EST, SCEP and CMP, saving a certificate profile the request profile does not allow is refused (MCA-CFG-022), as for a request made in the console. A configuration stored that way by an earlier version still issues as before and saves while that pair is left unchanged; its settings warn in amber, naming the certificate profile the request profile points at. The table cell does not change for it</li>
+                    <li>A first setup gives each enrollment protocol the certificate profile its request profile defaults to: ACME TLS Server, EST TLS Server and Client (so a device can re-enroll with its certificate), SCEP Device Client, CMP User Authentication and Email. MSAE and OCSP keep the Main Certificate Profile. An upgrade adds TLS Server and Client but changes no configuration and points no request profile at it: a CA&apos;s EST keeps TLS Server until TLS Server and Client is chosen for it here, or set as the default of Enterprise Server (EST), so its devices can re-enroll</li>
                     <li>SCEP is classical only. A SCEP client encrypts its request to the CA certificate with RSA key transport, so SCEP has no post-quantum path: an ML-DSA, SLH-DSA or Composite ML-DSA CA cannot serve it, a composite with an RSA half included. Turning it on for such a CA is refused. Move devices that enroll at such a CA to EST or CMP</li>
                     <li>EST: HTTP authentication and Require Client Certificate. After EST is turned on for a CA, the first connection that presents a client certificate of that CA can be refused at the TLS handshake. The server keeps its list of EST CAs for <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Est.TrustAnchorRefreshSeconds</code> (60 by default) and reads it again in the background once a connection finds it older than that, so a retry a few seconds later is accepted</li>
                     <li>SCEP: Require Challenge Password</li>
@@ -738,6 +781,7 @@ export default function AdminUiGuide() {
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>With nothing set, a new CA has every protocol on under the Main Certificate Profile, or the first end-entity profile by name when there is none of that name, and no request profile</li>
+                    <li>A default that names a request profile and leaves the certificate profile to the built-in choice gives ACME, EST, SCEP and CMP the certificate profile that request profile defaults to, when the new CA can use it; otherwise the rule above applies. The choice says which profile that is. A default that names both must pair them as the request profile allows (MCA-CFG-022)</li>
                     <li>A default&apos;s request profile must be bound to no CA. A first setup gives the instance&apos;s ACME, EST, SCEP and CMP defaults the request profiles it seeds for its own CA, so a CA created later in any space holds its requests to the same rules. An upgrade gives no existing default and no existing CA a request profile: they keep taking requests as before, and the page warns where a protocol has none</li>
                     <li>A request profile that a default names cannot be deleted; its Used By list names the default</li>
                     <li>A profile the system keeps for its own certificates is never a default: the CMP signer, OCSP responder, TSA and Web TLS profiles, a profile any CA issues its timestamp signer, OCSP responder or CMP signer from, and a profile that lists time stamping or OCSP signing. A default stored before this was refused is kept, a new CA gets the built-in profile instead, and the card says so</li>
@@ -766,7 +810,7 @@ export default function AdminUiGuide() {
                     /admin/authorities/&#123;caId&#125;/ldap open this page.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>CRL:</strong> one row per CA: its schedule (On, Off or None), the number of its current CRL, how many serials it lists, when it was published, until when it is valid (red once that has passed), the schedule&apos;s next run, and the full and delta downloads. A CA in a re-key overlap has a second row for its earlier key, which still publishes CRLs; a retired key has none, because its last CRL is final. A row opens its schedule on a page of its own; a row without one opens the New CRL Schedule form for that CA</li>
+                    <li><strong>CRL:</strong> one row per CA: its schedule (On, Off or None), the number of its current CRL, how many serials it lists, when it was published, until when it is valid (red once that has passed), when the schedule runs next, its interval, and the full and delta downloads. A CA in a re-key overlap has a second row for its earlier key, which still publishes CRLs; a retired key has none, because its last CRL is final. A row opens a side panel; Open full page opens its schedule. A CA without a schedule gets one from New CRL Schedule</li>
                     <li>A CA has one full CRL schedule. New is offered only while a CA has none, and a second is refused. An install that holds two from an earlier version signs under the enabled one with the highest CRL number, and the page says so</li>
                     <li>The update interval is chosen by name (every hour, 6 hours, 12 hours, day or week) or as a cron expression under Custom. A schedule reads in plain words in your time zone; hover it for the schedule in UTC and its cron expression. The overlap reads in words. It is how long a CRL stays valid after the schedule&apos;s next run, so clients still have a current CRL while the new one is signed and through a short outage. It is at least 10 minutes, even when set shorter</li>
                     <li>Turn Off asks first. While a schedule is off no new CRL is signed, a revocation does not reach the CRL, and the current CRL runs out at its next update; the dialog names the CA and the date. A schedule is not deleted from the console: the CRLs it published are kept under it. A key that is retired gets its last CRL whether or not its schedule is on</li>
@@ -808,7 +852,8 @@ export default function AdminUiGuide() {
                     <li>A certificate or request profile belongs to every CA (System-wide) or to one, under CA Scope. A signing profile belongs to the CA named as its Issuer</li>
                     <li>A certificate profile inherits when Inherits from names a parent. The parent sets the baseline, the profile may only make it stricter, and a field left empty takes the parent&apos;s value. A profile stored with a parent named but inheritance off shows that choice as it is, and keeps it until another is made. Signing and request profiles still have Inherits From and Enable Inheritance. The profile&apos;s page shows the resolved values under Inheritance</li>
                     <li>A signing profile&apos;s inheritance is stored but not applied when a certificate is issued. The form says so</li>
-                    <li><strong>Used By</strong>, on each profile&apos;s page and in its side panel, lists what uses it: CAs&apos; own certificates, protocols, protocol defaults, templates, request and signing profiles that name it, profiles inheriting from it, enrollment tokens, waiting requests and bulk reissue runs. Users in spaces you cannot see are counted, not named. Past requests and issued certificates are its history</li>
+                    <li><strong>Used By</strong>, on each profile&apos;s page and in its side panel, lists what uses it: CAs&apos; own certificates, protocols, protocol defaults, templates, request and signing profiles that name it, profiles inheriting from it, enrollment tokens, waiting requests and bulk reissue runs. A protocol switched off, for its CA or instance-wide, is marked (off); OCSP issues nothing under a profile and is not listed. Users in spaces you cannot see are counted, not named. Past requests and issued certificates are its history</li>
+                    <li>On the Certificate, Signing and Request tabs, <strong>In use</strong> beside a name marks a profile anything in Used By uses, history aside. A certificate profile the system uses for its own certificates says so under System Use in its side panel</li>
                     <li>A profile anything uses, or one with history, cannot be deleted: Delete is disabled with the reason, and the server refuses it (409, <code>MCA-RES-007</code> for a certificate profile, <code>MCA-RES-020</code> for the others) naming up to five users. A CA&apos;s only signing profile is kept too. To retire a profile with history, take it out of use and rename it</li>
                     <li>SSH lifetimes are shown in words (1 year, 30 days); the forms still take whole hours</li>
                     <li>A Composite ML-DSA algorithm (experimental) is one name with no size, in a certificate profile&apos;s Keys and signatures and in a signing profile&apos;s Allowed Algorithms. Which profiles list one, and what an install made before 0.4.7 has to add, is under Post-quantum and Composite ML-DSA keys in the CA Management section</li>
@@ -834,21 +879,28 @@ export default function AdminUiGuide() {
                     Route: /admin/acme
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    What an administrator needs to hand an ACME client: where the CA&apos;s directory is,
-                    and the key a client registers with when the CA requires external account binding.
+                    What an administrator needs to hand an ACME client, and to keep its accounts in hand: where the
+                    CA&apos;s directory is and whether it answers, the accounts clients have registered, and the keys a
+                    client registers with when the CA requires external account binding. Everything is of the CAs you
+                    manage, narrowed by the scope in the top bar.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>ACME Policies</strong> (system administrators only): External Account Required, Enforce CAA and the Terms of Service URL, for the whole instance, saved with step-up MFA</li>
-                    <li><strong>ACME Endpoints:</strong> the directory URL of each CA, in the form https://&lt;public name&gt;/acme/&lt;ca-label&gt;/directory, and what the directory answers. People with no administrative role read the same URL on the self-service ACME page (/user/acme); it is not on the public pages</li>
-                    <li><strong>EAB Keys:</strong> create the key ID and HMAC key a client registers with at a CA that requires external account binding. A key is shown as active, used or expired, and can be deleted</li>
-                    <li><strong>ACME Audit:</strong> the audit records of the ACME protocol</li>
+                    <li><strong>Client address</strong> (on top): the directory URL of the chosen CA, in the form https://&lt;public name&gt;/acme/&lt;ca-label&gt;/directory, with Copy, and a certbot command to copy, which asks for the account key when the CA requires one. People with no administrative role read the same URL on the self-service ACME page (/user/acme); it is not on the public pages</li>
+                    <li><strong>Answering:</strong> whether the chosen CA&apos;s directory answers clients, and why not when it does not: ACME switched off instance-wide, off for the CA, or on but unable to run, when the directory answers and every order is refused</li>
+                    <li><strong>Account keys:</strong> the account key requirement across the CAs shown, for example &quot;Required on 1 CA&quot;, by the rule a new account meets and the directory announces: the instance setting or the CA&apos;s own</li>
+                    <li><strong>ACME audit log:</strong> a link to the ACME tab of Audit Logs, for the chosen CA</li>
+                    <li><strong>Accounts</strong> tab: the ACME accounts of the CAs you manage, newest first and a page at a time, with their CA, status, contact, the account key they registered with and their orders; Find narrows them by contact, key thumbprint, CA label or account ID. Deactivate, with step-up MFA, ends an account as its client could: the client can no longer use it and its pending orders are canceled; an order already being finalized is left to finish, and certificates already issued stay valid. Its status then reads Deactivated by an administrator</li>
+                    <li><strong>Account keys (EAB)</strong> tab: create the key ID and HMAC key a client registers with, for one CA and with an expiry (30 days unless changed, or none). The HMAC key is shown once, when the key is created; it is kept sealed and erased once the key has registered an account. Keys created before 0.4.7 are accepted at every CA, as before, and the list says so. A key is shown as ready, used or expired, and can be deleted</li>
+                    <li><strong>Settings</strong> tab: the ACME policies (system administrators only): External Account Required, Enforce CAA and the Terms of Service URL, for the whole instance, saved with step-up MFA</li>
                     <li>Whether a CA serves ACME, whether it requires external account binding and which challenge types it offers are set under Protocol Config, not here</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
-                    PUT /api/v1/admin/config/acme-policies<br />
+                    GET /api/v1/admin/acme/directories<br />
+                    GET /api/v1/admin/acme/accounts<br />
+                    POST /api/v1/admin/acme/accounts/&#123;id&#125;/deactivate<br />
                     GET /api/v1/admin/acme/eab-keys<br />
                     POST /api/v1/admin/acme/eab-keys<br />
-                    GET /api/v1/admin/audit/acme
+                    PUT /api/v1/admin/config/acme-policies
                 </div>
             </section>
 
@@ -1157,16 +1209,18 @@ sshd -t && systemctl reload ssh`}</pre>
                     The user accounts, in three tabs: People, Service identities and Deleted.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Filter by Search (username or email), Status (Active, Locked, Disabled), Signed in (Never, or Not in the last 90 days) and Group</li>
-                    <li><strong>New User</strong> asks for a Username, Email, Password, First Name and Last Name, and the groups to put the user in</li>
-                    <li>A user&apos;s page has Reset Password, Reset MFA, Disable Account or Enable Account, and Delete User</li>
-                    <li>Reset Password shows a temporary password. It is not offered for a Directory account, whose password lives in LDAP</li>
+                    <li>The table shows each account&apos;s Status (Active, Locked, Locked out after failed sign-ins, Disabled), Username, Full name, Email, Groups, Second factor, Password expires and Last sign-in; Password source is one of the hidden columns</li>
+                    <li>Filter by Search (username or email), Status, Signed in (Never, or Not in the last 90 days) and Group</li>
+                    <li>The side panel shows the account at a glance with Unlock, Enable or Disable and Reset password, as far as you may use them</li>
+                    <li><strong>New user</strong> asks for a Username, Email, First name and Last name, a password, and the groups to put the user in. Either generate a temporary password, shown once, which the user changes at first sign-in, or set one. The groups are listed by where they apply and can be searched; a group you do not manage, or a privileged one you are not a system-super for, is shown but cannot be chosen. A privileged membership is added after the account exists, through a ceremony</li>
+                    <li>A user&apos;s page shows the account, its sign-in facts (second factors, client certificates, sessions, failed sign-ins, password age and expiry, a lockout), its groups with where each applies and its base role, what the account can do through each group, its certificate requests, its SSH login names and certificates, and its badges</li>
+                    <li>The Account section has Unlock, Enable or Disable, Reset password and Reset MFA, and Delete account is set apart at the end. Each is offered as the server says you may use it, with the reason when you may not; a change to a privileged account says first that it opens a ceremony</li>
+                    <li>Reset password shows a temporary password. It is not offered for a Directory account, whose password lives in LDAP, nor on your own account: change yours under My Account</li>
                     <li>Reset MFA removes the user&apos;s authenticator apps and security keys, and the user enrolls again at the next sign-in. Client certificates stay; revoke them separately when they are not to be trusted</li>
-                    <li>For a privileged account, resetting the password, enabling and deleting open an approval ceremony instead of acting at once</li>
-                    <li>Edit changes the user&apos;s groups</li>
-                    <li>See and, in Edit, set a user&apos;s password source: Inherit (the instance LDAP setting), Local (the local password only, for break-glass) or Directory (LDAP only); not on your own account</li>
-                    <li>Delete User removes the account. One that made requests or gave approvals is kept as a record under the Deleted tab, and its username cannot be used again</li>
-                    <li>See the SSH login names a user holds and their live SSH certificates, grant a login name, and revoke all of the certificates</li>
+                    <li>Edit changes the Username, Email, First name, Last name, whether the password never expires, and the password source: Inherit (the instance LDAP setting), Local (the local password only, for break-glass) or Directory (LDAP only); not on your own account</li>
+                    <li>Groups are changed in their own section: add the account to groups from a searchable list, or tick groups and remove it from them. You cannot change your own groups</li>
+                    <li>Roles reach people through groups, and the page never assigns one to an account. A role assigned to the account directly through the API is listed as assigned directly, with Remove for a system administrator</li>
+                    <li>Delete account removes the account. One that made requests or gave approvals is kept as a record under the Deleted tab, and its username cannot be used again</li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
                     Disabling, renaming or deleting a user revokes every live SSH certificate issued for them. A rename
@@ -1176,11 +1230,14 @@ sshd -t && systemctl reload ssh`}</pre>
                 </p>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/users<br />
+                    GET /api/v1/admin/users/&#123;id&#125;<br />
+                    GET /api/v1/admin/users/&#123;id&#125;/access<br />
                     POST /api/v1/admin/users<br />
                     PUT /api/v1/admin/users/&#123;id&#125;<br />
                     DELETE /api/v1/admin/users/&#123;id&#125;<br />
                     POST /api/v1/admin/users/&#123;id&#125;/reset-password<br />
-                    POST /api/v1/admin/users/&#123;id&#125;/reset-mfa
+                    POST /api/v1/admin/users/&#123;id&#125;/reset-mfa<br />
+                    POST /api/v1/admin/users/&#123;id&#125;/groups/bulk
                 </div>
             </section>
 
@@ -1191,22 +1248,24 @@ sshd -t && systemctl reload ssh`}</pre>
                     Route: /admin/groups
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    A group carries one role, and its members get what that role allows: on one CA, in one
-                    space, or in the whole instance. A member has no level of their own; the role belongs to
-                    the group. Each CA gets four groups when it is created, named after its space and label
-                    and ending in <span className="data-mono">_admin</span>, <span className="data-mono">_operator</span>,{' '}
+                    Roles reach people through groups. A group has a base role, its template, and may be given
+                    extra roles; its members get what those roles allow where the group applies: on one CA,
+                    across one space, or on every CA for an instance group. A member has no level of their own.
+                    Each CA gets four built-in groups when it is created, named after its space and label and
+                    ending in <span className="data-mono">_admin</span>, <span className="data-mono">_operator</span>,{' '}
                     <span className="data-mono">_auditor</span> and <span className="data-mono">_user</span>, with the
-                    roles Administrator, Operator, Auditor and Requester. The system
+                    base roles Administrator, Operator, Auditor and Requester. The built-in system
                     groups, <span className="data-mono">system-super</span>, <span className="data-mono">system-admin</span>,{' '}
                     <span className="data-mono">system-operator</span> and <span className="data-mono">system-auditor</span>,
-                    apply to the whole instance.
+                    apply to the whole instance. A built-in group&apos;s roles are fixed, so that every instance is set up alike.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>The table shows every group you may see. Filter by Search, CA, Template (the role) and Type: System, Space (Auto), CA (Auto) or Custom</li>
-                    <li><strong>New Custom Group</strong>, for whoever manages the whole system, asks for a Name, a Display Name, a Template (Requester, Auditor, Operator, Administrator or none), and a CA or a space</li>
-                    <li>A group&apos;s page lists its members and adds or removes them. Adding a member to an Administrator group asks you to confirm first, and making a user privileged can need a controlled-user ceremony</li>
-                    <li>Edit changes a group&apos;s Display Name and mTLS Signing CA. A group that was created automatically cannot be renamed or deleted</li>
-                    <li>What a role allows is shown under Roles, not on the group</li>
+                    <li>The table shows every group you may see, the instance&apos;s first, then each space&apos;s, then each CA&apos;s, with Name, Applies to, Base role, Kind (Built-in or Custom) and Members; the internal name is a hidden column. The system signing CA&apos;s built-in groups are listed with the others</li>
+                    <li>Filter by Search, Applies to (the instance, a space or a CA), Base role and Kind</li>
+                    <li><strong>New group</strong>, for a system administrator, asks for a Name, an internal name, where it applies and a base role, and says what that base role gives there. An Administrator group of one CA or space holds every capability there and administers the accounts and groups that lie wholly inside it, but nothing instance-wide</li>
+                    <li>A group&apos;s page shows where it applies, its base role and kind, What members can do (every capability in plain words, by area, with the role that gives it), and its members with their email, status and last sign-in</li>
+                    <li>Whoever holds group.manage on the group&apos;s scope adds members from a searchable list and removes ticked ones; both the group&apos;s page and a user&apos;s page apply that one rule. Adding to or removing from a privileged group opens a controlled-user ceremony per member</li>
+                    <li>A system administrator gives a custom group extra roles and takes them away on its page, renames it, sets its mTLS signing CA and deletes it. A built-in CA or space group can only have its mTLS signing CA changed, in place on its page with Change</li>
                     <li>See and grant the SSH login names an instance group gives its members, per SSH CA</li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
@@ -1226,10 +1285,15 @@ sshd -t && systemctl reload ssh`}</pre>
                 </p>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/groups<br />
+                    GET /api/v1/admin/groups/&#123;id&#125;<br />
+                    GET /api/v1/admin/groups/&#123;id&#125;/access<br />
                     POST /api/v1/admin/groups<br />
                     PUT /api/v1/admin/groups/&#123;id&#125;<br />
+                    DELETE /api/v1/admin/groups/&#123;id&#125;<br />
                     POST /api/v1/admin/groups/&#123;id&#125;/members/bulk<br />
-                    POST /api/v1/admin/groups/&#123;id&#125;/members/bulk-remove
+                    POST /api/v1/admin/groups/&#123;id&#125;/members/bulk-remove<br />
+                    POST /api/v1/admin/role-assignments<br />
+                    DELETE /api/v1/admin/role-assignments/&#123;id&#125;
                 </div>
             </section>
 
@@ -1240,49 +1304,74 @@ sshd -t && systemctl reload ssh`}</pre>
                     Route: /admin/roles
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    A role is a named set of capabilities. Four roles are built in and cannot be changed:
-                    Administrator, Operator, Auditor and Requester. A system administrator can add roles of
-                    their own.
+                    A role is a named set of capabilities, and it reaches people through the groups that hold it.
+                    Four roles are built in, the same on every instance, and cannot be changed: Administrator,
+                    Operator, Auditor and Requester, the base roles of the group templates. A system administrator
+                    can add roles of their own and give them to custom groups.
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    Since 0.4.7 the Operator role approves, issues, reissues and revokes certificates, manages
+                    enrollment credentials and approves ceremonies about CA keys (ca.approve). It holds no
+                    ca.manage: it does not create, renew or re-key a CA, start a ceremony, or change profiles,
+                    service URLs, CRL schedules, protocol settings, ACME account keys or IP access rules. To
+                    give a group of operators some of that back, make a custom role with the capabilities
+                    wanted, ca.manage among them, and give it to a custom group whose base role is Operator.
+                    ca.manage is a controlled privilege above the operator&apos;s: giving it, or adding
+                    someone to a group that holds it, is approved by an administrator of the scope or
+                    another holder of ca.manage there, never by an operator.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>The table shows each role&apos;s Name, Description, Type (Built-in or Custom) and its number of capabilities</li>
-                    <li><strong>New Role</strong> asks for a name and a description</li>
-                    <li>A role&apos;s page lists its Capabilities. Add Capability picks one; leave Resource Type and Resource ID empty to grant it everywhere, or fill both to limit it to one resource</li>
-                    <li>A custom role can be edited and deleted</li>
+                    <li>The table shows each role&apos;s Name, what it Gives in short (by area), who holds it (groups, and users directly) and its Kind; search it from the table&apos;s find box</li>
+                    <li><strong>New role</strong> asks for a name and a description; the role holds nothing until its capabilities are chosen on its page</li>
+                    <li>A role&apos;s page lists what it gives in plain words, by area. A capability no endpoint asks for yet says so</li>
+                    <li>Edit a custom role to tick the capabilities it holds wherever it applies. A profile capability can instead be held for one certificate, signing or request profile, chosen from a list; the server refuses any other limit, which would grant nothing</li>
+                    <li>Held by lists the groups that hold the role, as their base role or an extra one, and any user who holds it directly. Give the role to a custom group there, or take it away; built-in groups are not offered</li>
+                    <li>Deleting a role says how many groups and users hold it</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/roles<br />
+                    GET /api/v1/admin/roles/capability-catalog<br />
+                    GET /api/v1/admin/roles/&#123;id&#125;<br />
                     POST /api/v1/admin/roles<br />
                     PUT /api/v1/admin/roles/&#123;id&#125;<br />
-                    DELETE /api/v1/admin/roles/&#123;id&#125;
+                    DELETE /api/v1/admin/roles/&#123;id&#125;<br />
+                    GET /api/v1/admin/role-assignments<br />
+                    POST /api/v1/admin/role-assignments<br />
+                    DELETE /api/v1/admin/role-assignments/&#123;id&#125;
                 </div>
             </section>
 
-            {/* Enrollment Management */}
+            {/* Enrollment Credentials */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Enrollment Management</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">Enrollment Credentials</h2>
                 <div className="bg-sunken rounded p-4 data-mono mb-3">
                     Route: /admin/enrollment
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
                     Enrollment credentials: the links, tokens and shared secrets a client enrolls with. The
-                    page creates, lists and revokes them.
+                    page creates, lists and revokes them. It is shown to those who may revoke certificates
+                    (cert.revoke) at a CA in the scope, which is what its endpoints ask.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>Generate Enrollment Credential</strong> starts with the Protocol:
+                    <li><strong>+ New enrollment credential</strong> opens the form beside the list. It starts with the Protocol; a protocol switched off instance-wide is not offered:
                         <ul className="list-disc list-inside ml-6 mt-1 space-y-1">
-                            <li><strong>Public enrollment page (QR):</strong> a one-time link and QR code that open a browser page for pasting a CSR. No client software is needed</li>
-                            <li><strong>SCEP:</strong> a token the client sends as its SCEP challenge password</li>
-                            <li><strong>CMP (shared secret):</strong> a reference value and a shared secret for a CMP client. Its signing profile decides the CA</li>
+                            <li><strong>Public enrollment page (QR):</strong> a link and QR code that open a browser page for pasting a CSR. No client software is needed. It is for one CA and names a Signing profile, a Certificate profile and a Request profile; the page issues under exactly those, the request profile&apos;s name rules and approval included. They are filled from the CA&apos;s protocol settings (EST first, then ACME, CMP, SCEP and MSAE, those switched on first), and the form says which. When those settings pair their request profile with a certificate profile it does not allow, the form takes the certificate profile the request profile points at, and says so. A setting that names no request profile leaves you to choose one</li>
+                            <li><strong>SCEP:</strong> a token the client sends as its SCEP challenge password. It issues under the CA&apos;s SCEP settings, and may be accepted at one CA, at every CA of a space or at the CAs not in a space. It is not offered where SCEP cannot run: switched off instance-wide, a CA key that is not RSA, or PQC Only</li>
+                            <li><strong>CMP (shared secret):</strong> a reference value and a shared secret for a CMP client, at one CA. It issues under the CA&apos;s CMP settings; the Signing profile, one of the CA&apos;s own, names the CA</li>
                         </ul>
                     </li>
                     <li>EST is not a choice: an EST client signs in with a client certificate or HTTP Basic (see the EST settings under Protocols) and never presents an enrollment token. A token an earlier version stored for EST is still listed, with EST as its Protocol, and can be revoked; no client can use it</li>
-                    <li>A token has Accepted at (the instance, a space or one CA; it is refused at any CA outside that), an optional Signing profile, Expires In in hours (24 unless you change it; 720 for CMP), Max Uses (0 for no limit), and optional Subject and SAN restrictions</li>
-                    <li>The token or secret is shown once, when it is made. Only a hash of a token is stored</li>
-                    <li>The table shows each credential&apos;s Status, Uses, Protocol, where it is accepted and when it expires, and has Revoke</li>
+                    <li>Every credential has an optional Name, Valid for (a number of hours or days; a day for a token, 30 days for CMP), and Uses, or the Unlimited uses switch. A token also has optional Subject and SAN restrictions. Create and Cancel sit under the form</li>
+                    <li>The token or secret is shown once, when it is made, with Copy buttons: for a page token the token, the enrollment link and its QR code; for SCEP the challenge password and the CA&apos;s SCEP address; for CMP the reference value, the secret and an OpenSSL command. The link and the addresses are on the public HTTPS name clients use, not the console&apos;s own address. Only a hash of a token is stored</li>
+                    <li>The table lists every credential in the scope you may manage, usable or not, a page at a time, and Find looks for a name or CMP reference value. Holding cert.revoke on one CA shows that CA&apos;s credentials, not the rest of its space. Each row has its Status (Active, Used up, Expired or Revoked), Protocol, where it is accepted, Uses, the Requests made with it, who created it (shown to its creator and to those who hold cert.revoke instance-wide) and when it expires. A public enrollment page token made before 0.4.7 is marked Before 0.4.7: it keeps the earlier rule, its own profiles when it names both, else a protocol setting of its CA, until it expires, is used up or is revoked</li>
+                    <li>The side panel shows what a credential issues under, and its Related tab lists the requests made with it since 0.4.7. Revoke works on any credential not yet revoked</li>
+                    <li>A CMP reference value is held per CA, and only by a usable credential: one that expired, was used up or was revoked does not stop a new credential from taking it</li>
+                    <li>The request profile must allow the certificate profile when it names any (its default or its allowed list), as for a request made in the console. A token whose CA or profiles stop being usable is refused before it is spent</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/enrollment-tokens<br />
+                    GET /api/v1/admin/enrollment-tokens/by-ca/&#123;caId&#125;/defaults<br />
+                    GET /api/v1/admin/enrollment-tokens/&#123;id&#125;/requests<br />
                     POST /api/v1/admin/enrollment-tokens<br />
                     POST /api/v1/admin/enrollment-tokens/cmp-secret<br />
                     DELETE /api/v1/admin/enrollment-tokens/&#123;id&#125;
@@ -1300,10 +1389,30 @@ sshd -t && systemctl reload ssh`}</pre>
                     revoking a CA where its scope requires one, and the approvals for promoting, demoting or
                     deleting a privileged user.
                 </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    The page is for holders of ca.approve across a space or the instance, administrators and
+                    operators, and for holders of ca.manage, who see the ceremonies they started. A ceremony
+                    about CA keys is seen, approved, rejected and executed with ca.approve, and started with
+                    ca.manage, which only administrators hold. An operator
+                    therefore approves all nine kinds of CA ceremony but starts none. Since 0.4.7 an operator
+                    of one CA (ca.approve on that CA alone) sees and approves the ceremonies that act on that
+                    CA when it belongs to a space and the ceremony is that space's: renewing, re-keying,
+                    revoking it, retiring one of its keys, and creating a CA of the same space under it; not
+                    a new root, a cross-certification (a system approver's), a CA for another space or the
+                    instance, or anything on an instance CA. Security-settings ceremonies still need an
+                    administrator of their scope, and a privileged-account change an administrator or a
+                    manager whose rank covers it: no operator approves one, not even for another operator.
+                </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>A ceremony is opened by the action it guards, for example New certificate authority under Authorities, and then appears here</li>
+                    <li>A ceremony is opened by the action it guards, for example New certificate authority under Authorities, and then appears here. While there are none, the page says which actions start one</li>
+                    <li>Its type is CA, Security settings (a space&apos;s or the instance&apos;s ceremony policy) or Privileged accounts. The Type filter offers only the types you could ever see</li>
+                    <li>Someone who is not a system administrator reads, in the notice above the list, what they could be asked to approve: an operator with key ceremonies off is told no CA change needs them, an operator of one CA that they may be asked to approve key ceremonies for that CA, and a security-settings or account change is named only to who may approve one</li>
                     <li>It needs the number of approvals its scope sets. The person who started it is not counted and cannot approve</li>
-                    <li>It is pending for up to 24 hours. Once approved, it can be executed within seven days</li>
+                    <li>It is pending for up to 24 hours. Approving changes nothing yet: executing is a separate step, which its initiator or an approver takes within seven days, or it expires</li>
+                    <li>Status: Pending (blue), Approved and waiting to be executed (amber), Executed (green), Rejected (red), Expired or Canceled (gray). Waiting on says what each open one needs next, such as &ldquo;Waiting for 1 more approver&rdquo; or &ldquo;Nobody can approve this&rdquo;, and Expires when it lapses</li>
+                    <li>Needs my action, Pending and All, and the type, filter the list on the server, which pages it; each count covers only the ceremonies you may see</li>
+                    <li>Select a row to open its drawer, named for what it does. Approve, Execute, Cancel ceremony and Reject are at the foot of the drawer, each only when you may take it. A link to /admin/ceremonies/&lt;id&gt; opens that drawer</li>
+                    <li>When key ceremonies are off for the scope in the top bar (a space, the space of a CA, or the instance), a notice says so; a system administrator also sees it when they are on but too few others could approve one, and a link to the setting</li>
                 </ul>
                 <h3 className="text-lg font-semibold text-ink mb-2">With one administrator</h3>
                 <p className="text-ink leading-relaxed mb-3">
@@ -1325,7 +1434,8 @@ sshd -t && systemctl reload ssh`}</pre>
                     GET /api/v1/admin/ceremonies<br />
                     POST /api/v1/admin/ceremonies/&#123;id&#125;/approve<br />
                     POST /api/v1/admin/ceremonies/&#123;id&#125;/execute<br />
-                    GET /api/v1/admin/ceremonies/approvers
+                    GET /api/v1/admin/ceremonies/approvers<br />
+                    GET /api/v1/admin/ceremonies/requirement
                 </div>
             </section>
 
@@ -1341,12 +1451,12 @@ sshd -t && systemctl reload ssh`}</pre>
                     page, Health Scores included.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Seven counts, each opening Leaf Certificates with the same filter and the same number: Total, Active, Expiring in 0 to 30, 31 to 60 and 61 to 90 days, Expired and Revoked. The expiring bands are whole days in your browser&apos;s time zone</li>
-                    <li><strong>Expiry Timeline</strong>, right under the counts: active certificates by the month they expire in, over the next 12 months. The current month counts from today, so certificates that already expired are not in it</li>
-                    <li><strong>Health Scores:</strong> the average score and how many certificates have each grade. Revoked certificates are not graded, and a line says how many were left out</li>
+                    <li>Five tiles, each count opening Leaf Certificates with the same filter and the same number: Total, Active, Expiring, Expired and Revoked. Expiring holds three counts side by side, active certificates that expire in 0 to 30, 31 to 60 and 61 to 90 days, in whole days of your browser&apos;s time zone, and links to the Expiry Calendar for later months</li>
+                    <li><strong>Health Scores:</strong> the average score, a line on what it measures with a link to the rules below, and how many certificates have each grade (&ldquo;A: 3&rdquo;). Revoked certificates are not graded, and a line says how many were left out</li>
                     <li><strong>Algorithm Distribution</strong> and <strong>Key Size Distribution</strong>, over active certificates only. Key sizes are counted for RSA, DSA and ECDSA keys; ML-DSA, SLH-DSA, EdDSA and composite keys are named by their parameter set under Algorithm Distribution, and the key size card is left out when no key has a size</li>
+                    <li>On a wide screen Health Scores stands beside Algorithm Distribution, and Recently Issued beside Recently Revoked</li>
                     <li><strong>Per-CA Breakdown</strong>: a CA&apos;s name opens its page</li>
-                    <li><strong>Recently Issued</strong> and <strong>Recently Revoked</strong>, with common names; the whole DN shows on hover</li>
+                    <li><strong>Recently Issued</strong> and <strong>Recently Revoked</strong>, with common names; the whole DN shows on hover. A serial shows its first 8 and last 4 digits, the whole serial on hover</li>
                 </ul>
                 <h3 className="text-lg font-semibold text-ink mb-2">The health score</h3>
                 <p className="text-ink leading-relaxed mb-3">
@@ -1390,7 +1500,7 @@ sshd -t && systemctl reload ssh`}</pre>
                     <li>From 0.4.7, when the Certificate Policy is enabled and has an Algorithm Sunset Rule, a certificate that stays valid after the sunset date of its algorithm gets the finding <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">OutlivesAlgorithmSunset</code> (Warning). It names the rule and the date, follows the rule when its date moves, and is closed by the scan when no rule covers the certificate any more. With no sunset rule, nothing changes</li>
                     <li>From 0.4.7, where the instance or a space is in PQC Only mode, a live certificate of that scope issued since the mode was turned on whose key, signature or recorded issuer path is not post-quantum gets the finding <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">PqcOnlyBreach</code> (Critical) and raises an alert. The scan reads every key from the certificates themselves; the console&apos;s classical TLS certificate, issued from an infrastructure request under the Web TLS Certificate Profile, is the one exception. It should never be raised; it is closed when the certificate is revoked or the scope leaves the mode</li>
                     <li><strong>The scan closes what is fixed.</strong> From 0.4.7, a finding whose problem the scan no longer finds is closed, whatever its type: a renewal requested for an expiring certificate, a threshold changed, a check switched off. So are the findings of a certificate that is revoked or expired. A certificate the scan could not read closes nothing</li>
-                    <li><strong>Accept</strong>, for a system operator, records that a finding has been weighed and the certificate is kept as it is: a reason (required, up to 500 characters) and, if you like, an end date. The scan keeps checking an accepted finding but raises no alert for it and does not list it as open. After the end date it is open again, and a critical one alerts again. <strong>Reopen</strong> ends an acceptance at once. Closed findings have no action. Accepting replaced Resolve in 0.4.7; findings resolved before then are listed as closed</li>
+                    <li><strong>Accept</strong>, for a holder of ca.manage at system scope (a system administrator, since the Operator role holds none from 0.4.7), records that a finding has been weighed and the certificate is kept as it is: a reason (required, up to 500 characters) and, if you like, an end date. The scan keeps checking an accepted finding but raises no alert for it and does not list it as open. After the end date it is open again, and a critical one alerts again. <strong>Reopen</strong> ends an acceptance at once. Closed findings have no action. Accepting replaced Resolve in 0.4.7; findings resolved before then are listed as closed</li>
                     <li>An accepted finding still lowers the health score, and an accepted PQC Only breach is still listed on Post-Quantum Readiness: the weakness is still there. Accepting and reopening are recorded in the audit log</li>
                     <li>The thresholds are on the Compliance Scan card of the Certificates tab of Settings: Enabled, Min RSA Key Size, Warn Over Validity Days and Deprecated Algorithms. The scan reports; it never blocks issuance</li>
                     <li>The same card has Score against public TLS validity. It changes the health score shown on Certificate Inventory, not the findings here</li>
@@ -1421,13 +1531,14 @@ sshd -t && systemctl reload ssh`}</pre>
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li><strong>Next steps</strong> at the top: &ldquo;Nothing left to move&rdquo; (in this scope, for a scoped view), or a short list of what to do, each linked to where it is done: certificates that break PQC Only (revoke them, on Compliance), a compliance scan that is off or has not run while PQC Only is on, classical CAs to re-key, live classical certificates to reissue with Bulk Reissue, stored keys and sealed secrets that wait for the next start, and what the report could not read. It never says nothing is left while the report did not load, a breach exists, breaches are not looked for, or a part could not be read</li>
-                    <li>A section with nothing to report is one line, such as &ldquo;Stored Private Keys: none waiting to be re-encrypted&rdquo; or &ldquo;Breaches: none&rdquo;. Classical by Design starts folded to its line, because it is the same on every install</li>
+                    <li>A section with nothing to report is one line, such as &ldquo;Stored Private Keys: none waiting to be re-encrypted&rdquo;; SSH CA Keys is left out when there are none. Classical by Design starts folded to its line, because it is the same on every install; &ldquo;Nothing left to move&rdquo; links to it and opens it</li>
+                    <li>The introduction says &ldquo;this instance&rdquo; when the page shows all of it, and &ldquo;this scope&rdquo; when a CA or a space is picked or you see only some CAs. The footer gives the time the report was counted in your local time</li>
                     <li>Four figures: CAs, classical and post-quantum; live certificates, classical and post-quantum; classical certificates that expire in three years or later; and stored keys still wrapped with RSA-OAEP. A figure is amber when there is something to act on</li>
                     <li>A certificate counts as <strong>classical</strong> when its own key or the key of the CA that signed it is classical, and as <strong>post-quantum</strong> when both are ML-DSA, SLH-DSA or Composite ML-DSA. A composite is post-quantum with a classical half, and is named by both halves</li>
-                    <li><strong>PQC Only:</strong> the instance and each space, with whether the mode is on and since when. For a scope in the mode: the CAs it stops (a classical key, or a classical CA above them on their recorded chain) with their live certificates, the last expiry and the OCSP responder&apos;s expiry; the live classical certificates issued before the mode; and breaches, certificates issued in the mode that are not post-quantum. Breaches come from the compliance scan, which raises each as a critical finding with an alert, and are shown in red. Accepting a breach on Compliance stops its alert; it stays listed here. The console&apos;s TLS certificate is listed as the one exception when its key is RSA or ECDSA; with an ML-DSA key it needs none. An instance set up in the mode (the setup wizard&apos;s PQC Only, or <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">CA.PqcOnly</code> in bootstrap.yaml) shows the instance in it since setup began and no stopped CA: setup makes the root and its OCSP responder and timestamp signer post-quantum</li>
+                    <li><strong>PQC Only:</strong> the instance and each space, with whether the mode is on and since when. For a scope in the mode: the CAs it stops (a classical key, or a classical CA above them on their recorded chain) with their live certificates, the last expiry and the OCSP responder&apos;s expiry; the live classical certificates issued before the mode; and breaches, certificates issued in the mode that are not post-quantum. The stopped CAs and the breaches are listed only when there are some. Breaches come from the compliance scan, which raises each as a critical finding with an alert, and are shown in red. Accepting a breach on Compliance stops its alert; it stays listed here. The console&apos;s TLS certificate is listed as the one exception when its key is RSA or ECDSA; with an ML-DSA key it needs none. An instance set up in the mode (the setup wizard&apos;s PQC Only, or <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">CA.PqcOnly</code> in bootstrap.yaml) shows the instance in it since setup began and no stopped CA: setup makes the root and its OCSP responder and timestamp signer post-quantum</li>
                     <li><strong>Certificate Authorities:</strong> each CA with its key, what its own certificate is signed with, when it expires and how many live certificates it has issued. The system signing CA is marked</li>
                     <li><strong>Live Certificates:</strong> certificates that are neither revoked nor expired, one row for each key algorithm and the algorithm it is <strong>Signed With</strong>, by when they expire: within 1 year, 1 to 3 years, beyond 3 years. Family is Classical when either key is. A certificate&apos;s key algorithm is the one its request recorded; a certificate with no request on record, such as an adopted one, is listed as Not recorded</li>
-                    <li><strong>Count certificates still valid after</strong>, above that table, is for a deadline such as the day classical keys must be gone: the table gains a column of the certificates still valid after it. Left empty, it uses the earliest sunset date of a classical algorithm, when the Certificate Policy sets one</li>
+                    <li><strong>Count certificates still valid after</strong>, on that table&apos;s header, is for a deadline such as the day classical keys must be gone: the table gains a column of the certificates still valid after it. Left empty, it uses the earliest sunset date of a classical algorithm, when the Certificate Policy sets one; the line under the date says which</li>
                     <li><strong>Algorithm Policy:</strong> the Forbidden Algorithms and the Algorithm Sunset Rules of Settings, with the live certificates that outlive each sunset. The compliance scan lists those certificates one by one as findings</li>
                     <li><strong>Stored Private Keys</strong> and <strong>This Instance&apos;s Own Keys:</strong> the stored keys waiting to be re-encrypted under the passphrase-derived key (each start of the node does it while the signer is unlocked), and the system signing key, the journal checkpoint key, the Web TLS key, the signer channel and the session token key, with what each one protects. These rows describe the whole instance and are shown only to an account with instance-wide access</li>
                     <li><strong>SSH CA Keys:</strong> by key type. Every SSH key type is classical today</li>
@@ -1504,7 +1615,7 @@ sshd -t && systemctl reload ssh`}</pre>
                     <li>Webhook endpoints are added, edited and removed here and kept in the database, wrapped by the signer with their signing secrets. A URL must be https, must not carry credentials and must not name localhost or a private, loopback or link-local address; a host name that resolves to one is refused at each delivery. The signing secret is write-only: the page shows whether one is set, blank keeps it, and a changed URL needs it re-entered or cleared. Events limits an endpoint to some events; empty takes all</li>
                     <li>Send Test Webhook posts one test event to each saved endpoint, whatever events it takes, and shows each endpoint&apos;s result; Test on an endpoint tests that one</li>
                     <li><strong>Security alerts</strong> (system administrators only) sets whether alerts are raised, the minimum severity and the cooldown, and warns when alerts would only be written to the log</li>
-                    <li>A system operator sees the Events and Delivery tabs, can switch events and send the tests, and cannot change the delivery settings; endpoint URLs are not shown to them</li>
+                    <li>An account with ca.manage at system scope that is not a system administrator sees the Events and Delivery tabs, can switch events and send the tests, and cannot change the delivery settings; endpoint URLs are not shown to them. The built-in system-operator group holds no ca.manage since 0.4.7 and does not see the page</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono">
                     GET /api/v1/admin/notifications<br />
@@ -1813,11 +1924,11 @@ sshd -t && systemctl reload ssh`}</pre>
                     signer, Windows autoenrollment turned on for this CA, its profiles, PQC Only, the forest
                     bindings, their keys and enrollment identities, Kerberos, an enabled template, and the CA&apos;s
                     name. A done step takes one line; the next one stands out. The CA is ready only when no step
-                    is to do: with Kerberos off, Group Policy has no username to give, so machines do not enroll.
+                    is to do and nothing blocks it: with Kerberos off, Group Policy has no username to give, so machines do not enroll.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li><strong>Turn on for this CA</strong> and <strong>Allow Kerberos</strong> change those two settings in place, with step-up MFA, and nothing else of the CA&apos;s protocol settings. Kerberos needs an enabled forest binding first</li>
-                    <li>With PQC Only on for the CA&apos;s space or the instance, Windows clients asking with RSA or ECDSA keys are refused, and the policy service offers RSA templates only, so the PQC Only step stays to do</li>
+                    <li>With PQC Only on for the CA&apos;s space or the instance, Windows clients asking with RSA or ECDSA keys are refused, and the policy service offers RSA templates only. PQC Only is then shown apart from the steps as Blocked, in amber, with a link to where it is set (the space&apos;s page, or Settings for the instance), and the summary says &ldquo;not ready: blocked by PQC Only&rdquo; before the steps still to go</li>
                     <li>A box gives what clients need (the policy server URL, the policy id, the authentication and the Group Policy path) with a setup kit per forest for its domain administrator</li>
                     <li><strong>Recent enrollments</strong>, for a reader of the CA&apos;s audit log, shows the last requests, accepted or refused with the reason, and links to the MSAE tab of Audit Logs</li>
                 </ul>

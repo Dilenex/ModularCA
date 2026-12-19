@@ -50,10 +50,10 @@ public class PublicInfoController(SystemConfig config) : ControllerBase
             // it remotely", and a link reachable only behind a login fails for exactly the
             // people most likely to need it.
             //
-            // The version and commit are NOT returned here. Each SPA already carries them as
-            // build-time constants (__APP_VERSION__ / __APP_COMMIT__ from the repo-root VERSION
-            // file), so the notice identifies the running build without this endpoint
-            // disclosing a version pre-auth, which /api/v1/version deliberately does not.
+            // The version and commit are NOT returned here, and no file served to a visitor who
+            // has not signed in carries them. The management console and the documentation read
+            // them from /api/v1/version, which requires sign-in, and only then name the running
+            // build; the setup wizard's files are served only while the instance is not set up.
             sourceCodeUrl = _config.SourceCode.EffectiveUrl,
             license = _config.SourceCode.License,
         });

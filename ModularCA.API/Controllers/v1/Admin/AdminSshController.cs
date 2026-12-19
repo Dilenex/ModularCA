@@ -618,11 +618,11 @@ public class AdminSshController(ISshCaService sshCaService, ICurrentUserService 
     /// <summary>
     /// Disables an SSH CA key and revokes all active certificates issued by it.
     /// If the CA's scope (the instance, for an SSH CA) requires key ceremonies, initiates a
-    /// ceremony instead.
+    /// ceremony instead. Needs <c>ca.manage</c> on the SSH CA (the <c>CaAdmin</c> policy).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpDelete("ca-keys/{id:guid}")]
-    [Authorize(Policy = "CaOperator")]
+    [Authorize(Policy = "CaAdmin")]
     public async Task<IActionResult> DisableSshCaKey(
         Guid id,
         [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)

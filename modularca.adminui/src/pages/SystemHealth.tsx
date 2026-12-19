@@ -3,7 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { Chevron } from '@shared/components/Chevron';
 import { StatusBadge } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
-import { APP_VERSION } from '../version';
+import { useServerVersion } from '../version';
 import type { CertificateLifecycleSummaryModel, ProtocolActivityModel } from '@shared/generated';
 import { Link, useLocation } from 'react-router-dom';
 import { OCSP_REFUSED_CONSEQUENCE, ocspRows, ocspStatus, type CaOcspRow } from './ocspReadiness';
@@ -213,6 +213,8 @@ const HealthCheckCard: React.FC<{ health: Fetched<any> | null; checkedAt: number
 
 /* ─── System Status Card ─── */
 const SystemStatusCard: React.FC<{ health: Fetched<any> | null; fetchedAt: number }> = ({ health, fetchedAt }) => {
+    // The running version, as read after sign-in; the console's built files carry none.
+    const { version: server } = useServerVersion();
     // Real server uptime: uptimeSeconds of the last /health/ready answer, ticked locally since then.
     const [now, setNow] = useState(Date.now());
     useEffect(() => {
@@ -227,7 +229,7 @@ const SystemStatusCard: React.FC<{ health: Fetched<any> | null; fetchedAt: numbe
     return (
         <div className="bg-raised border border-line rounded-lg p-4">
             <h2 className="text-sm font-semibold text-ink mb-3">System Status</h2>
-            <DetailField label="Application" value={`ModularCA v${APP_VERSION}`} />
+            <DetailField label="Application" value={server ? `ModularCA v${server.version}${server.commit !== 'unknown' ? ` (${server.commit})` : ''}` : 'ModularCA'} />
             <DetailField label="Server Uptime" value={uptime != null ? formatUptime(uptime) : uptimeError ? `Unavailable: could not load /health/ready (${uptimeError})` : '—'} />
             <DetailField label="Current Time" value={new Date(now).toLocaleString()} />
         </div>

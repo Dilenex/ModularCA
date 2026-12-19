@@ -517,6 +517,7 @@ public class SignerFactQueueTests
     {
         ["AcmeOrderController.RevokeCert"] = "Revocation",
         ["AdminAcmeEabController.DeleteEabKey"] = "none: a binding key is removed; nothing was spent and nothing the journal names is disabled",
+        ["AdminAcmeController.DeactivateAccount"] = "none: an ACME account is not a thing the journal names, as its client's own deactivation is not; its certificates are not revoked",
         ["AdminApiKeyController.Revoke"] = "Disabled:" + DisabledKind.SignInCredential,
         ["AdminBulkReissueController.Cancel"] = "none: a bulk reissue that is stopped issues nothing more; what it issued and revoked has its own records",
         ["AdminCaController.UpdateCa"] = "Disabled:" + DisabledKind.Ca,

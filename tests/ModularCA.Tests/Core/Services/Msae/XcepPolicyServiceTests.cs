@@ -194,6 +194,43 @@ public class XcepPolicyServiceTests
         Assert.Equal([0], t.CaReferenceIds);
     }
 
+    /// <summary>
+    /// The validity period Windows is told is the one a request is issued for: the profile's
+    /// default validity when it names one, never past its maximum.
+    /// </summary>
+    [Fact]
+    public async Task The_validity_period_advertised_is_the_profiles_default()
+    {
+        var h = Build();
+        h.DeviceProfile.ValidityPeriodDefault = "P90D";
+        h.Db.SaveChanges();
+        h.AddTemplate("LabDevice", h.DeviceProfile, "2.25.80");
+
+        var t = Assert.Single((await h.Service.GetPoliciesAsync("lab", "svc-enroll")).Templates);
+        Assert.Equal(90L * 24 * 3600, t.ValiditySeconds);
+        Assert.Equal((long)(90L * 24 * 3600 * 0.2), t.RenewalSeconds);
+
+        h.DeviceProfile.ValidityPeriodDefault = "P2Y";
+        h.Db.SaveChanges();
+        Assert.Equal(365L * 24 * 3600, Assert.Single((await h.Service.GetPoliciesAsync("lab", "svc-enroll")).Templates).ValiditySeconds);
+    }
+
+    /// <summary>
+    /// A default written straight to the database that is not a duration does not take the CA's
+    /// policy down: the template is still offered, with its maximum.
+    /// </summary>
+    [Fact]
+    public async Task An_unreadable_default_advertises_the_maximum_and_the_policy_still_answers()
+    {
+        var h = Build();
+        h.DeviceProfile.ValidityPeriodDefault = "ninety days";
+        h.Db.SaveChanges();
+        h.AddTemplate("LabDevice", h.DeviceProfile, "2.25.81");
+
+        var t = Assert.Single((await h.Service.GetPoliciesAsync("lab", "svc-enroll")).Templates);
+        Assert.Equal(365L * 24 * 3600, t.ValiditySeconds);
+    }
+
     [Fact]
     public async Task Extensions_decode_back_to_what_the_profile_says()
     {

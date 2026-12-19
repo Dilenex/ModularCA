@@ -226,9 +226,10 @@ export interface ReadinessReport {
 export const TEXT = {
     title: 'Post-Quantum Readiness',
     intro: 'What on this instance rests on classical public-key cryptography (RSA, ECDSA, EdDSA), what is already post-quantum, and what cannot move yet. Counted from the instance\'s own records; nothing here changes anything.',
+    /** The intro when the page shows less than the whole instance: a CA or space in the Scope menu, or a scoped viewer. */
+    introScoped: 'What in this scope rests on classical public-key cryptography (RSA, ECDSA, EdDSA), what is already post-quantum, and what cannot move yet. Counted from the instance\'s own records; nothing here changes anything.',
     scopedNotice: 'You are seeing the certificate authorities you hold certificate access to. The instance\'s own keys, its stored keys and its passkey count belong to the whole instance and are not shown in this scope.',
     dateLabel: 'Count certificates still valid after',
-    dateHint: 'For a deadline, such as the day classical keys must be gone: the table gains a column of the certificates still valid after it. Left empty, it uses the earliest sunset date of a classical algorithm.',
     cas: {
         title: 'Certificate Authorities',
         says: 'Each X.509 CA by the key of its current certificate. A composite key is post-quantum with a classical half.',
@@ -282,7 +283,8 @@ export const TEXT = {
         title: 'Next Steps',
         done: 'Nothing left to move',
         doneInScope: 'Nothing left to move in this scope',
-        doneNote: 'What cannot move yet, and why, is under Classical by Design.',
+        /** Followed by a link that opens Classical by Design and scrolls to it. */
+        doneNote: 'What cannot move yet, and why, is under',
         failed: 'Not known: the report did not load',
         loading: 'Reading the report...',
     },
@@ -299,21 +301,28 @@ export function familyLabel(family: Family | null | undefined): string {
     }
 }
 
+/** What a cell holds when it has no value, as on the console's other tables. */
+export const NO_VALUE = '-';
+
 /** An algorithm as a table names it: a composite by both halves, anything else as it came, and a dash for none. */
 export function algorithmLabel(algorithm: string | null | undefined, halves?: { postQuantumHalf?: string | null; classicalHalf?: string | null }): string {
-    if (!algorithm) return '—';
+    if (!algorithm) return NO_VALUE;
     if (halves?.postQuantumHalf && halves.classicalHalf) return `${halves.postQuantumHalf} with ${halves.classicalHalf}`;
     return compositeDescription(algorithm);
 }
 
 /** A certificate's date or the time of a run: the reader's own day, as on the certificate and CA pages. */
-export const formatLocalDay = (value: string | null | undefined): string => localDay(value, '—');
+export const formatLocalDay = (value: string | null | undefined): string => localDay(value, NO_VALUE);
 
-/** A policy or reference date, in UTC so a sunset date reads as the day it names. */
+/**
+ * A policy or reference date: a whole day, which the server sends as its first instant in UTC. It
+ * is read in UTC so it names the day set wherever the reader is. An instant, such as when the
+ * report was counted, is the reader's local time instead ({@link countedLine}).
+ */
 export function formatDay(value: string | null | undefined): string {
-    if (!value) return '—';
+    if (!value) return NO_VALUE;
     const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return '—';
+    if (Number.isNaN(date.getTime())) return NO_VALUE;
     return date.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
 }
 
@@ -325,7 +334,32 @@ export function isoDay(value: string | null | undefined): string {
 }
 
 /** A count as the page writes it. */
-export const formatCount = (n: number | null | undefined): string => (n == null ? '—' : n.toLocaleString('en-US'));
+export const formatCount = (n: number | null | undefined): string => (n == null ? NO_VALUE : n.toLocaleString('en-US'));
+
+/**
+ * The line under the report: when it was counted, in the reader's local time as the console writes
+ * a time ("Dec 18, 2026, 05:40 PM", no seconds), and how long a report is kept.
+ */
+export function countedLine(generatedAt: string): string {
+    const d = new Date(generatedAt);
+    const when = Number.isNaN(d.getTime())
+        ? NO_VALUE
+        : d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    return `Counted ${when}. A report is kept for up to one minute, so a change may take that long to show.`;
+}
+
+/**
+ * Whether the page shows the whole instance: no CA or space picked in the Scope menu, and a viewer
+ * who sees every CA. Before the report loads only the menu is known.
+ */
+export function instanceWide(consoleScoped: boolean, scope?: ReadinessReport['scope'] | null): boolean {
+    if (consoleScoped) return false;
+    if (!scope) return true;
+    return scope.visibility === 'instance' && !scope.caId && !scope.spaceId;
+}
+
+/** The intro under the title, which says "this instance" only when the page shows all of it. */
+export const pageIntro = (wide: boolean): string => (wide ? TEXT.intro : TEXT.introScoped);
 
 /**
  * The date to ask with: what the date box holds once it is a whole date of this millennium, and
@@ -421,12 +455,13 @@ export function referenceHeader(referenceDate: string | null): string | null {
     return referenceDate ? `Valid after ${formatDay(referenceDate)}` : null;
 }
 
-/** One sentence on where the reference date came from. */
-export function referenceSentence(certificates: Pick<ReadinessReport['certificates'], 'referenceDate' | 'referenceSource'>): string {
-    if (!certificates.referenceDate) return 'No date to count against: enter one, or set a sunset rule for a classical algorithm in Settings.';
-    return certificates.referenceSource === 'request'
-        ? `Counting certificates still valid after ${formatDay(certificates.referenceDate)}, the date entered.`
-        : `Counting certificates still valid after ${formatDay(certificates.referenceDate)}, the earliest sunset date of a classical algorithm.`;
+/** The one hint line under the date field: what the date does, and where the date counted comes from when none is entered. */
+export function dateHintLine(certificates: Pick<ReadinessReport['certificates'], 'referenceDate' | 'referenceSource'>): string {
+    if (certificates.referenceSource === 'request' && certificates.referenceDate)
+        return 'Adds a column of the live certificates still valid after this date.';
+    if (certificates.referenceDate)
+        return `Left empty, it is ${formatDay(certificates.referenceDate)}, the earliest sunset date of a classical algorithm.`;
+    return 'For a deadline, such as the day classical keys must be gone: adds a column of the live certificates still valid after it.';
 }
 
 const TLS_KIND_NAMES: Readonly<Record<string, string>> = {
@@ -595,7 +630,7 @@ export function pqcOnlyBreachRows(group: PqcOnlyGroup | null | undefined): PqcOn
 
 /** The classical certificates issued before the mode, as the scope table's cell says them. */
 export function pqcOnlyBeforeModeText(scope: Pick<PqcOnlyScope, 'on' | 'classicalBeforeMode' | 'classicalBeforeModeLastExpiry'>): string {
-    if (!scope.on) return '—';
+    if (!scope.on) return NO_VALUE;
     if (scope.classicalBeforeMode === 0) return 'None';
     return `${formatCount(scope.classicalBeforeMode)}, the last expiring ${formatLocalDay(scope.classicalBeforeModeLastExpiry)}`;
 }
@@ -716,6 +751,7 @@ export const PQ_ANCHORS = {
     certificates: 'pq-certificates',
     instanceKeys: 'pq-instance-keys',
     storedKeys: 'pq-stored-keys',
+    protocols: 'pq-classical-by-design',
 } as const;
 
 /** The one line a section shrinks to when it has nothing to report, or null when it has something. */

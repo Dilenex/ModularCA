@@ -1,12 +1,29 @@
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using ModularCA.Core.Services;
+using ModularCA.Database;
 
 namespace ModularCA.Core.Helpers;
 
 /// <summary>
-/// The certificate profiles a request profile designates.
+/// What <see cref="RequestProfileCertProfiles.CheckAsync"/> found for a request profile and a
+/// certificate profile.
+/// </summary>
+/// <param name="RequestProfileFound">Whether the request profile exists; when false nothing else was checked.</param>
+/// <param name="Refusal">The MCA-CFG-022 sentence when it does not allow the certificate profile; null when it does or was not found.</param>
+public sealed record RequestProfilePairCheck(bool RequestProfileFound, string? Refusal);
+
+/// <summary>
+/// The certificate profiles a request profile designates, and the one rule that holds a
+/// certificate profile to them: the console's request submission, enrollment tokens and the
+/// protocol configurations all ask <see cref="WhyNotAllowedAsync"/> (MCA-CFG-022).
 /// </summary>
 public static class RequestProfileCertProfiles
 {
+    /// <summary>What the refusal names instead of the allowed profiles when the CA can use none of them.</summary>
+    public const string NoneThisCaCanUse = "(none this CA can use)";
+
     /// <summary>
     /// The designated certificate profile ids: the default, then the allowed list (a JSON array
     /// of ids), without repeats. An unreadable list counts as empty.
@@ -28,5 +45,89 @@ public static class RequestProfileCertProfiles
             catch (JsonException) { }
         }
         return ids;
+    }
+
+    /// <summary>
+    /// The ids of the certificate profiles CA <paramref name="caId"/> of <paramref name="spaceId"/>
+    /// can be given (<see cref="ProtocolDefaults.UsableLeafProfilesAsync"/>), for the names a
+    /// refusal may show. <paramref name="caId"/> empty: a CA not created yet in that scope. Read
+    /// without tracking: only the ids are kept.
+    /// </summary>
+    public static async Task<HashSet<Guid>> UsableIdsAsync(ModularCADbContext db, Guid caId, Guid? spaceId, CancellationToken ct = default)
+        => (await ProtocolDefaults.UsableLeafProfilesAsync(db, caId, spaceId, ct, noTracking: true)).Select(p => p.Id).ToHashSet();
+
+    /// <summary>
+    /// Why a request profile with this default and allowed list (after inheritance) does not
+    /// allow <paramref name="certProfileId"/>, as the clause that follows "does not permit this
+    /// request:" (<see cref="RefusalMessage"/>), or null when it does: one that designates
+    /// certificate profiles (<see cref="DesignatedIds"/>) allows only those, one that designates
+    /// none allows any. The clause names only the allowed profiles among <paramref name="usable"/>,
+    /// the profiles the CA in question can use (<see cref="UsableIdsAsync"/>), and
+    /// <see cref="NoneThisCaCanUse"/> when that leaves none; without <paramref name="usable"/> it
+    /// names every allowed profile that still exists.
+    /// </summary>
+    /// <param name="db">The database, for the names of the allowed profiles.</param>
+    /// <param name="defaultCertProfileId">The request profile's effective default certificate profile.</param>
+    /// <param name="allowedCertProfileIds">The request profile's effective allowed list.</param>
+    /// <param name="certProfileId">The certificate profile asked about.</param>
+    /// <param name="usable">The profiles the CA in question can use, or null for no filter.</param>
+    /// <param name="ct">Cancels the read.</param>
+    public static async Task<string?> WhyNotAllowedAsync(ModularCADbContext db, Guid? defaultCertProfileId, string? allowedCertProfileIds,
+        Guid certProfileId, IReadOnlyCollection<Guid>? usable = null, CancellationToken ct = default)
+    {
+        var designated = DesignatedIds(defaultCertProfileId, allowedCertProfileIds);
+        if (designated.Count == 0 || designated.Contains(certProfileId))
+            return null;
+        var shown = usable == null ? designated : designated.Where(usable.Contains).ToList();
+        var names = await db.CertProfiles.AsNoTracking()
+            .Where(cp => shown.Contains(cp.Id)).OrderBy(cp => cp.Name).Select(cp => cp.Name).ToListAsync(ct);
+        var none = usable == null ? "(none that still exist)" : NoneThisCaCanUse;
+        return $"the certificate profile is not one it allows. Allowed: {(names.Count > 0 ? string.Join(", ", names) : none)}";
+    }
+
+    /// <summary>The console's MCA-CFG-022 sentence for a request profile named <paramref name="requestProfileName"/> and the reason <paramref name="why"/>.</summary>
+    public static string RefusalMessage(string requestProfileName, string why)
+        => $"The request profile '{requestProfileName}' does not permit this request: {why}.";
+
+    /// <summary>
+    /// <see cref="WhyNotAllowedAsync"/> for the request profile <paramref name="requestProfileId"/>
+    /// with its inheritance applied, as the whole MCA-CFG-022 sentence. A request profile that does
+    /// not exist is reported as not found, and its caller decides; any other failure propagates.
+    /// </summary>
+    /// <param name="db">The database.</param>
+    /// <param name="requestProfileId">The request profile.</param>
+    /// <param name="certProfileId">The certificate profile asked about.</param>
+    /// <param name="usable">The profiles the CA in question can use (<see cref="UsableIdsAsync"/>), or null for no filter on the names shown.</param>
+    /// <param name="ct">Cancels the read.</param>
+    public static async Task<RequestProfilePairCheck> CheckAsync(ModularCADbContext db, Guid requestProfileId, Guid certProfileId,
+        IReadOnlyCollection<Guid>? usable = null, CancellationToken ct = default)
+    {
+        if (await EffectiveAsync(db, requestProfileId, ct) is not { } profile)
+            return new RequestProfilePairCheck(false, null);
+        var why = await WhyNotAllowedAsync(db, profile.DefaultCertProfileId, profile.AllowedCertProfileIds, certProfileId, usable, ct);
+        return new RequestProfilePairCheck(true, why == null ? null : RefusalMessage(profile.Name, why));
+    }
+
+    /// <summary>
+    /// The certificate profiles the request profile <paramref name="requestProfileId"/> designates
+    /// with its inheritance applied (<see cref="DesignatedIds"/>: its default first), and that
+    /// default; null for a request profile that does not exist.
+    /// </summary>
+    /// <param name="db">The database.</param>
+    /// <param name="requestProfileId">The request profile.</param>
+    /// <param name="ct">Cancels the read.</param>
+    public static async Task<(Guid? Default, List<Guid> Designated)?> DesignationAsync(ModularCADbContext db, Guid requestProfileId, CancellationToken ct = default)
+    {
+        if (await EffectiveAsync(db, requestProfileId, ct) is not { } profile)
+            return null;
+        return (profile.DefaultCertProfileId, DesignatedIds(profile.DefaultCertProfileId, profile.AllowedCertProfileIds));
+    }
+
+    /// <summary>The request profile with its inheritance applied, or null when it does not exist.</summary>
+    private static async Task<ModularCA.Core.Models.EffectiveRequestProfile?> EffectiveAsync(ModularCADbContext db, Guid requestProfileId, CancellationToken ct)
+    {
+        if (!await db.RequestProfiles.AsNoTracking().AnyAsync(p => p.Id == requestProfileId, ct))
+            return null;
+        return await new ProfileResolutionService(db, NullLogger<ProfileResolutionService>.Instance).ResolveRequestProfileAsync(requestProfileId);
     }
 }

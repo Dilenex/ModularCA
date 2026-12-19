@@ -420,22 +420,47 @@ public sealed class RemoteSigningService : ISigningService, ISignerEventJournal,
         return WrapAsync(kind, binding, secret, context, cancellationToken);
     }
 
-    private Task<byte[]> WrapAsync(SecretKind kind, string binding, byte[] secret, SigningContext context, CancellationToken cancellationToken)
+    /// <summary>
+    /// Wraps a secret. <see cref="SecretKind.AcmeEabKey"/> and
+    /// <see cref="SigningPurpose.AcmeExternalAccount"/> were added in 0.4.7; a signer that
+    /// predates them cannot read the request and answers gRPC
+    /// <see cref="StatusCode.InvalidArgument"/>, which for them comes back as a refusal
+    /// (<see cref="AcmeKeysUnsupported"/>).
+    /// </summary>
+    private async Task<byte[]> WrapAsync(SecretKind kind, string binding, byte[] secret, SigningContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(secret);
         ArgumentNullException.ThrowIfNull(context);
-        return CallAsync(async options =>
+        try
         {
-            var response = await _client.WrapSecretAsync(new Wire.WrapSecretRequest
+            return await CallAsync(async options =>
             {
-                Kind = Wire.WireMapping.ToWire(kind),
-                Secret = ByteString.CopyFrom(secret),
-                Context = Wire.WireMapping.ToWire(context),
-                Binding = binding,
-            }, options);
-            return response.Wrapped.ToByteArray();
-        }, _options.CallTimeout, cancellationToken);
+                var response = await _client.WrapSecretAsync(new Wire.WrapSecretRequest
+                {
+                    Kind = Wire.WireMapping.ToWire(kind),
+                    Secret = ByteString.CopyFrom(secret),
+                    Context = Wire.WireMapping.ToWire(context),
+                    Binding = binding,
+                }, options);
+                return response.Wrapped.ToByteArray();
+            }, _options.CallTimeout, cancellationToken);
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.InvalidArgument
+            && (kind == SecretKind.AcmeEabKey || context.Purpose == SigningPurpose.AcmeExternalAccount))
+        {
+            throw AcmeKeysUnsupported(ex);
+        }
     }
+
+    /// <summary>
+    /// The refusal of a call about an ACME account key (<see cref="SecretKind.AcmeEabKey"/>,
+    /// <see cref="SigningPurpose.AcmeExternalAccount"/>) by a signer older than 0.4.7, which
+    /// answers it as a malformed request: <see cref="SigningRefusalReason.OperationUnsupported"/>,
+    /// saying the signer is upgraded first.
+    /// </summary>
+    private SigningRefusedException AcmeKeysUnsupported(RpcException ex)
+        => new(SigningRefusalReason.OperationUnsupported,
+            $"The signer at {_options.Endpoint} predates sealed ACME account keys: it does not know the {SigningPurpose.AcmeExternalAccount} purpose ({ex.Status.Detail}). Upgrade the signer first.");
 
     /// <inheritdoc />
     /// <remarks>
@@ -453,20 +478,32 @@ public sealed class RemoteSigningService : ISigningService, ISignerEventJournal,
         return UnwrapAsync(wrapped, binding, context, cancellationToken);
     }
 
-    private Task<byte[]> UnwrapAsync(byte[] wrapped, string binding, SigningContext context, CancellationToken cancellationToken)
+    /// <summary>
+    /// Unwraps a secret. A signer older than 0.4.7 answers a request under
+    /// <see cref="SigningPurpose.AcmeExternalAccount"/> as malformed, which comes back as a
+    /// refusal (<see cref="AcmeKeysUnsupported"/>), as for a wrap.
+    /// </summary>
+    private async Task<byte[]> UnwrapAsync(byte[] wrapped, string binding, SigningContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(wrapped);
         ArgumentNullException.ThrowIfNull(context);
-        return CallAsync(async options =>
+        try
         {
-            var response = await _client.UnwrapSecretAsync(new Wire.UnwrapSecretRequest
+            return await CallAsync(async options =>
             {
-                Wrapped = ByteString.CopyFrom(wrapped),
-                Context = Wire.WireMapping.ToWire(context),
-                Binding = binding,
-            }, options);
-            return response.Secret.ToByteArray();
-        }, _options.CallTimeout, cancellationToken);
+                var response = await _client.UnwrapSecretAsync(new Wire.UnwrapSecretRequest
+                {
+                    Wrapped = ByteString.CopyFrom(wrapped),
+                    Context = Wire.WireMapping.ToWire(context),
+                    Binding = binding,
+                }, options);
+                return response.Secret.ToByteArray();
+            }, _options.CallTimeout, cancellationToken);
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.InvalidArgument && context.Purpose == SigningPurpose.AcmeExternalAccount)
+        {
+            throw AcmeKeysUnsupported(ex);
+        }
     }
 
     /// <inheritdoc />

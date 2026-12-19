@@ -188,7 +188,11 @@ public class AdminSigningProfileController(
         foreach (var p in profiles)
             if (await InFenceAsync(p.IssuerId, Capabilities.CertView))
                 visible.Add(p);
-        return Ok(await InScopeViewAsync(visible, caId, spaceId));
+        var listed = await InScopeViewAsync(visible, caId, spaceId);
+        var inUse = await ProfileUsage.InUseAsync(db, ProfileKind.Signing, listed.Select(p => p.Id).ToList());
+        foreach (var p in listed)
+            p.InUse = inUse.Contains(p.Id);
+        return Ok(listed);
     }
 
     /// <summary>
@@ -353,7 +357,8 @@ public class AdminSigningProfileController(
         var profile = await service.GetByIdAsync(id);
         if (profile == null || !await InFenceAsync(profile.IssuerId, Capabilities.CertView))
             return NotFound(new { message = "Profile not found" });
-        var usage = await ProfileUsage.ForAsync(db, ProfileKind.Signing, id, CallerSees());
+        var usage = await ProfileUsage.ForAsync(db, ProfileKind.Signing, id, CallerSees(),
+            protocolOn: ProfileUsage.ProtocolOn(HttpContext.RequestServices.GetService(typeof(IFeatureFlagService)) as IFeatureFlagService));
         return usage == null ? NotFound(new { message = "Profile not found" }) : Ok(usage);
     }
 

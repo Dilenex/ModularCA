@@ -1,5 +1,8 @@
+import type { PqcOnlyState } from '@shared/generated';
+import { isPqcOnlyAlgorithm } from '@shared/pqcOnly';
 import { familyOfAlgorithm } from './keyPolicy';
 import { parseListField } from './profileFormCore';
+import { certProfileOwner, isInPqcOnly } from '../pqcOnly';
 
 /**
  * The text of the Profiles lists' summary columns: a profile's keys by family, its usages, and
@@ -17,6 +20,53 @@ export function keyFamiliesText(allowedKeyAlgorithms: unknown): string {
         if (!families.includes(label)) families.push(label);
     }
     return families.join(', ');
+}
+
+/** The words beside a classical key family PQC Only refuses, in the list and the side panel. */
+export const PQC_ONLY_REFUSED = 'refused by PQC Only';
+
+/**
+ * A certificate profile's key families under PQC Only, in stored order: `usable` the post-quantum
+ * ones, `refused` the classical ones the mode refuses. `any` when the list is empty, which under
+ * the mode means any post-quantum key.
+ */
+export function keyFamiliesUnderPqcOnly(allowedKeyAlgorithms: unknown): { any: boolean; usable: string[]; refused: string[] } {
+    const algorithms = parseListField(allowedKeyAlgorithms);
+    const usable: string[] = [];
+    const refused: string[] = [];
+    for (const a of algorithms) {
+        const label = familyOfAlgorithm(a)?.label ?? a;
+        const into = isPqcOnlyAlgorithm(a) ? usable : refused;
+        if (!usable.includes(label) && !refused.includes(label)) into.push(label);
+    }
+    return { any: algorithms.length === 0, usable, refused };
+}
+
+/** The Keys column's text under PQC Only, for the export and the cell's title. */
+export function keyFamiliesUnderPqcOnlyText(allowedKeyAlgorithms: unknown): string {
+    const { any, usable, refused } = keyFamiliesUnderPqcOnly(allowedKeyAlgorithms);
+    const first = any ? 'Any post-quantum' : usable.length > 0 ? usable.join(', ') : 'No post-quantum key';
+    return refused.length > 0 ? `${first}; ${refused.join(', ')} ${PQC_ONLY_REFUSED}` : first;
+}
+
+/**
+ * Whether PQC Only refuses a certificate profile's classical keys where the viewer is looking:
+ * the profile's own scope (its CA's space, its own space, or the instance) is in the mode, or the
+ * profile is instance-wide and the viewer's scope is a space in the mode, which reads it through
+ * the mode. `viewer` is the console's scope: a space id, or a CA id resolved through `cas`.
+ */
+export function certProfileUnderPqcOnly(
+    state: PqcOnlyState | null | undefined,
+    cas: ReadonlyArray<{ id?: string; spaceId?: string | null }>,
+    profile: { certificateAuthorityId?: string | null; spaceId?: string | null },
+    viewer: { spaceId?: string | null; caId?: string | null },
+): boolean {
+    if (!state) return false;
+    const owner = certProfileOwner(profile, cas);
+    if (owner !== undefined && isInPqcOnly(state, owner)) return true;
+    if (profile.certificateAuthorityId || profile.spaceId) return false;
+    const viewerSpace = viewer.spaceId ?? (viewer.caId ? cas.find((c) => c.id === viewer.caId)?.spaceId : null);
+    return !!viewerSpace && isInPqcOnly(state, viewerSpace);
 }
 
 /** Key usages then extended key usages, by their labels, joined; "-" when neither is set. */

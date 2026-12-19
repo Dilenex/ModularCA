@@ -24,6 +24,8 @@ export interface CertProfileFormState {
     keyPolicy: KeyPolicyState;
     validityPeriodMin: string;
     validityPeriodMax: string;
+    /** The validity a request that names none gets, ISO 8601; '' for the longest. */
+    validityPeriodDefault: string;
     ctEnabled: boolean;
     /** Internal CT log ids; a JSON array on the wire, null when none. */
     ctLogIds: string[];
@@ -52,7 +54,7 @@ export const emptyForm = (): CertProfileFormState => ({
     name: '', description: '', isCaProfile: false,
     keyUsages: [], extendedKeyUsages: [],
     keyPolicy: toEditorState({}),
-    validityPeriodMin: '', validityPeriodMax: '',
+    validityPeriodMin: '', validityPeriodMax: '', validityPeriodDefault: '',
     ctEnabled: false, ctLogIds: [], ctLogsMode: 'any', ctLogsStoredEmptyArray: false,
     inheritsFromId: '', inheritanceEnabled: false, certificateAuthorityId: '',
     allowWildcard: false,
@@ -81,6 +83,7 @@ export const formFromProfile = (p: any, eku: EkuVocabulary = DEFAULT_EKU_VOCABUL
         }),
         validityPeriodMin: p?.validityPeriodMin || '',
         validityPeriodMax: p?.validityPeriodMax || '',
+        validityPeriodDefault: p?.validityPeriodDefault || '',
         ctEnabled: !!p?.ctEnabled,
         ctLogIds,
         ctLogsMode: ceilingModeFromList(ctLogIds),
@@ -175,6 +178,33 @@ export const expiryProblems = (f: Pick<CertProfileFormState, 'expiryWarningPerce
     return reasons;
 };
 
+export const VALIDITY_DEFAULT_FORMAT_REASON = 'The default validity must be an ISO 8601 duration longer than zero, such as P90D.';
+export const VALIDITY_DEFAULT_CA_REASON = 'A CA profile has no default validity: a CA certificate always takes the longest validity. Clear the default validity.';
+export const VALIDITY_DEFAULT_ABOVE_MAX_REASON = 'The default validity cannot be longer than the longest validity, which is a year when it is empty.';
+export const VALIDITY_DEFAULT_BELOW_MIN_REASON = 'The default validity cannot be shorter than the shortest validity.';
+
+/**
+ * Why the default validity cannot be saved, as the server checks it (MCA-PRF-003), against the
+ * limits typed here; a limit this profile inherits is checked by the server. Measured from `now`,
+ * as the server measures it when it saves.
+ */
+export const validityDefaultProblems = (f: Pick<CertProfileFormState, 'validityPeriodDefault' | 'validityPeriodMin' | 'validityPeriodMax' | 'isCaProfile' | 'inheritsFromId' | 'inheritanceEnabled'>, now: Date = new Date()): string[] => {
+    const text = f.validityPeriodDefault.trim();
+    if (text === '') return [];
+    if (f.isCaProfile) return [VALIDITY_DEFAULT_CA_REASON];
+    const chosen = isoWindowMs(text, now);
+    if (chosen === null || chosen <= 0) return [VALIDITY_DEFAULT_FORMAT_REASON];
+    const inherits = f.inheritanceEnabled && !!f.inheritsFromId;
+    const max = f.validityPeriodMax.trim() !== '' ? isoWindowMs(f.validityPeriodMax, now) : inherits ? null : isoWindowMs('P1Y', now);
+    if (max !== null && chosen > max) return [VALIDITY_DEFAULT_ABOVE_MAX_REASON];
+    const min = f.validityPeriodMin.trim() === '' ? null : isoWindowMs(f.validityPeriodMin, now);
+    if (min !== null && chosen < min) return [VALIDITY_DEFAULT_BELOW_MIN_REASON];
+    return [];
+};
+
+/** A profile's default validity in words: the period, or the longest validity when it names none. */
+export const validityDefaultText = (iso: string | null | undefined): string => (iso ? periodText(iso) : 'The longest validity');
+
 /** The request body for POST and PUT alike; the two DTOs are the same class. */
 export const formToBody = (f: CertProfileFormState): CreateCertProfileRequest => {
     const keys = fromEditorState(f.keyPolicy);
@@ -186,6 +216,7 @@ export const formToBody = (f: CertProfileFormState): CreateCertProfileRequest =>
         extendedKeyUsages: f.extendedKeyUsages.join(', '),
         validityPeriodMin: textOrNull(f.validityPeriodMin),
         validityPeriodMax: textOrNull(f.validityPeriodMax),
+        validityPeriodDefault: textOrNull(f.validityPeriodDefault.trim()),
         allowedKeyAlgorithms: JSON.stringify(keys.algorithms),
         allowedKeySizes: JSON.stringify(keys.sizes),
         allowedSignatureAlgorithms: JSON.stringify(keys.signatures),
@@ -228,6 +259,7 @@ export const validate = (f: CertProfileFormState, _mode: ProfileFormMode, ctLogs
     if (blockingProblems(f.keyPolicy).length > 0) reasons.push(KEY_POLICY_REASON);
     if (f.ctEnabled && ceilingEmptyOnly(f.ctLogsMode, f.ctLogIds)) reasons.push(CT_LOGS_EMPTY_REASON);
     if (unknownCtLogIds(ceilingListOut(f.ctLogsMode, f.ctLogIds), ctLogs).length > 0) reasons.push(CT_LOGS_UNKNOWN_REASON);
+    reasons.push(...validityDefaultProblems(f));
     reasons.push(...expiryProblems(f));
     return reasons;
 };

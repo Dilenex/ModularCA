@@ -99,8 +99,9 @@ public sealed record EnrollmentSubmission
     public DateTime? RequestedNotBefore { get; init; }
 
     /// <summary>
-    /// The expiry the client asked for. Null means the certificate profile's maximum measured from
-    /// the start, which is what every protocol but ACME asks for. The certificate profile, the
+    /// The expiry the client asked for. Null means the certificate profile's default validity
+    /// measured from the start, or, when it names none, the length these protocols were issued
+    /// before 0.4.7 (<c>UnnamedExpiry</c>), which is what every protocol but ACME asks for. The certificate profile, the
     /// space ceiling and the issuing CA can still shorten it at issuance; none of them lengthens
     /// it, so this is an upper bound the client asks for and not one it is promised.
     /// </summary>
@@ -122,8 +123,8 @@ public sealed record EnrollmentSubmission
     /// promise to the client that has always been refused rather than quietly shortened.
     /// </para>
     /// <para>
-    /// Only the expiry the client named is clamped. The default expiry is the profile's maximum
-    /// measured from the start already, so nothing else moves.
+    /// Only the expiry the client named is clamped. The default expiry is never longer than the
+    /// profile's maximum, so nothing else moves.
     /// </para>
     /// </remarks>
     public bool ClampRequestedNotAfterToProfileMax { get; init; }

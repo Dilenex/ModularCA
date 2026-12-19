@@ -175,6 +175,28 @@ public static class UserAdministrationAccess
     }
 
     /// <summary>
+    /// The accounts among <paramref name="userIds"/> that <paramref name="callerId"/>, the
+    /// request's own user, may administer (<see cref="RefusalAsync"/> is null), and their own
+    /// account. A system-super or a holder of <c>user.manage</c> at system scope administers all
+    /// of them, and a caller holding <c>user.manage</c> nowhere none but their own, without a
+    /// query per account; only a scoped administrator's are decided one by one.
+    /// </summary>
+    public static async Task<HashSet<Guid>> AdministrableAsync(
+        ModularCADbContext db, ICaGroupAuthorizationService auth, IControlledUserCeremonyService controlled,
+        Guid callerId, IReadOnlyCollection<Guid> userIds)
+    {
+        if (await controlled.IsSuperAsync(callerId) || await HoldsAtSystemScopeAsync(auth, callerId, Capabilities.UserManage))
+            return userIds.ToHashSet();
+        var result = userIds.Where(id => id == callerId).ToHashSet();
+        if (!await HoldsAtSomeScopeAsync(auth, callerId, Capabilities.UserManage))
+            return result;
+        foreach (var id in userIds.Distinct())
+            if (id != callerId && await RefusalAsync(db, auth, controlled, callerId, id) == null)
+                result.Add(id);
+        return result;
+    }
+
+    /// <summary>
     /// Whether <paramref name="callerId"/>, the request's own user, may create or leave behind an
     /// account that holds nothing anywhere: a system-super, or a holder of <c>user.manage</c> at
     /// system scope (or a system admin). Such an account belongs to no scope, so nobody below
@@ -184,6 +206,29 @@ public static class UserAdministrationAccess
     public static async Task<bool> MayHandleUnscopedAccountsAsync(
         ICaGroupAuthorizationService auth, IControlledUserCeremonyService controlled, Guid callerId)
         => await controlled.IsSuperAsync(callerId) || await HoldsAtSystemScopeAsync(auth, callerId, Capabilities.UserManage);
+
+    /// <summary>
+    /// Why <paramref name="callerId"/>, the request's own user, may not remove
+    /// <paramref name="userId"/> from <paramref name="groupId"/>, or null. An administrator below
+    /// system scope may not remove the last thing an account holds: the account would belong to
+    /// no scope, and nobody below system scope, the caller included, could see or administer it
+    /// again. Taking someone out for good is a delete or a disable, which the caller can do while
+    /// the account is still in its scope; moving them is an add to the new group first. A system
+    /// administrator may leave an account with nothing. Both membership routes apply it.
+    /// </summary>
+    public static async Task<string?> StrandRefusalAsync(
+        ModularCADbContext db, ICaGroupAuthorizationService auth, IControlledUserCeremonyService controlled,
+        Guid callerId, Guid userId, Guid groupId)
+    {
+        if (await MayHandleUnscopedAccountsAsync(auth, controlled, callerId))
+            return null;
+        if (!await db.CaGroupMembers.AsNoTracking().AnyAsync(m => m.UserId == userId && m.GroupId == groupId))
+            return null;
+        return (await FootprintAsync(db, userId, exceptGroupId: groupId)).IsEmpty
+            ? "This is the last group the account is in. Removing it would leave the account in no scope, where only a "
+              + "system administrator could reach it. Delete or disable the account instead, or add it to another group first."
+            : null;
+    }
 
     /// <summary>The scopes of <paramref name="footprint"/> as text: <c>instance</c>, <c>space:{id}</c>, <c>ca:{id}</c>.</summary>
     public static List<string> ScopeKeys(AccountFootprint footprint)

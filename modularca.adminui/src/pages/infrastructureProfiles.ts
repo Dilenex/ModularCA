@@ -55,7 +55,22 @@ export function savedChoices(roles: InfrastructureRole[]): InfrastructureChoices
  */
 export function choicesFor(role: InfrastructureRole, candidates: InfrastructureCandidate[], otherDefaults: string[] = []): InfrastructureCandidate[] {
     return candidates.filter((c) => c.id === role.chosenProfileId
-        || (c.suits.includes(role.key) && c.name !== role.defaultProfileName && !otherDefaults.includes(c.name)));
+        || (c.suits.includes(role.key) && c.name !== role.defaultProfileName && !otherDefaults.includes(c.name)
+            && (role.key !== 'cmpSigner' || fitsCmpSigner(c))));
+}
+
+/** The extended key usages a CMP signer may carry: the CMC and CMP ones (RFC 6402, RFC 9480). */
+export const CMP_SIGNER_EKUS: readonly string[] = ['1.3.6.1.5.5.7.3.27', '1.3.6.1.5.5.7.3.28', '1.3.6.1.5.5.7.3.29', '1.3.6.1.5.5.7.3.32'];
+
+/**
+ * Whether a profile fits a CMP signer beyond what the server checks. The server takes any
+ * end-entity profile with digitalSignature (InfrastructureCertProfiles.WhyUnsuitable), so a TLS
+ * or code-signing profile would pass; the picker offers only profiles whose extended key usages,
+ * if any, are CMC or CMP ones. A candidate whose usages were not sent is not judged.
+ */
+export function fitsCmpSigner(c: InfrastructureCandidate): boolean {
+    if (!c.extendedKeyUsages) return true;
+    return c.extendedKeyUsages.every((u) => CMP_SIGNER_EKUS.includes(u.value));
 }
 
 /** The default profile names of every role but <paramref name="role"/>. */
@@ -124,12 +139,15 @@ interface ProfileUses {
     infrastructureUses?: string[] | null;
 }
 
-/** Whether the server will refuse to delete the profile: it is found by name, or a CA names it. */
+/**
+ * Whether the system itself uses the profile: it is found by name, or a CA names it for a
+ * certificate of its own. Said in the side panel only; the list's "In use" mark counts every user.
+ */
 export function certProfileInUse(profile: ProfileUses): boolean {
     return !!profile.systemPurpose || (profile.infrastructureUses?.length ?? 0) > 0;
 }
 
-/** Why the profile is in use, in one line; '' when it is not. */
+/** How the system itself uses the profile, in one line; '' when it does not. */
 export function certProfileUseText(profile: ProfileUses): string {
     const parts: string[] = [];
     if (profile.systemPurpose) parts.push(`Found by name: ${profile.systemPurpose}.`);

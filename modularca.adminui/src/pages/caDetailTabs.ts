@@ -3,6 +3,8 @@
  * web tests cover it.
  */
 
+import { PROTOCOL_CANNOT_RUN } from './protocolAdvisories';
+
 export type CaDetailTab = 'overview' | 'keys' | 'services' | 'issued';
 
 /** The tabs in the order the strip shows them. */
@@ -61,4 +63,41 @@ export function caServiceReissueLink(use: CaServiceUse): { to: string; label: st
             label: 'See the CA page',
             title: `The ${role} of a key ${use.caName} still uses is not reissued on its own`,
         };
+}
+
+/**
+ * The one line above a CA page's tabs that points at what needs attention on the Services tab,
+ * where the full notices are: "1 thing needs attention under Services". Null for none.
+ */
+export function servicesAttentionText(count: number): string | null {
+    if (count <= 0) return null;
+    return `${count} ${count === 1 ? 'thing needs' : 'things need'} attention under Services`;
+}
+
+/**
+ * A protocol's one state in the CA page's protocol table: Disabled, Enabled, or Cannot run where
+ * an enabled protocol is held, in the one badge every page gives that state.
+ */
+export function protocolStateOf(enabled: boolean, cannotRun: boolean): { status: 'enabled' | 'disabled' | typeof PROTOCOL_CANNOT_RUN.badge; label: string } {
+    if (!enabled) return { status: 'disabled', label: 'Disabled' };
+    return cannotRun ? { status: PROTOCOL_CANNOT_RUN.badge, label: 'Cannot run' } : { status: 'enabled', label: 'Enabled' };
+}
+
+/**
+ * A thumbprint as openssl and the public CA page print it, byte pairs in capitals separated by
+ * colons ("AB:CD:EF"); a value that is not whole hex bytes is returned as it is.
+ */
+export function colonThumbprint(value: string): string {
+    const hex = value.replace(/[\s:]/g, '');
+    return /^(?:[0-9A-Fa-f]{2})+$/.test(hex) ? hex.toUpperCase().match(/.{2}/g)!.join(':') : value;
+}
+
+/**
+ * The protocols a CA serves, for the Authorities list's side panel: the enabled ones by name,
+ * "(cannot run)" after one the server holds; "None enabled" when it serves none.
+ */
+export function servedProtocolsText(configs: ReadonlyArray<{ protocol?: string; enabled?: boolean }> | null | undefined, cannotRun: (config: any) => boolean): string {
+    const served = (configs ?? []).filter((pc) => pc.enabled && pc.protocol);
+    if (served.length === 0) return 'None enabled';
+    return served.map((pc) => (cannotRun(pc) ? `${pc.protocol} (cannot run)` : pc.protocol)).join(', ');
 }

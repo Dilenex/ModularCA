@@ -546,6 +546,72 @@ public sealed class ProtocolDefaultsTests
         Assert.Null(Of(await ProtocolDefaults.ResolveAsync(db, null), "EST").RequestProfileId);
     }
 
+    /// <summary>
+    /// A default that names a request profile and no certificate profile gives a new CA the one
+    /// that request profile designates, when the CA can use it, and the built-in profile when not.
+    /// </summary>
+    [Fact]
+    public async Task The_built_in_choice_follows_the_request_profile_when_the_CA_can_use_its_default()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var (space, profiles) = Seed(db);
+        var servers = new RequestProfileEntity { Name = "Servers", DefaultCertProfileId = profiles["Web Server"].Id };
+        var staging = new RequestProfileEntity { Name = "Staging", DefaultCertProfileId = profiles["Staging Devices"].Id };
+        db.RequestProfiles.AddRange(servers, staging);
+        db.ProtocolDefaults.AddRange(
+            new ProtocolDefaultEntity { Protocol = "ACME", RequestProfileId = servers.Id },
+            new ProtocolDefaultEntity { Protocol = "EST", RequestProfileId = staging.Id },
+            new ProtocolDefaultEntity { Protocol = "MSAE", RequestProfileId = servers.Id });
+        db.SaveChanges();
+
+        var instance = await ProtocolDefaults.ResolveAsync(db, null);
+        Assert.Equal(profiles["Web Server"].Id, Of(instance, "ACME").CertProfileId);
+        Assert.True(Of(instance, "ACME").CertProfileFromRequestProfile);
+        // A space's profile is no default for the instance, nor is MSAE led by its request profile.
+        Assert.Equal(profiles[ProtocolDefaults.PreferredLeafProfileName].Id, Of(instance, "EST").CertProfileId);
+        Assert.False(Of(instance, "EST").CertProfileFromRequestProfile);
+        Assert.Equal(profiles[ProtocolDefaults.PreferredLeafProfileName].Id, Of(instance, "MSAE").CertProfileId);
+        Assert.Equal(profiles["Staging Devices"].Id, Of(await ProtocolDefaults.ResolveAsync(db, space), "EST").CertProfileId);
+
+        var read = Protocol(await New(db, systemAdmin: true).GetAsync(null), "ACME");
+        Assert.True(read.GetProperty("certProfileFromRequestProfile").GetBoolean());
+        Assert.Equal("Web Server", read.GetProperty("certProfileName").GetString());
+    }
+
+    /// <summary>
+    /// A default that names both profiles must pair them as the request profile allows when it is
+    /// new or either changes (MCA-CFG-022); a stored row with its pair unchanged still saves.
+    /// </summary>
+    [Fact]
+    public async Task A_new_default_pair_the_request_profile_does_not_allow_is_refused_and_a_stored_one_still_saves()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var (_, profiles) = Seed(db);
+        var servers = new RequestProfileEntity { Name = "Servers", DefaultCertProfileId = profiles["Web Server"].Id };
+        db.RequestProfiles.Add(servers);
+        db.SaveChanges();
+        var h = New(db, systemAdmin: true);
+        var main = profiles[ProtocolDefaults.PreferredLeafProfileName].Id;
+
+        var refused = Assert.IsType<BadRequestObjectResult>(await h.PutAsync("ACME", null, true, main, h.StepUp(null), servers.Id));
+        var body = JsonSerializer.Serialize(refused.Value);
+        Assert.Contains(ModularCA.Shared.Errors.ErrorCodes.RequestProfileRefused, body);
+        Assert.Contains("Allowed: Web Server", body);
+        Assert.Empty(db.ProtocolDefaults);
+
+        Assert.IsType<OkObjectResult>(await h.PutAsync("ACME", null, true, null, h.StepUp(null), servers.Id));
+        Assert.IsType<OkObjectResult>(await h.PutAsync("ACME", null, true, profiles["Web Server"].Id, h.StepUp(null), servers.Id));
+        Assert.IsType<BadRequestObjectResult>(await h.PutAsync("ACME", null, true, main, h.StepUp(null)));
+        Assert.Equal(profiles["Web Server"].Id, Assert.Single(db.ProtocolDefaults).CertProfileId);
+
+        // Stored by an earlier version: a change of switch alone still saves.
+        db.ProtocolDefaults.Single().CertProfileId = main;
+        db.SaveChanges();
+        Assert.IsType<OkObjectResult>(await h.PutAsync("ACME", null, false, main, h.StepUp(null)));
+        Assert.False(db.ProtocolDefaults.Single().IsEnabled);
+        Assert.Equal(main, db.ProtocolDefaults.Single().CertProfileId);
+    }
+
     [Fact]
     public void Both_writes_are_held_back_while_the_instance_is_frozen()
     {

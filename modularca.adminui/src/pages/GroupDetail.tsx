@@ -1,332 +1,481 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link, useParams, useNavigate } from 'react-router-dom';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { InlineNotice } from '@shared/components/InlineNotice';
-import { errorNotice } from '@shared-auth/api/notices';
-import { useParams, useNavigate } from 'react-router-dom';
+import { errorNotice, STEP_UP_CANCELLED } from '@shared-auth/api/notices';
 import { apiGet, apiPutWithMfa, apiPostWithMfa, apiDeleteWithMfa } from '../api/client';
 import { useToast } from '@shared/context/ToastContext';
 import { useStepUp } from '../components/StepUpMfaContext';
-import { Tag } from '@shared/components/cards/StatusBadge';
+import { StatusBadge, Tag } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import ConfirmModal from '../components/ConfirmModal';
 import { DetailPage, DetailSection } from '../components/DetailPage';
-import { Capabilities, StepUpOps } from '@shared/generated';
+import { DataTable, type DataTableColumn, type DataTableBulkAction } from '@shared/components/DataTable';
+import { NewButton } from '@shared/components/NewButton';
+import { Capabilities, StepUpOps, type GroupAccessDto } from '@shared/generated';
 import { useAuth } from '../context/AuthContext';
-import { inputClass as inputCls, labelClass as labelCls } from '@shared/components/forms';
-import { actionButtonDanger, actionButtonPrimary } from '@shared/components/actionButtons';
+import { FieldHint, inputClass, labelClass } from '@shared/components/forms';
+import { actionButton, actionButtonDanger, actionButtonPrimary } from '@shared/components/actionButtons';
 import { SshGroupLoginNames } from '../components/SshLoginNameGrants';
+import { useRecordTitle } from '../components/TitleManager';
+import SearchPickList from '../components/SearchPickList';
+import AccessSummary from '../components/AccessSummary';
 import { keyAdvisoriesOf } from './tighterDefaults';
+import { isSystemSigningCa } from './caKeys';
+import { caDisplayName } from './groupScope';
+import { baseRoleLabel, belongsToText, scopeText } from './accessText';
+import { memberNameText } from './userAccount';
+import { useScrollToHash } from '../hooks/useScrollToHash';
+import { batchTooLarge, memberBatchSummary } from './memberships';
+import { userStatus, lockedOut } from './userFilters';
+import { listDate } from './listDisplay';
 
 /** The advisory the server puts on a CA whose chain this host cannot check (CaKeyPolicy.ChainNotVerifiedHere). */
 const CHAIN_NOT_VERIFIED_HERE = 'CaChainNotVerifiedHere';
 
-function templateLabel(t: string | null): string { return t || 'Custom'; }
+/** What a group without an mTLS signing CA means for its members. */
+const NO_MTLS_TEXT = 'None: members cannot get a client certificate to sign in with. Choose an issuing CA to let them request one.';
 
-
+/**
+ * A group's page: where it applies, its base role and other roles, what that lets members do,
+ * and its members. A system administrator renames a custom group, sets its mTLS signing CA,
+ * gives it extra roles and deletes it in Edit; a built-in CA or space group has only its mTLS
+ * signing CA to change, so that is changed in place on the page, with no Edit. A built-in
+ * group's roles are fixed. Anyone the server lets change the group's members (group.manage on its
+ * scope) adds and removes them here.
+ */
 const GroupDetail: React.FC = () => {
     const { id } = useParams<{ id: string }>();
     const navigate = useNavigate();
     const { showToast } = useToast();
     const { requireStepUp } = useStepUp();
-    // Editing a group, its members and deleting it are SystemAdmin on the server
-    // (AdminGroupController); a group manager of a CA or space only views it here.
     const { can } = useAuth();
-    const canEdit = can(Capabilities.SystemManage);
+    const isSystemAdmin = can(Capabilities.SystemManage);
+    // The account and role pages are for those who administer accounts and the instance.
+    const canOpenAccounts = can(Capabilities.UserManage);
 
     const [group, setGroup] = useState<any | null>(null);
+    const [access, setAccess] = useState<GroupAccessDto | null>(null);
+    const [accessError, setAccessError] = useState<NoticeInput | null>(null);
     const [authorities, setAuthorities] = useState<any[]>([]);
-    const [allUsers, setAllUsers] = useState<any[]>([]);
+    const [allUsers, setAllUsers] = useState<any[] | null>(null);
+    const [usersError, setUsersError] = useState<NoticeInput | null>(null);
+    const [roles, setRoles] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
     const [refresh, setRefresh] = useState(0);
 
     const [form, setForm] = useState({ displayName: '', mtlsSigningCaId: '' });
     const [initialForm, setInitialForm] = useState({ displayName: '', mtlsSigningCaId: '' });
+    const [adding, setAdding] = useState(false);
     const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
-    const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>([]);
-    const [confirm, setConfirm] = useState<{ title: string; message: string; action: () => Promise<void> } | null>(null);
+    const [memberProblems, setMemberProblems] = useState<string[]>([]);
+    const [roleToAdd, setRoleToAdd] = useState('');
+    const [roleBusy, setRoleBusy] = useState(false);
+    const [confirm, setConfirm] = useState<{ title: string; message: string; confirmLabel: string; tone?: 'crit' | 'warn' | 'accent'; action: () => Promise<void> } | null>(null);
     const [confirmLoading, setConfirmLoading] = useState(false);
+    const [changingMtls, setChangingMtls] = useState(false);
+    const [savingMtls, setSavingMtls] = useState(false);
+
+    useRecordTitle(group ? (group.displayName || group.name) : null);
+    useScrollToHash(!loading && !!group);
 
     useEffect(() => {
         let cancelled = false;
         setLoading(true);
         setError(null);
-        Promise.all([
-            apiGet<any>(`/api/v1/admin/groups/${id}`),
-            // The hierarchy feed, not the plain list: it carries each CA's advisories, which
-            // the mTLS signing CA choice below reads.
-            apiGet<any>('/api/v1/admin/authorities/hierarchy').catch(() => []),
-            apiGet<any>('/api/v1/admin/users').catch(() => []),
-        ]).then(([g, authData, usersData]) => {
-            if (cancelled) return;
-            setGroup(g);
-            if (g) {
-                const snap = { displayName: g.displayName || '', mtlsSigningCaId: g.mtlsSigningCaId || '' };
+        apiGet<any>(`/api/v1/admin/groups/${id}`)
+            .then((g) => {
+                if (cancelled) return;
+                setGroup(g);
+                const snap = { displayName: g?.displayName || '', mtlsSigningCaId: g?.mtlsSigningCaId || '' };
                 setForm(snap);
                 setInitialForm(snap);
-            }
+                setLoading(false);
+            })
+            .catch((err) => { if (!cancelled) { setError(errorNotice(err, 'Failed to load group')); setLoading(false); } });
+        apiGet<GroupAccessDto>(`/api/v1/admin/groups/${id}/access`, { toast: false })
+            .then((a) => { if (!cancelled) { setAccess(a); setAccessError(null); } })
+            .catch((err) => { if (!cancelled) setAccessError(errorNotice(err, 'What this group gives could not be loaded.')); });
+        return () => { cancelled = true; };
+    }, [id, refresh]);
+
+    // The hierarchy feed carries each CA's advisories, which the mTLS signing CA choice reads.
+    useEffect(() => {
+        if (!group?.canEdit) return;
+        let cancelled = false;
+        apiGet<any>('/api/v1/admin/authorities/hierarchy', { toast: false }).then((authData) => {
+            if (cancelled) return;
             const cas = Array.isArray(authData) ? authData : (authData.items || authData.authorities || []);
             const flat: any[] = [];
             const flatten = (l: any[]) => { for (const c of l) { flat.push(c); if (c.children) flatten(c.children); } };
             flatten(cas);
             setAuthorities(flat);
-            setAllUsers(Array.isArray(usersData) ? usersData : (usersData.items || usersData.users || []));
-            setLoading(false);
-        }).catch((err) => { if (!cancelled) { setError(errorNotice(err, 'Failed to load group')); setLoading(false); } });
+        }).catch(() => { });
         return () => { cancelled = true; };
-    }, [id, refresh]);
+    }, [group?.canEdit]);
 
-    const caNameById = (caId: string | null) => {
-        if (!caId) return '-';
-        const ca = authorities.find((a) => a.id === caId);
-        return ca ? (ca.label || ca.commonName || ca.id) : caId.substring(0, 8);
-    };
+    useEffect(() => {
+        if (!isSystemAdmin || !group || group.isAutoGenerated) return;
+        let cancelled = false;
+        apiGet<any>('/api/v1/admin/roles', { toast: false })
+            .then((data) => { if (!cancelled) setRoles(Array.isArray(data) ? data : (data.items || [])); })
+            .catch(() => { });
+        return () => { cancelled = true; };
+    }, [isSystemAdmin, group?.id, group?.isAutoGenerated]);
+
+    const mayChangeMembers = !!group && group.membershipRefusal == null;
+    useEffect(() => {
+        if (!adding || allUsers !== null) return;
+        let cancelled = false;
+        setUsersError(null);
+        apiGet<any>('/api/v1/admin/users', { toast: false })
+            .then((data) => { if (!cancelled) setAllUsers(Array.isArray(data) ? data : (data.items || data.users || [])); })
+            .catch((err) => { if (!cancelled) setUsersError(errorNotice(err, 'The accounts you may add could not be loaded.')); });
+        return () => { cancelled = true; };
+    }, [adding, allUsers]);
+
+    const members: any[] = group?.members || [];
+    const memberIds = useMemo(() => new Set(members.map((m) => m.userId)), [members]);
+    const userOptions = useMemo(() => (allUsers ?? [])
+        .filter((u) => !memberIds.has(u.id))
+        .map((u) => ({ id: u.id, label: u.username, detail: u.email || null, section: 'Accounts' })), [allUsers, memberIds]);
+    const nameOfUser = (userId?: string) => members.find((m) => m.userId === userId)?.username
+        || allUsers?.find((u) => u.id === userId)?.username || 'An account';
 
     const dirty = JSON.stringify(form) !== JSON.stringify(initialForm);
 
     const handleSave = async () => {
         try {
             await apiPutWithMfa(`/api/v1/admin/groups/${id}`, {
-                displayName: form.displayName,
+                displayName: group.isAutoGenerated ? undefined : form.displayName,
                 mtlsSigningCaId: form.mtlsSigningCaId || null,
             }, requireStepUp, StepUpOps.UpdateGroup, id!);
-            showToast('success', 'Group updated');
+            showToast('success', 'Group saved');
             setRefresh((r) => r + 1);
         } catch (err: any) {
-            if (err.message !== 'Step-up MFA cancelled') showToast('error', err.message || 'Failed to update group');
+            if (err.message !== STEP_UP_CANCELLED) showToast('error', errorNotice(err, 'The group was not saved') ?? 'The group was not saved');
             throw err;
         }
     };
 
-    const handleCancel = () => {
-        setForm(initialForm);
-        setSelectedUserIds([]);
-        setSelectedMemberIds([]);
-    };
+    const handleCancel = () => setForm(initialForm);
 
-    // One step-up prompt authorizes the whole batch; the server adds uncontrolled users directly and
-    // starts a controlled-user ceremony PER privileged user.
-    const performAddMembers = async () => {
+    const saveMtls = async () => {
+        setSavingMtls(true);
         try {
-            const res: any = await apiPostWithMfa(`/api/v1/admin/groups/${id}/members/bulk`, { userIds: selectedUserIds }, requireStepUp, StepUpOps.AddGroupMember, id!);
-            setSelectedUserIds([]);
-            setRefresh((r) => r + 1);
-            const added = res?.added ?? 0, ceremonies = res?.ceremonies ?? 0, skipped = res?.skipped ?? 0;
-            const parts = [
-                added ? `${added} added` : '',
-                ceremonies ? `${ceremonies} ceremon${ceremonies === 1 ? 'y' : 'ies'} started` : '',
-                skipped ? `${skipped} skipped` : '',
-            ].filter(Boolean);
-            const msg = parts.join(' · ') || 'No changes';
-            showToast(ceremonies > 0 ? 'info' : 'success', ceremonies > 0 ? `${msg} — approve on the Ceremonies page.` : msg);
-        } catch (err: any) {
-            if (err.message !== 'Step-up MFA cancelled') showToast('error', err.message || 'Failed to add members');
+            await handleSave();
+            setChangingMtls(false);
+        } catch {
+            // handleSave has said why.
+        } finally {
+            setSavingMtls(false);
         }
     };
 
-    // Adding to an Administrator group hands every capability to the chosen users, which is as
-    // consequential as removal (which already confirms), so it confirms too. Other templates add
-    // straight away as before.
+    const reportBatch = (res: any) => {
+        const summary = memberBatchSummary(res, (r) => nameOfUser(r.userId) );
+        showToast(summary.tone, summary.text);
+        setMemberProblems(summary.lines);
+        setRefresh((r) => r + 1);
+    };
+
+    const performAddMembers = async () => {
+        const res: any = await apiPostWithMfa(`/api/v1/admin/groups/${id}/members/bulk`, { userIds: selectedUserIds }, requireStepUp, StepUpOps.AddGroupMember, id!);
+        setSelectedUserIds([]);
+        setAdding(false);
+        setAllUsers(null);
+        reportBatch(res);
+    };
+
     const addMembers = () => {
         if (selectedUserIds.length === 0) return;
-        if ((group?.templateName || '').toLowerCase() !== 'administrator') { void performAddMembers(); return; }
         const n = selectedUserIds.length;
-        const names = selectedUserIds
-            .map((uid) => allUsers.find((u) => u.id === uid)?.username || uid)
-            .slice(0, 5);
-        const more = n - names.length;
         setConfirm({
-            title: 'Add to an Administrator group',
-            message: `Add ${n} user${n === 1 ? '' : 's'} (${names.join(', ')}${more > 0 ? ` and ${more} more` : ''}) to "${group.displayName || group.name}"? Members of an Administrator group hold every capability${group.certificateAuthorityId ? ' on this CA' : group.isSystemGroup ? ' across the whole system' : ' in this space'}. Privileged users will each require a controlled-user ceremony.`,
+            title: 'Add members',
+            message: `Add ${n} account${n === 1 ? '' : 's'} to ${group.displayName || group.name}? They get what the group gives, below.`
+                + (group.isControlled ? ' This group is privileged: each addition opens a ceremony for approval.' : ''),
+            confirmLabel: 'Add',
+            tone: 'accent',
             action: performAddMembers,
         });
     };
 
-    // One step-up prompt authorizes the whole batch; the server removes uncontrolled users directly,
-    // starts a demotion ceremony PER controlled user, and refuses any that would be the last admin.
-    const removeMembers = () => {
-        if (selectedMemberIds.length === 0) return;
-        const n = selectedMemberIds.length;
+    const removeMembers = (rows: any[]) => {
+        const n = rows.length;
+        if (batchTooLarge(n)) { showToast('warning', batchTooLarge(n)!); return; }
         setConfirm({
-            title: 'Remove Members',
-            message: `Remove ${n} member${n === 1 ? '' : 's'} from this group? Privileged users will each require a controlled-user ceremony. A member who leaves loses the SSH login names the group gave, and the live SSH certificates that carried one only through this group are revoked.`,
+            title: 'Remove members',
+            message: `Remove ${n} member${n === 1 ? '' : 's'}? They lose what this group gives, and SSH certificates held only through it are revoked.`
+                + (group.isControlled ? ' Each removal from this privileged group opens a ceremony.' : ''),
+            confirmLabel: 'Remove',
             action: async () => {
-                const res: any = await apiPostWithMfa(`/api/v1/admin/groups/${id}/members/bulk-remove`, { userIds: selectedMemberIds }, requireStepUp, StepUpOps.RemoveGroupMember, id!);
-                setSelectedMemberIds([]);
-                setRefresh((r) => r + 1);
-                const removed = res?.removed ?? 0, ceremonies = res?.ceremonies ?? 0, refused = res?.refused ?? 0, skipped = res?.skipped ?? 0;
-                const parts = [
-                    removed ? `${removed} removed` : '',
-                    ceremonies ? `${ceremonies} ceremon${ceremonies === 1 ? 'y' : 'ies'} started` : '',
-                    refused ? `${refused} refused (last admin)` : '',
-                    skipped ? `${skipped} skipped` : '',
-                ].filter(Boolean);
-                const msg = parts.join(' · ') || 'No changes';
-                showToast(ceremonies > 0 || refused > 0 ? 'info' : 'success', ceremonies > 0 ? `${msg} — approve on the Ceremonies page.` : msg);
+                const res: any = await apiPostWithMfa(`/api/v1/admin/groups/${id}/members/bulk-remove`, { userIds: rows.map((r) => r.userId) }, requireStepUp, StepUpOps.RemoveGroupMember, id!);
+                reportBatch(res);
             },
         });
     };
-    const toggleSelectMember = (uid: string) => setSelectedMemberIds((prev) => prev.includes(uid) ? prev.filter((x) => x !== uid) : [...prev, uid]);
 
-    const deleteGroup = () => {
-        if (!group) return;
-        setConfirm({
-            title: 'Delete Group',
-            message: `Delete "${group.displayName || group.name}"? The SSH login names granted to it are removed, and the live SSH certificates its members held only through it are revoked. This cannot be undone.`,
-            action: async () => { await apiDeleteWithMfa(`/api/v1/admin/groups/${id}`, requireStepUp, StepUpOps.DeleteGroup, id!); navigate('/groups'); },
-        });
+    const addRole = async () => {
+        if (!roleToAdd) return;
+        setRoleBusy(true);
+        try {
+            const res: any = await apiPostWithMfa('/api/v1/admin/role-assignments', {
+                roleId: roleToAdd, groupId: id, spaceId: group.spaceId ?? null, certificateAuthorityId: group.certificateAuthorityId ?? null,
+            }, requireStepUp, StepUpOps.AssignRole);
+            setRoleToAdd('');
+            showToast(res?.requiresCeremony ? 'info' : 'success', res?.requiresCeremony ? 'A ceremony was opened to give the group this role.' : 'Role given to the group');
+            setRefresh((r) => r + 1);
+        } catch (err: any) {
+            if (err.message !== STEP_UP_CANCELLED) showToast('error', errorNotice(err, 'The role was not given') ?? 'The role was not given');
+        } finally {
+            setRoleBusy(false);
+        }
     };
 
+    const removeRole = (assignmentId: string, roleName: string) => setConfirm({
+        title: 'Remove role',
+        message: `Take the role ${roleName} from ${group.displayName || group.name}? Its members lose what only this role gave them.`,
+        confirmLabel: 'Remove',
+        action: async () => {
+            const res: any = await apiDeleteWithMfa(`/api/v1/admin/role-assignments/${assignmentId}`, requireStepUp, StepUpOps.UnassignRole, assignmentId);
+            showToast(res?.requiresCeremony ? 'info' : 'success', res?.requiresCeremony ? 'A ceremony was opened to take the role away.' : 'Role removed');
+            setRefresh((r) => r + 1);
+        },
+    });
+
+    const deleteGroup = () => setConfirm({
+        title: 'Delete group',
+        message: `Delete ${group.displayName || group.name}? Its ${members.length} member${members.length === 1 ? '' : 's'} lose what it gives them, and SSH certificates held only through it are revoked. This cannot be undone.`,
+        confirmLabel: 'Delete',
+        action: async () => { await apiDeleteWithMfa(`/api/v1/admin/groups/${id}`, requireStepUp, StepUpOps.DeleteGroup, id!); navigate('/groups'); },
+    });
+
     if (loading) return <div className="p-6 text-sm text-ink-muted">Loading…</div>;
-    if (error) return <InlineNotice notice={error} />;
+    if (error) return <div className="p-6"><InlineNotice notice={error} /></div>;
     if (!group) return (
         <div className="p-6 space-y-3">
             <p className="text-sm text-ink-muted">Group not found.</p>
-            <button onClick={() => navigate('/groups')} className="px-3 py-1.5 text-sm bg-sunken rounded">Back to Groups</button>
+            <button onClick={() => navigate('/groups')} className={actionButton}>Back to Groups</button>
         </div>
     );
 
-    const members: any[] = group.members || [];
-    const eligibleCas = authorities.filter((ca: any) => !ca.isSshCa && (ca.label || '').toLowerCase() !== 'system-signing-ca' && (ca.type || '').toLowerCase() !== 'root');
-    // Set when the chosen CA's chain is signed with Ed25519 or Ed448 and this server cannot check it.
+    const canEdit = !!group.canEdit;
+    // A built-in system group has nothing to change; a built-in CA or space group only its mTLS
+    // signing CA, which is changed in place; a custom group in Edit.
+    const editable = canEdit && !group.isAutoGenerated;
+    const mtlsInPlace = canEdit && group.isAutoGenerated && !group.isSystemGroup;
+    const eligibleCas = authorities.filter((ca: any) => !ca.isSshCa && !isSystemSigningCa(ca) && (ca.type || '').toLowerCase() !== 'root');
+    const mtlsCa = group.mtlsSigningCaId ? authorities.find((a) => a.id === group.mtlsSigningCaId) : null;
     const mtlsChainAdvisory = keyAdvisoriesOf(authorities.find((ca: any) => ca.id === form.mtlsSigningCaId))
         .find((a) => a.reason === CHAIN_NOT_VERIFIED_HERE) || null;
-    const eligibleUsers = allUsers.filter((u) => !members.some((m: any) => m.id === u.id || m.userId === u.id));
-    const toggleSelectUser = (uid: string) => setSelectedUserIds((prev) => prev.includes(uid) ? prev.filter((x) => x !== uid) : [...prev, uid]);
+    const heldRoleIds = new Set([access?.baseRole?.roleId, ...(access?.extraRoles ?? []).map((r) => r.roleId)].filter(Boolean));
+    const roleChoices = roles.filter((r) => !heldRoleIds.has(r.id));
+    const now = new Date();
+
+    const memberColumns: DataTableColumn<any>[] = [
+        { key: 'username', header: 'Username', defaultWidth: 160, truncate: false, exportValue: (m) => m.username,
+            render: (m) => canOpenAccounts
+                ? <Link to={`/users/${m.userId}`} className="text-accent-ink hover:underline">{m.username}</Link>
+                : <span className="text-ink">{m.username}</span> },
+        { key: 'name', header: 'Name', defaultWidth: 200, exportValue: memberNameText,
+            render: (m) => <span className={`text-xs ${memberNameText(m) === '-' ? 'text-ink-muted' : 'text-ink'}`}>{memberNameText(m)}</span> },
+        { key: 'email', header: 'Email', defaultWidth: 220, exportValue: (m) => m.email || '', render: (m) => <span className="text-xs text-ink-muted truncate">{m.email || '-'}</span> },
+        { key: 'status', header: 'Status', defaultWidth: 110, truncate: false, exportValue: (m) => userStatus(m, now),
+            render: (m) => <StatusBadge status={userStatus(m, now)} label={lockedOut(m, now) && !m.isLocked ? 'Locked out' : undefined} /> },
+        { key: 'lastLogin', header: 'Last sign-in', defaultWidth: 140, dateTime: true, exportValue: (m) => m.lastLoginAt || '',
+            render: (m) => <span className="text-xs text-ink-muted">{m.lastLoginAt ? listDate(m.lastLoginAt, now) : 'Never'}</span> },
+    ];
+    const mtlsChoice = (
+        <div>
+            <label htmlFor="group-mtls" className={labelClass}>mTLS signing CA</label>
+            <select id="group-mtls" value={form.mtlsSigningCaId} aria-describedby="group-mtls-hint"
+                onChange={(e) => setForm({ ...form, mtlsSigningCaId: e.target.value })} className={inputClass}>
+                <option value="">None</option>
+                {eligibleCas.map((ca) => <option key={ca.id} value={ca.id}>{caDisplayName(ca)}</option>)}
+            </select>
+            <FieldHint id="group-mtls-hint">
+                Members may request a client certificate from this CA to sign in with. Only issuing and intermediate CAs are offered.
+            </FieldHint>
+            {mtlsChainAdvisory && (
+                <InlineNotice severity="warning" className="mt-2"
+                    notice={{ title: 'Certificate sign-in will not work with this CA', detail: mtlsChainAdvisory.message, code: mtlsChainAdvisory.reason }} />
+            )}
+        </div>
+    );
+    const mtlsText = group.mtlsSigningCaId ? (mtlsCa ? caDisplayName(mtlsCa) : 'A CA you cannot see') : NO_MTLS_TEXT;
+
+    const memberActions: DataTableBulkAction<any>[] = mayChangeMembers
+        ? [{ label: 'Remove', variant: 'danger', onClick: (rows) => removeMembers(rows) }]
+        : [];
 
     return (
         <DetailPage
             breadcrumbs={[{ label: 'Groups', to: '/groups' }, { label: group.displayName || group.name }]}
             title={group.displayName || group.name}
-            status={<Tag label={templateLabel(group.templateName)} />}
-            subtitle={<span className="font-mono">{group.name}</span>}
-            editable={canEdit}
+            status={group.isAutoGenerated ? <Tag label="Built-in" /> : undefined}
+            subtitle={access ? scopeText(access.appliesTo) : undefined}
+            backTo="/groups"
+            editable={editable}
             onSave={handleSave}
             onCancel={handleCancel}
-            saveDisabled={!dirty}
-            actions={canEdit && !group.isAutoGenerated ? (
-                <button onClick={deleteGroup} className={actionButtonDanger}>Delete</button>
-            ) : undefined}
+            saveDisabled={!dirty || (!group.isAutoGenerated && !form.displayName.trim())}
+            actions={canEdit && !group.isAutoGenerated ? <button onClick={deleteGroup} className={actionButtonDanger}>Delete group</button> : undefined}
         >
             {(mode) => (<>
                 {mode === 'view' ? (
                     <DetailSection title="Group">
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
-                            <DetailField label="ID" value={group.id} mono />
-                            <DetailField label="Backend Name" value={group.name} mono />
-                            <DetailField label="Display Name" value={group.displayName} />
-                            <DetailField label="Template" value={templateLabel(group.templateName)} />
-                            <DetailField label="CA" value={caNameById(group.certificateAuthorityId)} />
-                            <DetailField label="System Group" value={group.isSystemGroup ? 'Yes' : 'No'} />
-                            <DetailField label="Auto-generated" value={group.isAutoGenerated ? 'Yes' : 'No'} />
-                            <DetailField label="mTLS Signing CA" value={group.mtlsSigningCaId ? caNameById(group.mtlsSigningCaId) : 'None'} />
+                            <DetailField label="Applies to" value={access ? scopeText(access.appliesTo) : '…'} />
+                            <DetailField label="Base role" value={baseRoleLabel(group.templateName)} />
+                            <DetailField label="Kind" value={group.isAutoGenerated ? 'Built-in: made by the instance' : 'Custom'} />
+                            <DetailField label="Internal name" value={group.name} mono />
+                            {!group.isSystemGroup && !changingMtls && (
+                                <DetailField label="mTLS signing CA" value={mtlsInPlace ? (
+                                    <span className="inline-flex items-baseline gap-3 flex-wrap">
+                                        <span>{mtlsText}</span>
+                                        <button type="button" onClick={() => { setForm(initialForm); setChangingMtls(true); }} className={actionButton}>Change</button>
+                                    </span>
+                                ) : mtlsText} />
+                            )}
                         </div>
-                    </DetailSection>
-                ) : (
-                    <DetailSection title="Edit Group">
-                        <div className="space-y-4 max-w-2xl">
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                <div>
-                                    <label className={labelCls}>Display Name</label>
-                                    <input type="text" value={form.displayName} disabled={group.isAutoGenerated}
-                                        onChange={(e) => setForm({ ...form, displayName: e.target.value })} className={inputCls} />
-                                    {group.isAutoGenerated && <p className="text-[10px] text-ink-muted mt-1">Auto-generated group names can't be changed.</p>}
-                                </div>
-                                <div className="md:col-span-2">
-                                    <label className={labelCls}>mTLS Signing CA</label>
-                                    {group.isSystemGroup ? (
-                                        <p className="text-xs text-ink-muted">Instance groups never sign mTLS client certs. Assign this to a space's group instead.</p>
-                                    ) : (
-                                        <>
-                                            <select value={form.mtlsSigningCaId} onChange={(e) => setForm({ ...form, mtlsSigningCaId: e.target.value })} className={inputCls}>
-                                                <option value="">None (mTLS disabled for this group)</option>
-                                                {eligibleCas.map((ca) => <option key={ca.id} value={ca.id}>{ca.name}</option>)}
-                                            </select>
-                                            <p className="text-[10px] text-ink-muted mt-1">Only non-Root issuing/intermediate CAs are eligible.</p>
-                                            {mtlsChainAdvisory && (
-                                                <InlineNotice
-                                                    severity="warning"
-                                                    className="mt-2"
-                                                    notice={{ title: 'Certificate sign-in will not work with this CA', detail: mtlsChainAdvisory.message, code: mtlsChainAdvisory.reason }}
-                                                />
-                                            )}
-                                        </>
-                                    )}
+                        {mtlsInPlace && changingMtls && (
+                            <div className="mt-3 max-w-xl space-y-3">
+                                {mtlsChoice}
+                                <div className="flex gap-2">
+                                    <button type="button" onClick={saveMtls} disabled={!dirty || savingMtls} className={actionButtonPrimary}>{savingMtls ? 'Saving…' : 'Save'}</button>
+                                    <button type="button" onClick={() => { setForm(initialForm); setChangingMtls(false); }} className={actionButton}>Cancel</button>
                                 </div>
                             </div>
+                        )}
+                    </DetailSection>
+                ) : (
+                    <DetailSection title="Edit group">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-3xl">
+                            {!group.isAutoGenerated && (
+                                <div>
+                                    <label htmlFor="group-name" className={labelClass}>Name</label>
+                                    <input id="group-name" type="text" value={form.displayName} maxLength={255}
+                                        onChange={(e) => setForm({ ...form, displayName: e.target.value })} className={inputClass} />
+                                </div>
+                            )}
+                            {!group.isSystemGroup && mtlsChoice}
                         </div>
                     </DetailSection>
                 )}
 
-                <DetailSection title={`Members (${members.length})`}>
-                    {mode === 'edit' && (
-                        <div className="mb-4 space-y-2">
-                            <div className="flex items-center justify-between gap-2">
-                                <label className="text-xs font-semibold text-ink-muted">
-                                    Add members{selectedUserIds.length > 0 ? ` · ${selectedUserIds.length} selected` : ''}
-                                </label>
-                                <button onClick={addMembers} disabled={selectedUserIds.length === 0} className={actionButtonPrimary}>
-                                    Add {selectedUserIds.length || ''} {selectedUserIds.length === 1 ? 'user' : 'users'}
-                                </button>
-                            </div>
-                            {eligibleUsers.length === 0 ? (
-                                <p className="text-xs text-ink-muted">All users are already members.</p>
-                            ) : (
-                                <div className="max-h-48 overflow-y-auto bg-ground border border-line rounded divide-y divide-line">
-                                    {eligibleUsers.map((u) => (
-                                        <label key={u.id} className="flex items-center gap-2 px-3 py-1.5 text-sm cursor-pointer hover:bg-hover">
-                                            <input type="checkbox" checked={selectedUserIds.includes(u.id)} onChange={() => toggleSelectUser(u.id)} className="accent-accent" />
-                                            <span className="text-ink">{u.username}</span>
-                                            {u.email && <span className="text-xs text-ink-muted">{u.email}</span>}
-                                        </label>
+                <DetailSection title="What members can do">
+                    {accessError && <InlineNotice notice={accessError} />}
+                    {!access && !accessError && <p className="text-sm text-ink-muted">Loading…</p>}
+                    {access && (
+                        <div className="space-y-4">
+                            <div className="space-y-2">
+                                <div className="flex items-center gap-2 flex-wrap text-sm">
+                                    <span className="label-caps text-ink-muted">Base role</span>
+                                    {access.baseRole
+                                        ? (isSystemAdmin ? <Link to={`/roles/${access.baseRole.roleId}`} className="text-accent-ink hover:underline">{access.baseRole.name}</Link> : <span className="text-ink">{access.baseRole.name}</span>)
+                                        : <span className="text-ink-muted">None</span>}
+                                </div>
+                                <div className="flex items-start gap-2 flex-wrap text-sm">
+                                    <span className="label-caps text-ink-muted mt-0.5">Extra roles</span>
+                                    {access.extraRoles.length === 0 && <span className="text-ink-muted">None</span>}
+                                    {access.extraRoles.map((r) => (
+                                        <span key={r.assignmentId} className="inline-flex items-center gap-2 border border-line rounded px-2 py-0.5">
+                                            {isSystemAdmin ? <Link to={`/roles/${r.roleId}`} className="text-accent-ink hover:underline">{r.name}</Link> : <span className="text-ink">{r.name}</span>}
+                                            {isSystemAdmin && (
+                                                <button type="button" onClick={() => removeRole(r.assignmentId, r.name)} className="text-xs text-ink-muted hover:text-crit">Remove</button>
+                                            )}
+                                        </span>
                                     ))}
                                 </div>
+                                {group.isAutoGenerated ? (
+                                    <FieldHint>A built-in group's roles are fixed, so that every instance is set up alike. Give extra roles to a custom group.</FieldHint>
+                                ) : isSystemAdmin && (
+                                    <div className="flex items-end gap-2 flex-wrap max-w-xl">
+                                        <div className="flex-1 min-w-[12rem]">
+                                            <label htmlFor="group-add-role" className={labelClass}>Give a role</label>
+                                            <select id="group-add-role" value={roleToAdd} onChange={(e) => setRoleToAdd(e.target.value)} className={inputClass}>
+                                                <option value="">Choose a role…</option>
+                                                {roleChoices.map((r) => <option key={r.id} value={r.id}>{r.name}{r.isBuiltIn ? ' (built-in)' : ''}</option>)}
+                                            </select>
+                                        </div>
+                                        <button type="button" onClick={addRole} disabled={!roleToAdd || roleBusy} className={actionButtonPrimary}>
+                                            {roleBusy ? 'Giving…' : 'Give role'}
+                                        </button>
+                                    </div>
+                                )}
+                            </div>
+                            {access.everything && (
+                                <InlineNotice severity="info" notice={{
+                                    title: 'Members pass every check',
+                                    detail: 'This system group holds instance administration, so its members may do everything on every CA, whatever else is listed below.',
+                                }} />
                             )}
-                            <p className="text-[10px] text-ink-muted">One MFA prompt adds them all; each privileged user starts its own controlled-user ceremony.</p>
+                            {access.appliesTo.kind === 'none' && (
+                                <InlineNotice severity="warning" notice={{
+                                    title: 'This group gives nothing',
+                                    detail: 'It belongs to no CA and no space and is not a system group, so the server applies none of its roles anywhere.',
+                                }} />
+                            )}
+                            <AccessSummary holdings={access.capabilities} empty="No capabilities: give the group a role." />
                         </div>
                     )}
-                    {members.length === 0 ? (
-                        <div className="text-xs text-ink-muted">No members in this group.</div>
-                    ) : (<>
-                        {mode === 'edit' && (
-                            <div className="flex items-center justify-between gap-2 mb-2">
-                                <span className="text-[11px] text-ink-muted">{selectedMemberIds.length > 0 ? `${selectedMemberIds.length} selected` : 'Select members to remove'}</span>
-                                <button onClick={removeMembers} disabled={selectedMemberIds.length === 0} className={actionButtonDanger}>
-                                    Remove {selectedMemberIds.length || ''} {selectedMemberIds.length === 1 ? 'member' : 'members'}
-                                </button>
-                            </div>
-                        )}
-                        <div className="divide-y divide-line">
-                            {members.map((m: any) => {
-                                const uid = m.id || m.userId;
-                                return (
-                                    <label key={uid} className={`flex items-center gap-2 py-2 text-sm ${mode === 'edit' ? 'cursor-pointer' : ''}`}>
-                                        {mode === 'edit' && (
-                                            <input type="checkbox" checked={selectedMemberIds.includes(uid)} onChange={() => toggleSelectMember(uid)} className="accent-accent" />
-                                        )}
-                                        <span className="text-ink">{m.username || m.email || uid}</span>
-                                        {m.email && m.username && <span className="text-xs text-ink-muted">{m.email}</span>}
-                                    </label>
-                                );
-                            })}
-                        </div>
-                    </>)}
-                    {mode === 'view' && canEdit && <p className="text-[11px] text-ink-muted mt-2">Switch to Edit to add or remove members.</p>}
                 </DetailSection>
 
-                <SshGroupLoginNames group={{ id: group.id, name: group.name, displayName: group.displayName }} />
+                <div id="members" className="scroll-mt-4">
+                <DetailSection title="Members">
+                    <div className="space-y-3">
+                        {!mayChangeMembers && group.membershipRefusal && (
+                            <p className="text-xs text-ink-muted">You can see this group's members but not change them: {group.membershipRefusal}</p>
+                        )}
+                        {adding && (
+                            <div className="bg-sunken border border-line rounded p-3 space-y-3 max-w-2xl">
+                                {usersError ? <InlineNotice notice={usersError} /> : allUsers === null ? <p className="text-sm text-ink-muted">Loading accounts…</p> : (
+                                    <SearchPickList label="Accounts to add" options={userOptions} selected={selectedUserIds} onChange={setSelectedUserIds}
+                                        placeholder="Search by username or email" empty="Every account you can see is already a member." />
+                                )}
+                                {batchTooLarge(selectedUserIds.length) && <FieldHint tone="warn">{batchTooLarge(selectedUserIds.length)}</FieldHint>}
+                                <div className="flex gap-2">
+                                    <button type="button" onClick={addMembers} disabled={selectedUserIds.length === 0 || !!batchTooLarge(selectedUserIds.length)} className={actionButtonPrimary}>
+                                        Add {selectedUserIds.length || ''} {selectedUserIds.length === 1 ? 'account' : 'accounts'}
+                                    </button>
+                                    <button type="button" onClick={() => { setAdding(false); setSelectedUserIds([]); }} className={actionButton}>Cancel</button>
+                                </div>
+                            </div>
+                        )}
+                        {memberProblems.length > 0 && (
+                            <InlineNotice severity="warning" onDismiss={() => setMemberProblems([])} notice={{ title: 'Some changes did not apply', items: memberProblems }} />
+                        )}
+                        <DataTable<any>
+                            tableId="group-members"
+                            rows={members}
+                            rowKey={(m) => m.userId}
+                            columns={memberColumns}
+                            empty="No members yet."
+                            selectable={mayChangeMembers}
+                            bulkActions={memberActions}
+                            toolbarAction={mayChangeMembers ? <NewButton what="members" label="Add" open={adding} onClick={() => { setAdding(!adding); setSelectedUserIds([]); }} /> : undefined}
+                            exportFileName={`group-members-${group.name}`}
+                        />
+                    </div>
+                </DetailSection>
+                </div>
+
+                <SshGroupLoginNames group={{ id: group.id, name: group.name, displayName: group.displayName }} isInstance={group.spaceId == null}
+                    belongsTo={access ? belongsToText(access.appliesTo) : undefined} />
 
                 <ConfirmModal
                     isOpen={!!confirm}
                     title={confirm?.title || ''}
                     message={confirm?.message || ''}
-                    confirmLabel="Confirm"
+                    confirmLabel={confirm?.confirmLabel || 'Confirm'}
+                    tone={confirm?.tone}
                     loading={confirmLoading}
                     onConfirm={async () => {
                         if (!confirm) return;
                         setConfirmLoading(true);
                         try { await confirm.action(); }
-                        catch (err: any) { if (err.message !== 'Step-up MFA cancelled') showToast('error', err.message || 'Operation failed'); }
+                        catch (err: any) { if (err.message !== STEP_UP_CANCELLED) showToast('error', errorNotice(err, 'The change was not made') ?? 'The change was not made'); }
                         finally { setConfirmLoading(false); setConfirm(null); }
                     }}
                     onCancel={() => setConfirm(null)}

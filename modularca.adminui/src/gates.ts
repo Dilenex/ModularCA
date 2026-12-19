@@ -27,6 +27,8 @@ export interface Gate {
      * the gate does not follow the scope. The page then shows each tab only to who can use it.
      */
     ssh?: SshTabPlace;
+    /** A second capability that admits on the same terms as `requires`, scope and space-wide included. */
+    orRequires?: Capability;
 }
 
 /** Installation-wide administration: settings, backup, spaces, roles, schedules, TLS. */
@@ -39,10 +41,18 @@ export const SYSTEM_OPERATOR: Gate = { requires: Capabilities.CaManage };
 export const CA_MANAGE: Gate = { requires: Capabilities.CaManage, scoped: true };
 
 /**
- * Creating a space's CAs and deciding its ceremonies: the authorities list and ceremonies, which
- * a space administrator needs before the space has its first CA.
+ * Creating a space's CAs: the authorities list, which a space administrator needs before the
+ * space has its first CA.
  */
 export const CA_MANAGE_SPACE: Gate = { requires: Capabilities.CaManage, scoped: true, spaceWide: true };
+
+/**
+ * The Ceremonies page. The ceremony endpoints show a ceremony to a holder of ca.approve across its
+ * space (or the instance), and to its initiator while they hold ca.manage there, so an operator
+ * of the space reaches the page, a holder of ca.manage alone reaches it for the ceremonies it
+ * started, and a space administrator does before the space has its first CA.
+ */
+export const CEREMONIES: Gate = { requires: Capabilities.CaApprove, orRequires: Capabilities.CaManage, scoped: true, spaceWide: true };
 
 /** Reading the audit trail within the scope. */
 export const CA_AUDIT: Gate = { requires: Capabilities.AuditView, scoped: true };
@@ -59,8 +69,11 @@ export const GROUP_MANAGE: Gate = { requires: Capabilities.GroupManage, scoped: 
 /** Managing user accounts, which are installation-wide. */
 export const USER_MANAGE: Gate = { requires: Capabilities.UserManage };
 
-/** Managing enrollment credentials within the scope. */
-export const TOKEN_MANAGE: Gate = { requires: Capabilities.TokenManage, scoped: true };
+/**
+ * Managing enrollment credentials within the scope. The enrollment credential endpoints ask for
+ * certificate revocation (cert.revoke) where the credential is accepted, so the page does too.
+ */
+export const ENROLLMENT_CREDENTIALS: Gate = { requires: Capabilities.CertRevoke, scoped: true };
 
 /** The Authorities page: the X.509 authorities for `CA_MANAGE_SPACE`, the SSH CA keys for who may list or generate them. */
 export const AUTHORITIES: Gate = { ...CA_MANAGE_SPACE, ssh: 'keys' };

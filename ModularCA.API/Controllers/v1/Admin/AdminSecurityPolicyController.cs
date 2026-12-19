@@ -52,6 +52,19 @@ public class AdminSecurityPolicyController(
     /// whether key ceremonies are required. <c>outgrown</c> is true when there are several supers
     /// and either setting still says single administrator, so the console can suggest turning
     /// ceremonies on and self-approval off. Needs a system administrator.
+    /// <para>
+    /// Also whether the instance has more than one administrator: <c>privilegedAdministrators</c>,
+    /// the accounts the ceremony guard's eligibility function counts for a change to an
+    /// instance-wide privileged account (<see cref="ModularCA.Core.Services.CeremonyQuorumGuard.SystemTierChangeApproversAsync"/>:
+    /// no target and the system-admin tier, so active, unlocked, non-service accounts holding a
+    /// system-admin or system-super tier). It is an upper bound on who could approve any one
+    /// change: the real check also leaves out the account being changed, uses the tier that
+    /// change mints, and on a promotion leaves out who recently reset the promoted account's
+    /// credentials. <c>userQuorum</c> is the approvals such a change needs, and
+    /// <c>moreThanOneAdministrator</c> is true when the count is two or more. Whether a given
+    /// change by an administrator who is not a system-super opens a ceremony or is refused
+    /// depends on who it is about; a system-super's change opens none.
+    /// </para>
     /// </summary>
     [HttpGet("administrators")]
     public async Task<IActionResult> Administrators()
@@ -64,12 +77,17 @@ public class AdminSecurityPolicyController(
             .Select(m => m.UserId)
             .Distinct()
             .CountAsync();
+        var privileged = (await new ModularCA.Core.Services.CeremonyQuorumGuard(db).SystemTierChangeApproversAsync(Guid.Empty)).Count;
+        var quorum = Math.Max(1, policy.UserQuorum);
         return Ok(new
         {
             systemSuperCount = supers,
             selfApprovalAllowed = policy.AllowSystemSuperSelfApproval,
             keyCeremonyRequired = policy.RequireKeyCeremony,
             outgrown = supers > 1 && (policy.AllowSystemSuperSelfApproval || !policy.RequireKeyCeremony),
+            privilegedAdministrators = privileged,
+            userQuorum = quorum,
+            moreThanOneAdministrator = privileged >= 2,
         });
     }
 
@@ -85,7 +103,11 @@ public class AdminSecurityPolicyController(
     /// (<c>KeystoreScryptN</c>, <c>KeystoreScryptR</c>, <c>KeystoreScryptP</c>) is not clamped:
     /// when any of the three changes, the resulting triple must pass
     /// <see cref="KeystoreScryptPolicy.CheckNewSetting"/>, or the answer is 400 and nothing is
-    /// saved. Values sent back unchanged are not checked. The instance CA policy fields
+    /// saved. Values sent back unchanged are not checked. A changed, non-zero
+    /// <c>SessionIdleTimeoutMinutes</c> shorter than the access-token lifetime
+    /// (<c>JWT.ExpirationMinutes</c>) is refused the same way
+    /// (<see cref="SessionIdle.CheckAgainstAccessToken"/>), the 400 naming the field as
+    /// <c>parameter</c>. The instance CA policy fields
     /// (<c>RequireKeyCeremony</c>, <c>CeremonyRequiredApprovals</c>, <c>MaxValidityDays</c>,
     /// <c>ValidityCeilingBehavior</c>) need a system admin; a change to the first two by anyone
     /// but a system-super opens an InstancePolicyChange ceremony and returns 202. Every refusal,
@@ -157,6 +179,16 @@ public class AdminSecurityPolicyController(
         var scryptChanged = scryptN != policy.KeystoreScryptN || scryptR != policy.KeystoreScryptR || scryptP != policy.KeystoreScryptP;
         if (scryptChanged && KeystoreScryptPolicy.CheckNewSetting(scryptN, scryptR, scryptP) is { } scryptError)
             return BadRequest(new { error = scryptError });
+
+        // Checked only when it changes, like the scrypt cost: a value stored earlier is left alone.
+        if (request.SessionIdleTimeoutMinutes is int idleNew && idleNew >= 0 && idleNew != policy.SessionIdleTimeoutMinutes)
+        {
+            var accessMinutes = (HttpContext.RequestServices?.GetService(typeof(ModularCA.Shared.Models.Config.SystemConfig))
+                as ModularCA.Shared.Models.Config.SystemConfig)?.JWT?.ExpirationMinutes
+                ?? new ModularCA.Shared.Models.Config.JwtConfig().ExpirationMinutes;
+            if (SessionIdle.CheckAgainstAccessToken(idleNew, accessMinutes) is { } idleError)
+                return BadRequest(new { error = idleError, parameter = "sessionIdleTimeoutMinutes" });
+        }
 
         Guid? ceremonyId = null;
         if (instanceCeremonyGate)

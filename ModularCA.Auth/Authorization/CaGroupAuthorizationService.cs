@@ -492,11 +492,12 @@ public class CaGroupAuthorizationService : ICaGroupAuthorizationService
         void AddGroupScoped(Guid groupId, string capability)
         {
             if (!groupById.TryGetValue(groupId, out var g)) return;
-            if (g.IsSystemGroup) systemCaps.Add(capability);
-            else if (g.CertificateAuthorityId is Guid caId) Bucket(caCaps, caId).Add(capability);
-            // Only a space's space-wide group has a bucket; a non-system group with neither
-            // space nor CA confers nothing, and never system scope.
-            else if (g.SpaceId is Guid tid) Bucket(spaceCaps, tid).Add(capability);
+            switch (GroupGrantSources.ReachOf(g.IsSystemGroup, g.CertificateAuthorityId, g.SpaceId))
+            {
+                case GroupReach.Instance: systemCaps.Add(capability); break;
+                case GroupReach.Ca: Bucket(caCaps, g.CertificateAuthorityId!.Value).Add(capability); break;
+                case GroupReach.Space: Bucket(spaceCaps, g.SpaceId!.Value).Add(capability); break;
+            }
         }
 
         void AddUserScoped(string capability, Guid? spaceId, Guid? certificateAuthorityId)
@@ -506,23 +507,11 @@ public class CaGroupAuthorizationService : ICaGroupAuthorizationService
             else systemCaps.Add(capability);
         }
 
-        // Source 1: direct group grants.
-        var groupGrants = await _db.CapabilityGrants
-            .AsNoTracking()
-            .Where(g => memberGroupIds.Contains(g.GroupId) && g.ResourceType == null)
-            .Select(g => new { g.GroupId, g.Capability })
-            .ToListAsync();
-        foreach (var g in groupGrants) AddGroupScoped(g.GroupId, g.Capability);
-
-        // Source 2: roles assigned to the user's groups.
-        var groupRoles = await _db.RoleAssignments
-            .AsNoTracking()
-            .Include(ra => ra.Role).ThenInclude(r => r.Capabilities)
-            .Where(ra => ra.GroupId != null && memberGroupIds.Contains(ra.GroupId.Value))
-            .ToListAsync();
-        foreach (var ra in groupRoles)
-            foreach (var rc in ra.Role.Capabilities.Where(rc => rc.ResourceType == null))
-                AddGroupScoped(ra.GroupId!.Value, rc.Capability);
+        // Sources 1 and 2: grants on the user's groups and roles assigned to them, at each
+        // group's own scope. Only the grants that name no resource apply across a scope.
+        foreach (var g in await GroupGrantSources.ReadAsync(_db, memberGroupIds))
+            if (g.ResourceType == null)
+                AddGroupScoped(g.GroupId, g.Capability);
 
         // Source 3: grants on the user directly, at global, space or CA scope.
         var userGrants = await _db.UserCapabilityGrants

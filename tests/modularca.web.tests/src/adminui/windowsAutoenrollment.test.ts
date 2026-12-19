@@ -3,7 +3,8 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import type { MsaeReadinessStep } from '@shared/generated';
 import {
-    actionBody, checkSteps, clientDetails, emptyTemplateForm, fixReachable, isDone, nextStepKey, recentEnrollments, stepAction,
+    actionBody, blockingConditions, checkSteps, clientDetails, clientDetailsOpenByDefault, consoleDateTime, readinessSummary, emptyTemplateForm, fixReachable, isDone,
+    nextStepKey, recentEnrollments, stepAction, stepTag, waitsOnStep,
     templateCertProfiles, templateFormOf, templateRequest, templateRequestProfiles, templateSigningProfiles,
 } from '@adminui/pages/windowsAutoenrollment';
 import { MSAE_TEMPLATES_PATH, msaeNewTemplatePath, msaeTabPath, msaeTemplatePath, msaeTemplatesPath } from '@adminui/pages/msaeScope';
@@ -32,6 +33,66 @@ describe('the readiness checklist', () => {
         expect(nextStepKey(steps.map((s) => (s.state === 'Fail' ? { ...s, state: 'Pass' as const } : s)))).toBe('hostname');
         expect(nextStepKey([step('a', 'Pass'), step('b', 'Skip'), step('c', 'Info')])).toBeNull();
         expect(isDone(step('a', 'Pass')) && isDone(step('b', 'Skip')) && !isDone(step('c', 'Warn'))).toBe(true);
+    });
+
+    it('shows PQC Only as a condition that blocks, set elsewhere, and not as a step to do', () => {
+        const withPqc = [...steps.slice(0, 4), step('pqc-only', 'Blocked'), ...steps.slice(4)];
+        expect(checkSteps(withPqc).map((s) => s.key)).not.toContain('pqc-only');
+        expect(blockingConditions(withPqc).map((s) => s.key)).toEqual(['pqc-only']);
+        expect(nextStepKey(withPqc)).toBe('msae-enabled');
+        expect(isDone(step('pqc-only', 'Blocked'))).toBe(false);
+        expect(stepAction(step('pqc-only', 'Blocked'), { realms: [] })).toBeNull();
+
+        const named = (list: MsaeReadinessStep[], ready = false) => readinessSummary({ caName: 'Root', ready, steps: list });
+        // Every step not done is counted, in parts: to do, waiting on an earlier step, to check.
+        expect(named(withPqc)).toBe('Root is not ready: blocked by PQC Only; 2 to do, 1 waiting on an earlier step, 1 to check.');
+        expect(named(withPqc.filter((s) => s.state !== 'Fail' && s.state !== 'Skip' && s.state !== 'Warn'))).toBe('Root is not ready: blocked by PQC Only.');
+        expect(named(steps)).toBe('Root is not ready: 2 to do, 1 waiting on an earlier step, 1 to check.');
+        expect(named([step('a', 'Fail'), step('b', 'Skip'), step('c', 'Skip')])).toBe('Root is not ready: 1 to do, 2 waiting on earlier steps.');
+        expect(named([step('a', 'Pass')])).toBe('Root is not ready.');
+        expect(named([step('a', 'Pass')], true)).toBe('Root is ready for Windows autoenrollment.');
+
+        const page = source('pages/MsaeSetup.tsx');
+        expect(page).toContain("Blocked: { pill: 'bg-warn-soft text-warn', label: 'Blocked' }");
+        expect(page).toContain('{readinessSummary(readiness)}');
+    });
+
+    it('names the step a waiting step waits on, and keeps red off the To do tag', () => {
+        const list = [step('instance-enabled', 'Pass'), step('realms', 'Fail'), step('realm-keys', 'Skip'), step('enrollment-identity', 'Skip'), step('other', 'Fail'), step('later', 'Skip')];
+        expect(waitsOnStep(list[2], list)).toBe(2);
+        expect(waitsOnStep(list[3], list)).toBe(2);
+        expect(waitsOnStep(list[5], list)).toBe(5);
+        expect(waitsOnStep(list[1], list)).toBeNull();
+        expect(stepTag(list[2], list)).toBe('Waits on step 2');
+        expect(stepTag(step('x', 'Skip'), [step('x', 'Skip')])).toBe('Waits on an earlier step');
+        expect(stepTag(list[1], list)).toBe('To do');
+        expect(stepTag(step('x', 'Warn'), list)).toBe('Check');
+        expect(stepTag(step('x', 'Pass'), list)).toBe('Done');
+
+        const page = source('pages/MsaeSetup.tsx');
+        expect(page).not.toMatch(/Fail: \{ pill: '[^']*crit/);
+        expect(page).not.toContain("label: 'Not yet'");
+        expect(page).toContain('tag={stepTag(step, steps)}');
+    });
+
+    it('writes the check time as the console does, without seconds', () => {
+        const at = consoleDateTime('2026-12-18T17:11:54Z');
+        expect(at).toMatch(/^Dec 1[89], 2026, \d{2}:\d{2} (AM|PM)$/);
+        expect(consoleDateTime(null)).toBe('-');
+        const page = source('pages/MsaeSetup.tsx');
+        expect(page).toContain('Checked {consoleDateTime(readiness.evaluatedAt)}');
+        expect(page).not.toContain('formatTimestamp');
+    });
+
+    it('keeps the client details collapsed until the CA is ready, openable by hand, and puts a step\'s two destinations on one line of buttons', () => {
+        expect(clientDetailsOpenByDefault({ ready: false })).toBe(false);
+        expect(clientDetailsOpenByDefault({ ready: true })).toBe(true);
+        const page = source('pages/MsaeSetup.tsx');
+        expect(page).toContain('aria-expanded={detailsOpen}');
+        expect(page).toContain('onClick={() => setDetailsOpenByHand(!detailsOpen)}');
+        // The second destination is an outlined button, not a small link.
+        expect(page).toContain('className={action ? actionButton : button}');
+        expect(page).not.toContain("'text-xs text-accent-ink hover:underline' : button");
     });
 
     it('offers turning the CA on always, and Kerberos only once a forest is bound', () => {
@@ -164,6 +225,7 @@ describe('the place of the page', () => {
         const text = page.split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l) && !l.includes('import ') && !/\/api\//.test(l));
         expect(text.join('\n')).not.toMatch(/>[^<]*\bMSAE\b[^<]*</);
         expect(page).not.toContain('({ca.label})');
-        expect(page).toContain('readiness.caName');
+        expect(page).toContain('readinessSummary(readiness)');
+        expect(source('pages/windowsAutoenrollment.ts')).toContain('readiness.caName');
     });
 });

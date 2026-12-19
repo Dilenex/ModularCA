@@ -65,12 +65,30 @@ describe('the headline of System Health', () => {
             hierarchy: ok([{ id: 'r', name: 'Root', protocolConfigs: [{ protocol: 'SCEP', enabled: true, advisories: [{ reason: 'ScepRequiresRsaKey', message: 'SCEP needs RSA.' }] }] }]),
         });
         const items = attentionItems(inputs);
-        expect(healthHeadline(inputs.health, items)).toEqual({ text: '1 thing needs attention', tone: 'crit' });
-        expect(items[0]).toMatchObject({ tone: 'crit', card: 'protocols', text: 'SCEP on Root refuses every client', detail: 'SCEP needs RSA.', to: '/authorities/protocols' });
+        expect(healthHeadline(inputs.health, items)).toEqual({ text: '1 thing needs attention', tone: 'warn' });
+        expect(items[0]).toMatchObject({ tone: 'warn', card: 'protocols', text: 'SCEP on Root refuses every client', detail: 'SCEP needs RSA.', to: '/authorities/protocols' });
         // The card repeats none of it: it lists only protocols under a system profile.
         const page = source('pages/SystemHealth.tsx');
         expect(page).not.toContain('label="Cannot run"');
         expect(page).toContain('{item.detail && <span className="text-ink-muted">{item.detail}</span>}');
+    });
+
+    it('lists CMP without a signer and a profile its request profile does not allow, in amber, with Protocol Configuration as the action', () => {
+        const inputs = calm({
+            hierarchy: ok([{
+                id: 'r', name: 'Root', isEnabled: true, cmpSigningCertificateId: null, certificate: { carriesDigitalSignature: false },
+                protocolConfigs: [
+                    { protocol: 'CMP', enabled: true, advisories: [] },
+                    { protocol: 'EST', enabled: true, advisories: [], certProfileNotAllowed: 'The request profile does not allow it. Allowed: TLS Server.' },
+                    { protocol: 'SCEP', enabled: false, advisories: [], certProfileNotAllowed: 'Not this one either.' },
+                ],
+            }]),
+        });
+        const items = attentionItems(inputs);
+        expect(items.map((i) => i.key)).toEqual(['cmp-signer-r', 'profile-not-allowed-r-EST']);
+        for (const item of items) expect(item).toMatchObject({ tone: 'warn', card: 'protocols', to: '/authorities/protocols', linkText: 'Protocol Configuration' });
+        expect(items[0].text).toBe('CMP on Root has no CMP signing certificate');
+        expect(items[1].detail).toContain('Allowed: TLS Server.');
     });
 
     it('leaves "Healthy" out beside an amber dot too', () => {

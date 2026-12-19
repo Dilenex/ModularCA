@@ -113,6 +113,14 @@ public class CertRequestEntity
     public Guid? RenewalOfCertificateId { get; set; }
 
     /// <summary>
+    /// The enrollment token or CMP shared-secret credential this request was made with: the row
+    /// id, never the token. Null for a request made any other way, and for every request made
+    /// before 0.4.7. Not a foreign key: a token is deleted with the account that made it, and the
+    /// request keeps the id.
+    /// </summary>
+    public Guid? EnrollmentTokenId { get; set; }
+
+    /// <summary>
     /// When true, this CSR was created by the system for an infrastructure certificate
     /// (TSA signer, OCSP responder). Infrastructure CSRs bypass quota enforcement and
     /// are auto-approved at creation time.

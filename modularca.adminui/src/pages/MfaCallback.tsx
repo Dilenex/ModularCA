@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { API_BASE, apiGet } from '../api/client';
+import { API_BASE, apiGet, authClient } from '../api/client';
 import { createDpopProof } from '@shared-auth/api/dpop';
 import { csrfHeader } from '@shared/csrf';
 import { consumeReturnUrl, homeFor, type PortalUser } from '../portal';
@@ -46,9 +46,7 @@ const MfaCallback: React.FC = () => {
                     return;
                 }
 
-                localStorage.setItem('authToken', data.token);
-                localStorage.setItem('expiresAt', data.expiresAt);
-                localStorage.setItem('refreshToken', data.refreshToken);
+                authClient.storeSession(data.token, data.expiresAt, data.refreshToken);
                 // Clear the code from the URL
                 window.history.replaceState(null, '', '/mfa-callback');
 

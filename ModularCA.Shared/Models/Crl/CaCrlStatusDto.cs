@@ -67,4 +67,28 @@ public class CaCrlStatusDto
 
     /// <summary>The current full CRL's nextUpdate: until when relying parties accept it.</summary>
     public DateTime? NextUpdate { get; set; }
+
+    /// <summary>The number of the current delta CRL, or null when no delta CRL was published.</summary>
+    public long? DeltaCrlNumber { get; set; }
+
+    /// <summary>The current delta CRL's nextUpdate, or null when no delta CRL was published.</summary>
+    public DateTime? DeltaNextUpdate { get; set; }
+
+    /// <summary>When the schedule's last run started, or null when it has not run (or has no schedule).</summary>
+    public DateTime? LastRunUtc { get; set; }
+
+    /// <summary>How the schedule's last run ended: <c>success</c>, <c>failed</c>, <c>cancelled</c> or <c>skipped</c>; null when it has not run.</summary>
+    public string? LastRunResult { get; set; }
+
+    /// <summary>
+    /// The last run's error, truncated, when it failed, and only for a caller who manages the CA
+    /// (<c>ca.manage</c> on it); null otherwise, <see cref="LastRunResult"/> still saying it failed.
+    /// </summary>
+    public string? LastRunError { get; set; }
+
+    /// <summary>
+    /// The CRL distribution point the CA writes into the certificates it issues,
+    /// <c>{public base URL}/crl/{label}</c>; null when the CA has no public base URL.
+    /// </summary>
+    public string? DistributionPointUrl { get; set; }
 }

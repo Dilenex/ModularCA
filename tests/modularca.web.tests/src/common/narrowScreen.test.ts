@@ -137,9 +137,21 @@ describe('a table on a narrow screen', () => {
         expect(table).toMatch(/\{narrow && !busy && !error && rows\.length > 0 && \(\s*<label[^>]*>\s*<input ref=\{selectAllRef\}/);
     });
 
+    it('leaves out the selection line of a table that holds nothing to tick, as it leaves out its layout and export', () => {
+        expect(table).toContain('const holdsNothing = !loading && !error && loadedRows.length === 0 && totalCount == null && !onExport;');
+        // Paged by a server or not: an empty page has nothing to tick, so no "None selected" line.
+        expect(table).toContain('const tickable = useMemo(() => (rowSelectable ? loadedRows.filter(rowSelectable) : loadedRows), [loadedRows, rowSelectable]);');
+        expect(table).toContain('const selecting = !!selectable && !error && (tickable.length > 0 || selected.size > 0 || !!allMatchingSelected);');
+        expect(table).not.toContain('{(selecting || toolbarAction) && (');
+        // "+ New" ends the first line when there is no selection line.
+        expect(table).toContain('{!selecting && toolbarAction}');
+        // An action no tickable row could take is left out.
+        expect(table).toContain('(bulkActions ?? []).filter((a) => !a.enabledFor || selected.size > 0 || tickable.some(a.enabledFor))');
+    });
+
     it('opens from a card what the row opens, by a real button too', () => {
         const cards = table.slice(table.indexOf('<ul data-table-cards'), table.indexOf('{/* grid */}'));
-        for (const step of ['if (onRowOpen) onRowOpen(r);', 'else if (renderDrawer) setDrawerRow(r);', 'else if (expandable) setExpandedKey(', 'else if (detailPath) navigate(detailPath(r));']) {
+        for (const step of ['if (onRowOpen) onRowOpen(r);', 'else if (renderDrawer) setDrawerRow(r);', 'else if (expandable) setExpandedKey(', 'else if (detailPath) { const to = detailPath(r); if (to) navigate(to); }']) {
             expect(cards).toContain(step);
         }
         expect(cards).toContain('<button type="button" onClick={open}');
@@ -211,7 +223,7 @@ describe('the top bar on a narrow screen', () => {
     });
 
     it('lets the source notice scroll with the page on a phone, and renders it once', () => {
-        expect(count(layout, '<SourceNotice')).toBe(1);
+        expect(count(layout, '<ConsoleSourceNotice')).toBe(1);
         expect(layout).toContain('{narrow && sourceFooter}');
         expect(layout).toContain('{!narrow && sourceFooter}');
     });
@@ -292,7 +304,6 @@ describe('nothing is wider than a phone unless it scrolls within itself', () => 
             'min-w-[420px]': 'the test-result table, inside an overflow-x-auto box',
         },
         'modularca.adminui/src/pages/SpacesAndQuotas.tsx': { 'max-md:min-w-[840px]': 'a quota row and the quota heading row, inside an overflow-x-auto list' },
-        'modularca.adminui/src/pages/RoleDetail.tsx': { 'max-md:min-w-[520px]': 'a capability row, inside an overflow-x-auto box' },
     };
 
     const files = componentFiles();

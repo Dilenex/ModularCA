@@ -1,3 +1,4 @@
+import { actionButton } from '@shared/components/actionButtons';
 import React, { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import type { NoticeInput } from '@shared/notifications/notice';
@@ -228,7 +229,7 @@ const SpacesAndQuotas: React.FC = () => {
         { key: 'users', header: 'Users', defaultWidth: 100, exportValue: (t) => String(t.userCount), render: (t) => <span className="text-xs text-ink-muted">{t.userCount}</span> },
         { key: 'certs', header: 'Certs', defaultWidth: 120, headerTitle: 'Active certificates', exportValue: (t) => String(t.issuedCertificates), render: (t) => <span className="text-xs text-ink-muted">{t.issuedCertificates}</span> },
         { key: 'pqcOnly', header: 'PQC Only', defaultWidth: 150, headerTitle: 'Since when the space issues only post-quantum certificates', exportValue: (t) => pqcOnlyColumnText(pqcOnly, t.id), render: (t) => <span className="text-xs text-ink-muted">{pqcOnlyColumnText(pqcOnly, t.id)}</span> },
-        { key: 'created', header: 'Created', defaultWidth: 160, exportValue: (t) => formatDate(t.createdAt), render: (t) => <span className="text-xs text-ink-muted">{formatDate(t.createdAt)}</span> },
+        { key: 'created', header: 'Created', dateTime: true, defaultWidth: 160, exportValue: (t) => formatDate(t.createdAt), render: (t) => <span className="text-xs text-ink-muted">{formatDate(t.createdAt)}</span> },
     ];
 
     const drawer = (t: Space) => (
@@ -302,7 +303,10 @@ const SpacesAndQuotas: React.FC = () => {
                         </label>
                         {createForm.pqcOnly && <InlineNotice notice={PQC_ONLY_N15} severity="info" />}
                     </div>
-                    <button type="submit" disabled={creating} className="px-4 py-2 text-sm bg-ok text-on-accent rounded hover:bg-ok-hover disabled:opacity-50">{creating ? 'Creating…' : 'Create'}</button>
+                    <div className="flex gap-2">
+                        <button type="submit" disabled={creating} className="px-4 py-2 text-sm bg-ok text-on-accent rounded hover:bg-ok-hover disabled:opacity-50">{creating ? 'Creating…' : 'Create'}</button>
+                        <button type="button" onClick={() => setShowCreate(false)} className={actionButton}>Cancel</button>
+                    </div>
                 </form>
             )}
 

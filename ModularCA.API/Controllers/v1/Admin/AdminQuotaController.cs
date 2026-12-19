@@ -191,8 +191,9 @@ public class AdminQuotaController(
     }
 
     /// <summary>
-    /// Updates certificate quota limits on a CA group. Only admin-level groups can
-    /// have quotas configured. Use 0 to indicate unlimited.
+    /// Updates certificate quota limits on a CA group. Only a CA's Administrator-template group
+    /// takes them (400 otherwise); saving clears limits left on the CA's Operator-template group
+    /// before 0.4.7 (<see cref="ModularCA.Core.Services.QuotaLimits"/>). Use 0 to indicate unlimited.
     /// </summary>
     /// <param name="groupId">The CA group ID to update.</param>
     /// <param name="request">The new quota limits.</param>
@@ -204,8 +205,8 @@ public class AdminQuotaController(
         if (group == null)
             return NotFound(new { error = "Group not found." });
 
-        if (group.TemplateName != "Administrator" && !group.Grants.Any(gr => gr.Capability == Capabilities.CaManage))
-            return BadRequest(new { error = "Quotas can only be configured on admin-level groups." });
+        if (group.TemplateName != "Administrator")
+            return BadRequest(new { error = "Quotas can only be configured on a CA's administrator group." });
 
         if (request.MaxCertificates < 0)
             return BadRequest(new { error = "MaxCertificates must be 0 (unlimited) or a positive integer." });
@@ -218,6 +219,7 @@ public class AdminQuotaController(
 
         group.MaxCertificates = request.MaxCertificates;
         group.MaxPendingRequests = request.MaxPendingRequests;
+        await ModularCA.Core.Services.QuotaLimits.ClearLegacyAsync(db, group.CertificateAuthorityId);
         await db.SaveChangesAsync();
 
         await currentUser.EnsureLoadedAsync();

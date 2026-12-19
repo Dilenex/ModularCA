@@ -7,16 +7,16 @@ import { apiGet, apiPost } from '../api/client';
 import { DetailField } from '@shared/components/cards/DetailField';
 import { validateAgainstProfileClient } from '@shared/validation/profileValidation';
 import { looksLikeHostname } from '@shared/hostname';
-import { inputClass, labelClass, FieldHint, InfoButton, InfoField, InfoPanel } from '@shared/components/forms';
+import { inputClass, labelClass, FieldHint, DateTimeInput } from '@shared/components/forms';
 import { REQUEST_FIELD_EXPLANATIONS } from '../fieldExplanations';
 import type { ServerKeyOptions, ValidityCeilingPreflight } from '@shared/generated';
-import { describeCeiling, exceedsCeiling, suggestedNotAfter, toDatetimeLocalValue } from '../pages/validityCeiling';
-import { requestSubmitBlocker } from '../pages/requestSubmit';
+import { describeCeiling, exceedsCeiling, suggestedNotAfter, suggestedNotBefore } from '../pages/validityCeiling';
+import { requestSubmitBlock, requestSubmitSummary, type RequestSubmitField } from '../pages/requestSubmit';
 import { algorithmOptionLabel, choiceSignsNoRequest, chooseAlgorithm, findOption, groupRefusals, keyChoiceHints, offeredAlgorithms, offeredSizes, requestKeySize, settleKeyChoice, type KeyChoice } from '../pages/keyOptions';
 import { defaultKeyFamilyOf } from '@shared/keyFamily';
 import { PQC_ONLY_Q1 } from '../pages/pqcOnly';
 import { compositeDescription } from '@shared/compositeMlDsa';
-import { designatedCertProfileIds, offeredCertProfiles, settleCertProfile } from '../pages/requestCertProfiles';
+import { PROTOCOL_PROFILES_GROUP, designatedCertProfileIds, groupLast, offeredCertProfiles, protocolRequestProfileIds, settleCertProfile } from '../pages/requestCertProfiles';
 import { casInScope, certProfilesOf, defaultRequestCaId, requestCas, requestProfilesOf, selectionsForCa, settleCa, signingProfilesOf } from '../pages/requestCaPicker';
 import { useScope } from '../context/ScopeContext';
 import { certificateGroup, issuerGroup, keysGroup, namesGroup, type ConstraintGroup } from '../pages/profileConstraints';
@@ -53,10 +53,18 @@ import { dnFieldPlaceholder, dnRuleInWords, errorsShown, fieldsFilledByCsr, isRe
  * CA empties the three profile pickers and puts the CA's default signing profile in; the
  * filtering is in `pages/requestCaPicker.ts`.
  *
- * The profiles come next, because they decide the rest: the request profile sets the field
- * rules, and the signing profile and certificate profile together decide which keys are
- * accepted. For a key the CA generates the form asks the server which those are (`keyOptions`)
- * and offers only them.
+ * The profiles come next, because they decide the rest, in the order they narrow each other: the
+ * request profile sets the field rules and the certificate profiles allowed, then the certificate
+ * profile, then the signing profile; the certificate and signing profiles together decide which
+ * keys are accepted. For a key the CA generates the form asks the server which those are
+ * (`keyOptions`) and offers only them. The certificate profiles the system keeps for its own
+ * certificates (a CA's OCSP responder, TSA and CMP signer, the console's TLS certificate) are not
+ * offered: the server refuses a request under one, which is issued from the CA's page or Web TLS.
+ * An operator's request profile picker lists last, under a label, the request profiles a CA's
+ * protocols use, which a console request may still name.
+ *
+ * Each field carries one help: the hint line under it (the texts in fieldExplanations.ts, which the
+ * tours share). The key is chosen on underlined tabs with one hint line for the chosen way.
  *
  * `mode` hides exactly what the user API cannot do, nothing more:
  *
@@ -74,9 +82,10 @@ import { dnFieldPlaceholder, dnRuleInWords, errorsShown, fieldsFilledByCsr, isRe
  *
  * The later steps keep to Step 1's column so the form does not stretch across a wide screen, and
  * on a wide screen the panel of what the profiles allow stays in view beside them. Not After
- * follows the chosen profiles until it is edited by hand (`suggestedNotAfter`), and while the
- * submit button is disabled a line beside it names the first thing missing
- * (`requestSubmitBlocker`), the same answer that disables it.
+ * and Not Before follow the chosen profiles until edited by hand (`suggestedNotAfter`,
+ * `suggestedNotBefore`): both are empty until a signing and a certificate profile are chosen. While
+ * the submit button is disabled the first thing missing is said beside its field, and in one line
+ * with its step beside the button (`requestSubmitBlock`), the same answer that disables it.
  *
  * A certificate field's verdict is shown once the field is left or submission is tried; until
  * then a required field is only marked as required. Fields the request profile forbids are not
@@ -103,6 +112,11 @@ export interface CertificateRequestEndpoints {
     signingProfiles: string;
     /** GET: certificate profiles for the picker. Admin only; the user API has no such listing. */
     certProfiles?: string;
+    /**
+     * GET, admin only: the CA hierarchy, whose protocol configurations name the request profiles a
+     * protocol uses, which the request profile picker lists last (`protocolRequestProfileIds`).
+     */
+    authorities?: string;
     /** GET `ServerKeyOptions`: the keys the CA may generate under a signing/cert profile pair. */
     keyOptions: (signingProfileId: string, certProfileId: string) => string;
     /** POST `{ pem }`: parse a PEM CSR into subject, SANs and key details. */
@@ -258,6 +272,8 @@ interface CertProfileChoice {
     /** The profile's own scope, which decides the CAs that may issue under it. */
     spaceId?: string | null;
     certificateAuthorityId?: string | null;
+    /** The system keeps it for its own certificates (TSA, OCSP responder, CMP signer, Web TLS); the admin list says so, and the picker leaves it out. */
+    isInfrastructure?: boolean;
 }
 
 interface SuccessState {
@@ -282,8 +298,13 @@ const DN_FIELDS = ['CN', 'O', 'OU', 'L', 'ST', 'C'];
 // used — see RequestProfiles.
 const SAN_TYPES = SAN_TYPE_DEFS.map(t => t.value);
 
-const TAB_ACTIVE = 'bg-accent-soft text-accent-ink border border-accent/40';
-const TAB_IDLE = 'bg-sunken text-ink-muted border border-line-strong hover:bg-hover';
+/** The explanation each way of supplying the key shows as its hint line (fieldExplanations.ts). */
+const KEY_TAB_EXPLANATION = { paste: 'keyPaste', upload: 'keyUpload', generate: 'keyGenerate' } as const;
+
+/** The console's underlined tab, for the ways step 2 takes the key. */
+const keyTabClass = (active: boolean) => `px-4 py-2 text-sm font-medium transition-colors border-b-2 ${active
+    ? 'text-accent-ink border-accent'
+    : 'text-ink-muted border-transparent hover:text-ink'}`;
 const CARD = 'bg-raised border border-line rounded-lg overflow-hidden';
 const CARD_HEAD = 'px-4 py-3 border-b border-line';
 const CARD_TITLE = 'text-sm font-semibold text-ink';
@@ -431,9 +452,6 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
     const [kemBusy, setKemBusy] = useState(false);
     const [kemError, setKemError] = useState<NoticeInput | null>(null);
     const [kemNow, setKemNow] = useState(() => new Date());
-    // Which of the three key options has its explanation open under the row; one at a time.
-    const [keyInfo, setKeyInfo] = useState<'keyPaste' | 'keyUpload' | 'keyGenerate' | null>(null);
-    const keyInfoId = React.useId();
     const [csrPem, setCsrPem] = useState('');
     const [fileName, setFileName] = useState('');
 
@@ -469,6 +487,8 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
     const [selectedCertProfile, setSelectedCertProfile] = useState('');
     const [notBefore, setNotBefore] = useState('');
     const [notAfter, setNotAfter] = useState('');
+    // The request profiles a CA's protocols use, listed last (operators only).
+    const [protocolProfileIds, setProtocolProfileIds] = useState<Set<string>>(() => new Set());
     // The effective validity ceiling for the selected profile pair, and which layer sets it.
     // Null until the first answer arrives, and again whenever a profile changes — "unknown" must
     // not render as "no ceiling", which would be the one reading that is actively misleading.
@@ -511,16 +531,13 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
             })
             .catch(() => {});
 
-        // <input type="datetime-local"> reads its value as LOCAL time, so it must be seeded
-        // with local wall-clock components. toISOString() returns UTC: seeding from it put a
-        // UTC clock reading into a local-time field, so the form opened pre-filled with a
-        // notBefore one UTC-offset in the future, and the certificate was issued starting
-        // then — invalid to every relying party until that time arrived. The conversion now
-        // lives in validityCeiling.ts, where it is covered, because the ceiling's `max`
-        // attribute is read the same way and would be wrong in the same direction.
-        // Not After stays empty until the profiles say how long the certificate may run.
-        setNotBefore(toDatetimeLocalValue(new Date()));
-    }, [endpoints.signingProfiles, endpoints.certProfiles, endpoints.requestProfiles]);
+        // Only a grouping aid: without the list every request profile is listed as one group.
+        if (endpoints.authorities) {
+            apiGet<any>(endpoints.authorities, { toast: false })
+                .then((data) => setProtocolProfileIds(protocolRequestProfileIds(data)))
+                .catch(() => {});
+        }
+    }, [endpoints.signingProfiles, endpoints.certProfiles, endpoints.requestProfiles, endpoints.authorities]);
 
     // --- The issuing CA ---
     // The CAs the caller can request from are the CAs of the listed signing profiles; the
@@ -561,15 +578,19 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
     // designates none).
     const designatedCertProfiles = designatedCertProfileIds(selectedProfileObj?.defaultCertProfileId, selectedProfileObj?.allowedCertProfileIds);
     const offersEveryCertProfile = listsCertProfiles && designatedCertProfiles.length === 0;
-    // Either way only the ones the chosen CA may issue under, which is the scope check submission makes.
+    // Either way only the ones the chosen CA may issue under, which is the scope check submission
+    // makes, and none the system keeps for its own certificates, which submission refuses (the
+    // user list leaves those out on the server).
     const certProfileChoices: CertProfileChoice[] = listsCertProfiles
         ? offeredCertProfiles(
             certProfilesOf(certProfiles.map((p: any): CertProfileChoice => ({
-                id: p.id, name: p.name || p.id, spaceId: p.spaceId, certificateAuthorityId: p.certificateAuthorityId,
-            })), chosenCa),
+                id: p.id, name: p.name || p.id, spaceId: p.spaceId, certificateAuthorityId: p.certificateAuthorityId, isInfrastructure: !!p.isInfrastructure,
+            })), chosenCa).filter((p) => !p.isInfrastructure),
             designatedCertProfiles)
         : certProfilesOf(selectedProfileObj?.certProfiles ?? [], chosenCa);
     const effectiveCertProfileId = selectedCertProfile;
+    // Offered, and listed last under a label: the request profiles a CA's protocols use, which the server takes.
+    const requestProfileGroups = groupLast(caRequestProfiles, (p) => protocolProfileIds.has(p.id));
 
     // A request profile that designates a certificate profile pre-selects it, and the picker
     // never keeps a choice the list no longer offers.
@@ -642,16 +663,26 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
     // while no profile pair is chosen. The pre-flight names the effective maximum; the key options
     // answer stands in when the pre-flight has not answered.
     const [notAfterEdited, setNotAfterEdited] = useState(false);
+    const [notBeforeEdited, setNotBeforeEdited] = useState(false);
     const profileValidityMax: string | null | undefined = !keyOptionsWanted ? undefined
         : ceiling ? (ceiling.certProfileValidityPeriodMax ?? null)
         : keyOptions?.constraints ? (keyOptions.constraints.validityPeriodMax ?? null)
         : undefined;
+    // The profile's default validity starts Not After, as issuance gives it to a request with none.
+    const profileValidityDefault: string | null = ceiling ? (ceiling.certProfileValidityPeriodDefault ?? null)
+        : (keyOptions?.constraints?.validityPeriodDefault ?? null);
+    // <input type="datetime-local"> reads its value as LOCAL time, so Not Before is filled with
+    // local wall-clock components (toDatetimeLocalValue), never toISOString(), which is UTC.
+    useEffect(() => {
+        if (!showValidityWindow || notBeforeEdited) return;
+        setNotBefore((current) => suggestedNotBefore(keyOptionsWanted, current, new Date()));
+    }, [showValidityWindow, notBeforeEdited, keyOptionsWanted]);
     useEffect(() => {
         if (!showValidityWindow || notAfterEdited) return;
         if (!keyOptionsWanted) { setNotAfter(''); return; }
-        const next = suggestedNotAfter(notBefore, profileValidityMax, ceiling, new Date());
+        const next = suggestedNotAfter(notBefore, profileValidityMax, ceiling, new Date(), profileValidityDefault);
         if (next !== null) setNotAfter(next);
-    }, [showValidityWindow, notAfterEdited, keyOptionsWanted, notBefore, profileValidityMax, ceiling]);
+    }, [showValidityWindow, notAfterEdited, keyOptionsWanted, notBefore, profileValidityMax, profileValidityDefault, ceiling]);
 
     // --- The holder's own ML-KEM key ---
     // Offered on the user side only, and only where the chosen profiles offer an ML-KEM key.
@@ -976,7 +1007,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
     // designates none cannot be used from here at all.
     const requestProfileLacksCertProfile = !listsCertProfiles && !!selectedProfileObj && certProfileChoices.length === 0;
     // The first thing missing, named beside the button; the button is disabled by the same answer.
-    const submitBlocker = requestSubmitBlocker({
+    const submitBlock = requestSubmitBlock({
         caChosen: !!chosenCa,
         requestProfileChosen: !!selectedRequestProfile,
         signingProfileChosen: !!selectedSigningProfile,
@@ -993,7 +1024,12 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
         notBefore: showValidityWindow ? notBefore : '',
         notAfter: showValidityWindow ? notAfter : '',
     });
+    const submitBlocker = submitBlock?.text ?? null;
     const canSubmit = !loading && submitBlocker === null;
+    /** The first thing missing, said beside `field`: nothing while a submission is in flight. */
+    const missingAt = (field: RequestSubmitField) => (submitBlock && !loading && submitBlock.field === field
+        ? <FieldHint>{submitBlock.text}</FieldHint>
+        : null);
 
     const resetForm = () => {
         setCsrPem('');
@@ -1153,16 +1189,18 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
             <div data-tour="request-profiles" className={`${CARD} lg:col-start-1 lg:row-start-1`}>
                 <div className={CARD_HEAD}>
                     <h3 className={CARD_TITLE}>Step 1: CA and Profiles</h3>
-                    <p className="text-xs text-ink-muted mt-1">The CA issues the certificate and decides which profiles can be used. The request profile sets the rules for the names. The signing profile and the certificate profile decide which keys are accepted.</p>
+                    <p className="text-xs text-ink-muted mt-1">The CA issues the certificate and decides which profiles can be used. The request profile sets the rules for the names and the certificate profiles allowed. The certificate profile and the signing profile decide which keys are accepted.</p>
                 </div>
                 <div className="p-4 space-y-3">
                     <div className="space-y-4">
                         <div data-tour="request-field-ca">
-                            <InfoField label="Certificate Authority" htmlFor={offeredCas.length === 1 ? undefined : 'request-ca'} info={REQUEST_FIELD_EXPLANATIONS.ca.text}>
+                            {offeredCas.length === 1
+                                ? <span className={labelClass}>Certificate Authority</span>
+                                : <label htmlFor="request-ca" className={labelClass}>Certificate Authority</label>}
                             {offeredCas.length === 1 ? (
                                 <>
                                     <p id="request-ca" className="py-2 text-sm text-ink">{offeredCas[0].name}</p>
-                                    <FieldHint className="mt-1">
+                                    <FieldHint>
                                         {scope.kind === 'ca' ? 'The console is scoped to this CA.'
                                             : scope.kind === 'space' ? 'The only CA of this space you can request from.'
                                             : 'The only CA you can request from.'}
@@ -1182,17 +1220,16 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                             <option key={ca.id} value={ca.id}>{ca.name}{ca.id === defaultCaId ? ' (default)' : ''}</option>
                                         ))}
                                     </select>
-                                    {offeredCas.length > 1 && (
-                                        <FieldHint className="mt-1">
-                                            {chosenCa
-                                                ? (!caPicked && chosenCa.id === defaultCaId
-                                                    ? 'Starts on the default CA. Changing the CA clears the profiles chosen below.'
-                                                    : 'Changing the CA clears the profiles chosen below.')
-                                                : 'Choose the CA that will issue the certificate. The profiles below are the ones that go with it.'}
+                                    {missingAt('ca')}
+                                    {offeredCas.length > 1 && chosenCa && (
+                                        <FieldHint>
+                                            {!caPicked && chosenCa.id === defaultCaId
+                                                ? 'Starts on the default CA. Changing the CA clears the profiles chosen below.'
+                                                : 'Changing the CA clears the profiles chosen below.'}
                                         </FieldHint>
                                     )}
                                     {signingProfilesLoaded && offeredCas.length === 0 && (
-                                        <FieldHint tone="warn" className="mt-1">
+                                        <FieldHint tone="warn">
                                             {scope.kind === 'ca' || scope.kind === 'space'
                                                 ? 'No CA in the console\'s scope has a signing profile you can request against. Change the scope to request from another CA.'
                                                 : 'No CA has a signing profile you can request against.'}
@@ -1200,10 +1237,10 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                     )}
                                 </>
                             )}
-                            </InfoField>
+                            <FieldHint>{REQUEST_FIELD_EXPLANATIONS.ca.text}</FieldHint>
                         </div>
                         <div data-tour="request-field-request-profile">
-                            <InfoField label="Request Profile" htmlFor="request-profile" info={REQUEST_FIELD_EXPLANATIONS.requestProfile.text}>
+                            <label htmlFor="request-profile" className={labelClass}>Request Profile</label>
                             <select
                                 id="request-profile"
                                 value={selectedRequestProfile}
@@ -1212,15 +1249,43 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                 className={inputClass}
                             >
                                 <option value="">Choose a request profile…</option>
-                                {caRequestProfiles.map((p) => (
+                                {requestProfileGroups.first.map((p) => (
+                                    <option key={p.id} value={p.id}>{p.name}</option>
+                                ))}
+                                {requestProfileGroups.last.length > 0 && (
+                                    <optgroup label={PROTOCOL_PROFILES_GROUP}>
+                                        {requestProfileGroups.last.map((p) => (
+                                            <option key={p.id} value={p.id}>{p.name}</option>
+                                        ))}
+                                    </optgroup>
+                                )}
+                            </select>
+                            {missingAt('requestProfile')}
+                            {listedProfile?.description && <FieldHint>{listedProfile.description}</FieldHint>}
+                            <FieldHint>{REQUEST_FIELD_EXPLANATIONS.requestProfile.text}</FieldHint>
+                        </div>
+                        <div data-tour="request-field-cert-profile">
+                            <label htmlFor="cert-profile" className={labelClass}>Certificate Profile</label>
+                            <select
+                                id="cert-profile"
+                                value={selectedCertProfile}
+                                onChange={(e) => setSelectedCertProfile(e.target.value)}
+                                disabled={!chosenCa || !selectedRequestProfile}
+                                className={inputClass}
+                            >
+                                <option value="">Choose a certificate profile…</option>
+                                {certProfileChoices.map((p) => (
                                     <option key={p.id} value={p.id}>{p.name}</option>
                                 ))}
                             </select>
-                            {listedProfile?.description && <FieldHint className="mt-1">{listedProfile.description}</FieldHint>}
-                            </InfoField>
+                            {missingAt('certProfile')}
+                            {selectedRequestProfile && !offersEveryCertProfile && (
+                                <FieldHint>The ones the request profile allows and the CA can issue under.</FieldHint>
+                            )}
+                            <FieldHint>{REQUEST_FIELD_EXPLANATIONS.certProfile.text}</FieldHint>
                         </div>
                         <div data-tour="request-field-signing-profile">
-                            <InfoField label="Signing Profile" htmlFor="signing-profile" info={REQUEST_FIELD_EXPLANATIONS.signingProfile.text}>
+                            <label htmlFor="signing-profile" className={labelClass}>Signing Profile</label>
                             <select
                                 id="signing-profile"
                                 value={selectedSigningProfile}
@@ -1235,27 +1300,8 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                     </option>
                                 ))}
                             </select>
-                            <FieldHint className="mt-1">The signing profiles of the chosen CA.</FieldHint>
-                            </InfoField>
-                        </div>
-                        <div data-tour="request-field-cert-profile">
-                            <InfoField label="Certificate Profile" htmlFor="cert-profile" info={REQUEST_FIELD_EXPLANATIONS.certProfile.text}>
-                            <select
-                                id="cert-profile"
-                                value={selectedCertProfile}
-                                onChange={(e) => setSelectedCertProfile(e.target.value)}
-                                disabled={!chosenCa || (!listsCertProfiles && !selectedRequestProfile)}
-                                className={inputClass}
-                            >
-                                <option value="">Choose a certificate profile…</option>
-                                {certProfileChoices.map((p) => (
-                                    <option key={p.id} value={p.id}>{p.name}</option>
-                                ))}
-                            </select>
-                            {!offersEveryCertProfile && (
-                                <FieldHint className="mt-1">The ones the request profile allows and the CA can issue under.</FieldHint>
-                            )}
-                            </InfoField>
+                            {missingAt('signingProfile')}
+                            <FieldHint>{REQUEST_FIELD_EXPLANATIONS.signingProfile.text}</FieldHint>
                         </div>
                     </div>
                     {selectedProfileObj?.requireApproval && (
@@ -1311,34 +1357,26 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                     <h3 className={CARD_TITLE}>Step 2: Key</h3>
                 </div>
                 <div className="p-4 space-y-4">
-                    {/* Each option has its own (i); one explanation at a time opens under the row. */}
+                    {/* The ways to supply the key, as underlined tabs, with one hint line for the chosen way. */}
                     <div>
-                        <div className="flex flex-wrap gap-x-3 gap-y-2">
-                            <span className="inline-flex items-center gap-1">
-                                <button data-tour="request-key-paste" onClick={() => setTab('paste')} className={`px-4 py-2 text-sm rounded transition-colors ${tab === 'paste' ? TAB_ACTIVE : TAB_IDLE}`}>
-                                    Paste CSR
-                                </button>
-                                <InfoButton name={REQUEST_FIELD_EXPLANATIONS.keyPaste.title} open={keyInfo === 'keyPaste'} onToggle={(open) => setKeyInfo(open ? 'keyPaste' : null)} panelId={keyInfoId} />
-                            </span>
-                            <span className="inline-flex items-center gap-1">
-                                <button data-tour="request-key-upload" onClick={() => setTab('upload')} className={`px-4 py-2 text-sm rounded transition-colors ${tab === 'upload' ? TAB_ACTIVE : TAB_IDLE}`}>
-                                    Upload CSR File
-                                </button>
-                                <InfoButton name={REQUEST_FIELD_EXPLANATIONS.keyUpload.title} open={keyInfo === 'keyUpload'} onToggle={(open) => setKeyInfo(open ? 'keyUpload' : null)} panelId={keyInfoId} />
-                            </span>
-                            <span className="inline-flex items-center gap-1">
-                                <button data-tour="request-key-generate" onClick={() => setTab('generate')} className={`px-4 py-2 text-sm rounded transition-colors ${tab === 'generate' ? TAB_ACTIVE : TAB_IDLE}`}>
-                                    Generate Key Pair
-                                </button>
-                                <InfoButton name={REQUEST_FIELD_EXPLANATIONS.keyGenerate.title} open={keyInfo === 'keyGenerate'} onToggle={(open) => setKeyInfo(open ? 'keyGenerate' : null)} panelId={keyInfoId} />
-                            </span>
+                        <div className="tab-strip" role="tablist" aria-label="How the key is supplied">
+                            <button type="button" role="tab" aria-selected={tab === 'paste'} data-tour="request-key-paste" onClick={() => setTab('paste')} className={keyTabClass(tab === 'paste')}>
+                                Paste CSR
+                            </button>
+                            <button type="button" role="tab" aria-selected={tab === 'upload'} data-tour="request-key-upload" onClick={() => setTab('upload')} className={keyTabClass(tab === 'upload')}>
+                                Upload CSR File
+                            </button>
+                            <button type="button" role="tab" aria-selected={tab === 'generate'} data-tour="request-key-generate" onClick={() => setTab('generate')} className={keyTabClass(tab === 'generate')}>
+                                Generate Key Pair
+                            </button>
                             {kemOffered && (
-                                <button onClick={() => setTab('kem')} className={`px-4 py-2 text-sm rounded transition-colors ${tab === 'kem' ? TAB_ACTIVE : TAB_IDLE}`}>
+                                <button type="button" role="tab" aria-selected={tab === 'kem'} onClick={() => setTab('kem')} className={keyTabClass(tab === 'kem')}>
                                     I Have an ML-KEM Key
                                 </button>
                             )}
                         </div>
-                        <InfoPanel id={keyInfoId} open={keyInfo !== null}>{keyInfo && REQUEST_FIELD_EXPLANATIONS[keyInfo].text}</InfoPanel>
+                        {tab !== 'kem' && <FieldHint className="mt-2">{REQUEST_FIELD_EXPLANATIONS[KEY_TAB_EXPLANATION[tab]].text}</FieldHint>}
+                        {missingAt('key')}
                     </div>
 
                     {tab === 'paste' && (
@@ -1678,22 +1716,21 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                     <div className={CARD_HEAD}>
                         <h3 className={CARD_TITLE}>Step {showFields ? 4 : 3}: Validity</h3>
                     </div>
-                    <div className={`p-4 ${FIELD_PAIR}`}>
+                    <div className="p-4">
+                    <div className={FIELD_PAIR}>
                         <div>
                             <label htmlFor="request-not-before" className={labelClass}>Not Before</label>
-                            <input
+                            <DateTimeInput
                                 id="request-not-before"
-                                type="datetime-local"
                                 value={notBefore}
-                                onChange={(e) => setNotBefore(e.target.value)}
+                                onChange={(e) => { setNotBefore(e.target.value); setNotBeforeEdited(true); }}
                                 className={inputClass}
                             />
                         </div>
                         <div>
                             <label htmlFor="request-not-after" className={labelClass}>Not After</label>
-                            <input
+                            <DateTimeInput
                                 id="request-not-after"
-                                type="datetime-local"
                                 value={notAfter}
                                 onChange={(e) => { setNotAfter(e.target.value); setNotAfterEdited(true); }}
                                 // Bound to the effective ceiling so the picker cannot offer a date
@@ -1703,9 +1740,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                 max={ceilingNotice?.maxInputValue || undefined}
                                 className={inputClass}
                             />
-                            {!notAfter && !notAfterEdited && (
-                                <FieldHint>Filled in from the limits of the signing and certificate profiles when both are chosen. Enter a date if it stays empty.</FieldHint>
-                            )}
+                            {missingAt('validity')}
                             {ceilingNotice && (
                                 <p className={`text-[11px] mt-1 ${ceilingNotice.tone === 'warn'
                                     ? 'text-warn'
@@ -1722,6 +1757,11 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                             )}
                         </div>
                     </div>
+                    {/* One hint for the pair: both stay empty until the profiles say how long the certificate may run. */}
+                    {(!notBefore && !notBeforeEdited) || (!notAfter && !notAfterEdited) ? (
+                        <FieldHint className="mt-2">Both are filled in when a signing and a certificate profile are chosen: Not Before with the current time, Not After from the certificate profile's default validity, within the profiles' limits. Enter a date if one stays empty.</FieldHint>
+                    ) : null}
+                    </div>
                 </div>
             )}
 
@@ -1735,7 +1775,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                     {loading ? 'Submitting...' : (tab === 'generate' ? 'Generate Key & Request Certificate' : 'Request Certificate')}
                 </button>
                 {submitBlocker && !loading && (
-                    <p className="text-xs text-ink-muted">{submitBlocker}</p>
+                    <p className="text-xs text-ink-muted">{requestSubmitSummary(submitBlock!, showFields ? 4 : 3)}</p>
                 )}
                 {!submitBlocker && !loading && chosenCa && (
                     <p className="text-xs text-ink-muted">Requested from <span className="font-medium text-ink">{chosenCa.name}</span>.</p>

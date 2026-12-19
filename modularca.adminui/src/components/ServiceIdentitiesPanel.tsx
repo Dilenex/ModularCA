@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { consoleDateTime } from '@shared/consoleDate';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { errorNotice } from '@shared-auth/api/notices';
 import ConfirmModal from './ConfirmModal';
@@ -31,7 +32,7 @@ interface GroupOption { id: string; name: string; displayName: string; certifica
 
 type ScopeChoice = { key: string; label: string; spaceId: string | null; caId: string | null };
 
-const fmt = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : '-');
+const fmt = (iso?: string | null) => consoleDateTime(iso) || '-';
 const scopeLabel = (s: ServiceIdentity) => s.scope === 'ca' ? `CA ${s.caLabel || s.caId}` : s.scope === 'space' ? `Space ${s.spaceName || s.spaceId}` : 'System';
 
 /**
@@ -128,7 +129,7 @@ const ServiceIdentitiesPanel: React.FC = () => {
             </span>
         ) },
         { key: 'status', header: 'Status', defaultWidth: 100, truncate: false, exportValue: (r) => (r.isActive ? 'Active' : 'Disabled'), render: (r) => <StatusBadge status={r.isActive ? 'enabled' : 'disabled'} label={r.isActive ? 'Active' : 'Disabled'} /> },
-        { key: 'created', header: 'Created', defaultWidth: 160, exportValue: (r) => r.createdAt, render: (r) => <span className="text-xs text-ink-muted">{fmt(r.createdAt)}</span> },
+        { key: 'created', header: 'Created', dateTime: true, defaultWidth: 160, exportValue: (r) => r.createdAt, render: (r) => <span className="text-xs text-ink-muted">{fmt(r.createdAt)}</span> },
     ];
 
     return (

@@ -1,8 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link, useParams, useNavigate } from 'react-router-dom';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { InlineNotice } from '@shared/components/InlineNotice';
-import { errorNotice } from '@shared-auth/api/notices';
-import { useParams, useNavigate } from 'react-router-dom';
+import { errorNotice, STEP_UP_CANCELLED } from '@shared-auth/api/notices';
 import { apiGet, apiPostWithMfa, apiPutWithMfa, apiDeleteWithMfa } from '../api/client';
 import { useStepUp } from '../components/StepUpMfaContext';
 import { useToast } from '@shared/context/ToastContext';
@@ -10,348 +10,440 @@ import { useAuth } from '../context/AuthContext';
 import { StatusBadge, Tag } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import ConfirmModal from '../components/ConfirmModal';
-import TemporaryPasswordModal from '../components/TemporaryPasswordModal';
 import { DetailPage, DetailSection } from '../components/DetailPage';
-import { Capabilities, PasswordSource, StepUpOps } from '@shared/generated';
+import { DataTable, type DataTableColumn, type DataTableBulkAction } from '@shared/components/DataTable';
+import { NewButton } from '@shared/components/NewButton';
+import { Capabilities, PasswordSource, StepUpOps, type UserAccessDto, type UserEntityDto } from '@shared/generated';
 import { AccessBadgesPanel } from '@shared-auth/components/AccessBadgesPanel';
-import { actionButton, actionButtonDanger, actionButtonPrimary } from '@shared/components/actionButtons';
-import { FieldHint, inputClassNarrow, labelClass } from '@shared/components/forms';
+import { actionButton, actionButtonPrimary } from '@shared/components/actionButtons';
+import { FieldHint, ToggleField, inputClass, labelClass } from '@shared/components/forms';
 import { SshUserLoginNames } from '../components/SshLoginNameGrants';
+import { useRecordTitle } from '../components/TitleManager';
+import AccountActions from '../components/AccountActions';
+import AccessSummary, { GroupAccessSection } from '../components/AccessSummary';
+import SearchPickList from '../components/SearchPickList';
+import type { PickOption } from '../components/pickList';
 import { PASSWORD_SOURCES, PASSWORD_SOURCE_TEXT, accountPasswordSource } from './passwordSource';
+import { lockedOut, userStatus } from './userFilters';
+import { accountEditBody, fullName, passwordExpiryText, type AccountEditForm } from './userAccount';
+import { groupAppliesTo, groupSortKey, mayChangeMembers, spaceNameMap, type GroupCaName } from './groupScope';
+import { CAPABILITY_LIST_CLASS, CAPABILITY_ROW_CLASS, baseRoleLabel, scopeText, sourceText } from './accessText';
+import { batchTooLarge, memberBatchSummary } from './memberships';
+import { listDate } from './listDisplay';
+import { spacesOf } from '../authz';
 
-function formatDate(d: string | null) {
-    if (!d) return '-';
-    return new Date(d).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-}
+const editFormOf = (u: UserEntityDto): AccountEditForm => ({
+    username: u.username, email: u.email || '', firstName: u.firstName || '', lastName: u.lastName || '',
+    passwordNeverExpires: !!u.passwordNeverExpires, passwordSource: accountPasswordSource(u),
+});
 
-/// <summary>
-/// Detail page for a single user: identity, group membership management (add/remove, ceremony-aware),
-/// and guarded account actions (reset password, reset MFA, disable/enable, delete) in the action bar,
-/// each of which opens an approval ceremony instead when the server answers 202. A direct password
-/// reset shows the temporary password once. The page is View/Edit — Edit mode exposes the
-/// add/remove-group controls and the password source select (Inherit / Local / Directory), saved
-/// through the account-update step-up and ceremony rule; it is disabled on one's own account. For
-/// a reader who may manage users, two SSH sections follow: the
-/// login names the user holds on each SSH CA, and the user's live SSH certificates.
-/// </summary>
+/**
+ * One account: its state and sign-in facts, its groups (with where each applies and its base
+ * role) and what each lets it do, roles or capabilities given to it directly, its certificates
+ * and requests, its SSH login names, and its badges. Edit changes the account's details; groups
+ * are changed in their own section; the account actions are offered as the server says, with
+ * Delete apart. Roles reach people through groups: the page never assigns one to the account,
+ * and lists one already assigned directly, with Remove.
+ */
 const UserDetail: React.FC = () => {
     const { id } = useParams<{ id: string }>();
     const navigate = useNavigate();
     const { showToast } = useToast();
     const { requireStepUp } = useStepUp();
-    const { user: currentUser, canAnywhere } = useAuth();
-    const currentUserId = currentUser?.id ?? null;
+    const { user: me, capabilities, can, canAnywhere } = useAuth();
+    const isSuper = !!me?.isSuper;
 
-    const [user, setUser] = useState<any | null>(null);
-    const [users, setUsers] = useState<any[]>([]);
+    const [user, setUser] = useState<UserEntityDto | null>(null);
+    const [access, setAccess] = useState<UserAccessDto | null>(null);
+    const [accessError, setAccessError] = useState<NoticeInput | null>(null);
     const [allGroups, setAllGroups] = useState<any[]>([]);
+    const [authorities, setAuthorities] = useState<GroupCaName[]>([]);
+    const [requests, setRequests] = useState<any[] | null>(null);
+    const [requestsError, setRequestsError] = useState<NoticeInput | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
     const [refresh, setRefresh] = useState(0);
 
-    // Staged bulk group edit: pending adds/removes applied together behind one step-up prompt.
-    const [pendingAdd, setPendingAdd] = useState<string[]>([]);
-    const [pendingRemove, setPendingRemove] = useState<string[]>([]);
-    const [groupBusy, setGroupBusy] = useState(false);
-    const [confirm, setConfirm] = useState<{ title: string; message: string; confirmLabel?: string; action: () => Promise<void> } | null>(null);
+    const [form, setForm] = useState<AccountEditForm | null>(null);
+    const [addingGroups, setAddingGroups] = useState(false);
+    const [groupsToAdd, setGroupsToAdd] = useState<string[]>([]);
+    const [groupProblems, setGroupProblems] = useState<string[]>([]);
+    const [confirm, setConfirm] = useState<{ title: string; message: string; confirmLabel: string; action: () => Promise<void> } | null>(null);
     const [confirmLoading, setConfirmLoading] = useState(false);
-    const [temporaryPassword, setTemporaryPassword] = useState<string | null>(null);
-    // Staged password source: saved on its own, behind the account-update step-up.
-    const [pendingSource, setPendingSource] = useState<PasswordSource | null>(null);
-    const [sourceBusy, setSourceBusy] = useState(false);
+
+    useRecordTitle(user?.username);
 
     useEffect(() => {
         let cancelled = false;
         setLoading(true);
         setError(null);
+        apiGet<UserEntityDto>(`/api/v1/admin/users/${id}`)
+            .then((u) => { if (!cancelled) { setUser(u); setForm(editFormOf(u)); setLoading(false); } })
+            .catch((err) => { if (!cancelled) { setError(errorNotice(err, 'Failed to load user')); setLoading(false); } });
+        apiGet<UserAccessDto>(`/api/v1/admin/users/${id}/access`, { toast: false })
+            .then((a) => { if (!cancelled) { setAccess(a); setAccessError(null); } })
+            .catch((err) => { if (!cancelled) setAccessError(errorNotice(err, 'What this account can do could not be loaded.')); });
         Promise.all([
-            apiGet<any>('/api/v1/admin/users'),
-            apiGet<any>('/api/v1/admin/groups'),
-        ]).then(([usersData, groupsData]) => {
+            apiGet<any>('/api/v1/admin/groups', { toast: false }).catch(() => []),
+            apiGet<any>('/api/v1/admin/authorities', { toast: false }).catch(() => []),
+        ]).then(([groupsData, authData]) => {
             if (cancelled) return;
-            const list = Array.isArray(usersData) ? usersData : (usersData.items || usersData.users || []);
-            setUsers(list);
-            setUser(list.find((u: any) => (u.id || u.username) === id) || null);
             setAllGroups(Array.isArray(groupsData) ? groupsData : (groupsData.items || groupsData.groups || []));
-            setLoading(false);
-        }).catch((err) => { if (!cancelled) { setError(errorNotice(err, 'Failed to load user')); setLoading(false); } });
+            const flat: GroupCaName[] = [];
+            const flatten = (l: any[]) => { for (const c of l) { flat.push(c); if (c.children) flatten(c.children); } };
+            flatten(Array.isArray(authData) ? authData : (authData.items || []));
+            setAuthorities(flat);
+        });
         return () => { cancelled = true; };
     }, [id, refresh]);
 
-    const toggleAdd = (gid: string) => setPendingAdd((p) => p.includes(gid) ? p.filter((x) => x !== gid) : [...p, gid]);
-    const toggleRemove = (gid: string) => setPendingRemove((p) => p.includes(gid) ? p.filter((x) => x !== gid) : [...p, gid]);
-    const resetStaging = () => { setPendingAdd([]); setPendingRemove([]); };
+    const canSeeCertificates = canAnywhere(Capabilities.CertView);
+    useEffect(() => {
+        if (!canSeeCertificates) return;
+        let cancelled = false;
+        apiGet<any>('/api/v1/admin/requests', { toast: false })
+            .then((data) => { if (!cancelled) setRequests((Array.isArray(data) ? data : (data.items || [])).filter((r: any) => r.requestorUserId === id)); })
+            .catch((err) => { if (!cancelled) setRequestsError(errorNotice(err, 'The certificate requests could not be loaded.')); });
+        return () => { cancelled = true; };
+    }, [id, canSeeCertificates, refresh]);
 
-    // Apply all staged group changes in one step-up-gated batch; each privileged add/remove starts
-    // its own controlled-user ceremony, uncontrolled changes apply directly.
-    const applyGroupChanges = async () => {
-        if (pendingAdd.length === 0 && pendingRemove.length === 0) return;
-        setGroupBusy(true);
-        try {
-            const res: any = await apiPostWithMfa(`/api/v1/admin/users/${id}/groups/bulk`, { addGroupIds: pendingAdd, removeGroupIds: pendingRemove }, requireStepUp, StepUpOps.UpdateUserGroups, id!);
-            const added = res?.added ?? 0, removed = res?.removed ?? 0, ceremonies = res?.ceremonies ?? 0, skipped = res?.skipped ?? 0;
-            const parts = [
-                added ? `${added} added` : '',
-                removed ? `${removed} removed` : '',
-                ceremonies ? `${ceremonies} ceremon${ceremonies === 1 ? 'y' : 'ies'} started` : '',
-                skipped ? `${skipped} skipped` : '',
-            ].filter(Boolean);
-            const msg = parts.join(' · ') || 'No changes';
-            showToast(ceremonies > 0 ? 'info' : 'success', ceremonies > 0 ? `${msg} — approve on the Ceremonies page.` : msg);
-            setPendingAdd([]); setPendingRemove([]);
-            setRefresh((r) => r + 1);
-        } catch (err: any) {
-            if (err.message !== 'Step-up MFA cancelled') showToast('error', err.message || 'Failed to update groups');
-        } finally {
-            setGroupBusy(false);
-        }
-    };
-
-    // A change to an account holding a controlled tier, by anyone but a system-super, comes back
-    // 202 with a ceremony instead of being applied.
-    const ceremonyStarted = (res: any): boolean => {
-        if (!res?.requiresCeremony) return false;
-        showToast('info', res.message || 'A controlled-user ceremony was started — approve it on the Ceremonies page.');
-        setRefresh((r) => r + 1);
-        return true;
-    };
-
-    // Same endpoint, step-up and ceremony rule as the other account fields; the server refuses a
-    // change to one's own source.
-    const savePasswordSource = async () => {
-        if (!pendingSource) return;
-        setSourceBusy(true);
-        try {
-            const res: any = await apiPutWithMfa(`/api/v1/admin/users/${id}`, { passwordSource: pendingSource }, requireStepUp, StepUpOps.UpdateUser, id!);
-            setPendingSource(null);
-            if (!ceremonyStarted(res)) { showToast('success', 'Password source saved'); setRefresh((r) => r + 1); }
-        } catch (err: any) {
-            if (err.message !== 'Step-up MFA cancelled') showToast('error', err.message || 'Failed to save the password source');
-        } finally {
-            setSourceBusy(false);
-        }
-    };
-
-    const resetPassword = () => setConfirm({
-        title: 'Reset Password', message: `Are you sure you want to reset the password for "${user.username}"? If they hold an admin / operator / CA-admin tier, this opens an approval ceremony and the temporary password is shown to whoever executes it.`, confirmLabel: 'Reset Password',
-        action: async () => {
-            const res: any = await apiPostWithMfa(`/api/v1/admin/users/${id}/reset-password`, {}, requireStepUp, StepUpOps.ResetPassword, id!);
-            if (ceremonyStarted(res)) return;
-            if (res?.newPassword) setTemporaryPassword(res.newPassword);
-            else showToast('success', 'Password reset');
-        },
-    });
-
-    const resetMfa = () => setConfirm({
-        title: 'Reset MFA', message: `Remove the authenticator apps and security keys of "${user.username}"? They must enroll again at next sign-in. Client certificates stay; revoke them separately if needed. If they hold an admin / operator / CA-admin tier, this opens an approval ceremony.`, confirmLabel: 'Reset MFA',
-        action: async () => {
-            const res: any = await apiPostWithMfa(`/api/v1/admin/users/${id}/reset-mfa`, {}, requireStepUp, StepUpOps.ResetMfa, id!);
-            if (!ceremonyStarted(res)) showToast('success', 'MFA reset');
-        },
-    });
+    const caMap = useMemo(() => new Map(authorities.map((a) => [a.id, a])), [authorities]);
+    const spaceNames = useMemo(() => spaceNameMap(spacesOf(capabilities), authorities.map((a: any) => ({ id: a.spaceId, name: a.spaceName }))), [capabilities, authorities]);
+    const groupById = useMemo(() => new Map(allGroups.map((g) => [g.id, g])), [allGroups]);
 
     if (loading) return <div className="p-6 text-sm text-ink-muted">Loading…</div>;
-    if (error) return <InlineNotice notice={error} />;
-    if (!user) return (
+    if (error) return <div className="p-6"><InlineNotice notice={error} /></div>;
+    if (!user || !form) return (
         <div className="p-6 space-y-3">
             <p className="text-sm text-ink-muted">User not found.</p>
-            <button onClick={() => navigate('/users')} className="px-3 py-1.5 text-sm bg-sunken rounded">Back to Users</button>
+            <button onClick={() => navigate('/users')} className={actionButton}>Back to Users</button>
         </div>
     );
 
-    const userGroups: any[] = user.groups || [];
-    const availableGroups = allGroups.filter((g: any) => !userGroups.some((ug: any) => ug.groupId === g.id));
-    const isActive = user.isActive !== false && !user.isLocked;
-    const isSelf = user.id === currentUserId;
-    const isSuperGroup = userGroups.some((g: any) => (g.groupName || g.name) === 'system-super');
-    const otherSystemAdminCount = users.filter((u: any) => u.id !== user.id && u.isActive !== false &&
-        (u.groups || []).some((g: any) => { const n = g.groupName || g.name || ''; return n === 'system-admin' || n === 'system-super'; })).length;
-    const canDisable = !isSelf && (!isSuperGroup || otherSystemAdminCount > 0);
-    const currentSource: PasswordSource = accountPasswordSource(user);
-    const selectedSource: PasswordSource = pendingSource ?? currentSource;
-
-    const disableAccount = () => {
-        if (isSuperGroup && otherSystemAdminCount === 0) { showToast('warning', 'Cannot disable the super admin account — no other system admins exist. Create another system admin first.'); return; }
-        const superWarning = isSuperGroup ? ' WARNING: This is a super admin account. Once disabled, it can ONLY be re-enabled via direct database access.' : '';
-        setConfirm({
-            title: 'Disable Account', message: `Disable user "${user.username}"? They will not be able to log in, and every live SSH certificate issued for them is revoked.${superWarning}`, confirmLabel: 'Disable',
-            action: async () => {
-                const res: any = await apiPutWithMfa(`/api/v1/admin/users/${id}`, { isActive: false }, requireStepUp, StepUpOps.UpdateUser, id!);
-                if (!ceremonyStarted(res)) setRefresh((r) => r + 1);
-            },
-        });
+    const now = new Date();
+    const isSelf = user.id === me?.id;
+    const actions = user.actions;
+    const before = editFormOf(user);
+    const body = accountEditBody(before, form);
+    const dirty = Object.keys(body).length > 0;
+    const statusText = user.isLocked ? 'Locked by an administrator' : lockedOut(user, now) ? `Locked out until ${listDate(user.lockoutEndUtc!, now)}` : user.isActive === false ? 'Disabled' : 'Active';
+    const signIn = user.signIn;
+    const userGroups = [...(user.groups || [])].sort((a, b) => groupSortKey(groupById.get(a.groupId) ?? a, caMap, spaceNames)
+        .localeCompare(groupSortKey(groupById.get(b.groupId) ?? b, caMap, spaceNames)));
+    const mayChange = (groupId: string) => {
+        const g = groupById.get(groupId);
+        return !isSelf && !!g && mayChangeMembers(capabilities, isSuper, g);
     };
-    const enableAccount = () => setConfirm({
-        title: 'Enable Account', message: `Re-enable user "${user.username}"? They will be able to log in again. If they hold an admin / operator / CA-admin tier, this opens an approval ceremony.`, confirmLabel: 'Enable',
+    const groupOptions: PickOption[] = allGroups
+        .filter((g) => !userGroups.some((ug) => ug.groupId === g.id))
+        .sort((a, b) => groupSortKey(a, caMap, spaceNames).localeCompare(groupSortKey(b, caMap, spaceNames)))
+        .map((g) => ({
+            id: g.id, label: g.displayName || g.name, detail: g.templateName || null, section: groupAppliesTo(g, caMap, spaceNames),
+            refusal: mayChangeMembers(capabilities, isSuper, g) ? null : 'You do not manage this group\'s members.',
+        }));
+
+    const handleSave = async () => {
+        try {
+            const res: any = await apiPutWithMfa(`/api/v1/admin/users/${id}`, body, requireStepUp, StepUpOps.UpdateUser, id!);
+            showToast(res?.requiresCeremony ? 'info' : 'success', res?.requiresCeremony
+                ? 'A ceremony was opened. The change applies once another administrator approves it on the Ceremonies page.'
+                : 'Account saved');
+            setRefresh((r) => r + 1);
+        } catch (err: any) {
+            if (err.message !== STEP_UP_CANCELLED) showToast('error', errorNotice(err, 'The account was not saved') ?? 'The account was not saved');
+            throw err;
+        }
+    };
+
+    const groupName = (groupId?: string) => groupById.get(groupId ?? '')?.displayName || userGroups.find((g) => g.groupId === groupId)?.displayName || 'A group';
+    const applyGroups = async (addGroupIds: string[], removeGroupIds: string[]) => {
+        const res: any = await apiPostWithMfa(`/api/v1/admin/users/${id}/groups/bulk`, { addGroupIds, removeGroupIds }, requireStepUp, StepUpOps.UpdateUserGroups, id!);
+        const summary = memberBatchSummary(res, (r) => groupName(r.groupId));
+        showToast(summary.tone, summary.text);
+        setGroupProblems(summary.lines);
+        setAddingGroups(false);
+        setGroupsToAdd([]);
+        setRefresh((r) => r + 1);
+    };
+    const addGroups = () => setConfirm({
+        title: 'Add to groups',
+        message: `Add ${user.username} to ${groupsToAdd.length} group${groupsToAdd.length === 1 ? '' : 's'}? A privileged group opens a ceremony for approval instead.`,
+        confirmLabel: 'Add',
+        action: () => applyGroups(groupsToAdd, []),
+    });
+    const removeGroups = (rows: any[]) => batchTooLarge(rows.length) ? showToast('warning', batchTooLarge(rows.length)!) : setConfirm({
+        title: 'Remove from groups',
+        message: `Remove ${user.username} from ${rows.length} group${rows.length === 1 ? '' : 's'}? They lose what only those groups give. A privileged group opens a ceremony instead.`,
+        confirmLabel: 'Remove',
+        action: () => applyGroups([], rows.map((r) => r.groupId)),
+    });
+    const removeDirectRole = (assignmentId: string, roleName: string) => setConfirm({
+        title: 'Remove a role assigned directly',
+        message: `Take the role ${roleName} from ${user.username}? Roles reach people through groups; give it to a group they are in if they still need it.`,
+        confirmLabel: 'Remove',
         action: async () => {
-            const res: any = await apiPutWithMfa(`/api/v1/admin/users/${id}`, { isActive: true }, requireStepUp, StepUpOps.UpdateUser, id!);
-            if (!ceremonyStarted(res)) setRefresh((r) => r + 1);
+            const res: any = await apiDeleteWithMfa(`/api/v1/admin/role-assignments/${assignmentId}`, requireStepUp, StepUpOps.UnassignRole, assignmentId);
+            showToast(res?.requiresCeremony ? 'info' : 'success', res?.requiresCeremony ? 'A ceremony was opened to take the role away.' : 'Role removed');
+            setRefresh((r) => r + 1);
         },
     });
-    const deleteUser = () => {
-        if (isSelf) { showToast('warning', 'You cannot delete your own account.'); return; }
-        setConfirm({
-            title: 'Delete User', message: `Permanently delete user "${user.username}"? Every live SSH certificate issued for them is revoked, and the SSH login names granted to them are removed. If they made certificate requests or gave approvals, the account is kept as a record under the Deleted tab: it can never sign in again, and its username cannot be reused. If they hold an admin / operator / CA-admin tier, this requires a controlled-user ceremony approved by the required quorum.`, confirmLabel: 'Delete User',
-            action: async () => {
-                const res: any = await apiDeleteWithMfa(`/api/v1/admin/users/${id}`, requireStepUp, StepUpOps.DeleteUser, id!);
-                if (!ceremonyStarted(res)) {
-                    showToast('success', res?.retained
-                        ? `User "${user.username}" deleted. Its requests and approvals still name it, so it is kept as a record under Deleted.`
-                        : `User "${user.username}" deleted`);
-                    navigate('/users');
-                }
-            },
-        });
-    };
 
-    const renderGroups = () => (
-        <div className="flex gap-2 flex-wrap">
-            {userGroups.map((g: any) => (
-                <Tag key={g.groupId} label={g.displayName || g.groupName} />
-            ))}
-            {userGroups.length === 0 && <span className="text-xs text-ink-muted">No groups assigned</span>}
-        </div>
-    );
+    const accessByGroup = new Map((access?.groups ?? []).map((g) => [g.groupId, g]));
+    const everythingThrough = (access?.groups ?? []).filter((g) => g.everything);
+    const groupColumns: DataTableColumn<any>[] = [
+        { key: 'group', header: 'Group', defaultWidth: 220, truncate: false, exportValue: (g) => g.displayName || g.groupName,
+            render: (g) => <Link to={`/groups/${g.groupId}`} className="text-accent-ink hover:underline">{g.displayName || g.groupName}</Link> },
+        { key: 'appliesTo', header: 'Applies to', defaultWidth: 220, exportValue: (g) => (accessByGroup.get(g.groupId) ? scopeText(accessByGroup.get(g.groupId)!.appliesTo) : groupAppliesTo(g, caMap, spaceNames)),
+            render: (g) => <span className="text-xs text-ink">{accessByGroup.get(g.groupId) ? scopeText(accessByGroup.get(g.groupId)!.appliesTo) : groupAppliesTo(g, caMap, spaceNames)}</span> },
+        { key: 'role', header: 'Base role', defaultWidth: 130, exportValue: (g) => baseRoleLabel(g.templateName === 'Custom' ? null : g.templateName),
+            render: (g) => <span className="text-xs text-ink">{baseRoleLabel(g.templateName === 'Custom' ? null : g.templateName)}</span> },
+        { key: 'extra', header: 'Extra roles', defaultWidth: 180, exportValue: (g) => (accessByGroup.get(g.groupId)?.extraRoles ?? []).map((r) => r.name).join(', '),
+            render: (g) => <span className="text-xs text-ink-muted">{(accessByGroup.get(g.groupId)?.extraRoles ?? []).map((r) => r.name).join(', ') || '-'}</span> },
+        { key: 'kind', header: 'Kind', defaultWidth: 90, exportValue: (g) => (g.isAutoGenerated ? 'Built-in' : 'Custom'),
+            render: (g) => (g.isAutoGenerated ? <Tag label="Built-in" /> : <span className="text-xs text-ink-muted">Custom</span>) },
+    ];
+    const groupActions: DataTableBulkAction<any>[] = [{ label: 'Remove from group', variant: 'danger', enabledFor: (g) => mayChange(g.groupId), onClick: removeGroups }];
+    const canChangeAnyGroup = !isSelf && allGroups.some((g) => mayChangeMembers(capabilities, isSuper, g));
+
+    const requestRows = requests ?? [];
+    const requestColumns: DataTableColumn<any>[] = [
+        { key: 'subject', header: 'Subject', defaultWidth: 240, exportValue: (r) => r.subjectName,
+            render: (r) => <Link to={`/certificates/requests/${r.requestId}`} className="text-accent-ink hover:underline truncate">{r.subjectName}</Link> },
+        { key: 'status', header: 'Request', defaultWidth: 110, exportValue: (r) => r.status, render: (r) => <span className="text-xs text-ink">{r.status}</span> },
+        { key: 'certificate', header: 'Certificate', defaultWidth: 200, exportValue: (r) => r.issuedCertificateSerial || '',
+            render: (r) => r.issuedCertificateSerial
+                ? <Link to={`/certificates/${r.issuedCertificateSerial}`} className="data-mono text-accent-ink hover:underline truncate">{r.issuedCertificateSerial}</Link>
+                : <span className="text-xs text-ink-muted">-</span> },
+        { key: 'ca', header: 'CA', defaultWidth: 160, exportValue: (r) => r.certificateAuthorityName || '', render: (r) => <span className="text-xs text-ink-muted">{r.certificateAuthorityName || '-'}</span> },
+        { key: 'submitted', header: 'Submitted', defaultWidth: 140, dateTime: true, exportValue: (r) => r.submittedAt, render: (r) => <span className="text-xs text-ink-muted">{listDate(r.submittedAt, now)}</span> },
+    ];
 
     return (
         <DetailPage
             breadcrumbs={[{ label: 'Users', to: '/users' }, { label: user.username }]}
             title={user.username}
-            status={<StatusBadge status={user.isLocked ? 'locked' : (isActive ? 'active' : 'disabled')} />}
-            subtitle={user.email}
+            status={<StatusBadge status={userStatus(user, now)} label={user.isLocked ? 'Locked' : lockedOut(user, now) ? 'Locked out' : undefined} />}
+            subtitle={fullName(user) !== '-' ? fullName(user) : undefined}
             backTo="/users"
-            editable
-            actions={
-                <div className="flex items-center gap-2 flex-wrap">
-                    <button onClick={resetPassword} disabled={currentSource === PasswordSource.Directory}
-                        title={currentSource === PasswordSource.Directory ? 'This account’s password is checked by the directory only. Reset it there, or set the password source to Local first.' : 'Reset this user’s password'}
-                        className={actionButton}>Reset Password</button>
-                    <button onClick={resetMfa} className={actionButton}>Reset MFA</button>
-                    {user.isActive !== false
-                        ? <button onClick={disableAccount} disabled={!canDisable} title={isSelf ? 'You cannot disable your own account' : !canDisable ? 'Cannot disable — no other system admins exist' : 'Disable this account'} className={actionButton}>Disable Account</button>
-                        : <button onClick={enableAccount} className={actionButton}>Enable Account</button>}
-                    <button onClick={deleteUser} disabled={isSelf} title={isSelf ? 'You cannot delete your own account' : 'Delete this user'} className={actionButtonDanger}>Delete User</button>
-                </div>
-            }
+            editable={!!actions?.edit.allowed}
+            onSave={handleSave}
+            onCancel={() => setForm(editFormOf(user))}
+            saveDisabled={!dirty || !form.username.trim() || !form.email.trim()}
         >
             {(mode) => (<>
-                <DetailSection title="User">
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
-                        <DetailField label="Username" value={user.username} />
-                        <DetailField label="Email" value={user.email} />
-                        <DetailField label="Active" value={isActive ? 'Yes' : 'No'} />
-                        <DetailField label="Locked" value={user.isLocked ? 'Yes' : 'No'} />
-                        <DetailField label="Created" value={formatDate(user.createdAt)} />
-                        <DetailField label="Last Login" value={formatDate(user.lastLogin || user.lastLoginAt)} />
-                        <DetailField label="Failed Logins" value={user.failedLoginCount} />
-                        <DetailField label="Password source" value={PASSWORD_SOURCE_TEXT[currentSource].label} />
-                    </div>
-                    {mode === 'edit' && (
-                        <div className="mt-3 pt-3 border-t border-line">
-                            <label htmlFor="password-source" className={labelClass}>Password source</label>
-                            <div className="flex items-center gap-2 flex-wrap">
-                                <select id="password-source" aria-describedby="password-source-hint"
-                                    value={selectedSource} disabled={isSelf || sourceBusy}
-                                    onChange={(e) => setPendingSource(e.target.value as PasswordSource)}
-                                    className={inputClassNarrow}>
+                {mode === 'view' ? (
+                    <DetailSection title="Account">
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
+                            <DetailField label="Username" value={user.username} />
+                            <DetailField label="Email" value={user.email || '-'} />
+                            <DetailField label="Full name" value={fullName(user)} />
+                            <DetailField label="Status" value={statusText} />
+                            <DetailField label="Created" value={listDate(user.createdAt, now)} />
+                            <DetailField label="Password source" value={PASSWORD_SOURCE_TEXT[accountPasswordSource(user)].label} />
+                        </div>
+                        {actions && (
+                            <div className="mt-4 pt-3 border-t border-line">
+                                <AccountActions user={user} only={['unlock', 'enable', 'disable', 'resetPassword', 'resetMfa']}
+                                    onChanged={() => setRefresh((r) => r + 1)} />
+                                {actions.edit.reason && <FieldHint>Edit: {actions.edit.reason}</FieldHint>}
+                            </div>
+                        )}
+                    </DetailSection>
+                ) : (
+                    <DetailSection title="Edit account">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-3xl">
+                            <div>
+                                <label htmlFor="user-username" className={labelClass}>Username</label>
+                                <input id="user-username" type="text" maxLength={255} value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} className={inputClass} />
+                            </div>
+                            <div>
+                                <label htmlFor="user-email" className={labelClass}>Email</label>
+                                <input id="user-email" type="email" maxLength={255} value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className={inputClass} />
+                            </div>
+                            <div>
+                                <label htmlFor="user-first" className={labelClass}>First name</label>
+                                <input id="user-first" type="text" maxLength={255} value={form.firstName} onChange={(e) => setForm({ ...form, firstName: e.target.value })} className={inputClass} />
+                            </div>
+                            <div>
+                                <label htmlFor="user-last" className={labelClass}>Last name</label>
+                                <input id="user-last" type="text" maxLength={255} value={form.lastName} onChange={(e) => setForm({ ...form, lastName: e.target.value })} className={inputClass} />
+                            </div>
+                            <div>
+                                <label htmlFor="password-source" className={labelClass}>Password source</label>
+                                <select id="password-source" aria-describedby="password-source-hint" value={form.passwordSource} disabled={isSelf}
+                                    onChange={(e) => setForm({ ...form, passwordSource: e.target.value as PasswordSource })} className={inputClass}>
                                     {PASSWORD_SOURCES.map((s) => <option key={s} value={s}>{PASSWORD_SOURCE_TEXT[s].label}</option>)}
                                 </select>
-                                <button onClick={savePasswordSource} disabled={isSelf || sourceBusy || selectedSource === currentSource}
-                                    className={actionButtonPrimary}>
-                                    {sourceBusy ? 'Saving…' : 'Save'}
-                                </button>
-                                {selectedSource !== currentSource && (
-                                    <button onClick={() => setPendingSource(null)} disabled={sourceBusy} className={actionButton}>Reset</button>
-                                )}
+                                <FieldHint id="password-source-hint">
+                                    {isSelf ? 'You cannot change your own password source; another administrator can.' : PASSWORD_SOURCE_TEXT[form.passwordSource as PasswordSource].hint}
+                                </FieldHint>
                             </div>
-                            <FieldHint id="password-source-hint">
-                                {isSelf
-                                    ? 'You cannot change your own password source; another administrator can.'
-                                    : PASSWORD_SOURCE_TEXT[selectedSource].hint}
-                            </FieldHint>
+                            <div className="self-center">
+                                <ToggleField label="Password never expires" checked={form.passwordNeverExpires}
+                                    onChange={(v) => setForm({ ...form, passwordNeverExpires: v })}
+                                    description="Exempts this account from the password policy's maximum age." />
+                            </div>
+                        </div>
+                        {actions?.edit.opensCeremony && <FieldHint tone="info">This account is privileged: a change to its username, email, password source or expiry opens a ceremony for approval.</FieldHint>}
+                    </DetailSection>
+                )}
+
+                <DetailSection title="Sign-in">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
+                        <DetailField label="Last sign-in" value={user.lastLoginAt ? listDate(user.lastLoginAt, now) : 'Never'} />
+                        {signIn ? (<>
+                            <DetailField label="Failed sign-ins since then" value={String(user.failedLoginAttempts ?? 0)} />
+                            <DetailField label="Second factor" value={signIn.authenticatorApps + signIn.securityKeys === 0 ? 'None enrolled'
+                                : [signIn.authenticatorApps ? `${signIn.authenticatorApps} authenticator app${signIn.authenticatorApps === 1 ? '' : 's'}` : '',
+                                    signIn.securityKeys ? `${signIn.securityKeys} security key${signIn.securityKeys === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ')} />
+                            <DetailField label="Client certificates" value={String(signIn.clientCertificates)} />
+                            <DetailField label="Active sessions" value={String(signIn.activeSessions)} />
+                            <DetailField label="Password last changed" value={signIn.passwordChangedAt ? listDate(signIn.passwordChangedAt, now) : 'Not since the account was created'} />
+                        </>) : null}
+                        <DetailField label="Password expires" value={passwordExpiryText(user, now, (d) => listDate(d, now))} />
+                        <DetailField label="Must change password at next sign-in" value={user.passwordChangeOnNextLogon ? 'Yes' : 'No'} />
+                        {lockedOut(user, now) && <DetailField label="Locked out until" value={listDate(user.lockoutEndUtc!, now)} />}
+                    </div>
+                    {!user.signInFactsShown && (
+                        <FieldHint>Second factors, sessions, failed sign-ins and lockouts are shown only to those who administer this account.</FieldHint>
+                    )}
+                </DetailSection>
+
+                <DetailSection title="Groups">
+                    <div className="space-y-3">
+                        {isSelf && <p className="text-xs text-ink-muted">You cannot change your own groups; another administrator can.</p>}
+                        {addingGroups && (
+                            <div className="bg-sunken border border-line rounded p-3 space-y-3 max-w-2xl">
+                                <SearchPickList label="Groups to add" options={groupOptions} selected={groupsToAdd} onChange={setGroupsToAdd}
+                                    placeholder="Search groups, spaces or CAs" empty="No other group you can see." />
+                                {batchTooLarge(groupsToAdd.length) && <FieldHint tone="warn">{batchTooLarge(groupsToAdd.length)}</FieldHint>}
+                                <div className="flex gap-2">
+                                    <button type="button" onClick={addGroups} disabled={groupsToAdd.length === 0 || !!batchTooLarge(groupsToAdd.length)} className={actionButtonPrimary}>
+                                        Add to {groupsToAdd.length || ''} {groupsToAdd.length === 1 ? 'group' : 'groups'}
+                                    </button>
+                                    <button type="button" onClick={() => { setAddingGroups(false); setGroupsToAdd([]); }} className={actionButton}>Cancel</button>
+                                </div>
+                            </div>
+                        )}
+                        {groupProblems.length > 0 && (
+                            <InlineNotice severity="warning" onDismiss={() => setGroupProblems([])} notice={{ title: 'Some changes did not apply', items: groupProblems }} />
+                        )}
+                        <DataTable<any>
+                            tableId="user-groups"
+                            rows={userGroups}
+                            rowKey={(g) => g.groupId}
+                            columns={groupColumns}
+                            empty={`${user.username} is in no group you can see.`}
+                            selectable={canChangeAnyGroup}
+                            rowSelectable={(g) => mayChange(g.groupId)}
+                            bulkActions={canChangeAnyGroup ? groupActions : undefined}
+                            toolbarAction={canChangeAnyGroup ? <NewButton label="Add" what="to groups" open={addingGroups} onClick={() => { setAddingGroups(!addingGroups); setGroupsToAdd([]); }} /> : undefined}
+                            exportFileName={`user-groups-${user.username}`}
+                        />
+                    </div>
+                </DetailSection>
+
+                <DetailSection title="What this account can do">
+                    {accessError && <InlineNotice notice={accessError} />}
+                    {!access && !accessError && <p className="text-sm text-ink-muted">Loading…</p>}
+                    {access && (
+                        <div className="space-y-5">
+                            {access.groups.length === 0 && access.directRoles.length === 0 && access.directGrants.length === 0 && (
+                                <p className="text-sm text-ink-muted">Nothing you can see: the account holds no group, role or capability inside your view.</p>
+                            )}
+                            {everythingThrough.length > 0 && (
+                                <p className="text-sm text-ink">
+                                    <span className="font-semibold">Everything, on every CA</span>, through {everythingThrough.map((g, i) => (
+                                        <React.Fragment key={g.groupId}>
+                                            {i > 0 && (i === everythingThrough.length - 1 ? ' and ' : ', ')}
+                                            <Link to={`/groups/${g.groupId}`} className="text-accent-ink hover:underline">{g.displayName}</Link>
+                                        </React.Fragment>
+                                    ))}: {everythingThrough.length === 1 ? 'a system group that holds' : 'system groups that hold'} instance administration.
+                                </p>
+                            )}
+                            {access.groups.map((g) => <GroupAccessSection key={g.groupId} group={g} />)}
+                            {access.directRoles.map((r) => (
+                                <div key={r.assignmentId} className="space-y-2">
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                        <h4 className="text-sm font-semibold text-ink">
+                                            Role {can(Capabilities.SystemManage) ? <Link to={`/roles/${r.roleId}`} className="text-accent-ink hover:underline">{r.name}</Link> : r.name}, assigned directly
+                                            <span className="ml-2 font-normal text-xs text-ink-muted">{scopeText(r.appliesTo)}</span>
+                                        </h4>
+                                        {can(Capabilities.SystemManage) && (
+                                            <button type="button" onClick={() => removeDirectRole(r.assignmentId, r.name)} className={actionButton}>Remove</button>
+                                        )}
+                                    </div>
+                                    <AccessSummary holdings={r.capabilities} showSources={false} empty="The role holds no capability." />
+                                </div>
+                            ))}
+                            {access.directRoles.length > 0 && (
+                                <FieldHint>Roles reach people through groups. A role assigned to the account directly was made through the API; give the role to a group instead.</FieldHint>
+                            )}
+                            {access.directGrants.length > 0 && (
+                                <div className="space-y-2">
+                                    <h4 className="text-sm font-semibold text-ink">Granted directly</h4>
+                                    <ul className={CAPABILITY_LIST_CLASS}>
+                                        {access.directGrants.map((d) => (
+                                            <li key={d.grantId} className={CAPABILITY_ROW_CLASS}>
+                                                <span className="text-ink">{d.capability.label}</span>
+                                                <span className="text-xs text-ink-muted">{scopeText(d.appliesTo)}; {d.capability.sources.map(sourceText).join('; ')}</span>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                </div>
+                            )}
                         </div>
                     )}
                 </DetailSection>
 
+                {canSeeCertificates && (
+                    <DataTable<any>
+                        tableId="user-certificate-requests"
+                        title="X.509 certificates and requests"
+                        rows={requestRows}
+                        rowKey={(r) => r.requestId}
+                        loading={requests === null && !requestsError}
+                        error={requestsError}
+                        columns={requestColumns}
+                        empty={`${user.username} made no certificate request on a CA you can see.`}
+                        exportFileName={`certificate-requests-${user.username}`}
+                    />
+                )}
+
+                {canAnywhere(Capabilities.UserManage) && <SshUserLoginNames user={{ id: user.id, username: user.username }} />}
+
                 <DetailSection title="Badges">
                     <p className="text-xs text-ink-muted mb-3">
-                        Badges this user can wear. Each keeps a subset of the grant sources they already hold; issuing one hands
-                        them a narrowed way of working without changing their grants.
+                        A badge lets {user.username} work with only some of what they hold, such as one group's rights. It never adds anything.
                     </p>
                     <AccessBadgesPanel basePath={`/api/v1/admin/users/${id}/badges`} embedded stepUp={{ operation: StepUpOps.ManageUserBadge, targetId: id! }} />
                 </DetailSection>
 
-                <DetailSection title={`Groups (${userGroups.length})`}>
-                    {mode === 'view' ? (<>
-                        {renderGroups()}
-                        <p className="text-[11px] text-ink-muted mt-2">Switch to Edit to add or remove groups.</p>
-                    </>) : (
-                        <div className="space-y-3">
-                            <div>
-                                <div className="text-[11px] font-semibold text-ink-muted mb-1">Current groups — click to mark for removal</div>
-                                <div className="flex gap-2 flex-wrap">
-                                    {userGroups.length === 0 && <span className="text-xs text-ink-muted">No groups assigned</span>}
-                                    {userGroups.map((g: any) => {
-                                        const staged = pendingRemove.includes(g.groupId);
-                                        return (
-                                            <button key={g.groupId} type="button" onClick={() => toggleRemove(g.groupId)}
-                                                title={staged ? 'Marked for removal — click to keep' : 'Click to remove'}
-                                                className={`inline-flex items-center gap-1 px-2 py-1 text-xs rounded border transition-colors ${staged ? 'line-through opacity-70 bg-crit-soft text-crit border-crit/40' : 'bg-sunken text-ink border-line-strong hover:bg-hover'}`}>
-                                                {g.displayName || g.groupName}
-                                                <span className="opacity-70">{staged ? '↺' : '×'}</span>
-                                            </button>
-                                        );
-                                    })}
-                                </div>
-                            </div>
-                            {availableGroups.length > 0 && (
-                                <div>
-                                    <div className="text-[11px] font-semibold text-ink-muted mb-1">Add to groups</div>
-                                    <div className="flex gap-2 flex-wrap">
-                                        {availableGroups.map((g: any) => {
-                                            const staged = pendingAdd.includes(g.id);
-                                            return (
-                                                <button key={g.id} type="button" onClick={() => toggleAdd(g.id)}
-                                                    className={`px-2 py-1 text-xs rounded border transition-colors ${staged ? 'bg-ok-soft text-ok border-ok/40' : 'bg-sunken text-ink-muted border-line-strong hover:bg-hover'}`}>
-                                                    {staged ? '✓ ' : '+ '}{g.displayName || g.name}
-                                                </button>
-                                            );
-                                        })}
-                                    </div>
-                                </div>
-                            )}
-                            <div className="flex items-center gap-2 pt-1 flex-wrap">
-                                <button onClick={applyGroupChanges} disabled={groupBusy || (pendingAdd.length === 0 && pendingRemove.length === 0)}
-                                    className={actionButtonPrimary}>
-                                    {groupBusy ? 'Applying…' : `Apply changes (+${pendingAdd.length} / −${pendingRemove.length})`}
-                                </button>
-                                {(pendingAdd.length > 0 || pendingRemove.length > 0) && (
-                                    <button onClick={resetStaging} disabled={groupBusy} className={actionButton}>Reset</button>
-                                )}
-                                <span className="text-[10px] text-ink-muted">One MFA prompt; each privileged group change starts its own ceremony.</span>
-                            </div>
+                {actions && (
+                    <DetailSection title="Delete account">
+                        <div className="space-y-2">
+                            <p className="text-xs text-ink-muted">Deleting cannot be undone. Disabling keeps the account and its history and can be reversed.</p>
+                            <AccountActions user={user} only={['delete']} onChanged={() => setRefresh((r) => r + 1)} onDeleted={() => navigate('/users')} />
                         </div>
-                    )}
-                </DetailSection>
-
-                {canAnywhere(Capabilities.UserManage) && <SshUserLoginNames user={{ id: user.id, username: user.username }} />}
+                    </DetailSection>
+                )}
 
                 <ConfirmModal
                     isOpen={!!confirm}
                     title={confirm?.title || ''}
                     message={confirm?.message || ''}
                     confirmLabel={confirm?.confirmLabel || 'Confirm'}
+                    tone="warn"
                     loading={confirmLoading}
                     onConfirm={async () => {
                         if (!confirm) return;
                         setConfirmLoading(true);
                         try { await confirm.action(); }
-                        catch (err: any) { if (err.message !== 'Step-up MFA cancelled') showToast('error', err.message || 'Operation failed'); }
+                        catch (err: any) { if (err.message !== STEP_UP_CANCELLED) showToast('error', errorNotice(err, 'The change was not made') ?? 'The change was not made'); }
                         finally { setConfirmLoading(false); setConfirm(null); }
                     }}
                     onCancel={() => setConfirm(null)}
                 />
-                <TemporaryPasswordModal password={temporaryPassword} username={user.username} onClose={() => setTemporaryPassword(null)} />
             </>)}
         </DetailPage>
     );

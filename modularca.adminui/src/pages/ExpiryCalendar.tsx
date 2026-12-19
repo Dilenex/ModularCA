@@ -1,20 +1,20 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { InlineNotice } from '@shared/components/InlineNotice';
-import { FilterBar, FilterField, filterControlClass } from '@shared/components/FilterBar';
+import { filterControlClass } from '@shared/components/FilterBar';
 import { ToggleField } from '@shared/components/forms';
 import { errorNotice } from '@shared-auth/api/notices';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { apiGet } from '../api/client';
 import { useScope } from '../context/ScopeContext';
-import { actionButton, actionButtonPrimary } from '@shared/components/actionButtons';
+import { actionButton } from '@shared/components/actionButtons';
 import { expiryWindowCaption } from './certReports';
 import { browserTimeZone, dayBoundParam, localDayOf, monthDays, retryWithoutTimeZone, timeZoneFallbackNotice } from './localDays';
 import { localDay } from './listDisplay';
 import {
-    BAR_LABEL_LINE_PX, CALENDAR_TO_BARS, MIN_BAR_ROW_PX, RANGE_OPTIONS, addMonths, barLabel, certificateListForDays, dayLabel, daysIn, defaultRange,
-    monthCells, monthName, monthOf, moveDayFocus, nextExpiryParams, niceScale, periodOf, readCalendarAddress, scalePercent,
-    shortMonthName, sumCounts, visibleCounts, windowMonths, writeCalendarAddress,
+    BAR_LABEL_LINE_PX, CALENDAR_TO_BARS, DAY_CELL_HEIGHT, MIN_BAR_ROW_PX, RANGE_OPTIONS, addMonths, barLabel, certificateListForDays, dayLabel, daysIn, defaultRange,
+    monthCells, monthName, monthOf, monthYearName, moveDayFocus, nextExpiryMonth, nextExpiryParams, niceScale, periodOf, readCalendarAddress, scalePercent,
+    shortMonthName, sumCounts, tileRowLabel, visibleCounts, windowMonths, writeCalendarAddress,
     type CalendarAddress, type ExpiryCounts, type YearMonth,
 } from './expiryCalendarView';
 
@@ -186,49 +186,51 @@ const ExpiryCalendar: React.FC = () => {
     const firstDate = rows.length > 0 ? new Date(rows[0].month.year, rows[0].month.month - 1, 1) : now;
     const lastDate = new Date(lastMonth.year, lastMonth.month - 1, 1);
     const columns = { '--expiry-columns': `${CALENDAR_TO_BARS[0]}fr ${CALENDAR_TO_BARS[1]}fr` } as React.CSSProperties;
+    // The month shown has nothing expiring while a later month of the range has: the calendar's header links to it.
+    const shownTotal = visibleCounts(bucketMap.get(selectedPeriod), showRevoked).total;
+    const nextMonth = loading || error ? null : nextExpiryMonth(selected, shownTotal, rows);
 
     return (
         <div className="p-3 sm:p-6 space-y-4">
-            <div className="flex items-end justify-between flex-wrap gap-4">
-                <div>
-                    <h1 className="text-xl font-semibold text-ink">Expiry Calendar</h1>
-                    <p className="text-sm text-ink-muted mt-1">When certificates expire, by day and by month, so that a busy renewal period shows up early.</p>
-                </div>
-                <FilterBar>
-                    <FilterField label="Range">
-                        <select value={String(range)} onChange={(e) => setAddress({ range: e.target.value === 'all' ? 'all' : Number(e.target.value) })} className={filterControlClass}>
+            {/* The title, then one line: what the page counts, with the controls that change it. */}
+            <div>
+                <h1 className="text-xl font-semibold text-ink">Expiry Calendar</h1>
+                <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-2">
+                    <p className="text-sm text-ink-muted">{expiryWindowCaption(firstDate, lastDate, range === 'all')}</p>
+                    <label className="inline-flex items-center gap-2 text-sm text-ink-muted">
+                        Range
+                        <select value={String(range)} onChange={(e) => setAddress({ range: e.target.value === 'all' ? 'all' : Number(e.target.value) })} className={`${filterControlClass} py-1`}>
                             {RANGE_OPTIONS.map((o) => <option key={String(o.value)} value={String(o.value)}>{o.label}</option>)}
                         </select>
-                    </FilterField>
-                    <div className="pb-2">
-                        <ToggleField label="Show revoked" checked={showRevoked} onChange={(v) => setAddress({ showRevoked: v })} />
-                    </div>
-                </FilterBar>
+                    </label>
+                    <ToggleField label="Show revoked" checked={showRevoked} onChange={(v) => setAddress({ showRevoked: v })} />
+                </div>
             </div>
 
-            {/* Summary tiles for the months the bars show: certificates expiring in them, not the instance's totals. */}
-            {!loading && !error && (
-                <div className="space-y-2">
-                    <p className="text-xs text-ink-muted">{expiryWindowCaption(firstDate, lastDate, range === 'all')}</p>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                        {tiles.map((t) => (
-                            <div key={t.label} className={`bg-raised border rounded-lg px-4 py-2 ${t.emphasis ? 'border-warn' : 'border-line'}`}>
-                                <div className="flex items-center gap-2 text-xs text-ink-muted">
-                                    <span className={`w-2.5 h-2.5 rounded ${t.dot} inline-block`} aria-hidden="true"></span>{t.label}
-                                </div>
-                                <div className="text-xl font-bold text-ink">{t.value}</div>
-                            </div>
-                        ))}
-                    </div>
-                </div>
-            )}
+            {loading && <div className="p-4 text-sm text-ink-muted">Loading expiry data…</div>}
+            {error && <div className="max-w-4xl"><InlineNotice notice={error} /></div>}
+            {zoneNotice && <div className="max-w-4xl"><InlineNotice notice={{ severity: 'info', detail: zoneNotice }} /></div>}
 
-            {loading && <div className="p-4 text-sm text-ink-muted text-center">Loading expiry data…</div>}
-            {error && <InlineNotice notice={error} />}
-            {zoneNotice && <InlineNotice notice={{ severity: 'info', detail: zoneNotice }} />}
-
+            {/* Two rows on one grid, so the tiles end where the calendar does: the tiles over the calendar,
+                then the calendar beside the bars. */}
             {!loading && !error && (
                 <div className="grid grid-cols-1 gap-4 lg:[grid-template-columns:var(--expiry-columns)]" style={columns}>
+                    <section aria-labelledby="expiry-tiles-title" className="space-y-1.5 lg:col-start-1">
+                        {/* They count the certificates expiring in the months the bars show, not the instance's totals. */}
+                        <h2 id="expiry-tiles-title" className="label-caps text-ink-muted">{tileRowLabel(range)}</h2>
+                        <div className={`grid grid-cols-2 gap-3 ${tiles.length === 4 ? 'sm:grid-cols-4' : 'sm:grid-cols-3'}`}>
+                            {tiles.map((t) => (
+                                <div key={t.label} className={`bg-raised border rounded-lg px-4 py-2 ${t.emphasis ? 'border-warn' : 'border-line'}`}>
+                                    <div className="flex items-center gap-2 text-xs text-ink-muted">
+                                        <span className={`w-2.5 h-2.5 rounded ${t.dot} inline-block`} aria-hidden="true"></span>{t.label}
+                                    </div>
+                                    <div className="text-xl font-bold text-ink">{t.value}</div>
+                                </div>
+                            ))}
+                        </div>
+                    </section>
+                    <div className="hidden lg:block" aria-hidden="true" />
+
                     <MonthGrid
                         month={selected}
                         buckets={dayBuckets}
@@ -236,6 +238,7 @@ const ExpiryCalendar: React.FC = () => {
                         error={dayError}
                         showRevoked={showRevoked}
                         now={now}
+                        nextMonth={nextMonth}
                         onMonth={(m) => setAddress({ month: m })}
                         onDay={(day) => navigate(certificateListForDays(day, day, showRevoked))}
                         onViewMonth={() => {
@@ -274,8 +277,8 @@ const ExpiryCalendar: React.FC = () => {
                                                 <li key={periodOf(m)} className="flex" style={{ flex: '1 0 auto', minHeight: MIN_BAR_ROW_PX }}>
                                                     <button type="button" onClick={() => setAddress({ month: m })} aria-label={barLabel(m, c, showRevoked)} aria-pressed={isSelected}
                                                         title={barLabel(m, c, showRevoked)} style={{ lineHeight: `${BAR_LABEL_LINE_PX}px` }}
-                                                        className={`w-full flex items-stretch gap-1 rounded px-0.5 transition-colors hover:bg-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${isSelected ? 'bg-sunken' : ''}`}>
-                                                        <span className={`w-11 shrink-0 self-center text-[11px] text-right whitespace-nowrap ${isCurrent ? 'text-accent-ink font-semibold' : 'text-ink-muted'}`}>{shortMonthName(m)}</span>
+                                                        className={`w-full flex items-stretch gap-1 rounded px-0.5 transition-colors hover:bg-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${isSelected ? 'bg-sunken ring-1 ring-accent' : ''}`}>
+                                                        <span className={`w-11 shrink-0 self-center text-[11px] text-right whitespace-nowrap ${isCurrent ? 'text-ink font-semibold' : 'text-ink-muted'}`}>{shortMonthName(m)}</span>
                                                         <span className="relative flex-1 border-l border-line-strong" aria-hidden="true">
                                                             {scale.ticks.slice(1).map((t) => (
                                                                 <span key={t} className="absolute inset-y-0 border-l border-line" style={{ left: seg(t) }} />
@@ -318,6 +321,9 @@ const ExpiryCalendar: React.FC = () => {
 // ── month grid ─────────────────────────────────────────────────────────────
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
+/** Today's day number: a neutral filled disc, apart from teal (the day in focus) and the status colors of the counts. */
+const TODAY_MARKER = 'inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1 rounded-full bg-ink text-raised font-semibold text-[11px]';
+
 interface MonthGridProps {
     month: YearMonth;
     buckets: Bucket[] | null;
@@ -325,6 +331,8 @@ interface MonthGridProps {
     error: NoticeInput | null;
     showRevoked: boolean;
     now: Date;
+    /** The next month of the range with an expiry, when the month shown has none; null otherwise. */
+    nextMonth: YearMonth | null;
     onMonth: (m: YearMonth | null) => void;
     /** A local day, yyyy-MM-dd. */
     onDay: (day: string) => void;
@@ -332,10 +340,11 @@ interface MonthGridProps {
 }
 
 /**
- * The month's days, six weeks tall whatever the month, each with the number of certificates that
- * expire on it. The days are one tab stop: the arrow keys, Home and End move between them.
+ * The month's days, six weeks tall whatever the month and as tall as the window allows, each with
+ * the number of certificates that expire on it. The days are one tab stop: the arrow keys, Home and
+ * End move between them. Today has its own marker; teal is the day in focus.
  */
-const MonthGrid: React.FC<MonthGridProps> = ({ month, buckets, loading, error, showRevoked, now, onMonth, onDay, onViewMonth }) => {
+const MonthGrid: React.FC<MonthGridProps> = ({ month, buckets, loading, error, showRevoked, now, nextMonth, onMonth, onDay, onViewMonth }) => {
     const dayMap = useMemo(() => {
         const m = new Map<number, ExpiryCounts>();
         (buckets ?? []).forEach((b) => m.set(b.day, visibleCounts(b, showRevoked)));
@@ -368,10 +377,16 @@ const MonthGrid: React.FC<MonthGridProps> = ({ month, buckets, loading, error, s
                     <h2 id="expiry-month-title" className="text-sm font-semibold text-ink min-w-[9rem] text-center">{monthName(month)}</h2>
                     <button type="button" className={navButton} onClick={() => onMonth(addMonths(month, 1))} aria-label="Next month">›</button>
                     <span className="text-xs text-ink-muted ml-1">{loading || error ? '' : `${monthTotal} expiring`}</span>
+                    {nextMonth && (
+                        <button type="button" onClick={() => onMonth(nextMonth)} className="text-xs text-accent-ink hover:underline ml-1">
+                            Next expiry: {monthYearName(nextMonth)}
+                        </button>
+                    )}
                 </div>
                 <div className="flex items-center gap-2">
                     {!isCurrentMonth && <button type="button" onClick={() => onMonth(null)} className={actionButton}>This month</button>}
-                    <button type="button" onClick={onViewMonth} className={actionButtonPrimary}>Open in Leaf Certificates</button>
+                    {/* A link to another page, so outlined; offered only for a month with something to open. */}
+                    {!loading && !error && monthTotal > 0 && <button type="button" onClick={onViewMonth} className={actionButton}>Open in Leaf Certificates</button>}
                 </div>
             </div>
 
@@ -380,9 +395,10 @@ const MonthGrid: React.FC<MonthGridProps> = ({ month, buckets, loading, error, s
             <div className="grid grid-cols-7 gap-1 mb-1" aria-hidden="true">
                 {WEEKDAYS.map((w) => <div key={w} className="text-[11px] text-center text-ink-muted font-medium">{w}</div>)}
             </div>
-            <div className="grid grid-cols-7 gap-1" role="group" aria-label={`Days of ${monthName(month)}`} aria-busy={loading}>
+            <div className="grid grid-cols-7 gap-1" role="group" aria-label={`Days of ${monthName(month)}`} aria-busy={loading}
+                style={{ gridAutoRows: DAY_CELL_HEIGHT }}>
                 {cells.map((d, i) => {
-                    if (d === null) return <div key={`b${i}`} className="h-11" aria-hidden="true" />;
+                    if (d === null) return <div key={`b${i}`} aria-hidden="true" />;
                     const date = new Date(month.year, month.month - 1, d);
                     const c = dayMap.get(d) ?? visibleCounts(null, showRevoked);
                     const has = !loading && c.total > 0;
@@ -397,17 +413,21 @@ const MonthGrid: React.FC<MonthGridProps> = ({ month, buckets, loading, error, s
                             onFocus={() => setFocusDay(d)}
                             onKeyDown={(e) => onKeyDown(e, d)}
                             onClick={() => { if (has) onDay(localDayOf(date)); }}
-                            className={`relative h-11 rounded border flex items-center justify-end px-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent
-                                ${isToday ? 'border-accent ring-1 ring-accent' : 'border-line'}
+                            className={`relative h-full rounded border border-line flex items-end justify-end p-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent
                                 ${has ? 'cursor-pointer hover:bg-hover' : 'cursor-default'}`}>
-                            <span className={`text-[11px] absolute top-1 left-1.5 ${has ? 'text-ink' : 'text-ink-faint'}`}>{d}</span>
+                            <span className={`absolute top-1 left-1 text-[11px] ${isToday ? TODAY_MARKER : `px-0.5 ${has ? 'text-ink' : 'text-ink-faint'}`}`}>{d}</span>
                             {has && (
-                                <span className={`min-w-[1.4rem] px-1.5 py-0.5 rounded text-[11px] font-semibold text-on-accent text-center ${cellColor(c)}`}>{c.total}</span>
+                                <span className={`min-w-[1.6rem] px-1.5 py-0.5 rounded text-xs font-semibold text-on-accent text-center tabular-nums ${cellColor(c)}`}>{c.total.toLocaleString('en-US')}</span>
                             )}
                         </button>
                     );
                 })}
             </div>
+            {isCurrentMonth && (
+                <p className="mt-2 flex items-center gap-1.5 text-[11px] text-ink-muted">
+                    <span className={TODAY_MARKER} aria-hidden="true">{now.getDate()}</span> Today
+                </p>
+            )}
         </section>
     );
 };

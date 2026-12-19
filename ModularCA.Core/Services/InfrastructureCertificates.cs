@@ -59,4 +59,28 @@ public sealed class InfrastructureCertificates
 
         return new InfrastructureCertificates(certificateIds, profileIds);
     }
+
+    /// <summary>
+    /// How many of <paramref name="certificates"/> are a CA's service certificates (OCSP responder,
+    /// timestamp signer, CMP signer), by the same two facts as <see cref="LoadAsync"/>, in one
+    /// query: the request that issued it is flagged, or its profile is a seeded infrastructure
+    /// profile. The console's own Web TLS certificate, whose request is flagged too, is not counted.
+    /// </summary>
+    /// <param name="db">The database.</param>
+    /// <param name="certificates">The certificates to count among, already scoped.</param>
+    /// <param name="ct">Cancels the read.</param>
+    public static Task<int> CountServiceCertificatesAsync(
+        ModularCADbContext db, IQueryable<CertificateEntity> certificates, CancellationToken ct = default)
+    {
+        var names = InfrastructureCertProfiles.All.Select(role => role.DefaultProfileName).ToList();
+        var flagged = db.CertificateRequests.IgnoreQueryFilters().AsNoTracking()
+            .Where(r => r.IsInfrastructureCert && r.IssuedCertificateId != null
+                && (r.CertProfile == null || r.CertProfile.Name != Shared.Utils.SystemCertProfiles.WebTls))
+            .Select(r => r.IssuedCertificateId!.Value);
+        var profiles = db.CertProfiles.IgnoreQueryFilters().AsNoTracking()
+            .Where(p => names.Contains(p.Name))
+            .Select(p => p.Id);
+        return certificates.CountAsync(c => flagged.Contains(c.CertificateId)
+            || (c.CertProfileId != null && profiles.Contains(c.CertProfileId.Value)), ct);
+    }
 }

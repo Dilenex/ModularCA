@@ -25,6 +25,7 @@ export const Capabilities = {
     TokenManage: 'token.manage',
     CaView: 'ca.view',
     CaManage: 'ca.manage',
+    CaApprove: 'ca.approve',
     GroupView: 'group.view',
     GroupManage: 'group.manage',
     UserManage: 'user.manage',

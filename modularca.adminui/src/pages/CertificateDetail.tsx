@@ -20,8 +20,11 @@ import { type CeremonyRefusal, readCeremonyRefusal } from './ceremonyRefusal';
 import { CeremonyRefusalNotice } from '../components/CeremonyRefusalNotice';
 import { caServiceReissueLink, caServiceRoleLabel } from './caDetailTabs';
 import { localDay } from './listDisplay';
+import { certificateTabTitle, useRecordTitle } from '../hooks/useRecordTitle';
 import { ReplacementFailedError, ServiceRevocationSection, useReplaceBeforeRevoke } from '../components/ServiceCertificateRevocation';
-import { REPLACEMENT_FAILED, replacedAndRevokedText } from './serviceCertRevocation';
+import { REPLACEMENT_FAILED, mayChangeRevocation, replacedAndRevokedText } from './serviceCertRevocation';
+import { useScope } from '../context/ScopeContext';
+import { CA_MANAGE } from '../gates';
 import { canReissue, capitalize, channelNote, expiryHandling, expiryHandlingNote, expiryLevel, expiryPhrase, expiryState, isRestoredFromJournal, lifecycleTone, neverWarns, RESTORED_FROM_JOURNAL_NOTICE, toneBannerClass, toneTextClass } from './certLifecycle';
 
 function formatDate(d: string | null) {
@@ -100,6 +103,8 @@ const CertificateDetail: React.FC = () => {
     const navigate = useNavigate();
     const { requireStepUp } = useStepUp();
     const { showToast } = useToast();
+    // A CA's own certificates are its business: revoking one, or replacing a service certificate on the CA's page, needs ca.manage.
+    const managesCas = useScope().allows(CA_MANAGE);
     const [holdBusy, setHoldBusy] = useState(false);   // declared with the other hooks, above the early returns
 
     const [cert, setCert] = useState<any | null>(null);
@@ -290,6 +295,8 @@ const CertificateDetail: React.FC = () => {
         if (serviceRevocation.replacedSerial !== null) setRefresh((r) => r + 1);
     };
 
+    useRecordTitle(certificateTabTitle(cert));
+
     if (loading) return <div className="p-6 text-sm text-ink-muted">Loading…</div>;
     if (error) return (
         <div className="p-6 space-y-3">
@@ -308,7 +315,10 @@ const CertificateDetail: React.FC = () => {
     // Certificate Hold (RFC 5280 reason 6) is the only reversible revocation; the server exposes
     // the reversal and this is the only place in the console that can offer it.
     const isOnHold = status === 'revoked' && /hold/i.test(String(cert?.revocationReason ?? ''));
-    const serviceLink = cert.caServiceUse ? caServiceReissueLink(cert.caServiceUse) : null;
+    const serviceLink = cert.caServiceUse && managesCas ? caServiceReissueLink(cert.caServiceUse) : null;
+    const reissuedHere = !cert.caServiceUse;
+    // Revoking, holding or releasing a CA's own certificate needs ca.manage, as the server asks.
+    const mayRevokeHere = mayChangeRevocation(cert, managesCas);
     const liftHold = async () => {
         if (!cert?.certificateId) return;
         setHoldBusy(true);
@@ -351,11 +361,11 @@ const CertificateDetail: React.FC = () => {
                     {/* A CA's OCSP responder, TSA or CMP signer is reissued on the CA's page, which points the CA at the new one; the server refuses it here. */}
                     {(status === 'active' || status === 'expired' || isOnHold) && !cert.retiredAt && (serviceLink
                         ? <Link to={serviceLink.to} title={serviceLink.title} className={actionButton}>{serviceLink.label}</Link>
-                        : <button onClick={() => setReissueOpen(true)} title={status === 'expired' ? 'Request a replacement with the same subject and names' : undefined} className={actionButton}>Reissue</button>)}
+                        : reissuedHere && <button onClick={() => setReissueOpen(true)} title={status === 'expired' ? 'Request a replacement with the same subject and names' : undefined} className={actionButton}>Reissue</button>)}
                     {status !== 'revoked' && !cert.isCA && !cert.retiredAt && <button onClick={() => { setRetireReason(''); setHandlingError(null); setRetireOpen(true); }}
                         title="Stop renewals from this certificate and its expiry warning; it stays valid until it expires" className={actionButton}>Retire</button>}
                     {/* A held certificate can be revoked permanently in place (RFC 5280 5.3.1), without lifting the hold first. */}
-                    {(status === 'active' || isOnHold) && <button onClick={() => { setRevokeReason('Unspecified'); setRevokeError(null); setRevokeOpen(true); }} className={actionButtonDanger}>{isOnHold ? 'Revoke permanently' : 'Revoke'}</button>}
+                    {(status === 'active' || isOnHold) && mayRevokeHere && <button onClick={() => { setRevokeReason('Unspecified'); setRevokeError(null); setRevokeOpen(true); }} className={actionButtonDanger}>{isOnHold ? 'Revoke permanently' : 'Revoke'}</button>}
                 </div>
             }
         >
@@ -373,7 +383,7 @@ const CertificateDetail: React.FC = () => {
                         <span className="inline-block px-2 py-0.5 text-xs font-semibold bg-crit text-on-accent rounded">REVOKED</span>
                         {cert.revocationReason && <span className="text-sm text-crit">Reason: {cert.revocationReason}</span>}
                         {cert.revokedAt && <span className="text-xs text-crit ml-auto">{formatDate(cert.revokedAt)}</span>}
-                        {isOnHold && (
+                        {isOnHold && mayRevokeHere && (
                             <button onClick={() => (cert.isCA ? setLiftOpen(true) : liftHold())} disabled={holdBusy} className="px-2.5 py-1 text-xs rounded border border-crit text-crit hover:bg-crit-soft disabled:opacity-50">
                                 {holdBusy ? 'Lifting…' : 'Lift hold'}
                             </button>
@@ -398,7 +408,7 @@ const CertificateDetail: React.FC = () => {
                                     <button onClick={dismissWarning} disabled={handlingBusy} title="Silence this warning; the certificate can still be renewed" className={actionButton}>Dismiss warning</button>
                                     {canReissue(cert) && (serviceLink
                                         ? <Link to={serviceLink.to} title={serviceLink.title} className={actionButtonPrimary}>{serviceLink.label}</Link>
-                                        : <button onClick={() => setReissueOpen(true)} className={actionButtonPrimary}>Reissue</button>)}
+                                        : reissuedHere && <button onClick={() => setReissueOpen(true)} className={actionButtonPrimary}>Reissue</button>)}
                                 </div>
                             )}
                         </div>

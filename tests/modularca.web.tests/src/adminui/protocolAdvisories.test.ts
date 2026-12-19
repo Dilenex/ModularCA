@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
-    OCSP_RESPONDER_UNUSABLE, SCEP_CLASSICAL_ONLY, advisoriesOf, classicalOnlyNotice, openEnrollmentNotice, protocolFindings, SCEP_WITHOUT_CHALLENGE,
+    PROTOCOL_CANNOT_RUN, PROTOCOL_MISCONFIGURED, OCSP_RESPONDER_UNUSABLE, SCEP_CLASSICAL_ONLY, advisoriesOf, classicalOnlyNotice, cmpSignerFindings,
+    openEnrollmentNotice, profileNotAllowedFindings, protocolFindings, SCEP_WITHOUT_CHALLENGE,
 } from '@adminui/pages/protocolAdvisories';
 
 describe('the classical-only notice', () => {
@@ -19,6 +22,8 @@ describe('the classical-only notice', () => {
         expect(words).toBeLessThanOrEqual(40);
     });
 });
+
+const source = (file: string) => readFileSync(fileURLToPath(new URL(`../../../../modularca.adminui/src/${file}`, import.meta.url)), 'utf8');
 
 const scepOnEc = { reason: 'ScepRequiresRsaKey', message: 'SCEP cannot run on this CA: its key is ECDSA.' };
 
@@ -91,5 +96,53 @@ describe('the advisories of one configuration', () => {
         expect(advisoriesOf({ advisories: [scepOnEc] })).toEqual([scepOnEc]);
         expect(advisoriesOf({})).toEqual([]);
         expect(advisoriesOf(null)).toEqual([]);
+    });
+});
+
+describe('the one severity of a protocol that is on but cannot run', () => {
+    it('is a warning, amber, in every form a page reads', () => {
+        expect(PROTOCOL_CANNOT_RUN).toEqual({ tone: 'warn', severity: 'warning', badge: 'held', textClass: 'text-warn' });
+    });
+
+    it('is read by every page that says so, and none of them picks its own', () => {
+        expect(source('pages/systemHealthModel.ts')).toContain('tone: PROTOCOL_CANNOT_RUN.tone');
+        expect(source('pages/ProtocolConfig.tsx')).toContain('cannotRun: PROTOCOL_CANNOT_RUN.badge');
+        expect(source('pages/ProtocolConfig.tsx')).toContain('severity={PROTOCOL_CANNOT_RUN.severity}');
+        expect(source('pages/acmePage.ts')).toContain('cannotRun: PROTOCOL_CANNOT_RUN.badge');
+        const ca = source('pages/CaDetail.tsx');
+        expect(ca).toContain('severity: PROTOCOL_CANNOT_RUN.severity');
+        expect(source('pages/caDetailTabs.ts')).toContain('status: PROTOCOL_CANNOT_RUN.badge');
+    });
+});
+
+describe('protocols that run but are not set up as intended', () => {
+    const ca = (id: string, over: object = {}, configs: object[] = [{ protocol: 'CMP', enabled: true }]) => ({
+        id, name: id.toUpperCase(), isEnabled: true, cmpSigningCertificateId: null, certificate: { carriesDigitalSignature: false }, protocolConfigs: configs, children: [], ...over,
+    });
+
+    it('share one amber severity', () => {
+        expect(PROTOCOL_MISCONFIGURED).toEqual({ tone: 'warn', severity: 'warning' });
+    });
+
+    it('find CMP switched on with no CMP signer, on the same terms as the CMP settings', () => {
+        const tree = [
+            ca('a'),
+            ca('b', { cmpSigningCertificateId: 'cert' }),
+            ca('c', { certificate: { carriesDigitalSignature: true } }),
+            ca('d', { isEnabled: false }),
+            ca('e', {}, [{ protocol: 'CMP', enabled: false }]),
+            ca('f', { certificate: null, children: [ca('g')] }),
+        ];
+        expect(cmpSignerFindings(tree).map((f) => f.caId)).toEqual(['a', 'f', 'g']);
+        expect(cmpSignerFindings([])).toEqual([]);
+    });
+
+    it('find an enabled protocol whose request profile does not allow its certificate profile', () => {
+        const tree = [ca('a', {}, [
+            { protocol: 'est', enabled: true, certProfileNotAllowed: 'Allowed: TLS Server.' },
+            { protocol: 'ACME', enabled: true, certProfileNotAllowed: null },
+            { protocol: 'SCEP', enabled: false, certProfileNotAllowed: 'Allowed: Devices.' },
+        ])];
+        expect(profileNotAllowedFindings(tree)).toEqual([{ caId: 'a', caName: 'A', protocol: 'EST', message: 'Allowed: TLS Server.' }]);
     });
 });

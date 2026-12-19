@@ -148,6 +148,8 @@ namespace ModularCA.Auth.Services
         /// <paramref name="maxSessionLifetimeHours"/> counted from <paramref name="sessionStartedAt"/>,
         /// which is the sign-in time of the session being continued, or now for a new sign-in.
         /// The returned entity starts a new family; a rotation overwrites the family id.
+        /// Its last activity is now: a sign-in is activity. A rotation overwrites it with the
+        /// session's last activity (<see cref="ModularCA.Shared.Utils.SessionIdle"/>).
         /// </para>
         /// <para>
         /// The plaintext carries <paramref name="factors"/>, the factors that opened the session, as
@@ -170,6 +172,7 @@ namespace ModularCA.Auth.Services
                 CnfJkt = cnfJkt, // DPoP proof-of-possession binding (null = unbound / legacy)
                 FamilyId = Guid.NewGuid(),
                 FamilyCreatedAt = started,
+                LastActivityAt = now,
                 ExpiresAt = ModularCA.Shared.Utils.SessionLifetime.RefreshTokenExpiry(now, started, _config.Tokens.RefreshTokenDays, maxSessionLifetimeHours)
             };
             // Stash plaintext on a non-persisted property so the controller can return it.

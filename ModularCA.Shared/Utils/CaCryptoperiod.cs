@@ -88,6 +88,13 @@ public sealed record CaCryptoperiodFacts(
     /// </summary>
     public CaWithheldParent? WithheldParent { get; init; }
 
+    /// <summary>
+    /// True when the certificate behind <see cref="LatestIssuedNotAfter"/> is one of the CA's own
+    /// service certificates (OCSP responder, timestamp, CMP signer), which are issued to end with
+    /// the CA's and so outlast what its end-entity profiles allow. Raises no notice.
+    /// </summary>
+    public bool LatestIssuedIsServiceCertificate { get; init; }
+
     /// <summary>Where <see cref="KeyInUseSince"/> comes from, for the console to say beside it.</summary>
     public const string KeyInUseSinceSource = "The start of validity of the earliest certificate this CA has had over its current key.";
 }
@@ -223,10 +230,10 @@ public static class CaCryptoperiod
 
     /// <summary>
     /// Whether a CA with <paramref name="left"/> on its certificate shortens what a profile with
-    /// maximum <paramref name="profileMaximum"/> issues by enough to say so. A certificate profile
-    /// has a minimum and a maximum validity and no default of its own: a request that names no
-    /// end gets the maximum. So every request is shortened as soon as the CA has less than the
-    /// maximum left, which for a CA and a profile of the same length is the CA's first day. The
+    /// maximum <paramref name="profileMaximum"/> issues by enough to say so. A request that names
+    /// no end gets the profile's default validity, which is the maximum when the profile names
+    /// none, as on every upgraded install. So a request can be shortened as soon as the CA has less
+    /// than the maximum left, which for a CA and a profile of the same length is the CA's first day. The
     /// notice is therefore raised only once a certificate issued now would lose at least a tenth
     /// of the profile's maximum (<see cref="MaterialShorteningShare"/>): a 10-year profile on a
     /// CA with 9 years left, a 397-day profile on a CA with 357 days left.

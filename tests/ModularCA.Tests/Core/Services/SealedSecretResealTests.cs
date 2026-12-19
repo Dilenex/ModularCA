@@ -252,6 +252,54 @@ public sealed class SealedSecretResealTests : IDisposable
         Assert.DoesNotContain(bench.Log.All, l => l.Level >= LogLevel.Warning);
     }
 
+    /// <summary>
+    /// The ACME external account binding keys under the real signer: one a build before 0.4.7 kept
+    /// in the clear is sealed under the current seal, one in a legacy envelope is sealed again, and
+    /// both open to the same key under the ACME purpose and under no other. No key is written down.
+    /// </summary>
+    [Fact]
+    public async Task Eab_keys_in_the_clear_or_in_a_legacy_envelope_end_under_the_current_seal_with_the_same_key()
+    {
+        var bench = new Bench();
+        var clear = RandomNumberGenerator.GetBytes(32);
+        var legacy = RandomNumberGenerator.GetBytes(32);
+        var legacyId = Guid.NewGuid();
+        await using (var db = bench.World.OpenDb())
+        {
+            db.AcmeEabKeys.AddRange(
+                new AcmeEabKeyEntity { KeyId = "eab-clear", HmacKey = ModularCA.Core.Services.Acme.AcmeEabKeyMaterial.Base64UrlEncode(clear) },
+                new AcmeEabKeyEntity { Id = legacyId, KeyId = "eab-legacy", HmacKeyWrapped = await ModularCA.Core.Services.Acme.AcmeEabKeyMaterial.SealAsync(bench.Before, legacy, legacyId, null, null) });
+            await db.SaveChangesAsync();
+        }
+
+        var report = await bench.RunAsync();
+
+        Assert.Equal(2, report.Resealed);
+        Assert.Equal(0, report.AwaitingEabKeys);
+        Assert.Empty(report.Left);
+        List<AcmeEabKeyEntity> keys;
+        await using (var db = bench.World.OpenDb())
+            keys = await db.AcmeEabKeys.AsNoTracking().OrderBy(k => k.KeyId).ToListAsync();
+        foreach (var (key, expected) in keys.Zip(new[] { clear, legacy }))
+        {
+            Assert.Null(key.HmacKey);
+            var envelope = Convert.FromBase64String(key.HmacKeyWrapped!);
+            Assert.Equal(WrappedSecretEnvelope.CurrentVersion, Version(envelope));
+            Assert.Equal(expected, await ModularCA.Core.Services.Acme.AcmeEabKeyMaterial.OpenAsync(bench.Signer, key, null));
+            var refused = await Assert.ThrowsAsync<SigningRefusedException>(() =>
+                bench.Signer.UnwrapBoundSecretAsync(envelope, ModularCA.Core.Services.Acme.AcmeEabKeyMaterial.Binding(key.Id), new SigningContext("cmp", SigningPurpose.Cmp, null, null)));
+            Assert.Equal(SigningRefusalReason.PurposeNotPermitted, refused.Reason);
+        }
+
+        // An envelope copied to another key's row does not open there.
+        var moved = new AcmeEabKeyEntity { Id = keys[1].Id, KeyId = "eab-moved", HmacKeyWrapped = keys[0].HmacKeyWrapped };
+        await Assert.ThrowsAsync<SigningRefusedException>(() => ModularCA.Core.Services.Acme.AcmeEabKeyMaterial.OpenAsync(bench.Signer, moved, null));
+
+        var recorded = bench.Recorded();
+        Assert.DoesNotContain(ModularCA.Core.Services.Acme.AcmeEabKeyMaterial.Base64UrlEncode(clear), recorded);
+        Assert.DoesNotContain(Convert.ToHexString(clear), recorded);
+    }
+
     [Fact]
     public async Task A_second_pass_changes_nothing_and_asks_the_signer_nothing()
     {

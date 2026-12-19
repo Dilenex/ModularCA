@@ -22,7 +22,8 @@ import { useAuth } from '../context/AuthContext';
 import { FieldHint, inputClassNarrow, labelClass } from '@shared/components/forms';
 import { actionButtonPrimary } from '@shared/components/actionButtons';
 import { canOnSshCa, dayText } from './sshLoginNames';
-import { SSH_CA_KEYS_PATH } from './sshPlaces';
+import { SSH_CA_KEYS_PATH, SSH_CERTIFICATES_PATH } from './sshPlaces';
+import { canUseSshTab } from '../authz';
 import { usePqcOnlyState } from '../hooks/usePqcOnlyState';
 import { PQC_ONLY_W12, sshBlockedByPqcOnly } from './pqcOnly';
 import {
@@ -127,6 +128,10 @@ const SshCaKeyDetail: React.FC = () => {
     const navigate = useNavigate();
     const { showToast } = useToast();
     const { requireStepUp } = useStepUp();
+    const { capabilities } = useAuth();
+    // Who cannot open the keys tab of Authorities goes back to the SSH certificates instead.
+    const listPath = canUseSshTab(capabilities, 'keys') ? SSH_CA_KEYS_PATH : SSH_CERTIFICATES_PATH;
+    const listLabel = listPath === SSH_CA_KEYS_PATH ? 'Authorities' : 'Leaf Certificates';
 
     const [key, setKey] = useState<any | null>(null);
     const [loading, setLoading] = useState(true);
@@ -178,7 +183,7 @@ const SshCaKeyDetail: React.FC = () => {
                 setRefresh((r) => r + 1);
             } else {
                 showToast('success', 'CA key disabled successfully.');
-                navigate(SSH_CA_KEYS_PATH);
+                navigate(listPath);
             }
         } catch (err: any) {
             if (err.message !== 'Step-up MFA cancelled') showToast('error', err.message || 'Failed to disable CA key');
@@ -193,7 +198,7 @@ const SshCaKeyDetail: React.FC = () => {
     if (!key) return (
         <div className="p-6 space-y-3">
             <p className="text-sm text-ink-muted">SSH CA key not found.</p>
-            <button onClick={() => navigate(SSH_CA_KEYS_PATH)} className="px-3 py-1.5 text-sm bg-sunken rounded">Back to Authorities</button>
+            <button onClick={() => navigate(listPath)} className={actionButton}>Back to {listLabel}</button>
         </div>
     );
 
@@ -207,7 +212,7 @@ const SshCaKeyDetail: React.FC = () => {
 
     return (
         <DetailPage
-            breadcrumbs={[{ label: 'Authorities', to: SSH_CA_KEYS_PATH }, { label: key.name || 'Unnamed' }]}
+            breadcrumbs={[{ label: listLabel, to: listPath }, { label: key.name || 'Unnamed' }]}
             title={key.name || 'Unnamed'}
             status={<>
                 {enabled ? <StatusBadge status="active" label="Enabled" /> : <StatusBadge status="revoked" label="Disabled" />}
@@ -215,12 +220,12 @@ const SshCaKeyDetail: React.FC = () => {
                 {reviewBadge && <StatusBadge status={reviewBadge.status} label={reviewBadge.label} />}
             </>}
             subtitle={algorithm}
-            backTo={SSH_CA_KEYS_PATH}
+            backTo={listPath}
             actions={
                 <div className="flex items-center gap-2 flex-wrap">
                     <button onClick={handleDownloadPublicKey} className={actionButton}>Download Public Key (.pub)</button>
                     <button onClick={handleDownloadKrl} className={actionButton}>Download KRL</button>
-                    {enabled && (
+                    {enabled && canOnSshCa(capabilities, key, Capabilities.CaManage) && (
                         <button onClick={() => setConfirmOpen(true)} disabled={disabling}
                             className={actionButtonDanger}>
                             {disabling ? 'Disabling…' : 'Disable'}

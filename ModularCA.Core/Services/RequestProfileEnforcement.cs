@@ -61,11 +61,17 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
     /// gives a default for that the request left out. The caller adds them to the request. The
     /// request profile must exist and, when it is bound to a CA, be bound to the CA of
     /// <paramref name="signingProfileId"/>; the certificate profile must be one the request
-    /// profile names (<see cref="RequestProfileCertProfiles.DesignatedIds"/>); and the names,
+    /// profile names (<see cref="RequestProfileCertProfiles.WhyNotAllowedAsync"/>, the rule tokens and
+    /// protocol configurations share; the refusal names only the allowed profiles the signing
+    /// profile's CA can use); and the names,
     /// with the supplied fields in place, must satisfy the profile's rules. A request profile
     /// that names no certificate profile takes any for an operator and none for a self-service
     /// requester. Throws <see cref="ConfigurationValidationException"/>
-    /// (<see cref="ErrorCodes.RequestProfileRefused"/>) otherwise.
+    /// (<see cref="ErrorCodes.RequestProfileRefused"/>) otherwise. Before any of that, a
+    /// certificate profile the system keeps for its own certificates is refused to everyone
+    /// (<see cref="InfrastructureCertProfiles.EnsureRequestableAsync"/>,
+    /// <see cref="ErrorCodes.InfrastructureProfileAsDefault"/>): only person-submitted requests
+    /// come through here.
     /// </summary>
     /// <param name="requestProfileId">The request profile the request is made under.</param>
     /// <param name="certProfileId">The certificate profile the request names.</param>
@@ -74,6 +80,15 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
     /// <param name="subject">The subject fields as the certificate would carry them, before the profile's own values.</param>
     /// <param name="sans">The subject alternative names, each as <c>TYPE:value</c>.</param>
     public async Task<Dictionary<string, string>> SettleSubmissionAsync(
+        Guid requestProfileId, Guid certProfileId, Guid signingProfileId, bool selfService,
+        IReadOnlyList<KeyValuePair<string, string>> subject, IReadOnlyList<string> sans)
+    {
+        await InfrastructureCertProfiles.EnsureRequestableAsync(db, certProfileId);
+        return await SettleCheckedAsync(requestProfileId, certProfileId, signingProfileId, selfService, subject, sans);
+    }
+
+    /// <summary><see cref="SettleSubmissionAsync"/> once the certificate profile has passed <see cref="InfrastructureCertProfiles.EnsureRequestableAsync"/>.</summary>
+    private async Task<Dictionary<string, string>> SettleCheckedAsync(
         Guid requestProfileId, Guid certProfileId, Guid signingProfileId, bool selfService,
         IReadOnlyList<KeyValuePair<string, string>> subject, IReadOnlyList<string> sans)
     {
@@ -101,15 +116,10 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
         var designated = RequestProfileCertProfiles.DesignatedIds(profile.DefaultCertProfileId, profile.AllowedCertProfileIds);
         if (designated.Count == 0 && selfService)
             throw Refused(profile, "it names no certificate profile, so it cannot be used for a self-service request until an administrator sets one");
-        if (designated.Count > 0 && !designated.Contains(certProfileId))
-        {
-            var names = await db.CertProfiles.AsNoTracking()
-                .Where(cp => designated.Contains(cp.Id))
-                .OrderBy(cp => cp.Name)
-                .Select(cp => cp.Name)
-                .ToListAsync();
-            throw Refused(profile, $"the certificate profile is not one it allows. Allowed: {(names.Count > 0 ? string.Join(", ", names) : "(none that still exist)")}");
-        }
+        if (designated.Count > 0 && !designated.Contains(certProfileId)
+            && await RequestProfileCertProfiles.WhyNotAllowedAsync(db, profile.DefaultCertProfileId, profile.AllowedCertProfileIds, certProfileId,
+                await UsableForSigningProfileAsync(signingProfileId)) is string notAllowed)
+            throw Refused(profile, notAllowed);
 
         var (settled, supplied) = Settle(profile, subject);
         if (WhyNamesRefused(profile, settled, sans) is string why)
@@ -142,12 +152,14 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
     /// <see cref="SettleSubmissionAsync"/> for an uploaded CSR: the names are the CSR's with the
     /// caller's overrides applied, as issuance will apply them. Returns the subject overrides
     /// to store: the caller's, with the profile's own values added. A CSR that cannot be read is
-    /// left to the upload, which refuses it.
+    /// left to the upload, which refuses it; a certificate profile the system keeps for its own
+    /// certificates is refused first, whatever the CSR.
     /// </summary>
     public async Task<Dictionary<string, string>?> SettleUploadAsync(
         Guid requestProfileId, Guid certProfileId, Guid signingProfileId, bool selfService,
         string csrPem, Dictionary<string, string>? subjectOverrides, List<SanOverride>? sanOverrides)
     {
+        await InfrastructureCertProfiles.EnsureRequestableAsync(db, certProfileId);
         X509Name subject;
         List<string> csrSans;
         try
@@ -169,7 +181,7 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
         }
 
         var sans = sanOverrides is { Count: > 0 } ? SanStrings(sanOverrides) : csrSans;
-        var supplied = await SettleSubmissionAsync(requestProfileId, certProfileId, signingProfileId, selfService, FieldsOf(subject), sans);
+        var supplied = await SettleCheckedAsync(requestProfileId, certProfileId, signingProfileId, selfService, FieldsOf(subject), sans);
         if (supplied.Count == 0)
             return subjectOverrides;
         var overrides = new Dictionary<string, string>(subjectOverrides ?? [], StringComparer.OrdinalIgnoreCase);
@@ -389,6 +401,20 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
             : null;
     }
 
+    /// <summary>
+    /// The certificate profiles the CA <paramref name="signingProfileId"/> issues from can use
+    /// (<see cref="RequestProfileCertProfiles.UsableIdsAsync"/>), so a refusal names no profile of
+    /// another scope; instance-wide ones only for a signing profile that issues from no live CA.
+    /// </summary>
+    private async Task<HashSet<Guid>> UsableForSigningProfileAsync(Guid signingProfileId)
+    {
+        var issuerId = await db.SigningProfiles.AsNoTracking()
+            .Where(sp => sp.Id == signingProfileId).Select(sp => sp.IssuerId).FirstOrDefaultAsync();
+        var ca = issuerId == null ? null : await db.CertificateAuthorities.AsNoTracking()
+            .Where(c => c.CertificateId == issuerId).Select(c => new { c.Id, c.SpaceId }).FirstOrDefaultAsync();
+        return await RequestProfileCertProfiles.UsableIdsAsync(db, ca?.Id ?? Guid.Empty, ca?.SpaceId);
+    }
+
     private async Task<EffectiveRequestProfile?> LoadAsync(Guid requestProfileId)
     {
         try
@@ -402,7 +428,7 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
     }
 
     private static string Message(EffectiveRequestProfile profile, string why)
-        => $"The request profile '{profile.Name}' does not permit this request: {why}.";
+        => RequestProfileCertProfiles.RefusalMessage(profile.Name, why);
 
     private static ConfigurationValidationException Refused(EffectiveRequestProfile profile, string why)
         => new(Message(profile, why), ErrorCodes.RequestProfileRefused);

@@ -13,6 +13,7 @@ import { DataTable, DataTableColumn, DataTableBulkAction } from '@shared/compone
 import { NewButton } from '@shared/components/NewButton';
 import { Capabilities, StepUpOps } from '@shared/generated';
 import { useAuth } from '../context/AuthContext';
+import { canUseSshTab } from '../authz';
 import { FieldHint } from '@shared/components/forms';
 import { CA_RSA_FLOOR_HINT, CA_RSA_KEY_SIZES } from './tighterDefaults';
 import { actionButton } from '@shared/components/actionButtons';
@@ -89,7 +90,7 @@ const SshCaKeys: React.FC<{ refreshTrigger: number; onRefresh: () => void }> = (
 
         Promise.all([
             apiGet<any>('/api/v1/admin/ssh/ca-keys'),
-            apiGet<any>('/api/v1/admin/ceremonies?status=Pending').catch(() => []),
+            apiGet<any>('/api/v1/admin/ceremonies?status=Pending&pageSize=100').catch(() => []),
         ]).then(([keyData, ceremonyData]) => {
                 if (cancelled) return;
                 setKeys(Array.isArray(keyData) ? keyData : (keyData.items || keyData.keys || []));
@@ -202,7 +203,7 @@ const SshCaKeys: React.FC<{ refreshTrigger: number; onRefresh: () => void }> = (
                 </span>
             ),
         },
-        { key: 'created', header: 'Created', defaultWidth: 160, exportValue: (k) => formatDate(k.createdAt), render: (k) => <span className="text-xs text-ink-muted">{formatDate(k.createdAt)}</span> },
+        { key: 'created', header: 'Created', dateTime: true, defaultWidth: 160, exportValue: (k) => formatDate(k.createdAt), render: (k) => <span className="text-xs text-ink-muted">{formatDate(k.createdAt)}</span> },
         {
             key: 'reviewBy', header: 'Review by', defaultWidth: 220, truncate: false,
             headerTitle: 'A reminder to review the key. Nothing stops working on this date.',
@@ -542,7 +543,7 @@ const SshCertificateList: React.FC = () => {
             headerTitle: 'The accounts a user certificate may log in as. For a host certificate, its hostnames.',
             exportValue: namesOf, render: (c) => <span className="data-mono text-ink-muted">{namesOf(c)}</span>,
         },
-        { key: 'validBefore', header: 'Valid until', defaultWidth: 180, exportValue: (c) => dayTimeText(c.validBefore), render: (c) => <span className="text-xs text-ink-muted tabular-nums">{dayTimeText(c.validBefore)}</span> },
+        { key: 'validBefore', header: 'Valid until', dateTime: true, defaultWidth: 180, exportValue: (c) => dayTimeText(c.validBefore), render: (c) => <span className="text-xs text-ink-muted tabular-nums">{dayTimeText(c.validBefore)}</span> },
         { key: 'issuedBy', header: 'Issued by', defaultWidth: 190, headerTitle: 'Who asked for the certificate.', exportValue: (c) => issuedByText(c), render: (c) => <span className="text-ink-muted">{issuedByText(c)}</span> },
     ];
 
@@ -640,6 +641,7 @@ const SshCertificateList: React.FC = () => {
 /// </summary>
 const SshSign: React.FC = () => {
     const navigate = useNavigate();
+    const { capabilities } = useAuth();
     const { state: pqcOnly } = usePqcOnlyState();
     const pqcBlocked = sshBlockedByPqcOnly(pqcOnly);
     const [caKeys, setCaKeys] = useState<any[]>([]);
@@ -720,7 +722,9 @@ const SshSign: React.FC = () => {
 
             {enabledKeys.length === 0 && !pqcBlocked && (
                 <p className="text-sm text-ink max-w-3xl">
-                    There is no enabled SSH CA key to sign with. SSH CA keys are generated on <Link to={SSH_CA_KEYS_PATH} className="text-accent-ink hover:underline">Authorities, on the SSH tab</Link>.
+                    There is no enabled SSH CA key to sign with. SSH CA keys are generated on {canUseSshTab(capabilities, 'keys')
+                        ? <Link to={SSH_CA_KEYS_PATH} className="text-accent-ink hover:underline">Authorities, on the SSH tab</Link>
+                        : 'Authorities, on the SSH tab, by an administrator'}.
                 </p>
             )}
 

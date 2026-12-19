@@ -16,7 +16,7 @@ import { useStepUp } from '../components/StepUpMfaContext';
 import { usePqcOnlyState } from '../hooks/usePqcOnlyState';
 import ProtocolDefaults from './ProtocolDefaults';
 import { issuableCertProfiles } from './protocolDefaultsModel';
-import { advisoriesOf, classicalOnlyNotice, isBlockingAdvisory, openEnrollmentNotice, systemProfileNotice, type ProtocolAdvisory } from './protocolAdvisories';
+import { PROTOCOL_CANNOT_RUN, advisoriesOf, advisoryCode, classicalOnlyNotice, isBlockingAdvisory, openEnrollmentNotice, systemProfileNotice, type ProtocolAdvisory } from './protocolAdvisories';
 import {
     ACME_CHALLENGE_OPTIONS, failedProfileLists, initialProtocolConfigState, itemsOf, protocolConfigReducer, saveTarget,
     settleProtocolConfigPage, shownConfigs, type PageList,
@@ -26,9 +26,11 @@ import {
     rowOf, takesProfiles, toTableCa, visibleProtocols, type CellState, type TableCa,
 } from './protocolTable';
 import {
-    cmpSignerNotice, formChanged, formFromConfig, formProblem, lacksRequestProfileInForm, missingAddressText, noRequestProfileNotice,
-    requestBody, requestProfileChoices, type ProtocolForm, type RequestProfileChoice,
+    certProfilesFor, cmpSignerNotice, configRunState, designatedRequestProfiles, formChanged, formFromConfig, formProblem, groupRequestProfiles,
+    lacksRequestProfileInForm, leadCertProfile, missingAddressText, noRequestProfileNotice, pairStateOf, requestBody, requestProfileChoices,
+    requestProfileLeads, requestProfilePairNotice, type ProtocolForm, type RequestProfileChoice,
 } from './protocolSettingsForm';
+import { requestProfileOptionLabel } from './requestProfileLabel';
 import { PQC_ONLY_SCEP_DISABLED, isInPqcOnly } from './pqcOnly';
 
 /**
@@ -44,8 +46,8 @@ const scepKeyAdvisory = (keyAlgorithm: string): ProtocolAdvisory => ({
         + 'SCEP defines. Serve SCEP from an RSA authority instead.',
 });
 
-/** How a cell's state is drawn: green when on, grey when off, red when on and unable to run. */
-const CELL_BADGE: Record<CellState, 'enabled' | 'disabled' | 'locked'> = { on: 'enabled', off: 'disabled', cannotRun: 'locked' };
+/** How a cell's state is drawn: green when on, grey when off, PROTOCOL_CANNOT_RUN's color when on and unable to run. */
+const CELL_BADGE: Record<CellState, 'enabled' | 'disabled' | typeof PROTOCOL_CANNOT_RUN.badge> = { on: 'enabled', off: 'disabled', cannotRun: PROTOCOL_CANNOT_RUN.badge };
 
 /**
  * Protocol Configuration: a table of the CAs in the top-bar scope by protocol, where a cell opens
@@ -83,6 +85,10 @@ const ProtocolConfig: React.FC = () => {
     const [certProfileList, setCertProfileList] = useState<PageList>({ ok: true, items: [] });
     const [requestProfileList, setRequestProfileList] = useState<PageList>({ ok: true, items: [] });
     const [saving, setSaving] = useState<string | null>(null);
+    // The request profile each protocol defaults to, by scope ('' for the instance): the profile
+    // designated for that protocol, listed first in its picker. A scope whose defaults the viewer
+    // may not read gets an empty map, and the picker lists its profiles in one group.
+    const [designatedByScope, setDesignatedByScope] = useState<Record<string, Record<string, string>>>({});
     const panelRef = useRef<HTMLDivElement>(null);
 
     // Which protocols the system feature flags leave switched on, from this page's own signed-in
@@ -170,13 +176,24 @@ const ProtocolConfig: React.FC = () => {
         if (protocol && tableCas.some((ca) => ca.id === scopeCaId)) { linkOpened.current = true; open(scopeCaId, protocol); }
     });
 
-    // What was opened comes into view.
+    // What was opened comes into view, its top at the top of the screen: below a long CA list it
+    // would otherwise open out of sight. The chosen cell stays marked in the table.
     useEffect(() => {
         if ((selectedProtocol || showDefaults) && typeof panelRef.current?.scrollIntoView === 'function')
-            panelRef.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+            panelRef.current.scrollIntoView({ block: 'start', behavior: 'smooth' });
     }, [selectedCaId, selectedProtocol, showDefaults]);
 
     const selectedCa = allCas.find((ca) => caIdOf(ca) === selectedCaId) ?? null;
+    const selectedScope: string | null = selectedCa ? String(selectedCa.spaceId ?? '') : null;
+
+    // The protocol defaults of the open CA's scope, once per scope.
+    useEffect(() => {
+        if (selectedScope === null || designatedByScope[selectedScope]) return;
+        const scope = selectedScope;
+        apiGet<any>(`/api/v1/admin/protocol-defaults${scope ? `?spaceId=${encodeURIComponent(scope)}` : ''}`)
+            .then((data) => setDesignatedByScope((m) => ({ ...m, [scope]: designatedRequestProfiles(data) })))
+            .catch(() => setDesignatedByScope((m) => ({ ...m, [scope]: {} })));
+    }, [selectedScope]); // eslint-disable-line react-hooks/exhaustive-deps
     const selectedTableCa = tableCas.find((ca) => ca.id === selectedCaId) ?? null;
     const defaults = defaultsSpace({ caId: scopeCaId, spaceId: scopeSpaceId }, tableCas);
     const defaultsSpaceName = defaults.spaceName ?? (defaults.spaceId ? spaces.find((s) => s.id === defaults.spaceId)?.name ?? null : null);
@@ -245,7 +262,7 @@ const ProtocolConfig: React.FC = () => {
                 return (
                     <button type="button" aria-pressed={pressed} aria-label={label} title={label}
                         onClick={(e) => { e.stopPropagation(); open(ca.id, protocol); }}
-                        className={`text-left rounded px-1 py-0.5 hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent ${pressed ? 'ring-2 ring-accent' : ''}`}>
+                        className={`text-left rounded px-1 py-0.5 focus-visible:outline-2 focus-visible:outline-accent ${pressed ? 'bg-accent-soft ring-2 ring-accent' : 'hover:bg-hover'}`}>
                         <StatusBadge status={CELL_BADGE[state]} label={CELL_WORDS[state]} />
                         {lacksRequestProfile(rowOf(ca, protocol)) && <span className="block text-[10px] text-warn mt-0.5">No request profile</span>}
                     </button>
@@ -279,6 +296,7 @@ const ProtocolConfig: React.FC = () => {
             )}
             {!loading && !error && protocols.length === 0 && (
                 <InlineNotice
+                    className="lg:w-1/2"
                     severity="info"
                     notice={{
                         title: 'No enrollment protocols are enabled on this system',
@@ -288,7 +306,7 @@ const ProtocolConfig: React.FC = () => {
                 />
             )}
             {/* A profile list that failed: the page stays usable, and that list's picker is locked. */}
-            {!loading && !error && profileFailures.length > 0 && listNotices.map((n, i) => <InlineNotice key={i} notice={n} />)}
+            {!loading && !error && profileFailures.length > 0 && listNotices.map((n, i) => <InlineNotice key={i} notice={n} className="lg:w-1/2" />)}
 
             <DataTable<TableCa>
                 tableId="protocol-configuration"
@@ -314,7 +332,7 @@ const ProtocolConfig: React.FC = () => {
                         certProfilesFailed={!certProfileList.ok}
                         requestProfiles={itemsOf(requestProfileList)}
                         requestProfilesFailed={!requestProfileList.ok}
-                        onClose={() => setShowDefaults(false)}
+                        onClose={() => { setShowDefaults(false); setDesignatedByScope({}); }}
                     />
                 )}
                 {!showDefaults && selectedProtocol && settingsCa && (
@@ -334,6 +352,7 @@ const ProtocolConfig: React.FC = () => {
                         signingProfiles={selectedCa?.certificateId ? itemsOf(signingProfileList).filter((p: any) => p.issuerId === selectedCa.certificateId) : []}
                         certProfiles={itemsOf(certProfileList)}
                         requestProfiles={requestProfileChoices(itemsOf(requestProfileList) as RequestProfileChoice[], selectedCaId)}
+                        designatedRequestProfileIds={selectedScope !== null && designatedByScope[selectedScope]?.[selectedProtocol] ? [designatedByScope[selectedScope][selectedProtocol]] : []}
                         signingProfilesFailed={!signingProfileList.ok}
                         certProfilesFailed={!certProfileList.ok}
                         requestProfilesFailed={!requestProfileList.ok}
@@ -365,15 +384,21 @@ interface ProtocolSettingsProps {
     certProfiles: any[];
     /** The request profiles this CA may use: unbound ones and its own. */
     requestProfiles: RequestProfileChoice[];
+    /** The request profiles designated for this protocol in the CA's scope, listed first. */
+    designatedRequestProfileIds: string[];
     signingProfilesFailed: boolean;
     certProfilesFailed: boolean;
     requestProfilesFailed: boolean;
 }
 
-/** One protocol's settings on one CA: switches at the left, fields at half width, and Update once something changed. */
+/**
+ * One protocol's settings on one CA, in a card packed left at half width: what stops it at the
+ * top, then the fields, each with the notice about it beneath, and Update once something changed.
+ * The header tag says one state, Cannot run when it is on but blocked, as the table's cell does.
+ */
 const ProtocolSettings: React.FC<ProtocolSettingsProps> = ({
     ca, tableCa, protocol, loading, loadError, config, loaded, onSave, onClose, saving, scepBlockedByPqcOnly,
-    signingProfiles, certProfiles, requestProfiles, signingProfilesFailed, certProfilesFailed, requestProfilesFailed,
+    signingProfiles, certProfiles, requestProfiles, designatedRequestProfileIds, signingProfilesFailed, certProfilesFailed, requestProfilesFailed,
 }) => {
     const { showToast } = useToast();
     const initial = useMemo(() => formFromConfig(config), [config]);
@@ -396,6 +421,26 @@ const ProtocolSettings: React.FC<ProtocolSettingsProps> = ({
         certProfileInfrastructure: chosenCert ? chosenCert.isInfrastructure === true : config?.certProfileInfrastructure,
     });
     const noRequestProfile = lacksRequestProfileInForm(protocol, form) ? noRequestProfileNotice(protocol) : null;
+    // The request profile leads: the picker offers what it allows, and a pair it does not allow is advice, not a block.
+    const issuable = issuableCertProfiles(certProfiles);
+    const chosenRequest = requestProfiles.find((p) => p.id === form.requestProfileId) ?? null;
+    const offeredCerts = certProfilesFor(protocol, issuable, chosenRequest);
+    const storedPair = form.certProfileId === initial.certProfileId && form.requestProfileId === initial.requestProfileId;
+    // One state for the header tag and the notices' words: a protocol that cannot run is never said to issue.
+    const runState = configRunState(config);
+    const pairNotice = requestProfilePairNotice({
+        protocol, certProfileId: form.certProfileId, requestProfile: chosenRequest, certProfiles,
+        storedRefusal: storedPair ? config?.certProfileNotAllowed : null, state: pairStateOf(runState),
+    });
+    const requestGroups = groupRequestProfiles(requestProfiles, designatedRequestProfileIds);
+    const requestOption = (p: RequestProfileChoice) => (
+        <option key={p.id} value={p.id}>{requestProfileOptionLabel(p, { thisCa: !!p.certificateAuthorityId })}</option>
+    );
+    const chooseRequestProfile = (requestProfileId: string) => {
+        const next = requestProfiles.find((p) => p.id === requestProfileId) ?? null;
+        set({ requestProfileId, certProfileId: certProfilesFailed ? form.certProfileId : leadCertProfile(protocol, form.certProfileId, next, certProfilesFor(protocol, issuable, next)) });
+    };
+    const heldCert = certProfiles.find((p: any) => p.id === form.certProfileId);
     const cmp = protocol === 'CMP'
         ? cmpSignerNotice({ enabled: form.enabled, signerConfigured: config?.cmpSignerConfigured ?? !!ca?.cmpSigningCertificateId, carriesDigitalSignature: ca?.certificate?.carriesDigitalSignature })
         : null;
@@ -408,11 +453,11 @@ const ProtocolSettings: React.FC<ProtocolSettingsProps> = ({
     };
 
     return (
-        <section aria-labelledby="protocol-settings-heading" className="bg-raised border border-line rounded-lg overflow-hidden">
+        <section aria-labelledby="protocol-settings-heading" className="lg:w-1/2 bg-raised border border-line rounded-lg overflow-hidden">
             <div className="px-4 py-3 border-b border-line flex flex-wrap items-center gap-x-3 gap-y-2">
                 <h2 id="protocol-settings-heading" className="text-sm font-semibold text-ink">{protocol} on {tableCa.name}</h2>
                 {loaded && (config
-                    ? <StatusBadge status={config.enabled ? 'enabled' : 'disabled'} label={config.enabled ? 'Enabled' : 'Disabled'} />
+                    ? <StatusBadge status={CELL_BADGE[runState]} label={runState === 'cannotRun' ? CELL_WORDS.cannotRun : runState === 'on' ? 'Enabled' : 'Disabled'} />
                     : <StatusBadge status="disabled" label="Not Configured" />)}
                 <button type="button" onClick={onClose} className={`${actionButton} ml-auto`}>Close</button>
             </div>
@@ -421,21 +466,15 @@ const ProtocolSettings: React.FC<ProtocolSettingsProps> = ({
                 {loadError && <InlineNotice notice={loadError} />}
                 {!loading && loaded && (
                     <>
-                        {/* Critical while the protocol is on and so refusing every request; a warning before it is. */}
                         {advisories.map((a) => isBlockingAdvisory(a) ? (
-                            <InlineNotice key={a.reason} severity={config?.enabled ? 'error' : 'warning'}
-                                notice={{ title: `${protocol} cannot run on this CA`, detail: a.message, code: a.reason }} />
+                            <InlineNotice key={a.reason} severity={PROTOCOL_CANNOT_RUN.severity}
+                                notice={{ title: `${protocol} cannot run on this CA`, detail: a.message, code: advisoryCode(a.reason) }} />
                         ) : (
-                            <InlineNotice key={a.reason} severity="warning" notice={{ title: 'PQC Only applies to this CA', detail: a.message, code: a.reason }} />
+                            <InlineNotice key={a.reason} severity="warning" notice={{ title: 'PQC Only applies to this CA', detail: a.message, code: advisoryCode(a.reason) }} />
                         ))}
                         {classicalOnlyNotice(protocol) && <InlineNotice severity="info" notice={classicalOnlyNotice(protocol)} />}
-                        {/* Follows the pickers, so each goes as soon as the setting does. */}
-                        {systemProfile && (
-                            <InlineNotice severity="warning" notice={{ title: `${protocol} issues under a system profile`, detail: systemProfile.message, code: systemProfile.reason }} />
-                        )}
-                        {noRequestProfile && <InlineNotice severity="warning" notice={noRequestProfile} />}
 
-                        <div className="lg:w-1/2 space-y-4">
+                        <div className="space-y-4">
                             <div>
                                 <ToggleField label="Enabled" checked={form.enabled} onChange={(enabled) => set({ enabled })}
                                     disabled={scepBlockedByPqcOnly && !form.enabled && !config?.enabled} />
@@ -460,23 +499,8 @@ const ProtocolSettings: React.FC<ProtocolSettingsProps> = ({
                                         </select>
                                     </div>
                                     <div>
-                                        <label htmlFor="protocol-cert-profile" className={labelClass}>Certificate Profile</label>
-                                        <select id="protocol-cert-profile" value={form.certProfileId} onChange={(e) => set({ certProfileId: e.target.value })}
-                                            className={inputClass} disabled={certProfilesFailed}>
-                                            <option value="">Not assigned</option>
-                                            {certProfilesFailed && form.certProfileId && (
-                                                <option value={form.certProfileId}>{config?.certProfileName || form.certProfileId} (profile list unavailable)</option>
-                                            )}
-                                            {/* An infrastructure profile is not offered; a row that names one keeps it, marked, until another is chosen. */}
-                                            {!certProfilesFailed && form.certProfileId && certProfiles.some((p: any) => p.id === form.certProfileId && p.isInfrastructure) && (
-                                                <option value={form.certProfileId} disabled>{certProfiles.find((p: any) => p.id === form.certProfileId)?.name} (kept for the system; choose another)</option>
-                                            )}
-                                            {issuableCertProfiles(certProfiles).map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                                        </select>
-                                    </div>
-                                    <div>
                                         <label htmlFor="protocol-request-profile" className={labelClass}>Request Profile</label>
-                                        <select id="protocol-request-profile" value={form.requestProfileId} onChange={(e) => set({ requestProfileId: e.target.value })}
+                                        <select id="protocol-request-profile" value={form.requestProfileId} onChange={(e) => chooseRequestProfile(e.target.value)}
                                             className={inputClass} disabled={requestProfilesFailed}>
                                             <option value="">None</option>
                                             {form.requestProfileId && !requestProfiles.some((p) => p.id === form.requestProfileId) && (
@@ -484,15 +508,45 @@ const ProtocolSettings: React.FC<ProtocolSettingsProps> = ({
                                                     {config?.requestProfileName || form.requestProfileId}{requestProfilesFailed ? ' (profile list unavailable)' : ''}
                                                 </option>
                                             )}
-                                            {requestProfiles.map((p) => (
-                                                <option key={p.id} value={p.id}>{p.name}{p.certificateAuthorityId ? ' (this CA)' : ''}</option>
-                                            ))}
+                                            {requestGroups.designated.length > 0 ? (
+                                                <>
+                                                    <optgroup label={`Designated for ${protocol}`}>{requestGroups.designated.map(requestOption)}</optgroup>
+                                                    {requestGroups.others.length > 0 && <optgroup label="Other request profiles">{requestGroups.others.map(requestOption)}</optgroup>}
+                                                </>
+                                            ) : requestGroups.others.map(requestOption)}
                                         </select>
                                         <FieldHint>
                                             {protocol === 'MSAE'
                                                 ? 'For requests that name no template; a template names its own.'
-                                                : 'Its name rules and approval apply to every request this protocol takes.'}
+                                                : 'Its name rules and approval apply to every request this protocol takes. Choosing one selects its default certificate profile.'}
                                         </FieldHint>
+                                        {/* Next to the field it is about, and gone as soon as the setting is. */}
+                                        {noRequestProfile && <InlineNotice className="mt-2" severity="warning" notice={noRequestProfile} />}
+                                    </div>
+                                    <div>
+                                        <label htmlFor="protocol-cert-profile" className={labelClass}>Certificate Profile</label>
+                                        <select id="protocol-cert-profile" value={form.certProfileId} onChange={(e) => set({ certProfileId: e.target.value })}
+                                            className={inputClass} disabled={certProfilesFailed}>
+                                            <option value="">Not assigned</option>
+                                            {certProfilesFailed && form.certProfileId && (
+                                                <option value={form.certProfileId}>{config?.certProfileName || form.certProfileId} (profile list unavailable)</option>
+                                            )}
+                                            {/* A profile not offered (infrastructure, or one the request profile does not allow) is kept, marked, until another is chosen. */}
+                                            {!certProfilesFailed && heldCert && !offeredCerts.some((p: any) => p.id === heldCert.id) && (
+                                                <option value={heldCert.id} disabled>
+                                                    {heldCert.name} ({heldCert.isInfrastructure ? 'kept for the system' : 'not allowed by the request profile'}; choose another)
+                                                </option>
+                                            )}
+                                            {offeredCerts.map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                                        </select>
+                                        {requestProfileLeads(protocol) && chosenRequest && (chosenRequest.designatedCertProfileIds?.length ?? 0) > 0 && (
+                                            <FieldHint>Limited to the profiles the request profile allows.</FieldHint>
+                                        )}
+                                        {systemProfile && (
+                                            <InlineNotice className="mt-2" severity="warning"
+                                                notice={{ title: `${protocol} issues under a system profile`, detail: systemProfile.message, code: advisoryCode(systemProfile.reason) }} />
+                                        )}
+                                        {pairNotice && <InlineNotice className="mt-2" severity="warning" notice={pairNotice} />}
                                     </div>
                                 </>
                             )}
@@ -523,7 +577,7 @@ const ProtocolSettings: React.FC<ProtocolSettingsProps> = ({
                                 {protocol === 'SCEP' && (
                                     <>
                                         <ToggleField label="Require Challenge Password" description="The CSR must include a challenge password for enrollment." checked={form.scepChallengeRequired} onChange={(v) => set({ scepChallengeRequired: v })} />
-                                        {open && <InlineNotice severity="warning" notice={{ title: 'SCEP is open to anyone who can reach it', detail: open.message, code: open.reason }} />}
+                                        {open && <InlineNotice severity="warning" notice={{ title: 'SCEP is open to anyone who can reach it', detail: open.message, code: advisoryCode(open.reason) }} />}
                                     </>
                                 )}
 
@@ -534,7 +588,7 @@ const ProtocolSettings: React.FC<ProtocolSettingsProps> = ({
                                         <ToggleField label="Require Signature Protection" description="Only signature-based protection is accepted (a client certificate is required). Off, PBMAC (shared secret) is accepted too." checked={form.cmpRequireSignature} onChange={(v) => set({ cmpRequireSignature: v })} />
                                         <FieldHint>
                                             PBMAC shared secrets are issued per client from{' '}
-                                            <Link to="/enrollment" className="text-accent-ink hover:underline">Enrollment Management</Link>.
+                                            <Link to="/enrollment" className="text-accent-ink hover:underline">Enrollment Credentials</Link>.
                                         </FieldHint>
                                     </>
                                 )}

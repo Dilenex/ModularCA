@@ -5,17 +5,16 @@ import { errorNotice } from '@shared-auth/api/notices';
 import { Link, useNavigate } from 'react-router-dom';
 import { journalAttention, type JournalAttentionItem } from '../components/journalAttention';
 import { caLifecycleAttention, type CaAttentionItem } from './caLifecycle';
-import { apiGet, apiPost, apiPostWithMfa } from '../api/client';
+import { apiGet, apiPost, apiPostWithMfa, apiPut } from '../api/client';
 import { useScope } from '../context/ScopeContext';
 import { scopeKey } from '../scope';
-import { rowsInScope } from './scopedRows';
 import { useStepUp } from '../components/StepUpMfaContext';
 import DataCard from '../components/cards/DataCard';
 import { StatusBadge, Tag } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import { ThumbprintFields } from '../components/ThumbprintFields';
 import { algorithmDisplay, compositeDescription } from '@shared/compositeMlDsa';
-import { actionButton } from '@shared/components/actionButtons';
+import { actionButton, actionButtonPrimary } from '@shared/components/actionButtons';
 import { StructuredValue } from '@shared/components/StructuredValue';
 import CertificateReissueModal from '../components/CertificateReissueModal';
 import ConfirmModal from '../components/ConfirmModal';
@@ -25,28 +24,28 @@ import { replacedAndRevokedText } from './serviceCertRevocation';
 import { useToast } from '@shared/context/ToastContext';
 import type { NoticeInput, NoticeSeverity } from '@shared/notifications/notice';
 import { StepUpOps } from '@shared/generated';
-import {
-    canonicalizeUsages, parseListField, keyUsageLabel,
-    KEY_USAGE_OPTIONS, CeilingList,
-} from './profileHelpers';
-import { AlgorithmSummary, KeyPolicySummary } from './profiles/KeyPolicyEditor';
-import { useEkuCatalog } from '../hooks/useOidCatalog';
 import type { CertificateLifecycleSummaryModel } from '@shared/generated';
 import {
     attentionTone, capitalize, channelLabel, expiringLink, expiryPhrase, lifecycleHealth, sortAttention,
     toneDotClass, toneTextClass, type LifecycleHealthItem,
 } from './certLifecycle';
-import { periodText } from '@shared/periodText';
 import { TourHeading } from '../components/tour/WalkthroughButton';
 import { CrashCourseButton, CrashCourseOffer } from '../components/tour/TourOffer';
+import { useTour } from '../components/tour/TourProvider';
 import { ADMIN_CRASH_COURSE } from '../tours/tourDefinitions';
 import { INSTANCE_CEREMONY_SETTINGS_PATH } from './ceremonyRefusal';
 import { useAuth } from '../context/AuthContext';
-import { SYSTEM_ADMIN } from '../gates';
+import { AUTHORITIES, CA_AUDIT, CA_MANAGE, CA_MANAGE_SPACE, CERT_REQUEST, CERTIFICATES, SYSTEM_ADMIN, USER_MANAGE } from '../gates';
 import { fetchHealthReady, useHealthInputs } from '../hooks/useHealthInputs';
 import { HEADLINE_DOT, attentionItems, healthHeadline } from './systemHealthModel';
 import { ATTENTION_DOT, ATTENTION_TEXT, dashboardHealthItems, emptyAttention } from './dashboardAttention';
-import { groupTileParts, groupTileText } from './groupScope';
+import { groupTileParts } from './groupScope';
+import {
+    MULTIPLE_ADMINISTRATORS_DISMISSAL_KEY, balanceColumns, collapseSystemRuns, countsLine, dashboardCards, databaseLine, multipleAdministratorsDismissal,
+    multipleAdministratorsNotice, overviewCas, readMultipleAdministratorsDismissal, showMultipleAdministratorsNotice, startHere,
+    TILE_GATES, withoutServiceCertificates, type AdministratorsState, type MultipleAdministratorsDismissal,
+} from './dashboardModel';
+import { CEREMONIES_PATH } from './ceremonyLinks';
 import { actionPlainName } from './auditActionNames';
 import { dnDisplayName } from './listDisplay';
 
@@ -80,8 +79,6 @@ function parseSansForReissue(raw: any): string[] | undefined {
 }
 
 const Dashboard: React.FC = () => {
-    // Extended key usages come from the OID catalog, not a hardcoded list — see useEkuCatalog.
-    const ekuCatalog = useEkuCatalog();
     const navigate = useNavigate();
     const { requireStepUp } = useStepUp();
     const { showToast } = useToast();
@@ -90,8 +87,19 @@ const Dashboard: React.FC = () => {
     // (two spaces, a space and "all"); the CA id alone is null for all of those.
     const { scope, caId: scopeCaId, spaceId: scopeSpaceId, inScope, caQuery, allows } = useScope();
     const { loading: authLoading } = useAuth();
+    const { offerOf } = useTour();
     // System Health is for system administrators; whoever may open it sees its lines here too.
     const canSeeHealth = !authLoading && allows(SYSTEM_ADMIN);
+    // Links go only to pages the reader may open: an operator sees the CAs here but not Authorities.
+    const canOpenAuthorities = allows(AUTHORITIES);
+    const canOpenCa = allows(CA_MANAGE);
+    // Recent Activity, like the Events bar, is for whoever may read the audit log.
+    const canOpenAudit = allows(CA_AUDIT);
+    // A count shows only to a viewer who may open the page it leads to.
+    const canSeeCertCounts = allows(TILE_GATES.certificates);
+    const canSeeRequests = allows(TILE_GATES.requests);
+    const canSeeGroups = allows(TILE_GATES.groups);
+    const canOpenCertificates = allows(CERTIFICATES);
     const currentScope = scopeKey(scope);
 
     // Reissue modal state
@@ -237,7 +245,7 @@ const Dashboard: React.FC = () => {
 
     // Single-administrator settings left on after a second system super-administrator arrived.
     // Only a system administrator can read them; anyone else sees no banner.
-    const [administrators, setAdministrators] = useState<{ systemSuperCount: number; selfApprovalAllowed: boolean; keyCeremonyRequired: boolean; outgrown: boolean } | null>(null);
+    const [administrators, setAdministrators] = useState<AdministratorsState | null>(null);
     useEffect(() => {
         let cancelled = false;
         apiGet<any>('/api/v1/admin/security-policy/administrators', { toast: false })
@@ -245,6 +253,25 @@ const Dashboard: React.FC = () => {
             .catch(() => { if (!cancelled) setAdministrators(null); });
         return () => { cancelled = true; };
     }, []);
+
+    // The account's dismissal of the more-than-one-administrator notice, kept in its preferences:
+    // undefined while read, null when there is none (or the preferences could not be read).
+    const [adminDismissal, setAdminDismissal] = useState<MultipleAdministratorsDismissal | null | undefined>(undefined);
+    useEffect(() => {
+        let cancelled = false;
+        apiGet<Record<string, unknown>>('/api/v1/me/preferences', { toast: false })
+            .then((prefs) => { if (!cancelled) setAdminDismissal(readMultipleAdministratorsDismissal(prefs)); })
+            .catch(() => { if (!cancelled) setAdminDismissal(null); });
+        return () => { cancelled = true; };
+    }, []);
+    const dismissMultipleAdmins = () => {
+        const count = administrators?.privilegedAdministrators;
+        if (typeof count !== 'number') return;
+        const record = multipleAdministratorsDismissal(count, new Date());
+        setAdminDismissal(record);
+        // Not awaited and not toasted: if it is not kept, the notice shows again at the next visit.
+        apiPut(`/api/v1/me/preferences/${encodeURIComponent(MULTIPLE_ADMINISTRATORS_DISMISSAL_KEY)}`, record, { toast: false }).catch(() => {});
+    };
 
     // Counts come from the lifecycle summary, which counts every certificate in scope on the
     // server; the certificate list is paged, so counting one page was wrong past a page's worth.
@@ -263,9 +290,7 @@ const Dashboard: React.FC = () => {
     const now = new Date();
     const certsByCa: Record<string, number> = {};
     for (const c of summary?.byCa ?? []) certsByCa[c.caId] = c.total;
-    const health: LifecycleHealthItem[] = summary
-        ? [{ key: 'database', label: 'Database', tone: 'ok', detail: 'Connected', to: '' }, ...lifecycleHealth(summary, now)]
-        : [];
+    const health: LifecycleHealthItem[] = summary ? lifecycleHealth(summary, now) : [];
     const attention = summary ? sortAttention(summary.attention, now) : [];
 
     // System Health's reads start once the Dashboard's own certificate counts have answered, so
@@ -291,6 +316,8 @@ const Dashboard: React.FC = () => {
     }, [authLoading, canSeeHealth]);
     const readyBody = canSeeHealth ? (healthInputs.health?.ok ? healthInputs.health.value : null) : ownReady;
     const journalItem: JournalAttentionItem | null = journalAttention(readyBody);
+    // The database line comes from the readiness answer's own database check, for a viewer it answers.
+    const database = databaseLine(readyBody);
     const caItems: CaAttentionItem[] = caLifecycleAttention(readyBody);
 
     // What System Health lists, less what the Dashboard lists itself, and its headline.
@@ -329,12 +356,13 @@ const Dashboard: React.FC = () => {
         return () => { cancelled = true; };
     }, [currentScope]); // eslint-disable-line react-hooks/exhaustive-deps
 
-    // Fetch group stats
+    // Fetch group stats, for a viewer who may open Groups
     useEffect(() => {
         let cancelled = false;
-        setGroupsLoading(true);
         setGroupsError(null);
         setGroupStats(null);
+        if (!canSeeGroups) { setGroupsLoading(false); return; }
+        setGroupsLoading(true);
         apiGet<any>('/api/v1/admin/groups')
             .then((data) => {
                 if (cancelled) return;
@@ -355,14 +383,15 @@ const Dashboard: React.FC = () => {
                 setGroupsLoading(false);
             });
         return () => { cancelled = true; };
-    }, [currentScope]); // eslint-disable-line react-hooks/exhaustive-deps
+    }, [currentScope, canSeeGroups]); // eslint-disable-line react-hooks/exhaustive-deps
 
-    // Fetch pending requests count
+    // Fetch pending requests count, for a viewer who may open Certificate Requests
     useEffect(() => {
         let cancelled = false;
-        setPendingLoading(true);
         setPendingError(null);
         setPendingCount(0);
+        if (!canSeeRequests) { setPendingLoading(false); return; }
+        setPendingLoading(true);
         apiGet<any>(`/api/v1/admin/requests${caQuery()}`)
             .then((data) => {
                 if (cancelled) return;
@@ -383,7 +412,235 @@ const Dashboard: React.FC = () => {
                 setPendingLoading(false);
             });
         return () => { cancelled = true; };
-    }, [currentScope]); // eslint-disable-line react-hooks/exhaustive-deps
+    }, [currentScope, canSeeRequests]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    // The walkthrough button waits while the crash course is offered, so the page offers one tour at a time.
+    const crashCourseOffered = offerOf(ADMIN_CRASH_COURSE) === 'offer';
+    const visibleCas = caLoading || caError ? null : overviewCas(caList);
+    const firstSteps = startHere(
+        { cas: visibleCas ? visibleCas.length : null, certificates: certStatsLoading || certStatsError || !summary ? null : summary.total },
+        { createCa: allows(CA_MANAGE_SPACE), requestCertificate: allows(CERT_REQUEST), manageProtocols: allows(CA_MANAGE), manageUsers: allows(USER_MANAGE) },
+    );
+
+    // The cards of the two columns, placed once the counts their heights are estimated from are in.
+    const cardNodes: Record<string, React.ReactNode> = {
+        cas: (
+                    <div data-tour="dashboard-cas" className="bg-raised border border-line rounded-lg overflow-hidden">
+                        <div className="flex items-center justify-between px-4 py-3 border-b border-line">
+                            <h3 className="text-sm font-semibold text-ink">CA Overview</h3>
+                            {canOpenAuthorities && (
+                                <button
+                                    onClick={() => navigate('/authorities/manage')}
+                                    className="text-xs text-accent-ink hover:underline transition-colors"
+                                >
+                                    View All
+                                </button>
+                            )}
+                        </div>
+                        <div>
+                            {caLoading && <div className="p-4 text-sm text-ink-muted text-center">Loading...</div>}
+                            {caError && <InlineNotice notice={caError} />}
+                            {visibleCas && visibleCas.length === 0 && (
+                                <div className="p-4 text-sm text-ink-muted text-center">No CAs configured</div>
+                            )}
+                            {visibleCas && visibleCas.slice(0, CAS_SHOWN).map((ca) => {
+                                const caKey = ca.id || ca.serialNumber || ca.certificateId;
+                                const isEnabled = ca.isEnabled !== false;
+                                const count = certsByCa[ca.id || ca.caId] ?? 0;
+
+                                return (
+                                    <div
+                                        key={caKey}
+                                        className="flex items-center justify-between px-4 py-3 border-b border-line last:border-b-0 hover:bg-hover bg-sunken transition-colors"
+                                    >
+                                        <div className="flex items-center gap-2 min-w-0">
+                                            <Tag label={ca.isRoot ? 'Root' : 'Sub'} />
+                                            <span className="text-sm text-ink truncate">{ca.name || ca.subjectDN}</span>
+                                        </div>
+                                        <div className="flex items-center gap-3 flex-shrink-0">
+                                            <span className="text-xs text-ink-muted">{count} cert{count !== 1 ? 's' : ''}</span>
+                                            <StatusBadge status={isEnabled ? 'enabled' : 'disabled'} label={isEnabled ? 'Enabled' : 'Disabled'} />
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                            {visibleCas && visibleCas.length > CAS_SHOWN && (
+                                <div className="px-4 py-2 text-xs border-t border-line">
+                                    {canOpenAuthorities
+                                        ? <Link to="/authorities/manage" className="text-accent-ink hover:underline">{visibleCas.length - CAS_SHOWN} more</Link>
+                                        : <span className="text-ink-muted">{visibleCas.length - CAS_SHOWN} more</span>}
+                                </div>
+                            )}
+                        </div>
+                    </div>
+        ),
+        certificates: (
+                    <DataCard
+                        key={`recent-${currentScope}-${recentCertsKey}`}
+                        title="Recent Certificates"
+                        fetchData={async () => {
+                            // A CA's own OCSP responder, timestamp and CMP signer certificates are left out.
+                            const r = await apiGet<any>(`/api/v1/admin/certificates?pageSize=25${caQuery(true)}`);
+                            return withoutServiceCertificates<any>(r.items || []);
+                        }}
+                        keyExtractor={(c: any) => c.serialNumber || c.certificateId}
+                        onViewAll={canOpenCertificates ? () => navigate('/certificates?status=all') : undefined}
+                        maxItems={5}
+                        emptyMessage="No certificates issued yet"
+                        detailMode="modal"
+                        modalTitle={(cert: any) => dnDisplayName(cert.subjectDN) || 'Certificate Details'}
+                        modalFullViewUrl={canOpenCertificates ? () => '/certificates?status=all' : undefined}
+                        renderSummary={(cert: any) => (
+                            <div className="flex items-center gap-2">
+                                {certStatus(cert) === 'expired' && cert.replaced
+                                    ? <StatusBadge status="disabled" label="expired" />
+                                    : <StatusBadge status={certStatus(cert)} />}
+                                <span className="data-mono text-ink-muted">{cert.serialNumber?.substring(0, 12)}...</span>
+                                <span className="truncate" title={cert.subjectDN || undefined}>{dnDisplayName(cert.subjectDN)}</span>
+                            </div>
+                        )}
+                        renderDetail={(cert: any) => {
+                            let sans = '';
+                            try {
+                                const s = JSON.parse(cert.subjectAlternativeNamesJson || '[]');
+                                sans = Array.isArray(s) ? s.join(', ') : cert.subjectAlternativeNamesJson;
+                            } catch { sans = cert.subjectAlternativeNamesJson || ''; }
+
+                            return (
+                                <div className="space-y-1">
+                                    {cert.revoked && (
+                                        <div className="bg-crit-soft border border-crit/40 rounded px-3 py-2 mb-3">
+                                            <StatusBadge status="revoked" label="Revoked" />
+                                            <span className="text-xs text-crit ml-2">{cert.revocationReason} — {formatDate(cert.revocationDate)}</span>
+                                        </div>
+                                    )}
+                                    <DetailField label="Serial" value={displaySerial(cert.serialNumber)} mono />
+                                    <DetailField label="Subject" value={cert.subjectDN} />
+                                    <DetailField label="Issuer" value={cert.issuer} />
+                                    <DetailField label="Not Before" value={formatDate(cert.notBefore)} />
+                                    <DetailField label="Not After" value={formatDate(cert.notAfter)} />
+                                    <DetailField label="Is CA" value={cert.isCA ? 'Yes' : 'No'} />
+                                    {sans && <DetailField label="SANs" value={sans} />}
+                                    <ThumbprintFields thumbprints={cert.thumbprints} />
+                                </div>
+                            );
+                        }}
+                        actions={(cert: any) => [
+                            ...(certStatus(cert) === 'active' ? [{
+                                label: 'Revoke',
+                                // Opens the reason picker below; the card's own modal closes on click.
+                                onClick: () => { setQuickRevokeReason('Unspecified'); setQuickRevoke(cert); },
+                                variant: 'danger' as const,
+                            }] : []),
+                            ...(certStatus(cert) === 'active' ? [{
+                                label: reissueLoadingId === cert.certificateId ? 'Loading...' : 'Reissue',
+                                onClick: () => openReissueFromCard(cert),
+                                variant: 'primary' as const,
+                            }] : []),
+                        ]}
+                    />
+        ),
+        // The wrapper is what the dashboard walkthrough points at.
+        activity: (
+                    <div data-tour="dashboard-activity">
+                    <DataCard
+                        key={`activity-${currentScope}`}
+                        title="Recent Activity"
+                        fetchData={async () => {
+                            // Routine rows (successful scheduler, hub, backup-list and session-refresh rows) are left out, as Audit Logs does by default.
+                            // A run of identical system rows, such as those written at each start, shows as one row with a count.
+                            const data = await apiGet<any>(`/api/v1/admin/audit?pageSize=25&excludeRoutine=true${caQuery(true)}`);
+                            return collapseSystemRuns<any>(data.items || []);
+                        }}
+                        keyExtractor={(log: any) => log.id}
+                        onViewAll={canOpenAudit ? () => navigate('/audit') : undefined}
+                        maxItems={8}
+                        emptyMessage="No audit entries"
+                        detailMode="modal"
+                        modalTitle={(log: any) => (log.actionType ? actionPlainName(log.actionType) : 'Audit Entry')}
+                        modalFullViewUrl={canOpenAudit ? () => '/audit' : undefined}
+                        renderSummary={(log: any) => (
+                            <div className="flex items-center gap-2 text-xs">
+                                <span className="text-ink-muted min-w-[140px]">{formatDate(log.timestamp)}</span>
+                                <StatusBadge status={log.success ? 'active' : 'revoked'} label={log.success ? 'OK' : 'Failed'} />
+                                <span className="text-accent-ink">{log.actorUsername || 'system'}</span>
+                                <span className="text-ink-muted" title={log.actionType || undefined}>{log.actionType ? actionPlainName(log.actionType) : ''}</span>
+                                {log.repeatCount > 1 && <span className="text-ink-muted" title={`${log.repeatCount} identical rows in a row; the audit log keeps each`}>×{log.repeatCount}</span>}
+                            </div>
+                        )}
+                        renderDetail={(log: any) => (
+                            <div className="space-y-1">
+                                <DetailField label="Action" value={log.actionType ? `${actionPlainName(log.actionType)} (${log.actionType})` : null} />
+                                <DetailField label="Actor" value={`${log.actorUsername || 'N/A'} (${log.actorUserId || 'N/A'})`} />
+                                <DetailField label="Timestamp" value={formatDate(log.timestamp)} />
+                                {log.repeatCount > 1 && <DetailField label="Repeated" value={`${log.repeatCount} times in a row; this is the latest`} />}
+                                <DetailField label="Target" value={`${log.targetEntityType || ''} ${log.targetEntityId || ''}`} />
+                                <DetailField label="Source IP" value={log.sourceIp} />
+                                <DetailField label="Success" value={log.success ? 'Yes' : 'No'} />
+                                <DetailField label="Error" value={log.errorMessage} />
+                                {log.detailsJson && (
+                                    <div className="py-1">
+                                        <span className="label-caps">Details</span>
+                                        <StructuredValue className="mt-1" json={log.detailsJson} />
+                                    </div>
+                                )}
+                            </div>
+                        )}
+                    />
+                    </div>
+        ),
+        requests: (
+                    <DataCard
+                        key={`pending-${currentScope}`}
+                        title="Pending Certificate Requests"
+                        fetchData={async () => {
+                            // /admin/requests returns ALL requests; this card must show only the ones
+                            // awaiting approval, otherwise issued/approved requests appear under a "pending"
+                            // badge (and look like they're all still pending).
+                            const data = await apiGet<any>(`/api/v1/admin/requests${caQuery()}`);
+                            const items: any[] = Array.isArray(data) ? data : (data?.items || []);
+                            return items.filter((csr: any) => {
+                                if (csr.issuedCertificateId) return false;
+                                const s = (csr.status || '').toLowerCase();
+                                return s === '' || s === 'pending' || s === 'pendingapproval' || s === 'partiallyapproved';
+                            });
+                        }}
+                        keyExtractor={(csr: any) => csr.requestId || csr.id}
+                        maxItems={5}
+                        emptyMessage="No pending requests"
+                        detailMode="modal"
+                        modalTitle={(csr: any) => csr.subjectName || 'CSR Details'}
+                        modalFullViewUrl={canSeeRequests ? () => '/certificates/requests' : undefined}
+                        renderSummary={(csr: any) => (
+                            <div className="flex items-center gap-2">
+                                <StatusBadge status="pending" />
+                                {csr.renewalOfCertificateId && <Tag label="Renewal" />}
+                                <span className="truncate">{csr.subjectName}</span>
+                                <span className="text-xs text-ink-muted" title={csr.keyAlgorithm || undefined}>{compositeDescription(csr.keyAlgorithm || '')} {csr.keySize}</span>
+                            </div>
+                        )}
+                        renderDetail={(csr: any) => (
+                            <div className="space-y-1">
+                                <DetailField label="Subject" value={csr.subjectName} />
+                                <DetailField label="Key Algorithm" value={algorithmDisplay(csr.keyAlgorithm)} />
+                                <DetailField label="Key Size" value={csr.keySize} />
+                                <DetailField label="Signature" value={csr.signatureAlgorithm} />
+                                <DetailField label="SANs" value={Array.isArray(csr.subjectAlternativeNames) ? csr.subjectAlternativeNames.join(', ') : csr.subjectAlternativeNames} />
+                            </div>
+                        )}
+                    />
+        ),
+    };
+    const bottomCards = caLoading || certStatsLoading || pendingLoading ? null : balanceColumns(dashboardCards({
+        cas: visibleCas?.length ?? 0,
+        casShown: CAS_SHOWN,
+        certificates: summary?.total ?? 0,
+        pendingRequests: pendingError ? 0 : pendingCount,
+        activity: canOpenAudit,
+    }));
+
+    // More than one administrator: privileged-account changes by a non-super now need another's approval.
+    const multipleAdmins = showMultipleAdministratorsNotice(administrators, adminDismissal) ? multipleAdministratorsNotice(administrators) : null;
 
     const statCardClass = 'bg-raised border border-line rounded-lg p-4';
     const statLabelClass = 'text-xs font-semibold text-ink-muted uppercase tracking-wide';
@@ -395,14 +652,34 @@ const Dashboard: React.FC = () => {
     const expiringTone = summary && summary.inExpiryWarningNotReplaced > 0
         ? (summary.inExpiryAlertNotReplaced > 0 ? 'crit' : 'warn')
         : 'neutral';
+    const otherCounts = countsLine({
+        total: certStatsLoading || certStatsError ? null : summary?.total,
+        active: certStatsLoading || certStatsError ? null : summary?.active,
+        revoked: certStatsLoading || certStatsError ? null : summary?.revoked,
+        groups: groupsLoading || groupsError || !groupStats ? null : groupStats.total,
+    }).filter((c) => allows(c.gate));
 
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <TourHeading title="Dashboard" tourId="admin-dashboard">
+            <TourHeading title="Dashboard" tourId={crashCourseOffered ? null : 'admin-dashboard'}>
                 <CrashCourseButton tourId={ADMIN_CRASH_COURSE} />
             </TourHeading>
 
             <CrashCourseOffer tourId={ADMIN_CRASH_COURSE} />
+
+            {firstSteps.length > 0 && (
+                <section aria-label="Start here" className="bg-raised border border-line rounded-lg px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+                    <div className="min-w-0">
+                        <h3 className="text-sm font-semibold text-ink">Start here</h3>
+                        <p className="text-xs text-ink-muted">{(visibleCas?.length ?? 0) === 0 ? 'There is no CA in this scope yet.' : 'No certificate has been issued in this scope yet.'}</p>
+                    </div>
+                    <span className="flex flex-wrap gap-2">
+                        {firstSteps.map((step, i) => (
+                            <Link key={step.key} to={step.to} className={i === 0 ? actionButtonPrimary : actionButton}>{step.label}</Link>
+                        ))}
+                    </span>
+                </section>
+            )}
 
             {administrators?.outgrown && (
                 <div className="bg-warn-soft border border-warn/40 rounded px-3 py-2 text-xs text-warn">
@@ -419,7 +696,21 @@ const Dashboard: React.FC = () => {
                 </div>
             )}
 
-            {/* System Health Indicators */}
+            {multipleAdmins && (
+                <section aria-label={multipleAdmins.title} className="bg-info-soft border border-info/40 rounded px-3 py-2 flex items-center justify-between gap-3 flex-wrap">
+                    <p className="text-sm text-ink max-w-3xl">
+                        <span className="font-semibold text-info">{multipleAdmins.title}.</span>{' '}{multipleAdmins.detail}
+                    </p>
+                    <span className="flex items-center gap-2 flex-shrink-0">
+                        <Link to={CEREMONIES_PATH} className={actionButton}>Ceremonies</Link>
+                        <button type="button" onClick={dismissMultipleAdmins} className={actionButton}>Dismiss</button>
+                    </span>
+                </section>
+            )}
+
+            {/* System Health Indicators: the overall state and the database. Expiring and expired
+                certificates are the tiles below, so they are not repeated here. */}
+            {(canSeeHealth || database || certStatsError) && (
             <div data-tour="dashboard-health" className="bg-raised border border-line rounded-lg overflow-hidden">
                 <div className="px-4 py-3 border-b border-line">
                     <h3 className="text-sm font-semibold text-ink">System Health</h3>
@@ -432,17 +723,14 @@ const Dashboard: React.FC = () => {
                             <span className={`text-xs ${systemHeadline.tone === 'crit' || systemHeadline.tone === 'warn' ? toneTextClass(systemHeadline.tone) : 'text-ink-muted'}`}>{systemHeadline.text}</span>
                         </Link>
                     )}
-                    {health.length === 0 && !certStatsError && (
-                        <span className="text-sm text-ink-muted">Checking...</span>
-                    )}
                     {certStatsError && (
                         <div className="flex items-center gap-2">
-                            <span className="inline-block w-2.5 h-2.5 rounded-full bg-crit" />
-                            <span className="text-sm text-ink font-medium">Database</span>
-                            <span className="text-xs text-ink-muted">{certStatsError}</span>
+                            <span className="inline-block w-2.5 h-2.5 rounded-full bg-ink-faint" aria-hidden="true" />
+                            <span className="text-sm text-ink font-medium">Certificates</span>
+                            <span className="text-xs text-ink-muted">Not known: {certStatsError}</span>
                         </div>
                     )}
-                    {health.map((h) => {
+                    {(database ? [database] : []).map((h) => {
                         const body = (<>
                             <span className={`inline-block w-2.5 h-2.5 rounded-full ${toneDotClass(h.tone)}`} aria-hidden="true" />
                             <span className="text-sm text-ink font-medium">{h.label}</span>
@@ -456,53 +744,48 @@ const Dashboard: React.FC = () => {
                     })}
                 </div>
             </div>
+            )}
 
-            {/* Stats Row */}
-            <div data-tour="dashboard-stats" className="grid grid-cols-2 md:grid-cols-4 2xl:grid-cols-7 gap-4">
-                <Link to="/certificates?status=all" className={statLinkClass}>
-                    <div className={statLabelClass}>Total Certs</div>
-                    <div className={statValueClass}>{stat(summary?.total)}</div>
-                </Link>
-                <Link to="/certificates?status=active" className={statLinkClass}>
-                    <div className={statLabelClass}>Active</div>
-                    <div className={`${statValueClass} text-ok`}>{stat(summary?.active)}</div>
-                </Link>
-                <Link to={expiringLink(false, !summary || summary.inExpiryWarningNotReplaced > 0)} className={statLinkClass}
-                    title="Certificates in their expiry warning, which each certificate's profile sets (by default when 30 % of its lifetime is left).">
-                    <div className={statLabelClass}>Expiring</div>
-                    <div className={`${statValueClass} ${loudText(expiringTone)}`}>{stat(summary?.inExpiryWarning)}</div>
-                    {summary && summary.inExpiryWarning > 0 && (
-                        <div className="text-xs text-ink-muted mt-0.5">
-                            {summary.inExpiryWarningNotReplaced} not replaced{summary.inExpiryAlert > 0 ? `, ${summary.inExpiryAlert} in alert` : ''}
-                        </div>
+            {/* Every count as a tile, each only for a viewer who may open the page it leads to: the
+                three that lead somewhere to act first, then the others. */}
+            {(canSeeCertCounts || canSeeRequests || otherCounts.length > 0) && (
+            <div data-tour="dashboard-stats">
+                <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-3">
+                    {canSeeCertCounts && (<>
+                    <Link to={expiringLink(false, !summary || summary.inExpiryWarningNotReplaced > 0)} className={statLinkClass}
+                        title="Certificates in their expiry warning, which each certificate's profile sets (by default when 30 % of its lifetime is left).">
+                        <div className={statLabelClass}>Expiring</div>
+                        <div className={`${statValueClass} ${loudText(expiringTone)}`}>{stat(summary?.inExpiryWarning)}</div>
+                        {summary && summary.inExpiryWarning > 0 && (
+                            <div className="text-xs text-ink-muted mt-0.5">
+                                {summary.inExpiryWarningNotReplaced} not replaced{summary.inExpiryAlert > 0 ? `, ${summary.inExpiryAlert} in alert` : ''}
+                            </div>
+                        )}
+                    </Link>
+                    <Link to="/certificates?status=expired" className={statLinkClass}
+                        title={summary ? `Replacement is checked for certificates that expired in the last ${summary.replacementWindowDays} days.` : undefined}>
+                        <div className={statLabelClass}>Expired</div>
+                        <div className={`${statValueClass} ${loudText(expiredTone)}`}>{stat(summary?.expired)}</div>
+                        {summary && summary.expired > 0 && (
+                            <div className="text-xs text-ink-muted mt-0.5">{summary.expiredNotReplaced} not replaced</div>
+                        )}
+                    </Link>
+                    </>)}
+                    {canSeeRequests && (
+                    <Link to="/certificates/requests" className={statLinkClass}>
+                        <div className={statLabelClass}>Pending Requests</div>
+                        <div className={statValueClass}>{pendingLoading ? '...' : pendingError ? '-' : pendingCount}</div>
+                    </Link>
                     )}
-                </Link>
-                <Link to="/certificates?status=expired" className={statLinkClass}
-                    title={summary ? `Replacement is checked for certificates that expired in the last ${summary.replacementWindowDays} days.` : undefined}>
-                    <div className={statLabelClass}>Expired</div>
-                    <div className={`${statValueClass} ${loudText(expiredTone)}`}>{stat(summary?.expired)}</div>
-                    {summary && summary.expired > 0 && (
-                        <div className="text-xs text-ink-muted mt-0.5">{summary.expiredNotReplaced} not replaced</div>
-                    )}
-                </Link>
-                <Link to="/certificates?status=revoked" className={statLinkClass}>
-                    <div className={statLabelClass}>Revoked</div>
-                    <div className={`${statValueClass} ${(summary?.revoked ?? 0) > 0 ? 'text-crit' : 'text-ink'}`}>{stat(summary?.revoked)}</div>
-                </Link>
-                <div className={statCardClass}>
-                    <div className={statLabelClass}>Pending CSRs</div>
-                    <div className={`${statValueClass} ${pendingCount > 0 ? 'text-accent-ink' : 'text-ink'}`}>
-                        {pendingLoading ? '...' : pendingError ? '-' : pendingCount}
-                    </div>
+                    {otherCounts.map((c) => (
+                        <Link key={c.key} to={c.to} className={statLinkClass}>
+                            <div className={statLabelClass}>{c.label}</div>
+                            <div className={statValueClass}>{(c.key === 'groups' ? groupsLoading : certStatsLoading) ? '...' : c.value ?? '-'}</div>
+                        </Link>
+                    ))}
                 </div>
-                <Link to="/groups" className={statLinkClass}>
-                    <div className={statLabelClass}>Groups</div>
-                    <div className={statValueClass}>{groupsLoading ? '...' : groupsError || !groupStats ? '-' : groupStats.total}</div>
-                    {groupStats && !groupsError && groupStats.total > 0 && (
-                        <div className="text-xs text-ink-muted mt-0.5">{groupTileText(groupStats)}</div>
-                    )}
-                </Link>
             </div>
+            )}
 
             {/* Needs attention: recently expired or soon expiring, with no replacement */}
             <div data-tour="dashboard-attention" className="bg-raised border border-line rounded-lg overflow-hidden">
@@ -538,11 +821,13 @@ const Dashboard: React.FC = () => {
                             )}
                             {journalItem.links && (
                                 <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs">
-                                    {journalItem.links.map((link) => <Link key={link.to} to={link.to} className="text-accent-ink underline">{link.label}</Link>)}
+                                    {journalItem.links.map((link) => canOpenCa
+                                        ? <Link key={link.to} to={link.to} className="text-accent-ink underline">{link.label}</Link>
+                                        : <span key={link.to} className="text-ink-muted">{link.label}</span>)}
                                 </div>
                             )}
                         </div>
-                        <Link to="/health" className={actionButton}>System health</Link>
+                        {canSeeHealth && <Link to="/health" className={actionButton}>System health</Link>}
                     </div>
                 )}
                 {caItems.map((item) => (
@@ -552,7 +837,7 @@ const Dashboard: React.FC = () => {
                             <div className={`text-sm font-medium ${toneTextClass(item.tone)}`}>{item.title}</div>
                             <div className="text-xs text-ink-muted">{item.message}</div>
                         </div>
-                        <Link to={item.to} className={actionButton}>Open CA</Link>
+                        {canOpenCa && <Link to={item.to} className={actionButton}>Open CA</Link>}
                     </div>
                 ))}
                 {certStatsLoading && <div className="p-4 text-sm text-ink-muted text-center">Loading...</div>}
@@ -609,275 +894,17 @@ const Dashboard: React.FC = () => {
                 )}
             </div>
 
-            {/* Two independent columns: a card is as tall as its content, never stretched to its neighbour. */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-                <div className="space-y-6">
-                    {/* CA Overview */}
-                    <div data-tour="dashboard-cas" className="bg-raised border border-line rounded-lg overflow-hidden">
-                        <div className="flex items-center justify-between px-4 py-3 border-b border-line">
-                            <h3 className="text-sm font-semibold text-ink">CA Overview</h3>
-                            <button
-                                onClick={() => navigate('/authorities/manage')}
-                                className="text-xs text-accent-ink hover:underline transition-colors"
-                            >
-                                View All
-                            </button>
+            {/* Two columns of cards that end near each other: each card is as tall as its content,
+                and the columns are balanced on how many rows each lists. */}
+            {bottomCards && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+                    {bottomCards.map((column, i) => (
+                        <div key={i} className="space-y-6">
+                            {column.map((key) => <React.Fragment key={key}>{cardNodes[key]}</React.Fragment>)}
                         </div>
-                        <div>
-                            {caLoading && <div className="p-4 text-sm text-ink-muted text-center">Loading...</div>}
-                            {caError && <InlineNotice notice={caError} />}
-                            {!caLoading && !caError && caList.length === 0 && (
-                                <div className="p-4 text-sm text-ink-muted text-center">No CAs configured</div>
-                            )}
-                            {!caLoading && !caError && caList.slice(0, CAS_SHOWN).map((ca) => {
-                                const caKey = ca.id || ca.serialNumber || ca.certificateId;
-                                const isEnabled = ca.isEnabled !== false;
-                                const count = certsByCa[ca.id || ca.caId] ?? 0;
-
-                                return (
-                                    <div
-                                        key={caKey}
-                                        className="flex items-center justify-between px-4 py-3 border-b border-line last:border-b-0 hover:bg-hover bg-sunken transition-colors"
-                                    >
-                                        <div className="flex items-center gap-2 min-w-0">
-                                            <Tag label={ca.isRoot ? 'Root' : 'Sub'} />
-                                            <span className="text-sm text-ink truncate">{ca.name || ca.subjectDN}</span>
-                                        </div>
-                                        <div className="flex items-center gap-3 flex-shrink-0">
-                                            <span className="text-xs text-ink-muted">{count} cert{count !== 1 ? 's' : ''}</span>
-                                            <StatusBadge status={isEnabled ? 'enabled' : 'disabled'} label={isEnabled ? 'Enabled' : 'Disabled'} />
-                                        </div>
-                                    </div>
-                                );
-                            })}
-                            {!caLoading && !caError && caList.length > CAS_SHOWN && (
-                                <div className="px-4 py-2 text-xs border-t border-line">
-                                    <Link to="/authorities/manage" className="text-accent-ink hover:underline">{caList.length - CAS_SHOWN} more</Link>
-                                </div>
-                            )}
-                        </div>
-                    </div>
-
-                    {/* Recent Certificates */}
-                    <DataCard
-                        key={`recent-${currentScope}-${recentCertsKey}`}
-                        title="Recent Certificates"
-                        fetchData={async () => { const r = await apiGet<any>(`/api/v1/admin/certificates?pageSize=10${caQuery(true)}`); return r.items || []; }}
-                        keyExtractor={(c: any) => c.serialNumber || c.certificateId}
-                        onViewAll={() => navigate('/certificates?status=all')}
-                        maxItems={5}
-                        emptyMessage="No certificates issued yet"
-                        detailMode="modal"
-                        modalTitle={(cert: any) => dnDisplayName(cert.subjectDN) || 'Certificate Details'}
-                        modalFullViewUrl={() => '/certificates?status=all'}
-                        renderSummary={(cert: any) => (
-                            <div className="flex items-center gap-2">
-                                {certStatus(cert) === 'expired' && cert.replaced
-                                    ? <StatusBadge status="disabled" label="expired" />
-                                    : <StatusBadge status={certStatus(cert)} />}
-                                <span className="data-mono text-ink-muted">{cert.serialNumber?.substring(0, 12)}...</span>
-                                <span className="truncate" title={cert.subjectDN || undefined}>{dnDisplayName(cert.subjectDN)}</span>
-                            </div>
-                        )}
-                        renderDetail={(cert: any) => {
-                            let sans = '';
-                            try {
-                                const s = JSON.parse(cert.subjectAlternativeNamesJson || '[]');
-                                sans = Array.isArray(s) ? s.join(', ') : cert.subjectAlternativeNamesJson;
-                            } catch { sans = cert.subjectAlternativeNamesJson || ''; }
-
-                            return (
-                                <div className="space-y-1">
-                                    {cert.revoked && (
-                                        <div className="bg-crit-soft border border-crit/40 rounded px-3 py-2 mb-3">
-                                            <StatusBadge status="revoked" label="Revoked" />
-                                            <span className="text-xs text-crit ml-2">{cert.revocationReason} — {formatDate(cert.revocationDate)}</span>
-                                        </div>
-                                    )}
-                                    <DetailField label="Serial" value={displaySerial(cert.serialNumber)} mono />
-                                    <DetailField label="Subject" value={cert.subjectDN} />
-                                    <DetailField label="Issuer" value={cert.issuer} />
-                                    <DetailField label="Not Before" value={formatDate(cert.notBefore)} />
-                                    <DetailField label="Not After" value={formatDate(cert.notAfter)} />
-                                    <DetailField label="Is CA" value={cert.isCA ? 'Yes' : 'No'} />
-                                    {sans && <DetailField label="SANs" value={sans} />}
-                                    <ThumbprintFields thumbprints={cert.thumbprints} />
-                                </div>
-                            );
-                        }}
-                        actions={(cert: any) => [
-                            ...(certStatus(cert) === 'active' ? [{
-                                label: 'Revoke',
-                                // Opens the reason picker below; the card's own modal closes on click.
-                                onClick: () => { setQuickRevokeReason('Unspecified'); setQuickRevoke(cert); },
-                                variant: 'danger' as const,
-                            }] : []),
-                            ...(certStatus(cert) === 'active' ? [{
-                                label: reissueLoadingId === cert.certificateId ? 'Loading...' : 'Reissue',
-                                onClick: () => openReissueFromCard(cert),
-                                variant: 'primary' as const,
-                            }] : []),
-                        ]}
-                    />
-
-                    {/* Signing Profiles */}
-                    <DataCard
-                        key={`signing-${currentScope}`}
-                        title="Signing Profiles"
-                        fetchData={async () => {
-                            // As on the Profiles page: those issued by a CA in scope, and any with no issuer yet.
-                            // The server narrows to the scope and the rows are still filtered here, as there.
-                            const [profiles, cas] = await Promise.all([
-                                apiGet<any>(`/api/v1/admin/signing-profiles${caQuery()}`),
-                                apiGet<any>('/api/v1/admin/authorities').catch(() => []),
-                            ]);
-                            const list: any[] = Array.isArray(profiles) ? profiles : (profiles?.items || []);
-                            const authorities: any[] = Array.isArray(cas) ? cas : (cas?.items || cas?.authorities || []);
-                            return rowsInScope(list, (p) => p.issuerId, authorities, inScope, { keepUnbound: true });
-                        }}
-                        keyExtractor={(p: any) => p.id}
-                        emptyMessage="No signing profiles"
-                        detailMode="modal"
-                        modalTitle={(p: any) => p.name || 'Signing Profile'}
-                        modalFullViewUrl={() => '/profiles'}
-                        onViewAll={() => navigate('/profiles')}
-                        renderSummary={(p: any) => (
-                            <div className="flex items-center gap-2">
-                                {p.isDefault && <Tag label="Default" tone="accent" />}
-                                <span className="truncate font-medium">{p.name}</span>
-                            </div>
-                        )}
-                        renderDetail={(p: any) => (
-                            <div className="space-y-1">
-                                <DetailField label="Name" value={p.name} />
-                                <DetailField label="Description" value={p.description} />
-                                <div className="py-1"><span className="text-xs text-ink-muted">Allowed Algorithms</span><AlgorithmSummary items={p.allowedAlgorithms} /></div>
-                                <div className="py-1"><span className="text-xs text-ink-muted">Allowed EKUs</span><CeilingList items={p.allowedEKUs || p.allowedEkus} noun="EKU" /></div>
-                                <DetailField label="Max Path Length" value={p.maxPathLength?.toString()} />
-                                <DetailField label="Default" value={p.isDefault ? 'Yes' : 'No'} />
-                            </div>
-                        )}
-                    />
+                    ))}
                 </div>
-                <div className="space-y-6">
-                    {/* Recent Audit Logs. The wrapper is what the dashboard walkthrough points at. */}
-                    <div data-tour="dashboard-activity">
-                    <DataCard
-                        key={`activity-${currentScope}`}
-                        title="Recent Activity"
-                        fetchData={async () => {
-                            // Routine rows (successful scheduler, hub, backup-list and session-refresh rows) are left out, as Audit Logs does by default.
-                            const data = await apiGet<any>(`/api/v1/admin/audit?pageSize=10&excludeRoutine=true${caQuery(true)}`);
-                            return data.items || [];
-                        }}
-                        keyExtractor={(log: any) => log.id}
-                        onViewAll={() => navigate('/audit')}
-                        maxItems={8}
-                        emptyMessage="No audit entries"
-                        detailMode="modal"
-                        modalTitle={(log: any) => (log.actionType ? actionPlainName(log.actionType) : 'Audit Entry')}
-                        modalFullViewUrl={() => '/audit'}
-                        renderSummary={(log: any) => (
-                            <div className="flex items-center gap-2 text-xs">
-                                <span className="text-ink-muted min-w-[140px]">{formatDate(log.timestamp)}</span>
-                                <StatusBadge status={log.success ? 'active' : 'revoked'} label={log.success ? 'OK' : 'Failed'} />
-                                <span className="text-accent-ink">{log.actorUsername || 'system'}</span>
-                                <span className="text-ink-muted" title={log.actionType || undefined}>{log.actionType ? actionPlainName(log.actionType) : ''}</span>
-                            </div>
-                        )}
-                        renderDetail={(log: any) => (
-                            <div className="space-y-1">
-                                <DetailField label="Action" value={log.actionType ? `${actionPlainName(log.actionType)} (${log.actionType})` : null} />
-                                <DetailField label="Actor" value={`${log.actorUsername || 'N/A'} (${log.actorUserId || 'N/A'})`} />
-                                <DetailField label="Timestamp" value={formatDate(log.timestamp)} />
-                                <DetailField label="Target" value={`${log.targetEntityType || ''} ${log.targetEntityId || ''}`} />
-                                <DetailField label="Source IP" value={log.sourceIp} />
-                                <DetailField label="Success" value={log.success ? 'Yes' : 'No'} />
-                                <DetailField label="Error" value={log.errorMessage} />
-                                {log.detailsJson && (
-                                    <div className="py-1">
-                                        <span className="label-caps">Details</span>
-                                        <StructuredValue className="mt-1" json={log.detailsJson} />
-                                    </div>
-                                )}
-                            </div>
-                        )}
-                    />
-                    </div>
-
-                    {/* Pending CSRs */}
-                    <DataCard
-                        key={`pending-${currentScope}`}
-                        title="Pending Certificate Requests"
-                        fetchData={async () => {
-                            // /admin/requests returns ALL requests; this card must show only the ones
-                            // awaiting approval, otherwise issued/approved requests appear under a "pending"
-                            // badge (and look like they're all still pending).
-                            const data = await apiGet<any>(`/api/v1/admin/requests${caQuery()}`);
-                            const items: any[] = Array.isArray(data) ? data : (data?.items || []);
-                            return items.filter((csr: any) => {
-                                if (csr.issuedCertificateId) return false;
-                                const s = (csr.status || '').toLowerCase();
-                                return s === '' || s === 'pending' || s === 'pendingapproval' || s === 'partiallyapproved';
-                            });
-                        }}
-                        keyExtractor={(csr: any) => csr.requestId || csr.id}
-                        maxItems={5}
-                        emptyMessage="No pending requests"
-                        detailMode="modal"
-                        modalTitle={(csr: any) => csr.subjectName || 'CSR Details'}
-                        modalFullViewUrl={() => '/certificates/requests'}
-                        renderSummary={(csr: any) => (
-                            <div className="flex items-center gap-2">
-                                <StatusBadge status="pending" />
-                                {csr.renewalOfCertificateId && <Tag label="Renewal" />}
-                                <span className="truncate">{csr.subjectName}</span>
-                                <span className="text-xs text-ink-muted" title={csr.keyAlgorithm || undefined}>{compositeDescription(csr.keyAlgorithm || '')} {csr.keySize}</span>
-                            </div>
-                        )}
-                        renderDetail={(csr: any) => (
-                            <div className="space-y-1">
-                                <DetailField label="Subject" value={csr.subjectName} />
-                                <DetailField label="Key Algorithm" value={algorithmDisplay(csr.keyAlgorithm)} />
-                                <DetailField label="Key Size" value={csr.keySize} />
-                                <DetailField label="Signature" value={csr.signatureAlgorithm} />
-                                <DetailField label="SANs" value={Array.isArray(csr.subjectAlternativeNames) ? csr.subjectAlternativeNames.join(', ') : csr.subjectAlternativeNames} />
-                            </div>
-                        )}
-                    />
-
-                    {/* Certificate Profiles */}
-                    <DataCard
-                        key={`certprofiles-${currentScope}`}
-                        title="Certificate Profiles"
-                        fetchData={() => apiGet<any[]>(`/api/v1/admin/cert-profiles${caQuery()}`)}
-                        keyExtractor={(p: any) => p.id}
-                        emptyMessage="No certificate profiles"
-                        detailMode="modal"
-                        modalTitle={(p: any) => p.name || 'Certificate Profile'}
-                        modalFullViewUrl={() => '/profiles'}
-                        onViewAll={() => navigate('/profiles')}
-                        renderSummary={(p: any) => (
-                            <div className="flex items-center gap-2">
-                                <Tag label={p.isCaProfile ? 'CA' : 'Leaf'} />
-                                <span className="truncate font-medium">{p.name}</span>
-                            </div>
-                        )}
-                        renderDetail={(p: any) => (
-                            <div className="space-y-1">
-                                <DetailField label="Name" value={p.name} />
-                                <DetailField label="Description" value={p.description} />
-                                <DetailField label="Validity Min" value={periodText(p.validityPeriodMin)} />
-                                <DetailField label="Validity Max" value={periodText(p.validityPeriodMax)} />
-                                <DetailField label="Key Usages" value={canonicalizeUsages(parseListField(p.keyUsages), KEY_USAGE_OPTIONS).map(keyUsageLabel).join(', ')} />
-                                <DetailField label="Extended Key Usages" value={canonicalizeUsages(parseListField(p.extendedKeyUsages), ekuCatalog.options, ekuCatalog.aliases).map(ekuCatalog.label).join(', ')} />
-                                <div className="py-1"><span className="text-xs text-ink-muted">Keys and signatures</span><KeyPolicySummary algorithms={p.allowedKeyAlgorithms} sizes={p.allowedKeySizes} signatures={p.allowedSignatureAlgorithms} /></div>
-                                <DetailField label="CT Enabled" value={p.ctEnabled ? 'Yes' : 'No'} />
-                            </div>
-                        )}
-                    />
-                </div>
-            </div>
+            )}
 
             {/* Shared Reissue Modal */}
             <CertificateReissueModal

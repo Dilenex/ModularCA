@@ -1,4 +1,6 @@
-﻿namespace ModularCA.Shared.Models.CertProfiles;
+﻿using System.Text.Json.Serialization;
+
+namespace ModularCA.Shared.Models.CertProfiles;
 
 /// <summary>
 /// Request body for creating a new certificate profile.
@@ -27,6 +29,26 @@ public class CreateCertProfileRequest
     /// Maximum validity period in ISO 8601 duration format (e.g., "P1Y").
     /// </summary>
     public string? ValidityPeriodMax { get; set; }
+
+    /// <summary>
+    /// The validity a certificate gets when its request names none, in ISO 8601 duration format
+    /// (e.g., "P365D"). Null or empty means the maximum. Refused (MCA-PRF-003) when it is not a
+    /// positive duration, is longer than the effective maximum or shorter than the effective
+    /// minimum, or is set on a CA profile or a profile the application finds by name. On an update,
+    /// a body without the key keeps the stored default (<see cref="ValidityPeriodDefaultGiven"/>), so
+    /// a client that predates it does not return a profile to its maximum; an explicit null clears it.
+    /// </summary>
+    public string? ValidityPeriodDefault
+    {
+        get => _validityPeriodDefault;
+        set { _validityPeriodDefault = value; ValidityPeriodDefaultGiven = true; }
+    }
+
+    private string? _validityPeriodDefault;
+
+    /// <summary>Whether the body carried <see cref="ValidityPeriodDefault"/>, null included.</summary>
+    [JsonIgnore]
+    public bool ValidityPeriodDefaultGiven { get; private set; }
 
     /// <summary>
     /// JSON array of allowed key algorithms (e.g., ["RSA", "ECDSA"]).

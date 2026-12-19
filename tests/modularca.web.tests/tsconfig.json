@@ -26,7 +26,8 @@
       "@shared-auth/*": ["../../shared/authenticated/src/*"],
       "@adminui/*": ["../../modularca.adminui/src/*"],
       "@docsui/*": ["../../modularca.docsui/src/*"],
-      "@setupui/*": ["../../modularca.setupui/src/*"]
+      "@setupui/*": ["../../modularca.setupui/src/*"],
+      "@publicui/*": ["../../modularca.publicui/src/*"]
     },
     "resolveJsonModule": true,
     "isolatedModules": true,

@@ -1,17 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
 
 /**
- * Shows a reset's temporary password once. The server keeps no copy: it is in this response only,
- * so closing the dialog discards it and a lost password means a new reset. Escape and the backdrop
- * do not close it, so it is not dismissed by accident; only the acknowledge button does.
+ * Shows a temporary password once: one a reset made, or one generated for a new account. The
+ * server keeps no copy, so closing the dialog discards it and a lost password means a new reset.
+ * Escape and the backdrop do not close it, so it is not dismissed by accident; only the
+ * acknowledge button does.
  */
 interface TemporaryPasswordModalProps {
     password: string | null;
     username?: string | null;
+    /** `created` for the password of a new account; a reset otherwise. */
+    reason?: 'reset' | 'created';
     onClose: () => void;
 }
 
-const TemporaryPasswordModal: React.FC<TemporaryPasswordModalProps> = ({ password, username, onClose }) => {
+const TemporaryPasswordModal: React.FC<TemporaryPasswordModalProps> = ({ password, username, reason = 'reset', onClose }) => {
     const [copied, setCopied] = useState(false);
     const closeRef = useRef<HTMLButtonElement | null>(null);
     const titleId = React.useId();
@@ -33,7 +36,9 @@ const TemporaryPasswordModal: React.FC<TemporaryPasswordModalProps> = ({ passwor
                 className="dialog-panel bg-raised border border-line rounded-xl shadow-2xl p-6 w-full max-w-md mx-4 space-y-4">
                 <h3 id={titleId} className="text-lg font-bold text-ink">Temporary password</h3>
                 <p className="text-sm text-ink-muted">
-                    {username ? <>The password of <span className="font-semibold">{username}</span> was reset. </> : 'The password was reset. '}
+                    {reason === 'created'
+                        ? (username ? <>The account <span className="font-semibold">{username}</span> was created with this password. </> : 'The account was created with this password. ')
+                        : (username ? <>The password of <span className="font-semibold">{username}</span> was reset. </> : 'The password was reset. ')}
                     They must change it at next sign-in.
                 </p>
                 <div className="flex items-center gap-2">

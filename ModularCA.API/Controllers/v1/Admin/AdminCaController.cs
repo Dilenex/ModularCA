@@ -243,6 +243,47 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
+        /// The MCA-CFG-022 sentence (advice only) for each protocol configuration whose request
+        /// profile does not allow its certificate profile, as the protocol configuration page gives
+        /// it, keyed by the row's id. Only for rows that are enabled, of a protocol this instance
+        /// serves, whose request profile leads (ACME, EST, SCEP, CMP), on a CA the caller holds
+        /// <c>ca.manage</c> on: the sentence names the request profile and what it allows, which
+        /// is for those who can fix it. The CA's usable profiles are read once per CA and each
+        /// (request profile, certificate profile) pair is checked once per CA. Empty when there is
+        /// no caller or no such row.
+        /// </summary>
+        private async Task<Dictionary<Guid, string>> CertProfilesNotAllowedAsync(
+            List<Shared.Entities.CertificateAuthorityEntity> cas, List<Shared.Entities.CaProtocolConfigEntity> protocolConfigs)
+        {
+            var notAllowed = new Dictionary<Guid, string>();
+            var rows = protocolConfigs
+                .Where(pc => pc.IsEnabled && pc.CertProfileId != null && pc.RequestProfileId != null
+                    && ProtocolDefaults.RequestProfileLeads(pc.Protocol)
+                    && _featureFlags.IsEnabled(ModularCA.Shared.Enrollment.ProtocolCompatibility.FeatureFlagName(pc.Protocol)))
+                .ToList();
+            if (rows.Count == 0 || _currentUser?.UserId is not Guid userId || _groupAuth == null)
+                return notAllowed;
+
+            var manageable = (await _groupAuth.GetAccessibleCaIdsAsync(userId, Capabilities.CaManage)).ToHashSet();
+            var ct = HttpContext.RequestAborted;
+            var checks = new Dictionary<(Guid Ca, Guid Request, Guid Cert), string?>();
+            foreach (var group in rows.Where(pc => manageable.Contains(pc.CaId)).GroupBy(pc => pc.CaId))
+            {
+                var owner = cas.First(c => c.Id == group.Key);
+                var usable = await ModularCA.Core.Helpers.RequestProfileCertProfiles.UsableIdsAsync(_db, owner.Id, owner.SpaceId, ct);
+                foreach (var pc in group)
+                {
+                    var key = (owner.Id, pc.RequestProfileId!.Value, pc.CertProfileId!.Value);
+                    if (!checks.TryGetValue(key, out var refusal))
+                        checks[key] = refusal = (await ModularCA.Core.Helpers.RequestProfileCertProfiles.CheckAsync(_db, key.Item2, key.Item3, usable, ct)).Refusal;
+                    if (refusal != null)
+                        notAllowed[pc.Id] = refusal;
+                }
+            }
+            return notAllowed;
+        }
+
+        /// <summary>
         /// Returns the CA hierarchy tree with each CA's space, full certificate details, protocol configs, and service URLs.
         /// Each CA carries <c>ocspResponder</c>: how it answers OCSP (<c>mode</c>), when every request for it
         /// is refused, why (<c>problem</c>), and the responder certificate it points at
@@ -254,9 +295,13 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// empty when nothing is known to be wrong, and <c>certProfileInfrastructure</c>: whether the
         /// certificate profile it names is kept for the system's own certificates
         /// (<see cref="InfrastructureCertProfiles.InfrastructureIdsAsync"/>), and
-        /// <c>requestProfileId</c>, the request profile that holds its requests (null for none).
+        /// <c>requestProfileId</c>, the request profile that holds its requests (null for none), and
+        /// <c>certProfileNotAllowed</c>, for an enabled ACME, EST, SCEP or CMP row on a CA the caller
+        /// holds <c>ca.manage</c> on, the MCA-CFG-022 sentence when that request profile does not
+        /// allow its certificate profile (advice only), as the protocol configuration page gives it;
+        /// null otherwise (<see cref="CertProfilesNotAllowedAsync"/>).
         /// System Health lists the enabled ones that carry any advisory, and the protocol table
-        /// shows them as unable to run.
+        /// shows them as unable to run; it lists those with <c>certProfileNotAllowed</c> as well.
         /// Each CA also carries <c>keyAdvisories</c> (<see cref="CaKeyPolicy.Advisories"/>): what an operator
         /// should know about the CA's own key, today that an RSA key under 3072 bits should be replaced
         /// before 2031, and the notices of <see cref="CaCryptoperiod.Advisories"/> about its certificate
@@ -266,7 +311,9 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// <c>critical</c>) and a short <c>title</c>. Empty otherwise. The CA page and System Health show
         /// them. <c>cryptoperiod</c> carries the facts behind them (<see cref="CaCryptoperiodFacts"/>):
         /// since when the key has signed, the certificate's validity, the latest end of validity among
-        /// the certificates it issued, and the longest validity its profiles allow.
+        /// the certificates it issued and whether that one is a service certificate of the CA's own,
+        /// and the longest validity its end-entity profiles allow. Each of <c>protocolConfigs</c>
+        /// names its request, certificate and signing profile.
         /// System admins see all CAs; other users see only CAs belonging to their accessible spaces.
         /// A parent CA outside the caller's fence is not identified anywhere in the answer
         /// (<see cref="ParentsOutsideFenceAsync"/>): <c>parentCaId</c> is null and
@@ -297,6 +344,7 @@ namespace ModularCA.API.Controllers.v1.Admin
             var protocolConfigs = await _db.CaProtocolConfigs
                 .Include(pc => pc.SigningProfile)
                 .Include(pc => pc.CertProfile)
+                .Include(pc => pc.RequestProfile)
                 .Where(pc => caIds.Contains(pc.CaId))
                 .AsNoTracking()
                 .ToListAsync();
@@ -311,6 +359,7 @@ namespace ModularCA.API.Controllers.v1.Admin
             var infrastructureProfiles = await InfrastructureCertProfiles.InfrastructureIdsAsync(_db,
                 protocolConfigs.Where(pc => pc.CertProfile != null).Select(pc => pc.CertProfile!).DistinctBy(p => p.Id).ToList(),
                 HttpContext.RequestAborted);
+            var notAllowed = await CertProfilesNotAllowedAsync(cas, protocolConfigs);
             var utcNow = DateTime.UtcNow;
             // Asked of the request's services, like the OCSP service on the public controller: the
             // feed still answers, without the lifetime facts, where the service is not registered.
@@ -356,6 +405,10 @@ namespace ModularCA.API.Controllers.v1.Admin
                         CertProfileInfrastructure = pc.CertProfileId is Guid profileId && infrastructureProfiles.Contains(profileId),
                         // The protocol page marks an enabled protocol that holds its requests to none.
                         pc.RequestProfileId,
+                        // Needs attention lists an enabled protocol whose request profile does not allow this profile.
+                        CertProfileNotAllowed = notAllowed.GetValueOrDefault(pc.Id),
+                        // The CA page names it first: for a protocol the request profile leads the certificate profile.
+                        RequestProfileName = pc.RequestProfile?.Name,
                         // The console warns on the CA page when SCEP takes requests without one.
                         pc.ScepChallengeRequired,
                         Advisories = ModularCA.Shared.Enrollment.ProtocolRunnability.Blockers(
@@ -425,6 +478,8 @@ namespace ModularCA.API.Controllers.v1.Admin
                         report.Facts.CertificateNotAfter,
                         DaysRemaining = report.Facts.CertificateNotAfter is DateTime end ? (int?)(int)Math.Floor((end - utcNow).TotalDays) : null,
                         report.Facts.LatestIssuedNotAfter,
+                        // True when that latest certificate is one of the CA's own service certificates.
+                        report.Facts.LatestIssuedIsServiceCertificate,
                         LongestProfileValidityDays = report.Facts.LongestProfileValidity is TimeSpan longest ? (int?)(int)longest.TotalDays : null,
                         report.Facts.LongestProfileName,
                         // True when the only profile with a maximum is one of the CA's own infrastructure profiles.
@@ -2679,7 +2734,10 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// <summary>
         /// Names the certificate profile each of a CA's own certificates is issued under. A null
         /// id names the seeded default. A profile must be an end-entity profile the CA may issue
-        /// under that lists the usage the certificate exists for (400 otherwise). Nothing is
+        /// under that lists the usage the certificate exists for (400 otherwise). A profile that is
+        /// not already one the system keeps for its own certificates and that anything else uses
+        /// (<see cref="InfrastructureCertProfiles.UsesBlockingNamingAsync"/>) is refused with 400 and
+        /// <c>MCA-RES-007</c>: naming it would refuse every request and issuance under it. Nothing is
         /// reissued: the choice applies the next time that certificate is issued. A profile named
         /// here cannot be deleted while it is named. Requires step-up MFA verification.
         /// </summary>
@@ -2720,6 +2778,14 @@ namespace ModularCA.API.Controllers.v1.Admin
                     var parent = await InfrastructureCertProfiles.ParentOfAsync(_db, profile, HttpContext.RequestAborted);
                     if (InfrastructureCertProfiles.WhyNotChoosable(profile, role, ca, parent, _db) is string reason)
                         return BadRequest(new { error = reason });
+                    if (await InfrastructureCertProfiles.UsesBlockingNamingAsync(_db, profile, ca.Id, HttpContext.RequestAborted) is { Count: > 0 } uses)
+                        return BadRequest(new
+                        {
+                            error = $"The certificate profile '{profile.Name}' is used by {string.Join("; ", uses)}. Naming it for the {role.CertType} certificate "
+                                + "would keep it for the system's own certificates, and every request, renewal and issuance under it would be refused. "
+                                + "Name a profile nothing else uses, or copy this one.",
+                            code = ModularCA.Shared.Errors.ErrorCodes.CertProfileInUse,
+                        });
                     profileName = profile.Name;
                 }
                 InfrastructureCertProfiles.Choose(ca, role, profileId);

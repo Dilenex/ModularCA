@@ -8,7 +8,7 @@ export const acme: ApiEndpoint[] = [
         auth: 'Anonymous',
         category: 'ACME',
         responseDescription: 'ACME directory object with newNonce, newAccount, newOrder URLs.',
-        notes: 'ACME is served over HTTPS only. From 0.4.3 a plain HTTP request to any ACME path (/acme/... or /api/v1/acme/...) is redirected with 308 to HTTPS on the public domain, so configure clients with the https:// directory URL. The http-01 challenge itself is unaffected: the CA still fetches http://{identifier}/.well-known/acme-challenge/{token} on port 80.',
+        notes: 'ACME is served over HTTPS only. From 0.4.3 a plain HTTP request to any ACME path (/acme/... or /api/v1/acme/...) is redirected with 308 to HTTPS on the public domain, so configure clients with the https:// directory URL. The http-01 challenge itself is unaffected: the CA still fetches http://{identifier}/.well-known/acme-challenge/{token} on port 80. From 0.4.7 meta.externalAccountRequired is true whenever new-account at this CA refuses an account without an external account binding: when the instance requires one, or the CA\'s own ACME configuration does. Before, it reflected the instance setting alone.',
     },
     {
         method: 'GET',
@@ -25,7 +25,7 @@ export const acme: ApiEndpoint[] = [
         auth: 'ACME JWS',
         category: 'ACME',
         responseDescription: 'ACME account object.',
-        notes: 'The account key signs every request with RS256, PS256, ES256 or ES384, or, from 0.4.7, ML-DSA-44, ML-DSA-65 or ML-DSA-87 (RFC 9964). An ML-DSA key is a JWK with kty AKP, alg and pub, with no priv member; its alg must be the request\'s alg, and its thumbprint covers alg, kty and pub. Another alg is refused with badSignatureAlgorithm, whose algorithms member lists the accepted ones. Few ACME clients can make an ML-DSA key yet.',
+        notes: 'The account key signs every request with RS256, PS256, ES256 or ES384, or, from 0.4.7, ML-DSA-44, ML-DSA-65 or ML-DSA-87 (RFC 9964). An ML-DSA key is a JWK with kty AKP, alg and pub, with no priv member; its alg must be the request\'s alg, and its thumbprint covers alg, kty and pub. Another alg is refused with badSignatureAlgorithm, whose algorithms member lists the accepted ones. Few ACME clients can make an ML-DSA key yet. From 0.4.7 an external account binding key bound to another CA is refused with 403 unauthorized and the same detail as a key ID that does not exist; a key created before 0.4.7 is bound to no CA and is accepted at every CA, as before. From 0.4.7 a key that already has an account gets that account (RFC 8555 section 7.3.1), with or without onlyReturnExisting, at a CA that requires external account binding too, without a fresh binding; only a new account, or binding an account an upgrade left unbound, needs one. A binding of the wrong shape (a member that is not a string, a signature that is not base64url) is 400 malformed; before, some were a server error.',
     },
     {
         method: 'POST',
@@ -34,6 +34,7 @@ export const acme: ApiEndpoint[] = [
         auth: 'ACME JWS',
         category: 'ACME',
         responseDescription: 'Updated ACME account object.',
+        notes: 'From 0.4.7 a deactivation (RFC 8555 section 7.3.6) also cancels what the account had pending: its pending and ready orders become invalid, with their pending authorizations and challenges. An order a finalize is already processing is left to finish, and certificates already issued are not revoked. An administrator can deactivate an account too (POST /api/v1/admin/acme/accounts/{id}/deactivate); its status is then revoked.',
     },
     {
         method: 'POST',

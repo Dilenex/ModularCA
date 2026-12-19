@@ -110,7 +110,7 @@ describe('the text of the tours', () => {
         for (const side of ['admin-request', 'self-request']) {
             const stops = TOURS.find((tour) => tour.id === side)!.stops;
             expect(stops.find((s) => s.target === 'request-profiles')!.parts!.map((p) => p.title))
-                .toEqual(['Certificate Authority', 'Request Profile', 'Signing Profile', 'Certificate Profile']);
+                .toEqual(['Certificate Authority', 'Request Profile', 'Certificate Profile', 'Signing Profile']);
             expect(stops.find((s) => s.target === 'request-key')!.parts!.map((p) => p.title))
                 .toEqual(['Paste CSR', 'Upload CSR File', 'Generate Key Pair']);
         }
@@ -407,6 +407,25 @@ describe('remembering the crash course offer', () => {
         }
         // One side's record says nothing about the other side's course.
         expect(offerState({ 'tour:admin-crash-course': tourRecord('dismissed', new Date()) }, SELF_CRASH_COURSE)).toBe('offer');
+    });
+
+    it('offers in one sign-in only: the first in which it is shown, through a reload, and never after', () => {
+        const signIn = '2026-12-18T08:00:00Z';
+        const offered = { 'tour:admin-crash-course': tourRecord('offered', new Date(), signIn) };
+        expect(tourRecord('offered', new Date('2026-12-18T09:00:00Z'), signIn)).toEqual({ state: 'offered', at: '2026-12-18T09:00:00.000Z', signIn });
+        expect(offerState(offered, ADMIN_CRASH_COURSE, signIn)).toBe('offer');
+        expect(offerState(offered, ADMIN_CRASH_COURSE, '2026-12-19T08:00:00Z')).toBe('seen');
+        // Without the sign-in it was shown in, it is not shown again.
+        expect(offerState(offered, ADMIN_CRASH_COURSE, null)).toBe('seen');
+        expect(offerState({ 'tour:admin-crash-course': tourRecord('offered', new Date(), null) }, ADMIN_CRASH_COURSE, null)).toBe('seen');
+    });
+
+    it('records the offer when the card is shown, with the sign-in it belongs to', () => {
+        const offer = read('components/tour/TourOffer.tsx');
+        expect(offer).toContain('useEffect(() => { if (offered) markOffered(tourId); }, [offered, tourId, markOffered]);');
+        const provider = read('components/tour/TourProvider.tsx');
+        expect(provider).toContain("apiGet<{ lastLoginAt?: string | null }>('/api/v1/account'");
+        expect(provider).toContain("remember(tourId, 'offered')");
     });
 
     it('does not offer what could not be dismissed for good', () => {

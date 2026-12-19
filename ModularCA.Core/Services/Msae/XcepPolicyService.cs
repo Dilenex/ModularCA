@@ -134,7 +134,9 @@ public class XcepPolicyService(
     /// certificate profile permits no RSA key, or its extended key usages could not be issued
     /// under its signing profile (an empty list under one that restricts them, or
     /// anyExtendedKeyUsage). Each skip is logged with the reason, and the other templates are
-    /// still offered.
+    /// still offered. The validity period it advertises is the one a request is issued for: the
+    /// profile's default validity, or its maximum when it has none or its default cannot be read
+    /// (logged; issuance refuses such a default).
     /// </summary>
     private async Task<XcepMessages.PolicyTemplate?> ProjectAsync(CertificateTemplateEntity template, bool mayEnroll, int caReference, bool identityBuilt)
     {
@@ -146,7 +148,21 @@ public class XcepPolicyService(
             return null;
         }
 
-        var validity = Iso8601ParserUtil.ParseIso8601(profile.ValidityPeriodMax ?? "P1Y");
+        // The validity a request that names none is issued for: the profile's default, at most its maximum.
+        var advertisedFrom = DateTime.UtcNow;
+        DateTime advertisedTo;
+        try
+        {
+            advertisedTo = validation.DefaultNotAfter(advertisedFrom, profile);
+        }
+        catch (FormatException)
+        {
+            // One unreadable default must not take the whole policy down; issuance still refuses it.
+            logger.LogWarning("Template {Template}: the default validity '{Default}' of certificate profile {Profile} is not a duration; its maximum is advertised.",
+                template.Name, profile.ValidityPeriodDefault, profile.Name);
+            advertisedTo = validation.MaximumNotAfter(advertisedFrom, profile);
+        }
+        var validity = advertisedTo - advertisedFrom;
         var validitySeconds = (long)validity.TotalSeconds;
         var renewalSeconds = Math.Max(1, (long)(validitySeconds * RenewalFraction));
 

@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
     TEXT, algorithmLabel, caLongLivedClassical, caTags, familyLabel, formatCount, formatDay, instanceKeyAlgorithm, instanceKeyRows, isoDay,
-    longLivedClassical, policyRuleLabels, policySentence, protocolState, readinessQuery, referenceHeader, referenceSentence, sealedSecretsSentence,
+    longLivedClassical, policyRuleLabels, policySentence, protocolState, readinessQuery, referenceHeader, dateHintLine, sealedSecretsSentence,
+    NO_VALUE, countedLine, instanceWide, pageIntro,
     storedKeyRows, summaryFigures, tlsSessionSummary, tlsSessionsSentence, wholeDate, type ReadinessReport, type TlsSession,
     keySignerRows, nextSteps, sectionLines, PQ_ANCHORS, type KeySignerCounts,
     pqcOnlyBeforeModeText, pqcOnlyBreachNotices, pqcOnlyBreachRows, pqcOnlyBreachScanSentence, pqcOnlyC14, pqcOnlyConsoleCertificateText,
@@ -79,19 +80,46 @@ describe('a family and an algorithm as the page names them', () => {
         expect(algorithmLabel('MLDSA65-RSA3072-PSS-SHA512')).toBe('ML-DSA-65 with RSA 3072 PSS');
         expect(algorithmLabel('RSA 4096', { postQuantumHalf: null, classicalHalf: null })).toBe('RSA 4096');
         expect(algorithmLabel('Not recorded')).toBe('Not recorded');
-        expect(algorithmLabel(null)).toBe('—');
+        expect(algorithmLabel(null)).toBe('-');
     });
 
     it('writes a date in UTC, so a sunset date reads as the day it names, and a count with separators', () => {
         expect(formatDay('2030-01-01T00:00:00Z')).toBe('Jan 1, 2030');
         expect(formatDay('2029-12-31T23:59:59Z')).toBe('Dec 31, 2029');
-        expect(formatDay(null)).toBe('—');
-        expect(formatDay('nonsense')).toBe('—');
+        expect(formatDay(null)).toBe('-');
+        expect(formatDay('nonsense')).toBe('-');
         expect(isoDay('2030-01-01T00:00:00Z')).toBe('2030-01-01');
         expect(isoDay(null)).toBe('');
         expect(formatCount(1234567)).toBe('1,234,567');
         expect(formatCount(0)).toBe('0');
-        expect(formatCount(null)).toBe('—');
+        expect(formatCount(null)).toBe('-');
+    });
+
+    it('marks an empty value with the console\'s "-", never a long dash', () => {
+        expect(NO_VALUE).toBe('-');
+        expect(source('pages/PostQuantumReadiness.tsx')).not.toContain('—');
+        expect(source('pages/postQuantumReadinessModel.ts')).not.toContain('—');
+    });
+});
+
+describe('when the readiness report was counted', () => {
+    const zone = process.env.TZ;
+    afterEach(() => { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; });
+
+    it('is the reader\'s local time as the console writes a time, without seconds', () => {
+        process.env.TZ = 'America/Denver';
+        expect(countedLine('2026-12-19T00:40:31Z'))
+            .toBe('Counted Dec 18, 2026, 05:40 PM. A report is kept for up to one minute, so a change may take that long to show.');
+        process.env.TZ = 'UTC';
+        expect(countedLine('2026-12-19T00:40:31Z')).toMatch(/^Counted Dec 19, 2026, 12:40 AM\./);
+        expect(countedLine('nonsense')).toMatch(/^Counted -\./);
+    });
+
+    it('leaves a whole sunset or reference day in UTC, so it names the same day wherever the reader is', () => {
+        process.env.TZ = 'America/Denver';
+        expect(formatDay('2030-01-01T00:00:00Z')).toBe('Jan 1, 2030');
+        expect(source('pages/PostQuantumReadiness.tsx')).toContain('{countedLine(report.generatedAt)}');
+        expect(source('pages/PostQuantumReadiness.tsx')).not.toContain('toLocaleString');
     });
 });
 
@@ -222,13 +250,13 @@ describe('the date the readiness page counts against', () => {
         expect(referenceHeader(null)).toBeNull();
     });
 
-    it('says where the date came from', () => {
-        expect(referenceSentence({ referenceDate: '2027-06-01T00:00:00Z', referenceSource: 'sunsetRule' }))
-            .toBe('Counting certificates still valid after Jun 1, 2027, the earliest sunset date of a classical algorithm.');
-        expect(referenceSentence({ referenceDate: '2035-01-01T00:00:00Z', referenceSource: 'request' }))
-            .toBe('Counting certificates still valid after Jan 1, 2035, the date entered.');
-        expect(referenceSentence({ referenceDate: null, referenceSource: 'none' }))
-            .toBe('No date to count against: enter one, or set a sunset rule for a classical algorithm in Settings.');
+    it('has one hint line, which says what the date does and where the date counted comes from', () => {
+        expect(dateHintLine({ referenceDate: '2027-06-01T00:00:00Z', referenceSource: 'sunsetRule' }))
+            .toBe('Left empty, it is Jun 1, 2027, the earliest sunset date of a classical algorithm.');
+        expect(dateHintLine({ referenceDate: '2035-01-01T00:00:00Z', referenceSource: 'request' }))
+            .toBe('Adds a column of the live certificates still valid after this date.');
+        expect(dateHintLine({ referenceDate: null, referenceSource: 'none' }))
+            .toBe('For a deadline, such as the day classical keys must be gone: adds a column of the live certificates still valid after it.');
     });
 });
 
@@ -267,6 +295,7 @@ describe('the length and the wording of what the readiness page itself says', ()
             expect(section.empty.length).toBeGreaterThan(0);
         }
         expect(words(TEXT.intro)).toBeLessThanOrEqual(40);
+        expect(words(TEXT.introScoped)).toBeLessThanOrEqual(40);
         const page = source('pages/PostQuantumReadiness.tsx');
         // The PQC Only section adds one section with three tables of its own.
         expect(page.split('<DataTable<').length - 1).toBe(sections.length + 3);
@@ -275,8 +304,30 @@ describe('the length and the wording of what the readiness page itself says', ()
     });
 
     it('is spelled the American way', () => {
-        const text = [TEXT.intro, TEXT.scopedNotice, TEXT.dateHint, ...Object.values(TEXT.nextSteps), ...sections.flatMap((s) => [s.title, s.says, s.empty]), source('pages/postQuantumReadinessModel.ts')].join(' ');
+        const text = [TEXT.intro, TEXT.introScoped, TEXT.scopedNotice, ...Object.values(TEXT.nextSteps), ...sections.flatMap((s) => [s.title, s.says, s.empty]), source('pages/postQuantumReadinessModel.ts')].join(' ');
         expect(text).not.toMatch(/colour|behaviour|licence|enrolment|authoris|organis|recognis|favour|honour/i);
+    });
+});
+
+describe('the intro of the readiness page', () => {
+    it('says "this instance" only when the page shows all of it', () => {
+        const whole = { visibility: 'instance' as const, caId: null, spaceId: null };
+        expect(instanceWide(false, whole)).toBe(true);
+        expect(instanceWide(false, null)).toBe(true);
+        expect(instanceWide(true, whole)).toBe(false);
+        expect(instanceWide(false, { ...whole, caId: 'c' })).toBe(false);
+        expect(instanceWide(false, { ...whole, spaceId: 's' })).toBe(false);
+        expect(instanceWide(false, { ...whole, visibility: 'scoped' })).toBe(false);
+        expect(pageIntro(true)).toMatch(/^What on this instance rests on/);
+        expect(pageIntro(false)).toMatch(/^What in this scope rests on/);
+    });
+
+    it('opens Classical by Design from the verdict', () => {
+        const page = source('pages/PostQuantumReadiness.tsx');
+        expect(TEXT.nextSteps.doneNote).toBe('What cannot move yet, and why, is under');
+        expect(page).toContain('onClick={onShowProtocols}');
+        expect(page).toContain('id={PQ_ANCHORS.protocols}');
+        expect(PQ_ANCHORS.protocols).toBe('pq-classical-by-design');
     });
 });
 
@@ -324,9 +375,9 @@ describe('the PQC Only group of the readiness page', () => {
         expect(page).toContain('<InlineNotice notice={TEXT.pqcOnly.n13} severity="info" />');
         // One notice to the PQC Only card: N11 is said there as a plain sentence beside the console certificate.
         expect(page).not.toContain('<InlineNotice notice={TEXT.pqcOnly.n11}');
-        expect(page).toContain('<p className="text-xs text-ink-muted">{TEXT.pqcOnly.n11} {pqcOnlyConsoleCertificateText(report.pqcOnly.consoleCertificate)}</p>');
+        expect(page).toContain('{TEXT.pqcOnly.n11} {pqcOnlyConsoleCertificateText(report.pqcOnly.consoleCertificate)}</p>');
         expect(page.split('<InlineNotice notice={TEXT.pqcOnly.').length - 1).toBe(1);
-        expect(page).toContain('<InlineNotice key={n.key} notice={n.text} severity="error" />');
+        expect(page).toContain('<InlineNotice notice={n.text} severity="error" />');
     });
 
     it('words C14 as the design does, for one certificate and for many', () => {
@@ -348,7 +399,7 @@ describe('the PQC Only group of the readiness page', () => {
         expect(pqcOnlyScopeState(scope({ on: false, since: null }))).toBe('Off');
         expect(pqcOnlyBeforeModeText(scope({ classicalBeforeMode: 1200, classicalBeforeModeLastExpiry: '2028-01-02T12:00:00Z' }))).toBe('1,200, the last expiring Jan 2, 2028');
         expect(pqcOnlyBeforeModeText(scope())).toBe('None');
-        expect(pqcOnlyBeforeModeText(scope({ on: false }))).toBe('—');
+        expect(pqcOnlyBeforeModeText(scope({ on: false }))).toBe('-');
     });
 
     it('lists the stopped CAs and the breaches of the scopes in the mode with their scope', () => {
@@ -498,10 +549,37 @@ describe('the sections that shrink to one line', () => {
         expect(page).toContain("header: 'Signed With'");
         expect(page).not.toContain('by-key');
         expect(page).not.toContain('by-signer');
-        // The date box sits in the certificate section it counts for, and says what it is for.
-        expect(page.indexOf('id="pq-outlives"')).toBeGreaterThan(page.indexOf('title={TEXT.certificates.title} says={TEXT.certificates.says}'));
-        expect(words(TEXT.dateHint)).toBeLessThanOrEqual(40);
-        expect(TEXT.dateHint).toMatch(/^For a deadline/);
+        // The date box sits on the certificate table's header, with one label and one hint line.
+        const section = page.slice(page.indexOf('title={TEXT.certificates.title} says={TEXT.certificates.says}'));
+        expect(section.indexOf('headerControls=')).toBeGreaterThan(-1);
+        expect(section.indexOf('headerControls=')).toBeLessThan(section.indexOf('id="pq-outlives"'));
+        expect(page.match(/htmlFor="pq-outlives"/g)).toHaveLength(1);
+        expect(page.match(/<FieldHint/g)).toHaveLength(1);
+        expect(page).toContain('{dateHintLine(report.certificates)}');
+        expect(page).not.toContain('referenceSentence');
+    });
+
+    it('lists the stopped CAs and the breaches only when there are some, and leaves out an empty SSH section', () => {
+        const page = source('pages/PostQuantumReadiness.tsx');
+        expect(page).toContain('{pqcOnlyStoppedRows(report.pqcOnly).length > 0 && (');
+        expect(page).toContain('{pqcOnlyBreachRows(report.pqcOnly).length > 0 && (');
+        expect(page).not.toContain('none.</span>');
+        expect(page).toContain('{!lines.ssh && (');
+        expect(page).not.toContain('title={TEXT.ssh.title} text={lines.ssh}');
+    });
+
+    it('shows each table\'s title once, packs the tables left and keeps the counts close', () => {
+        const page = source('pages/PostQuantumReadiness.tsx');
+        // A section's title is a heading above its table, not a card around the table's own frame.
+        expect(page).not.toContain('<div className="p-4">{children}</div>');
+        // The table's frame fits its columns itself, and the date field is a header control, not "+ New".
+        expect(page).not.toContain('TABLE_FRAME');
+        expect(page).toContain('headerControls={(');
+        expect(page).not.toContain('toolbarAction');
+        // Every column of a section's table keeps its width, so the frame ends where the columns do.
+        const columns = page.split(/\r?\n/).filter((l) => /\{ key: '[^']+', header: /.test(l));
+        expect(columns.length).toBeGreaterThan(30);
+        for (const line of columns) expect(line, line).toContain('grow: false');
     });
 
     it('names no internal plan item, and words the key columns as agreed', () => {

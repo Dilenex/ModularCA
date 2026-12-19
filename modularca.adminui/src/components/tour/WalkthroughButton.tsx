@@ -21,11 +21,17 @@ export const WalkthroughButton: React.FC<{ tourId: string; label?: string; class
 /**
  * A page's heading with its Walkthrough button at the right: the one line most pages need to
  * gain a walkthrough. Pass null for `tourId` where the page has nothing to walk through at the
- * moment (a tab the tour does not cover): the heading then stands alone.
+ * moment (a tab the tour does not cover): the heading then stands alone. `subtitle` is a line
+ * under the heading, as on a detail page.
  */
-export const TourHeading: React.FC<{ title: React.ReactNode; tourId: string | null; children?: React.ReactNode }> = ({ title, tourId, children }) => (
-    <div className="flex items-center justify-between gap-3 flex-wrap">
-        <h1 className="text-xl font-semibold text-ink">{title}</h1>
+export const TourHeading: React.FC<{ title: React.ReactNode; tourId: string | null; subtitle?: React.ReactNode; children?: React.ReactNode }> = ({ title, tourId, subtitle, children }) => (
+    <div className={`flex ${subtitle ? 'items-start' : 'items-center'} justify-between gap-3 flex-wrap`}>
+        {subtitle ? (
+            <div className="min-w-0">
+                <h1 className="text-xl font-semibold text-ink">{title}</h1>
+                <div className="text-sm text-ink-muted mt-1">{subtitle}</div>
+            </div>
+        ) : <h1 className="text-xl font-semibold text-ink">{title}</h1>}
         <span className="flex items-center gap-2 flex-wrap">
             {children}
             {tourId && <WalkthroughButton tourId={tourId} />}
