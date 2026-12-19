@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { PORTAL, PORTAL_LABEL, OTHER_BASENAME } from '../portal';
+import { PORTAL, OTHER_BASENAME } from '../portal';
 import GlobalSearch from './GlobalSearch';
 import ScopeSwitcher from './ScopeSwitcher';
 import BadgeSwitcher from './BadgeSwitcher';
@@ -48,7 +48,8 @@ const TopBar: React.FC<{ onOpenSidebar: () => void; sidebarOpen?: boolean }> = (
 
     return (
         <header data-topbar className="flex flex-wrap lg:flex-nowrap items-center gap-x-3 gap-y-2 px-3 sm:px-4 py-2 bg-raised border-b border-line flex-shrink-0">
-            {/* Left: sidebar toggle on small screens, wordmark so the bar reads on its own. */}
+            {/* Left: sidebar toggle and wordmark on small screens. From lg the sidebar's brand block
+                names the console, so the bar does not say it again; the block keeps the search centred. */}
             <div className="flex items-center gap-2 flex-shrink-0 mr-auto lg:mr-0 lg:min-w-[10rem]">
                 <button
                     type="button"
@@ -63,7 +64,6 @@ const TopBar: React.FC<{ onOpenSidebar: () => void; sidebarOpen?: boolean }> = (
                     </svg>
                 </button>
                 <span className="lg:hidden text-base font-semibold tracking-tight text-ink">ModularCA</span>
-                <span className="hidden lg:inline text-xs text-ink-muted">{PORTAL_LABEL}</span>
             </div>
 
             {/* Narrow screens: the search is a button that opens the box on a row of its own. */}

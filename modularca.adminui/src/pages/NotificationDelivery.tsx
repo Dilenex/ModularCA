@@ -27,10 +27,6 @@ const EMAIL_FIELDS = PAGE_CARD_FIELDS.email;
 const WEBHOOK_FIELDS = PAGE_CARD_FIELDS.webhook;
 const ALERT_FIELDS = PAGE_CARD_FIELDS.alert;
 
-/* These cards hold forms, not tables: the card is capped so its background fits the form, and
-   stays full width below the cap. */
-const formCardClass = `${cardClass} max-w-4xl`;
-
 const CardHeader: React.FC<{ title: string; fields: readonly string[]; description?: string }> = ({ title, fields, description }) => (
     <div className="px-4 py-3 flex items-center gap-2 bg-sunken border-b border-line">
         <h2 className="text-sm leading-5 font-semibold text-ink">{title}</h2>
@@ -102,7 +98,7 @@ const EmailCard: React.FC<{ config: any; delivery: DeliveryState | null; onSaved
     };
 
     return (
-        <div className={formCardClass}>
+        <div className={cardClass}>
             <CardHeader title="Email" fields={EMAIL_FIELDS} description={email.enabled ? `${email.authMethod || 'Password'}, ${email.smtpHost || 'no SMTP server'}` : 'Off'} />
             <CardFieldsScope fields={EMAIL_FIELDS}>
             <div className="p-4 space-y-4">
@@ -286,7 +282,7 @@ const WebhookCard: React.FC<{ config: any; delivery: DeliveryState | null; setti
     const testFor = (d: EndpointDraft) => (d.index != null ? tests[d.index] : undefined);
 
     return (
-        <div className={formCardClass}>
+        <div className={cardClass}>
             <CardHeader title="Webhooks" fields={WEBHOOK_FIELDS}
                 description={stored.enabled ? `On, ${storedCount} endpoint${storedCount === 1 ? '' : 's'}` : 'Off'} />
             <CardFieldsScope fields={WEBHOOK_FIELDS}>
@@ -342,8 +338,28 @@ const WebhookCard: React.FC<{ config: any; delivery: DeliveryState | null; setti
 /* Read-only, for a system operator                                    */
 /* ------------------------------------------------------------------ */
 
-const ReadOnlyDelivery: React.FC<{ delivery: DeliveryState | null }> = ({ delivery }) => {
+/** What a system operator is told above the read-only cards. */
+export const READ_ONLY_DELIVERY_NOTICE = 'Delivery settings are changed by a system administrator. You can see them here and send the tests, which use the saved settings.';
+
+const ReadOnlyEmailCard: React.FC<{ delivery: DeliveryState | null }> = ({ delivery }) => {
     const email: any = delivery?.email ?? {};
+    return (
+        <div className={cardClass}>
+            <CardHeader title="Email" fields={[]} description={email.enabled ? 'On' : 'Off'} />
+            <div className="p-4 grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
+                <DetailField label="Email" value={<StatusBadge status={email.enabled ? 'enabled' : 'disabled'} />} />
+                <DetailField label="SMTP Host" value={email.smtpHost || '-'} />
+                <DetailField label="SMTP Port" value={email.smtpPort ?? '-'} />
+                <DetailField label="TLS" value={<StatusBadge status={email.useTls ? 'enabled' : 'disabled'} />} />
+                <DetailField label="From Address" value={email.fromAddress || '-'} />
+                <DetailField label="Admin Recipients" value={listFromValue(email.adminRecipients).join(', ') || '-'} />
+            </div>
+            <div className="px-4 pb-4"><TestEmailControl delivery={delivery} dirty={false} /></div>
+        </div>
+    );
+};
+
+const ReadOnlyWebhookCard: React.FC<{ delivery: DeliveryState | null }> = ({ delivery }) => {
     const endpoints = delivery?.webhook?.endpoints ?? [];
     const [testing, setTesting] = useState(false);
     const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
@@ -361,55 +377,41 @@ const ReadOnlyDelivery: React.FC<{ delivery: DeliveryState | null }> = ({ delive
         }
     };
     return (
-        <div className="space-y-4">
-            <InlineNotice severity="info" notice="Delivery settings are changed by a system administrator. You can see them here and send the tests, which use the saved settings." />
-            <div className={formCardClass}>
-                <CardHeader title="Email" fields={[]} description={email.enabled ? 'On' : 'Off'} />
-                <div className="p-4 grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
-                    <DetailField label="Email" value={<StatusBadge status={email.enabled ? 'enabled' : 'disabled'} />} />
-                    <DetailField label="SMTP Host" value={email.smtpHost || '-'} />
-                    <DetailField label="SMTP Port" value={email.smtpPort ?? '-'} />
-                    <DetailField label="TLS" value={<StatusBadge status={email.useTls ? 'enabled' : 'disabled'} />} />
-                    <DetailField label="From Address" value={email.fromAddress || '-'} />
-                    <DetailField label="Admin Recipients" value={listFromValue(email.adminRecipients).join(', ') || '-'} />
+        <div className={cardClass}>
+            <CardHeader title="Webhooks" fields={[]} description={delivery?.webhook?.enabled ? `On, ${endpoints.length} endpoint${endpoints.length === 1 ? '' : 's'}` : 'Off'} />
+            <div className="p-4 space-y-3 text-sm">
+                <DetailField label="Webhooks" value={<StatusBadge status={delivery?.webhook?.enabled ? 'enabled' : 'disabled'} />} />
+                {endpoints.map((e, i) => (
+                    <DetailField key={i} label={`Endpoint ${i + 1}`} value={e.events?.length ? `Takes ${e.events.join(', ')}` : 'Takes every event'} />
+                ))}
+                <div className="pt-3 border-t border-line flex flex-wrap items-center gap-3">
+                    <button type="button" onClick={testWebhooks} disabled={testing || !!testWebhookBlockedReason(delivery)} className={actionButton}>{testing ? 'Sending...' : 'Send Test Webhook'}</button>
+                    <span className="text-xs text-ink-muted">{testWebhookBlockedReason(delivery) ?? 'Sends one test event to each endpoint and shows each result.'}</span>
                 </div>
-                <div className="px-4 pb-4"><TestEmailControl delivery={delivery} dirty={false} /></div>
-            </div>
-            <div className={formCardClass}>
-                <CardHeader title="Webhooks" fields={[]} description={delivery?.webhook?.enabled ? `On, ${endpoints.length} endpoint${endpoints.length === 1 ? '' : 's'}` : 'Off'} />
-                <div className="p-4 space-y-3 text-sm">
-                    <DetailField label="Webhooks" value={<StatusBadge status={delivery?.webhook?.enabled ? 'enabled' : 'disabled'} />} />
-                    {endpoints.map((e, i) => (
-                        <DetailField key={i} label={`Endpoint ${i + 1}`} value={e.events?.length ? `Takes ${e.events.join(', ')}` : 'Takes every event'} />
-                    ))}
-                    <div className="pt-3 border-t border-line flex flex-wrap items-center gap-3">
-                        <button type="button" onClick={testWebhooks} disabled={testing || !!testWebhookBlockedReason(delivery)} className={actionButton}>{testing ? 'Sending...' : 'Send Test Webhook'}</button>
-                        <span className="text-xs text-ink-muted">{testWebhookBlockedReason(delivery) ?? 'Sends one test event to each endpoint and shows each result.'}</span>
-                    </div>
-                    <ResultLine result={result} />
-                </div>
+                <ResultLine result={result} />
             </div>
         </div>
     );
 };
 
-/** The Delivery tab: email and webhook settings, each saved by itself with step-up MFA, and their tests. */
-export const DeliveryTab: React.FC<{ isAdmin: boolean; config: any | null; delivery: DeliveryState | null; settingsMeta: SettingsIndex; onSaved: () => void }> = ({ isAdmin, config, delivery, settingsMeta, onSaved }) => {
-    if (!isAdmin) return <ReadOnlyDelivery delivery={delivery} />;
-    if (!config) return <div className="p-4 text-sm text-ink-muted">Loading...</div>;
-    return (
-        <div className="space-y-4">
-            <EmailCard config={config} delivery={delivery} onSaved={onSaved} />
-            <WebhookCard config={config} delivery={delivery} settingsMeta={settingsMeta} onSaved={onSaved} />
-        </div>
-    );
-};
+/**
+ * The Delivery tab's cards by id (notificationDeliveryCards): email and webhook settings, each
+ * saved by itself with step-up MFA, and their tests; read-only for a system operator.
+ */
+export function deliveryCardNodes({ config, delivery, settingsMeta, onSaved }: { config: any | null; delivery: DeliveryState | null; settingsMeta: SettingsIndex; onSaved: () => void }): Record<string, React.ReactNode> {
+    return {
+        email: config && <EmailCard config={config} delivery={delivery} onSaved={onSaved} />,
+        webhooks: config && <WebhookCard config={config} delivery={delivery} settingsMeta={settingsMeta} onSaved={onSaved} />,
+        'email-read': <ReadOnlyEmailCard delivery={delivery} />,
+        'webhooks-read': <ReadOnlyWebhookCard delivery={delivery} />,
+    };
+}
 
 /* ------------------------------------------------------------------ */
 /* Security alerts                                                     */
 /* ------------------------------------------------------------------ */
 
-/** The Security alerts tab: whether alerts are raised, from what severity, and how often one repeats. System administrators only. */
+/** The Security alerts tab's card: whether alerts are raised, from what severity, and how often one repeats. System administrators only. */
 export const SecurityAlertsTab: React.FC<{ config: any | null; onSaved: () => void }> = ({ config, onSaved }) => {
     const { requireStepUp } = useStepUp();
     const { showToast } = useToast();
@@ -435,7 +437,7 @@ export const SecurityAlertsTab: React.FC<{ config: any | null; onSaved: () => vo
     };
 
     return (
-        <div className={formCardClass}>
+        <div className={cardClass}>
             <CardHeader title="Security alerts" fields={ALERT_FIELDS} description={alert.enabled ? `Min severity: ${alert.minimumSeverity || 'Warning'}` : 'Off'} />
             <CardFieldsScope fields={ALERT_FIELDS}>
             <div className="p-4 space-y-4">

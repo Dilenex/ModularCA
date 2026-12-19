@@ -991,8 +991,8 @@ Open question 1 offers a design that removes this cost for sign-in entirely.
   sweep, as `signer-separation.md` describes for every wrapped column.
 - **The JWT secret becomes a small ring**: `JWT.Keys`, each with a `kid`, a wrapped secret and a
   retire time. New tokens are signed with the newest key. Validation accepts any key not retired.
-  A rotation adds a key and retires the old one after `ExpirationMinutes`, so nobody is signed
-  out. A forced rotation retires it at once.
+  A rotation adds a key and retires the old one after an access token's lifetime (7 minutes), so
+  nobody is signed out. A forced rotation retires it at once.
 - **Webhook secrets**: an endpoint may hold a current and a next secret during a rollover, and
   sends both signatures until the next one is promoted.
 - **LDAP, SMTP and OAuth2**: replace in place. Each is the other system's secret, and it rotates

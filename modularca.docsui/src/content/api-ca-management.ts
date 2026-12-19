@@ -1,19 +1,6 @@
 // Content unit "api-ca-management": one part of the API reference; its audiences are in ../docs/catalog.ts.
-import type { ApiEndpoint } from '../data/endpoints/types';
-import { adminCa } from '../data/endpoints/admin/ca-and-certs/ca';
-import { adminKeyCeremonies } from '../data/endpoints/admin/ca-and-certs/key-ceremonies';
-import { adminCrl } from '../data/endpoints/admin/crl-and-urls/crl';
-import { adminCrlSchedules } from '../data/endpoints/admin/crl-and-urls/schedules';
-import { adminServiceUrls } from '../data/endpoints/admin/crl-and-urls/service-urls';
-import { adminCtLogs } from '../data/endpoints/admin/crl-and-urls/ct-logs';
-import { adminPqcOnly } from '../data/endpoints/admin/policy/pqc-only';
+// Generated from the API's OpenAPI document by scripts/generate-api-reference.mjs; do not edit the JSON.
+import type { ApiReferenceUnit } from '../components/apiReference';
+import unit from '../data/api-reference/api-ca-management.json';
 
-export const endpoints: ApiEndpoint[] = [
-    ...adminCa,
-    ...adminKeyCeremonies,
-    ...adminCrl,
-    ...adminCrlSchedules,
-    ...adminServiceUrls,
-    ...adminCtLogs,
-    ...adminPqcOnly,
-];
+export const reference = unit as unknown as ApiReferenceUnit;

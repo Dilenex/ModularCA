@@ -21,6 +21,8 @@
       "react-router-dom": ["./node_modules/react-router-dom"]
     },
     "allowImportingTsExtensions": true,
+    /* The API reference units import their generated JSON (src/data/api-reference). */
+    "resolveJsonModule": true,
     "isolatedModules": true,
     "moduleDetection": "force",
     "noEmit": true,

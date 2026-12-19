@@ -58,9 +58,9 @@ describe('the layout of a CA page', () => {
         expect(aboveTabs).toContain("selectTab('services')");
         expect(aboveTabs).not.toContain('cannot run on this CA');
         expect(aboveTabs).not.toContain('OCSP is refusing requests');
-        const services = page.slice(page.indexOf("hidden={tab !== 'services'}"), page.indexOf("hidden={tab !== 'issued'}"));
-        expect(services).toContain('protocolNotices.map');
-        expect(services).toContain('OCSP is refusing requests for this CA');
+        // On the Services tab: the OCSP notice under the tab strip, the protocol notices in Protocol Configurations.
+        expect(page.slice(page.indexOf("{tab === 'services' && ca.ocspResponder?.problem && (")).slice(0, 400)).toContain('OCSP is refusing requests for this CA');
+        expect(page.slice(page.indexOf('protocols: () => ('), page.indexOf('ocsp: () =>'))).toContain('protocolNotices.map');
     });
 
     it('gives a protocol one state, and names its request, certificate and signing profile in that order', () => {
@@ -73,8 +73,9 @@ describe('the layout of a CA page', () => {
         expect([...order].sort((a, b) => a - b)).toEqual(order);
     });
 
-    it('packs the summary and the issued counts to the left', () => {
-        expect(page).toContain('data-tour="ca-summary" className="max-w-4xl"');
+    it('spans the block with the summary, its facts in as many columns as fit, and packs the issued counts to the left', () => {
+        expect(page).toContain('data-tour="ca-summary" className="grid"');
+        expect(page).toContain('grid grid-cols-1 @[58rem]:grid-cols-2 @[88rem]:grid-cols-3 @[118rem]:grid-cols-4 gap-x-8');
         expect(page).not.toContain('md:grid-cols-3');
         const issued = source('components/CaIssuedCertificates.tsx');
         expect(issued).toContain('flex flex-wrap gap-x-10');

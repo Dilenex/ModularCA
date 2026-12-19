@@ -126,7 +126,7 @@ const CaCertificateRenewal: React.FC<{ ca: any; onRenewed: () => void }> = ({ ca
             {loadError && <InlineNotice notice={loadError} />}
             {rows && (
                 <DataTable<CaCertificateHistoryRow>
-                    tableId="ca-certificate-history"
+                    tableId="ca-certificate-history" width="full"
                     rows={rows}
                     rowKey={(r) => r.certificateId}
                     empty="No certificate"

@@ -344,7 +344,8 @@ public sealed class SettingsStore(ModularCADbContext db, IAuditService audit, IS
     /// Checks every key and value of <paramref name="change"/> (its type, and the value rule of
     /// <see cref="ModularCA.Shared.Utils.ConfigInputRules.StoredSettingError"/>) and returns what each
     /// setting's row should hold. A change that names a reserved key anywhere, the instance's
-    /// identifier for one, is refused before anything is read or written.
+    /// identifier for one, is refused before anything is read or written. A retired key
+    /// (<see cref="RetiredSettingKeys"/>) may be cleared and nothing else.
     /// </summary>
     private static Dictionary<string, Wanted> Validate(SettingsChange change)
     {
@@ -356,7 +357,7 @@ public sealed class SettingsStore(ModularCADbContext db, IAuditService audit, IS
             throw new ArgumentException("A settings change sets or clears at least one setting.", nameof(change));
 
         var wanted = new Dictionary<string, Wanted>(StringComparer.Ordinal);
-        foreach (var key in change.Set.Keys.Concat(change.Clear).Concat(change.ExpectedVersions.Keys))
+        foreach (var key in change.Set.Keys.Concat(change.Clear.Where(k => !RetiredSettingKeys.IsRetired(k))).Concat(change.ExpectedVersions.Keys))
             Definition(key);
 
         foreach (var (key, value) in change.Set)
@@ -380,7 +381,7 @@ public sealed class SettingsStore(ModularCADbContext db, IAuditService audit, IS
         {
             if (wanted.ContainsKey(key))
                 throw new ArgumentException($"{key} is both set and cleared.", nameof(change));
-            wanted[key] = new Wanted(Definition(key), true, null, null, null);
+            wanted[key] = new Wanted(RetiredSettingKeys.ForClearing(key) ?? Definition(key), true, null, null, null);
         }
         return wanted;
     }

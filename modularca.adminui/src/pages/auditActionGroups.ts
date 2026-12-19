@@ -46,7 +46,7 @@ export const ACTION_GROUPS: readonly ActionGroup[] = [
     {
         label: 'Sign-in and access',
         names: [
-            'UserLogin', 'UserLoginFailed', 'SessionRefreshNotice', 'UserCertLogin', 'UserLogout', 'UserSessionsEnded',
+            'UserLogin', 'UserLoginFailed', 'SessionRefreshNotice', 'UserCertLogin', 'UserLogout', 'UserSessionsEnded', 'RefreshTokenReuse',
             'SystemAdminElevatedAccess', 'BadgeSwitched', 'BadgeCreated', 'BadgeUpdated', 'BadgeDeleted',
         ],
     },

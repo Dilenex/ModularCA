@@ -69,6 +69,8 @@ public sealed class AuditListFilterTests
             Row(AuditActionType.HubRequestServed, NodeHubOperations.Actor, targetId: "POST /api/v1/hub/backup", targetType: "HubRequest", minutesAgo: 11),
             Row(AuditActionType.HubRequestServed, NodeHubOperations.Actor, targetId: null, minutesAgo: 12),
             Row(AuditActionType.CertificateIssued, "alice", minutesAgo: 13),
+            // Every session ended for refresh-token reuse: never hidden.
+            Row(AuditActionType.RefreshTokenReuse, "alice", success: false, minutesAgo: 14),
         ];
         return (routine, kept);
     }

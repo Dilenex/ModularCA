@@ -1176,14 +1176,9 @@ namespace ModularCA.Shared.Models.Config
         [Setting(SettingClass.Secret, SettingReload.Restart, Secret = SettingSecretKind.Wrapped)]
         public string Secret { get; set; } = string.Empty;
 
-        /// <summary>
-        /// Access-token lifetime in minutes. Default lowered from 120 to 15 —
-        /// short lifetimes bound the blast radius of stolen tokens and of admin-initiated
-        /// disable/lock/password-reset before the <c>stamp</c>/<c>ghash</c> claim validation
-        /// kicks in. Refresh-token rotation handles session extension.
-        /// </summary>
-        [Setting(SettingClass.InstanceWide, SettingReload.Live)]
-        public int ExpirationMinutes { get; set; } = 15;
+        // ExpirationMinutes was the access-token lifetime. It is fixed now
+        // (SessionLifetime.AccessTokenMinutes); a leftover key in config.yaml is ignored
+        // (IgnoreUnmatchedProperties) and a stored row is cleared at start (RetiredSettingKeys).
 
         [Setting(SettingClass.InstanceWide, SettingReload.Restart)]
         public string Issuer { get; set; } = "ModularCA";

@@ -15,7 +15,7 @@ const quickLinks = [
     },
     {
         title: 'API Reference',
-        description: 'Complete REST API documentation for all ModularCA endpoints including certificates, CAs, profiles, and more.',
+        description: 'Every REST endpoint your account may read about, generated from the API itself. Always here, whether or not the interactive /swagger page is on.',
         to: '/api/authentication',
         icon: (
             <svg aria-hidden="true" className="w-8 h-8 text-accent-ink" fill="none" stroke="currentColor" viewBox="0 0 24 24">

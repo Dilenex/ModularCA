@@ -17,6 +17,8 @@ import ConfirmModal from '../components/ConfirmModal';
 import { DataTable, DataTableColumn, DataTableBulkAction } from '@shared/components/DataTable';
 import { NewButton } from '@shared/components/NewButton';
 import { actionButton } from '@shared/components/actionButtons';
+import type { CardSpec } from '@shared/cardLayout';
+import { CRL_COLUMN_SIZES, SERVICE_URL_COLUMN_SIZES, distributionBlockSets } from './distributionLayout';
 import { LdapPublisherManager } from './LdapPublishers';
 import { StepUpOps } from '@shared/generated';
 import { listDate } from './listDisplay';
@@ -26,6 +28,8 @@ import { CopyValue } from '../components/CopyValue';
 import { CrlIntervalField, CrlOverlapField } from './crlScheduleFields';
 import { CronText } from './schedulerUi';
 import { publicBaseUrlProblem, publicBaseUrlWarning } from './serviceUrlRules';
+import { TablePage } from '@shared/components/TablePage';
+import { tableAskWidth } from '@shared/tableTracks';
 
 const rowKey = (r: CaCrlRow): string => r.caCertificateId;
 
@@ -105,7 +109,8 @@ const CrlDrawer: React.FC<{ row: CaCrlRow; now: Date }> = ({ row, now }) => {
 };
 
 /* ─── CRL tab: one row per CA, its current CRL and its schedule ─── */
-const CrlTab: React.FC = () => {
+/** `header` is the page's heading and tabs, laid out with the table card so they move with it. */
+const CrlTab: React.FC<{ header: React.ReactNode; blockSets: readonly CardSpec[][] }> = ({ header, blockSets }) => {
     const { showToast } = useToast();
     const { requireStepUp } = useStepUp();
     const { scope, inScope } = useScope();
@@ -203,23 +208,24 @@ const CrlTab: React.FC = () => {
     };
 
     // Every column keeps its width (grow: false), so the table packs left instead of spreading its dates apart.
+    // The CA column holds a name such as "ModularCA System Signing CA" whole, and Entries its header.
     const columns: DataTableColumn<CaCrlRow>[] = [
-        { key: 'ca', header: 'CA', defaultWidth: 200, minWidth: 140, grow: false, card: 'title', exportValue: (r) => crlRowName(r), sortable: true, render: (r) => <span className="text-ink truncate">{crlRowName(r)}</span> },
+        { key: 'ca', header: 'CA', ...CRL_COLUMN_SIZES.ca, card: 'title', exportValue: (r) => crlRowName(r), sortable: true, render: (r) => <span className="text-ink truncate">{crlRowName(r)}</span> },
         {
-            key: 'schedule', header: 'Schedule', defaultWidth: 90, grow: false, truncate: false, card: 'status',
+            key: 'schedule', header: 'Schedule', ...CRL_COLUMN_SIZES.schedule, truncate: false, card: 'status',
             headerTitle: 'Whether the CA\'s CRL schedule is on. Where you may change it, the switch turns it on or off.',
             exportValue: (r) => (r.scheduleId == null ? 'none' : r.scheduleEnabled ? 'on' : 'off'),
             render: (r) => mayChange(r)
                 ? <Switch checked={!!r.scheduleEnabled} disabled={switching.has(r.caCertificateId)} onChange={(on) => switchRow(r, on)} label={`CRL schedule of ${crlRowName(r)}`} />
                 : <ScheduleBadge row={r} />,
         },
-        { key: 'number', header: 'CRL no.', defaultWidth: 80, grow: false, align: 'right', headerTitle: 'The number of the current full CRL.', exportValue: (r) => r.crlNumber ?? '', sortValue: (r) => r.crlNumber ?? -1, render: (r) => <span className="data-mono text-ink">{r.crlNumber ?? '-'}</span> },
-        { key: 'entries', header: 'Entries', defaultWidth: 75, grow: false, align: 'right', exportValue: (r) => r.entryCount ?? '', render: (r) => <span className="data-mono text-ink">{r.entryCount != null ? r.entryCount.toLocaleString('en-US') : '-'}</span> },
-        { key: 'published', header: 'Published', dateTime: true, defaultWidth: 160, grow: false, exportValue: (r) => r.thisUpdate ?? '', render: (r) => <TableDate value={r.thisUpdate} now={now} /> },
-        { key: 'validUntil', header: 'Valid Until', dateTime: true, defaultWidth: 160, grow: false, card: 'fact', exportValue: (r) => r.nextUpdate ?? '', render: (r) => <ValidUntil row={r} now={now} /> },
-        { key: 'nextRun', header: 'Next Run', dateTime: true, defaultWidth: 160, grow: false, headerTitle: 'In your time zone.', exportValue: (r) => (r.scheduleEnabled ? r.nextRunUtc ?? '' : ''), sortValue: (r) => (r.scheduleEnabled ? r.nextRunUtc ?? '' : ''), sortable: true, render: (r) => (crlNextRunText(r, now) === '-' ? <span className="text-xs text-ink-muted">-</span> : <TableDate value={r.nextRunUtc} now={now} />) },
-        { key: 'interval', header: 'Interval', defaultWidth: 150, grow: false, headerTitle: 'How often the schedule signs a CRL. Hover for the schedule in UTC and its cron expression.', exportValue: (r) => r.updateInterval ?? '', render: (r) => (r.scheduleId != null && r.updateInterval ? <CronText expression={r.updateInterval} at={r.nextRunUtc} hour12 className="text-xs truncate" /> : <span className="text-xs text-ink-muted">-</span>) },
-        { key: 'download', header: 'Download', defaultWidth: 110, grow: false, truncate: false, hideable: false, exportValue: () => '', render: (r) => <Downloads row={r} /> },
+        { key: 'number', header: 'CRL no.', ...CRL_COLUMN_SIZES.number, align: 'right', headerTitle: 'The number of the current full CRL.', exportValue: (r) => r.crlNumber ?? '', sortValue: (r) => r.crlNumber ?? -1, render: (r) => <span className="data-mono text-ink">{r.crlNumber ?? '-'}</span> },
+        { key: 'entries', header: 'Entries', ...CRL_COLUMN_SIZES.entries, align: 'right', exportValue: (r) => r.entryCount ?? '', render: (r) => <span className="data-mono text-ink">{r.entryCount != null ? r.entryCount.toLocaleString('en-US') : '-'}</span> },
+        { key: 'published', header: 'Published', ...CRL_COLUMN_SIZES.published, exportValue: (r) => r.thisUpdate ?? '', render: (r) => <TableDate value={r.thisUpdate} now={now} /> },
+        { key: 'validUntil', header: 'Valid Until', ...CRL_COLUMN_SIZES.validUntil, card: 'fact', exportValue: (r) => r.nextUpdate ?? '', render: (r) => <ValidUntil row={r} now={now} /> },
+        { key: 'nextRun', header: 'Next Run', ...CRL_COLUMN_SIZES.nextRun, headerTitle: 'In your time zone.', exportValue: (r) => (r.scheduleEnabled ? r.nextRunUtc ?? '' : ''), sortValue: (r) => (r.scheduleEnabled ? r.nextRunUtc ?? '' : ''), sortable: true, render: (r) => (crlNextRunText(r, now) === '-' ? <span className="text-xs text-ink-muted">-</span> : <TableDate value={r.nextRunUtc} now={now} />) },
+        { key: 'interval', header: 'Interval', ...CRL_COLUMN_SIZES.interval, headerTitle: 'How often the schedule signs a CRL. Hover for the schedule in UTC and its cron expression.', exportValue: (r) => r.updateInterval ?? '', render: (r) => (r.scheduleId != null && r.updateInterval ? <CronText expression={r.updateInterval} at={r.nextRunUtc} hour12 className="text-xs truncate" /> : <span className="text-xs text-ink-muted">-</span>) },
+        { key: 'download', header: 'Download', ...CRL_COLUMN_SIZES.download, truncate: false, hideable: false, exportValue: () => '', render: (r) => <Downloads row={r} /> },
     ];
 
     const bulkActions: DataTableBulkAction<CaCrlRow>[] = [
@@ -231,6 +237,10 @@ const CrlTab: React.FC = () => {
 
     return (
         <div className="space-y-4">
+            {/* One table card, centered with the heading, the tabs, the form and the findings above it (TablePage). */}
+            <TablePage headerClassName="space-y-6" ask={tableAskWidth(columns, { open: true, tick: true })} blockSets={blockSets} header={(<>
+            {header}
+            <div className="space-y-4">
             {showCreate && (
                 <div className="bg-raised border border-line rounded-lg p-4 space-y-3 lg:w-1/2">
                     <h4 className="text-sm font-semibold text-ink">New CRL Schedule</h4>
@@ -267,11 +277,13 @@ const CrlTab: React.FC = () => {
                 </ul>
             )}
             {duplicates.map((r) => (
-                <InlineNotice key={`dup-${r.caCertificateId}`} severity="warning" className="max-w-3xl" notice={
+                <InlineNotice key={`dup-${r.caCertificateId}`} severity="warning" notice={
                     `${crlRowName(r)} has ${r.fullScheduleCount} full CRL schedules, from before a second was refused. CRLs are signed under ${r.scheduleName ?? 'one'}: an enabled one first, then the highest CRL number.`} />
             ))}
-
+            </div>
+            </>)}>
             <DataTable<CaCrlRow>
+                width="full"
                 tableId="distribution-crls"
                 title="CRLs"
                 toolbarAction={unscheduled.length > 0 ? <NewButton what="CRL schedule" open={showCreate} onClick={() => (showCreate ? setShowCreate(false) : openCreate())} /> : undefined}
@@ -290,6 +302,7 @@ const CrlTab: React.FC = () => {
                 drawerTitle={(r) => crlRowName(r)}
                 detailPath={crlSchedulePath}
             />
+            </TablePage>
 
             <ConfirmModal
                 isOpen={!!confirmDisable}
@@ -312,12 +325,13 @@ const CrlTab: React.FC = () => {
 
 /* ─── LDAP tab: every publisher of the CAs in scope, with its CA ─── */
 /** Remounted on every scope switch (see `Distribution`). */
-const LdapTab: React.FC<{ initialCaId?: string }> = ({ initialCaId }) => <LdapPublisherManager initialCaId={initialCaId} />;
+const LdapTab: React.FC<{ initialCaId?: string; header: React.ReactNode; blockSets: readonly CardSpec[][] }> = ({ initialCaId, header, blockSets }) => <LdapPublisherManager initialCaId={initialCaId} header={header} blockSets={blockSets} />;
 
 /* ─── Service URLs tab: each CA's public base URL, and the addresses it gives ─── */
 interface ServiceUrlRow { caCertId: string; name: string; label: string; publicBaseUrl: string }
 
-const ServiceUrlsTab: React.FC = () => {
+/** `header` is the page's heading and tabs, laid out with the table card so they move with it. */
+const ServiceUrlsTab: React.FC<{ header: React.ReactNode; blockSets: readonly CardSpec[][] }> = ({ header, blockSets }) => {
     const { showToast } = useToast();
     const { requireStepUp } = useStepUp();
     const { inScope, scope } = useScope();
@@ -397,9 +411,9 @@ const ServiceUrlsTab: React.FC = () => {
     const base = (url: string) => url.trim().replace(/\/+$/, '');
 
     const columns: DataTableColumn<ServiceUrlRow>[] = [
-        { key: 'ca', header: 'CA', defaultWidth: 220, minWidth: 140, card: 'title', exportValue: (r) => r.name, render: (r) => <span className="text-ink truncate">{r.name}</span> },
+        { key: 'ca', header: 'CA', ...SERVICE_URL_COLUMN_SIZES.ca, card: 'title', exportValue: (r) => r.name, render: (r) => <span className="text-ink truncate">{r.name}</span> },
         {
-            key: 'base', header: 'Public Base URL', defaultWidth: 280, card: 'fact', exportValue: (r) => r.publicBaseUrl,
+            key: 'base', header: 'Public Base URL', ...SERVICE_URL_COLUMN_SIZES.base, card: 'fact', exportValue: (r) => r.publicBaseUrl,
             render: (r) => {
                 const bad = publicBaseUrlProblem(r.publicBaseUrl) ?? publicBaseUrlWarning(r.publicBaseUrl);
                 return r.publicBaseUrl
@@ -407,12 +421,16 @@ const ServiceUrlsTab: React.FC = () => {
                     : <span className="text-xs text-warn" title={publicBaseUrlWarning('') ?? undefined}>None</span>;
             },
         },
-        { key: 'cdp', header: 'CRL Address', defaultWidth: 300, exportValue: (r) => (r.publicBaseUrl ? `${base(r.publicBaseUrl)}/crl/${r.label}` : ''), render: (r) => <span className="data-mono text-xs text-ink-muted truncate">{r.publicBaseUrl ? `${base(r.publicBaseUrl)}/crl/${r.label}` : '-'}</span> },
-        { key: 'edit', header: '', defaultWidth: 80, truncate: false, hideable: false, resizable: false, exportValue: () => '', render: (r) => <button onClick={(e) => { e.stopPropagation(); startEdit(r); }} className="text-xs text-accent-ink hover:underline">Edit</button> },
+        { key: 'cdp', header: 'CRL Address', ...SERVICE_URL_COLUMN_SIZES.cdp, exportValue: (r) => (r.publicBaseUrl ? `${base(r.publicBaseUrl)}/crl/${r.label}` : ''), render: (r) => <span className="data-mono text-xs text-ink-muted truncate">{r.publicBaseUrl ? `${base(r.publicBaseUrl)}/crl/${r.label}` : '-'}</span> },
+        { key: 'edit', header: '', ...SERVICE_URL_COLUMN_SIZES.edit, truncate: false, hideable: false, resizable: false, exportValue: () => '', render: (r) => <button onClick={(e) => { e.stopPropagation(); startEdit(r); }} className="text-xs text-accent-ink hover:underline">Edit</button> },
     ];
 
     return (
         <div className="space-y-4">
+            {/* One table card, centered with the heading, the tabs, the notes and the form above it (TablePage). */}
+            <TablePage headerClassName="space-y-6" ask={tableAskWidth(columns, { open: true })} blockSets={blockSets} header={(<>
+            {header}
+            <div className="space-y-4">
             <p className="text-xs text-ink-muted">
                 Each CA writes its CRL, OCSP and CA certificate addresses into the certificates it issues, from its public base URL:
                 <code className="mono"> /crl/{'{label}'}</code>, <code className="mono">/ocsp</code> and <code className="mono">/ca/{'{label}'}</code> are added to it.
@@ -449,7 +467,10 @@ const ServiceUrlsTab: React.FC = () => {
                     </div>
                 </div>
             )}
+            </div>
+            </>)}>
             <DataTable<ServiceUrlRow>
+                width="full"
                 tableId="distribution-service-urls"
                 title="Service URLs"
                 rows={hierarchyError ? [] : rows}
@@ -460,6 +481,7 @@ const ServiceUrlsTab: React.FC = () => {
                 exportFileName="service-urls"
                 onRowClick={startEdit}
             />
+            </TablePage>
         </div>
     );
 };
@@ -488,8 +510,10 @@ const Distribution: React.FC = () => {
         ...(isAdmin ? [{ key: 'ldap' as const, label: 'LDAP' }, { key: 'serviceurls' as const, label: 'Service URLs' }] : []),
     ];
 
-    return (
-        <div className="p-3 sm:p-6 space-y-6">
+    // Each tab lays the heading and tabs out with its table card, in one block for every tab, so
+    // they keep their place when the tab changes.
+    const blockSets = distributionBlockSets(isAdmin);
+    const header = (<>
             <h1 className="text-xl font-semibold text-ink">CA Distribution</h1>
 
             <div className="tab-strip">
@@ -502,10 +526,14 @@ const Distribution: React.FC = () => {
                     </button>
                 ))}
             </div>
+    </>);
 
-            {tab === 'crl' && <CrlTab />}
-            {tab === 'ldap' && isAdmin && <LdapTab key={`${scopeKey(scope)}:${caIdParam ?? ''}`} initialCaId={caIdParam} />}
-            {tab === 'serviceurls' && isAdmin && <ServiceUrlsTab />}
+    return (
+        <div className="p-3 sm:p-6 space-y-6">
+            {tab === 'crl' && <CrlTab header={header} blockSets={blockSets} />}
+            {tab === 'ldap' && isAdmin && <LdapTab key={`${scopeKey(scope)}:${caIdParam ?? ''}`} initialCaId={caIdParam} header={header} blockSets={blockSets} />}
+            {tab === 'serviceurls' && isAdmin && <ServiceUrlsTab header={header} blockSets={blockSets} />}
+            {tab !== 'crl' && !isAdmin && header}
         </div>
     );
 };

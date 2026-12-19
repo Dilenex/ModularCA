@@ -8,7 +8,8 @@ import { useStepUp } from '../components/StepUpMfaContext';
 import { useToast } from '@shared/context/ToastContext';
 import { DetailField } from '@shared/components/cards/DetailField';
 import ConfirmModal from '../components/ConfirmModal';
-import { DetailPage, DetailSection } from '../components/DetailPage';
+import { DetailPage, DetailSection, detailCards } from '../components/DetailPage';
+import { profileCards } from './detailPageLayout';
 import { Capabilities, StepUpOps } from '@shared/generated';
 import { useAuth } from '../context/AuthContext';
 import { isInstanceWideCertProfile, mayChangeProfile, INSTANCE_WIDE_READ_ONLY } from './profiles/instanceWide';
@@ -211,7 +212,9 @@ const CertProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) => 
             saveDisabled={blockedReasons.length > 0 || (!isNew && !dirty)}
             actions={isNew || readOnly ? undefined : <ProfileDeleteButton usage={usage} loading={usageLoading} deleting={deleting} onClick={() => setConfirmDelete(true)} />}
         >
-            {(viewMode) => viewMode === 'edit' ? (
+            {(viewMode) => ({
+                cards: detailCards(profileCards({ kind: 'cert', mode: viewMode, inheritance: !!(p.inheritanceEnabled && p.inheritsFromId) }), {
+                form: viewMode === 'edit' && (
                 <DetailSection title={isNew ? 'New Certificate Profile' : 'Edit Certificate Profile'}>
                     <SubmitBlockedHint reasons={blockedReasons} />
                     <CertProfileForm value={editForm} onChange={setEditForm} mode={mode}
@@ -219,7 +222,8 @@ const CertProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) => 
                         ekuCatalog={ekuCatalog} keyUsageCatalog={keyUsageCatalog} ctLogs={ctLogs}
                         systemPurpose={isNew ? null : p.systemPurpose} pqc={pqcView} />
                 </DetailSection>
-            ) : (<>
+                ),
+                usedBy: viewMode === 'view' && (
                 <DetailSection title="Used By">
                     {p.systemPurpose && (
                         <p className="text-xs text-ink-muted max-w-3xl mb-1">
@@ -228,6 +232,8 @@ const CertProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) => 
                     )}
                     {usage ? <UsedByList usage={usage} /> : <p className="text-xs text-ink-muted">{usageLoading ? 'Loading…' : 'What uses it could not be read.'}</p>}
                 </DetailSection>
+                ),
+                profile: viewMode === 'view' && (
                 <DetailSection title="Certificate Profile">
                     {pqcViewStored?.inScope && <InlineNotice notice={PQC_ONLY_N8} severity="info" className="mb-2" />}
                     {pqcViewStored && pqcViewStored.spacesReadingThroughMode.length > 0 && <InlineNotice notice={pqcOnlyN9(pqcViewStored.spacesReadingThroughMode)} severity="info" className="mb-2" />}
@@ -249,8 +255,9 @@ const CertProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) => 
                     {p.inheritsFromId && <DetailField label="Inherits From" value={`${resolveParentName(p.inheritsFromId)}${p.inheritanceEnabled ? '' : ' (inheritance off: a parent is named but not used)'}`} />}
                     <DetailField label="CA Scope" value={<CaScopeName caId={p.certificateAuthorityId} fallback="System-wide" />} />
                 </DetailSection>
+                ),
 
-                {p.inheritanceEnabled && p.inheritsFromId && (
+                inheritance: viewMode === 'view' && p.inheritanceEnabled && p.inheritsFromId && (
                     <DetailSection title="Inheritance">
                         <div className="flex gap-2">
                             <button onClick={fetchResolvedProfile} disabled={resolvedLoading} className="px-3 py-1 text-xs bg-accent-soft text-accent-ink border border-accent/40 rounded hover:bg-accent/15 transition-colors disabled:opacity-50">{resolvedLoading ? 'Loading...' : 'Resolved Profile'}</button>
@@ -295,8 +302,9 @@ const CertProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) => 
                             </div>
                         )}
                     </DetailSection>
-                )}
-
+                ),
+                }),
+                dialogs: viewMode === 'view' && (
                 <ConfirmModal
                     isOpen={confirmDelete}
                     title="Delete Certificate Profile"
@@ -307,7 +315,8 @@ const CertProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) => 
                     onConfirm={doDelete}
                     onCancel={() => setConfirmDelete(false)}
                 />
-            </>)}
+                ),
+            })}
         </DetailPage>
     );
 };

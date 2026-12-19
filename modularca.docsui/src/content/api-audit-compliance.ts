@@ -1,15 +1,6 @@
 // Content unit "api-audit-compliance": one part of the API reference; its audiences are in ../docs/catalog.ts.
-import type { ApiEndpoint } from '../data/endpoints/types';
-import { adminAudit } from '../data/endpoints/admin/audit/audit';
-import { adminCompliance } from '../data/endpoints/admin/audit/compliance';
-import { adminVulnerabilities } from '../data/endpoints/admin/audit/vulnerabilities';
-import { adminPostQuantum } from '../data/endpoints/admin/audit/postQuantum';
-import { adminPolicy } from '../data/endpoints/admin/audit/policy';
+// Generated from the API's OpenAPI document by scripts/generate-api-reference.mjs; do not edit the JSON.
+import type { ApiReferenceUnit } from '../components/apiReference';
+import unit from '../data/api-reference/api-audit-compliance.json';
 
-export const endpoints: ApiEndpoint[] = [
-    ...adminAudit,
-    ...adminCompliance,
-    ...adminVulnerabilities,
-    ...adminPostQuantum,
-    ...adminPolicy,
-];
+export const reference = unit as unknown as ApiReferenceUnit;

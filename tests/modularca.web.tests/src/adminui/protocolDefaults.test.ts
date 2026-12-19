@@ -221,14 +221,14 @@ describe('the defaults card', () => {
         expect(card).toMatch(/<InlineNotice\s+severity="info"/);
     });
 
-    it('packs the card left at half width with its notices inside, labels its fields, gives every button a type, and keeps American spelling', () => {
+    it('fills its card of the card layout with its notices inside, labels its fields, gives every button a type, and keeps American spelling', () => {
         for (const id of ['protocol-default-protocol', 'protocol-default-profile', 'protocol-default-request-profile']) {
             expect(card).toContain(`<label htmlFor="${id}"`);
             expect(card).toContain(`id="${id}"`);
         }
         expect(card).toContain('<ToggleField label="Enabled on a new CA"');
-        expect(card).toContain('className="lg:w-1/2 bg-raised border border-line rounded-lg overflow-hidden"');
-        // Every notice sits in the half-width card, so none is wider than the form.
+        expect(card).toContain('<section aria-labelledby="protocol-defaults-heading" className="bg-raised border border-line rounded-lg overflow-hidden">');
+        // Every notice sits in the card, so none is wider than the form.
         expect(card).not.toContain('<div className="lg:w-1/2 space-y-4">');
         expect(card.split('<button').length - 1).toBe(card.split('<button type="button"').length - 1);
         expect(card).not.toMatch(/Modular CA|\b(enrolment|behaviour|licence|colour|centre)/i);

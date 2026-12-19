@@ -1,11 +1,40 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { CardLayout, type CardLayoutCard } from '@shared/components/CardLayout';
+import type { CardSpec } from '@shared/cardLayout';
 
 export type DetailMode = 'view' | 'edit';
 
 export interface Breadcrumb {
     label: string;
     to?: string;
+}
+
+/**
+ * A detail page's body on the card layout (CardLayout): the sections as cards, each with the width
+ * its content asks for, and what moves with them above.
+ */
+export interface DetailBody {
+    /** Under the title row and moving with the cards: short notices, a summary, a tab strip. */
+    notices?: React.ReactNode;
+    /** The page's sections, in listed order. */
+    cards: readonly CardLayoutCard[];
+    /**
+     * Where the body shows one of several card sets in turn (tabs): every set, this one included,
+     * so the header keeps one place on every tab (CardLayout's `blockSets`). Left out, the body's
+     * own cards.
+     */
+    blockSets?: readonly (readonly CardSpec[])[];
+    /** Dialogs and anything else that is not laid out, rendered outside the page's padding. */
+    dialogs?: React.ReactNode;
+}
+
+/** A card's declaration, without its content. */
+const specOf = (c: CardLayoutCard): CardSpec => ({ id: c.id, ask: c.ask, static: c.static, table: c.table, lead: c.lead });
+
+/** The cards of a body from their declarations (a page's layout module) and each card's content by id. */
+export function detailCards(specs: readonly CardSpec[], content: Readonly<Record<string, React.ReactNode>>): CardLayoutCard[] {
+    return specs.map((c) => ({ id: c.id, ask: c.ask, static: c.static, table: c.table, lead: c.lead, content: content[c.id] }));
 }
 
 export interface DetailPageProps {
@@ -18,6 +47,11 @@ export interface DetailPageProps {
     subtitle?: React.ReactNode;
     /** Right-aligned action bar (download / revoke …). */
     actions?: React.ReactNode;
+    /**
+     * The Walkthrough button, at the end of the title row after the status: inside the content's
+     * width, where every page puts it, not in the right-aligned action bar.
+     */
+    tour?: React.ReactNode;
     /** Explicit Back target; falls back to browser history. */
     backTo?: string;
     /** When false (default), the entry is read-only: no View/Edit toggle is shown and Edit cannot be entered. */
@@ -36,18 +70,21 @@ export interface DetailPageProps {
     saveLabel?: string;
     /** When false, the View/Edit toggle is hidden even on an editable entry; a new entry has nothing to view yet. */
     modeToggle?: boolean;
-    /** Body renderer — receives the active mode and a `setMode` helper (e.g. to return to view after save). */
-    children: (mode: DetailMode, api: { setMode: (m: DetailMode) => void }) => React.ReactNode;
+    /** Body renderer: receives the active mode and a `setMode` helper (e.g. to return to view after save) and returns the cards. */
+    children: (mode: DetailMode, api: { setMode: (m: DetailMode) => void }) => DetailBody;
 }
 
 /**
  * Consistent shell for a single-entity detail route: breadcrumb + Back, an identity header with
- * status, a View/Edit toggle, and an action bar, then the sectioned body. A read-only entry
+ * status, a View/Edit toggle, and an action bar, then the body's sections as cards on the card
+ * layout. The breadcrumb, the title row and the body's notices are the layout's header, so they
+ * start where the cards do and move with them when the cards are centered. View and edit (and a
+ * body's tabs, `blockSets`) are one block, so the header keeps its place when either changes. A read-only entry
  * (`editable` false) shows no toggle, since there is nothing to switch to, so the same shell
  * serves both kinds of page.
  */
 export const DetailPage: React.FC<DetailPageProps> = ({
-    breadcrumbs, title, status, subtitle, actions, backTo, editable = false, initialMode = 'view',
+    breadcrumbs, title, status, subtitle, actions, tour, backTo, editable = false, initialMode = 'view',
     onSave, onCancel, saveDisabled, saveLabel = 'Save', modeToggle = true, children,
 }) => {
     const navigate = useNavigate();
@@ -77,8 +114,15 @@ export const DetailPage: React.FC<DetailPageProps> = ({
         </button>
     );
 
-    return (
-        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
+    const body = children(activeMode, { setMode: setModeSafe });
+    // View and edit are one block: the other mode's cards are asked for too, only for their
+    // declarations, so the header keeps its place when the mode changes. Only where the toggle
+    // offers both: a new entry has nothing to view yet.
+    const setsOf = (b: DetailBody): readonly (readonly CardSpec[])[] => b.blockSets ?? [b.cards.map(specOf)];
+    const blockSets = editable && modeToggle
+        ? [...setsOf(body), ...setsOf(children(activeMode === 'edit' ? 'view' : 'edit', { setMode: setModeSafe }))]
+        : setsOf(body);
+    const header = (<>
             <div className="flex items-center gap-2 text-xs text-ink-muted">
                 <button onClick={() => (backTo ? navigate(backTo) : navigate(-1))}
                     className="px-2 py-1 rounded border border-line-strong bg-raised text-ink hover:bg-hover transition-colors">‹ Back</button>
@@ -98,10 +142,11 @@ export const DetailPage: React.FC<DetailPageProps> = ({
                     <div className="flex items-center gap-3 flex-wrap">
                         <h1 className="text-xl font-semibold text-ink">{title}</h1>
                         {status}
+                        {tour}
                     </div>
                     {subtitle && <div className="text-sm text-ink-muted mt-1">{subtitle}</div>}
                 </div>
-                <div className="flex items-center gap-2 flex-wrap">
+                {(actions || (modeToggle && editable)) && <div className="flex items-center gap-2 flex-wrap">
                     {/* View/Edit toggle, only where there is something to edit. */}
                     {modeToggle && editable && (
                         <div className="inline-flex rounded border border-line-strong overflow-hidden">
@@ -110,11 +155,15 @@ export const DetailPage: React.FC<DetailPageProps> = ({
                         </div>
                     )}
                     {actions}
-                </div>
+                </div>}
             </div>
 
-            {children(activeMode, { setMode: setModeSafe })}
+            {body.notices}
+        </>);
 
+    return (<>
+        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
+            <CardLayout header={header} cards={body.cards} blockSets={blockSets} />
             {/* Unified Save / Cancel — pinned at the bottom of the page in Edit mode when a save
                 handler is wired. Sticky so it stays reachable on long forms. */}
             {editable && activeMode === 'edit' && onSave && (
@@ -132,10 +181,11 @@ export const DetailPage: React.FC<DetailPageProps> = ({
                 </div>
             )}
         </div>
-    );
+        {body.dialogs}
+    </>);
 };
 
-/** A labelled section card for use inside a DetailPage body. */
+/** A labelled section card for use inside a DetailPage body. Its body is a container, so a field grid inside can go by the card's width. */
 export const DetailSection: React.FC<{ title?: string; children: React.ReactNode }> = ({ title, children }) => (
     <div className="bg-raised border border-line rounded-lg overflow-hidden">
         {title && (
@@ -143,7 +193,7 @@ export const DetailSection: React.FC<{ title?: string; children: React.ReactNode
                 <h3 className="text-sm font-semibold text-ink">{title}</h3>
             </div>
         )}
-        <div className="p-4">{children}</div>
+        <div className="p-4 @container">{children}</div>
     </div>
 );
 

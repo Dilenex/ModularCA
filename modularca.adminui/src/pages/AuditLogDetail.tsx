@@ -6,7 +6,8 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { apiGet } from '../api/client';
 import { StatusBadge, Tag } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
-import { DetailPage, DetailSection } from '../components/DetailPage';
+import { DetailPage, DetailSection, detailCards } from '../components/DetailPage';
+import { auditLogCards } from './detailPageLayout';
 import { MsaeWhyNotice, Timestamp } from './AuditLogs';
 import { AuditFields } from '../components/AuditFields';
 import { actionPlainName } from './auditActionNames';
@@ -80,15 +81,19 @@ const AuditLogDetail: React.FC = () => {
             subtitle={<><Tag label={typeLabel} /> <Timestamp value={log.timestamp} className="ml-2" /></>}
             backTo="/audit"
         >
-            {() => (
-                <DetailSection title="Audit Entry">
-                    {type === 'msae' && <MsaeWhyNotice log={log} className="mb-4" />}
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
-                        <DetailField label="Timestamp" value={<Timestamp value={log.timestamp} />} />
-                        <AuditFields log={log} omit={TIMESTAMP_KEYS} wideClassName="md:col-span-2" />
-                    </div>
-                </DetailSection>
-            )}
+            {() => ({
+                cards: detailCards(auditLogCards(), {
+                    entry: (
+                        <DetailSection title="Audit Entry">
+                            {type === 'msae' && <MsaeWhyNotice log={log} className="mb-4" />}
+                            <div className="grid grid-cols-1 @[48rem]:grid-cols-2 gap-x-8">
+                                <DetailField label="Timestamp" value={<Timestamp value={log.timestamp} />} />
+                                <AuditFields log={log} omit={TIMESTAMP_KEYS} wideClassName="@[48rem]:col-span-2" />
+                            </div>
+                        </DetailSection>
+                    ),
+                }),
+            })}
         </DetailPage>
     );
 };

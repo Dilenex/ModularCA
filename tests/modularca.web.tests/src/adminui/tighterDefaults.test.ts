@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-    CA_RSA_KEY_SIZES, MIN_CA_RSA_BITS, RECOMMENDED_SESSION_HOURS, caKeyFindings, hoursPhrase, keyAdvisoriesOf,
+    CA_RSA_KEY_SIZES, MIN_CA_RSA_BITS, MINIMUM_IDLE_MINUTES, RECOMMENDED_SESSION_HOURS, caKeyFindings, hoursPhrase, idleMinimumNote, keyAdvisoriesOf,
     refreshTokenRule, sessionMaximumAdvice,
 } from '@adminui/pages/tighterDefaults';
 
@@ -105,5 +105,18 @@ describe('CA key notices', () => {
         expect(MIN_CA_RSA_BITS).toBe(3072);
         expect(CA_RSA_KEY_SIZES.map((s) => s.value)).toEqual(['3072', '4096', '7680', '8192']);
         expect(CA_RSA_KEY_SIZES.every((s) => Number(s.value) >= MIN_CA_RSA_BITS)).toBe(true);
+    });
+});
+
+describe('idleMinimumNote', () => {
+    it('explains a stored 1 to 4 running as 5', () => {
+        expect(MINIMUM_IDLE_MINUTES).toBe(5);
+        expect(idleMinimumNote(3)).toBe('The stored idle timeout of 3 minutes is below the 5-minute minimum, so 5 minutes is in force. Save 5 or more, or 0, to clear this.');
+        expect(idleMinimumNote(1)).toContain('of 1 minute is below');
+        expect(idleMinimumNote(4)).not.toBeNull();
+    });
+
+    it('says nothing for 0, the minimum and above, or no value', () => {
+        for (const value of [0, 5, 30, -2, undefined, null, '']) expect(idleMinimumNote(value)).toBeNull();
     });
 });

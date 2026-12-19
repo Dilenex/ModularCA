@@ -18,6 +18,9 @@ import {
     findingsQuery, inScopeSentence, lastScanLine, linkParts, rowAction,
     type ComplianceFinding, type ComplianceSummary, type FindingState,
 } from './complianceView';
+import { FINDING_COLUMN_SIZES, complianceCards } from './complianceLayout';
+import { CounterGrid } from '../components/CounterGrid';
+import { CardLayout } from '@shared/components/CardLayout';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -239,19 +242,19 @@ const Compliance: React.FC = () => {
     const stateLabel = FINDING_STATES.find((s) => s.key === state)!.label;
 
     const columns: DataTableColumn<ComplianceFinding>[] = [
-        { key: 'severity', header: 'Severity', defaultWidth: 110, truncate: false, sortable: true, exportValue: (v) => v.severity, render: (v) => <span className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold ${severityColor(v.severity)}`}>{v.severity}</span> },
-        { key: 'type', header: 'Type', defaultWidth: 180, sortable: true, exportValue: (v) => v.type, render: (v) => <span className="text-ink whitespace-nowrap" title={v.type}>{findingTypeLabel(v.type)}</span> },
-        { key: 'description', header: 'Description', defaultWidth: 300, minWidth: 200, exportValue: (v) => v.description, render: (v) => <span className="text-ink-muted truncate" title={v.description}>{truncate(v.description, 80)}</span> },
-        { key: 'certificate', header: 'Certificate', defaultWidth: 240, exportValue: (v) => displaySerial(v.certificateSerial ?? ''), render: (v) => <span className="data-mono text-ink-muted truncate" title={displaySerial(v.certificateSerial ?? '')}>{displaySerial(v.certificateSerial ?? '') || '—'}</span> },
-        { key: 'detectedAt', header: 'Detected', dateTime: true, defaultWidth: 180, sortable: true, exportValue: (v) => listDate(v.detectedAt), render: (v) => <span className="text-ink-muted whitespace-nowrap">{listDate(v.detectedAt)}</span> },
+        { key: 'severity', header: 'Severity', ...FINDING_COLUMN_SIZES.severity, truncate: false, sortable: true, exportValue: (v) => v.severity, render: (v) => <span className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold ${severityColor(v.severity)}`}>{v.severity}</span> },
+        { key: 'type', header: 'Type', ...FINDING_COLUMN_SIZES.type, sortable: true, exportValue: (v) => v.type, render: (v) => <span className="text-ink whitespace-nowrap" title={v.type}>{findingTypeLabel(v.type)}</span> },
+        { key: 'description', header: 'Description', ...FINDING_COLUMN_SIZES.description, exportValue: (v) => v.description, render: (v) => <span className="text-ink-muted truncate" title={v.description}>{truncate(v.description, 80)}</span> },
+        { key: 'certificate', header: 'Certificate', ...FINDING_COLUMN_SIZES.certificate, exportValue: (v) => displaySerial(v.certificateSerial ?? ''), render: (v) => <span className="data-mono text-ink-muted truncate" title={displaySerial(v.certificateSerial ?? '')}>{displaySerial(v.certificateSerial ?? '') || '—'}</span> },
+        { key: 'detectedAt', header: 'Detected', ...FINDING_COLUMN_SIZES.detectedAt, sortable: true, exportValue: (v) => listDate(v.detectedAt), render: (v) => <span className="text-ink-muted whitespace-nowrap">{listDate(v.detectedAt)}</span> },
         ...(state === 'accepted' ? [
-            { key: 'acceptedUntil', header: 'Accepted until', defaultWidth: 150, exportValue: (v: ComplianceFinding) => (v.acceptedUntil ? localDay(v.acceptedUntil) : 'No end date'), render: (v: ComplianceFinding) => <span className="text-ink-muted whitespace-nowrap">{v.acceptedUntil ? localDay(v.acceptedUntil) : 'No end date'}</span> },
+            { key: 'acceptedUntil', header: 'Accepted until', ...FINDING_COLUMN_SIZES.acceptedUntil, exportValue: (v: ComplianceFinding) => (v.acceptedUntil ? localDay(v.acceptedUntil) : 'No end date'), render: (v: ComplianceFinding) => <span className="text-ink-muted whitespace-nowrap">{v.acceptedUntil ? localDay(v.acceptedUntil) : 'No end date'}</span> },
         ] : []),
         ...(state === 'closed' ? [
-            { key: 'resolvedAt', header: 'Closed', dateTime: true, defaultWidth: 180, exportValue: (v: ComplianceFinding) => listDate(v.resolvedAt), render: (v: ComplianceFinding) => <span className="text-ink-muted whitespace-nowrap">{listDate(v.resolvedAt)}</span> },
+            { key: 'resolvedAt', header: 'Closed', ...FINDING_COLUMN_SIZES.resolvedAt, exportValue: (v: ComplianceFinding) => listDate(v.resolvedAt), render: (v: ComplianceFinding) => <span className="text-ink-muted whitespace-nowrap">{listDate(v.resolvedAt)}</span> },
         ] : []),
         ...(canAct && state !== 'closed' ? [
-            { key: 'actions', header: '', defaultWidth: 110, align: 'right' as const, truncate: false, hideable: false, render: (v: ComplianceFinding) => {
+            { key: 'actions', header: '', ...FINDING_COLUMN_SIZES.actions, align: 'right' as const, truncate: false, hideable: false, render: (v: ComplianceFinding) => {
                 const action = rowAction(v.state);
                 if (action === 'accept') return <button onClick={(e) => { e.stopPropagation(); openAccept(v); }} className={actionButton}>Accept</button>;
                 if (action === 'reopen') return <button onClick={(e) => { e.stopPropagation(); handleReopen(v.id); }} disabled={reopeningIds.has(v.id)} className={actionButton}>{reopeningIds.has(v.id) ? 'Reopening…' : 'Reopen'}</button>;
@@ -262,154 +265,161 @@ const Compliance: React.FC = () => {
 
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <div className="flex items-start justify-between gap-4 flex-wrap">
-                <div>
-                    <h1 className="text-xl font-semibold text-ink">Compliance</h1>
-                    <p className="text-sm text-ink-muted mt-1">
-                        The findings of the compliance scan on the certificates in scope. Accept a finding you have weighed and keep; the scan closes a finding once its problem is gone.
-                        The CSV export lists every certificate in scope, one row each.
-                    </p>
-                </div>
-                <button onClick={handleExportCsv} disabled={exporting} className={actionButton}>
-                    {exporting ? 'Exporting...' : 'Export Report (CSV)'}
-                </button>
-            </div>
-
-            {summaryError && <InlineNotice notice={summaryError} />}
-
-            {/* The last scan, or that it is off or has not run: no findings must not read as nothing wrong. */}
-            {scanLine.text && (scanLine.severity
-                ? (
-                    <div className={`rounded border px-3 py-2 text-sm text-ink ${SCAN_NOTICE[scanLine.severity]}`}>
-                        <LinkedText text={scanLine.text} word="Schedules" to="/schedules/jobs/Compliance" />
+            {/* One table card (complianceLayout.ts); the heading, the scan line and the counts move with it. */}
+            <CardLayout header={(<>
+                <div className="flex items-start justify-between gap-4 flex-wrap">
+                    <div>
+                        <h1 className="text-xl font-semibold text-ink">Compliance</h1>
+                        <p className="text-sm text-ink-muted mt-1">
+                            The findings of the compliance scan on the certificates in scope. Accept a finding you have weighed and keep; the scan closes a finding once its problem is gone.
+                            The CSV export lists every certificate in scope, one row each.
+                        </p>
                     </div>
-                ) : (
-                    <p className="text-sm text-ink-muted">
-                        <LinkedText text={scanLine.text} word="Schedules" to="/schedules/jobs/Compliance" />
-                    </p>
-                ))}
-
-            {/* Open findings by severity, and the accepted ones */}
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                <StatCard label="Critical" value={summary?.critical ?? 0} color={(summary?.critical ?? 0) > 0 ? 'text-crit' : 'text-ink'} />
-                <StatCard label="Warning" value={summary?.warning ?? 0} color={(summary?.warning ?? 0) > 0 ? 'text-warn' : 'text-ink'} />
-                <StatCard label="Info" value={summary?.info ?? 0} color="text-ink" />
-                <StatCard label="Accepted" value={summary?.accepted ?? 0} color="text-ink" />
-            </div>
-
-            {/* State, then filters */}
-            <div className="flex flex-wrap gap-3 items-center">
-                <div className="flex rounded overflow-x-auto border border-line-strong max-w-full">
-                    {FINDING_STATES.map((s) => (
-                        <button key={s.key} onClick={() => firstPage(setState)(s.key)} aria-pressed={state === s.key}
-                            className={`shrink-0 px-3 py-1.5 text-xs font-medium transition-colors ${state === s.key ? 'bg-accent text-on-accent' : 'bg-sunken text-ink hover:bg-hover'}`}>
-                            {s.label}
-                        </button>
-                    ))}
+                    <button onClick={handleExportCsv} disabled={exporting} className={actionButton}>
+                        {exporting ? 'Exporting...' : 'Export Report (CSV)'}
+                    </button>
                 </div>
 
-                <select
-                    value={severityFilter}
-                    onChange={(e) => firstPage(setSeverityFilter)(e.target.value)}
-                    aria-label="Severity"
-                    className="px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink focus:outline-none focus:border-accent"
-                >
-                    <option value="">All Severities</option>
-                    <option value="Critical">Critical</option>
-                    <option value="Warning">Warning</option>
-                    <option value="Info">Info</option>
-                </select>
+                {summaryError && <InlineNotice notice={summaryError} />}
 
-                <select
-                    value={typeFilter}
-                    onChange={(e) => firstPage(setTypeFilter)(e.target.value)}
-                    aria-label="Type"
-                    className="px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink focus:outline-none focus:border-accent"
-                >
-                    <option value="">All Types</option>
-                    {FINDING_TYPES.map(t => (
-                        <option key={t.type} value={t.type}>{t.label}</option>
+                {/* The last scan, or that it is off or has not run: no findings must not read as nothing wrong. */}
+                {scanLine.text && (scanLine.severity
+                    ? (
+                        <div className={`rounded border px-3 py-2 text-sm text-ink ${SCAN_NOTICE[scanLine.severity]}`}>
+                            <LinkedText text={scanLine.text} word="Schedules" to="/schedules/jobs/Compliance" />
+                        </div>
+                    ) : (
+                        <p className="text-sm text-ink-muted">
+                            <LinkedText text={scanLine.text} word="Schedules" to="/schedules/jobs/Compliance" />
+                        </p>
                     ))}
-                </select>
-            </div>
 
-            <DataTable<ComplianceFinding>
-                tableId="compliance-findings"
-                title={`${stateLabel} Findings`}
-                rows={findings}
-                rowKey={(v) => v.id}
-                loading={findingsLoading}
-                error={findingsError}
-                empty={emptyFindingsText(state, summary?.scan, filtered)}
-                exportFileName={`compliance-findings-${state}`}
-                sort={sort}
-                onSortChange={firstPage(setSort)}
-                page={page}
-                pageSize={pageSize}
-                totalCount={totalCount}
-                onPageChange={setPage}
-                pageSizeOptions={PAGE_SIZES}
-                onPageSizeChange={firstPage(setPageSize)}
-                renderExpanded={(v) => (
-                    <div className="space-y-2">
-                        <div>
-                            <span className="text-xs font-semibold text-ink-muted">Full Description</span>
-                            <p className="text-sm text-ink mt-1">{v.description}</p>
-                        </div>
-                        <div className="flex gap-6 flex-wrap">
-                            <div>
-                                <span className="text-xs font-semibold text-ink-muted">Type</span>
-                                <p className="text-sm text-ink mt-1">{findingTypeLabel(v.type)} <span className="text-ink-muted data-mono">({v.type})</span></p>
-                            </div>
-                            <div>
-                                <span className="text-xs font-semibold text-ink-muted">Severity</span>
-                                <p className="text-sm text-ink mt-1">{v.severity}</p>
-                            </div>
-                            <div>
-                                <span className="text-xs font-semibold text-ink-muted">Detected</span>
-                                <p className="text-sm text-ink mt-1">{listDate(v.detectedAt)}</p>
-                            </div>
-                            {v.resolvedAt && (
-                                <div>
-                                    <span className="text-xs font-semibold text-ink-muted">Closed</span>
-                                    <p className="text-sm text-ink mt-1">{listDate(v.resolvedAt)}</p>
+                {/* Open findings by severity, and the accepted ones: one grid as wide as the table (CounterGrid) */}
+                <CounterGrid count={4}>
+                    <StatCard label="Critical" value={summary?.critical ?? 0} color={(summary?.critical ?? 0) > 0 ? 'text-crit' : 'text-ink'} />
+                    <StatCard label="Warning" value={summary?.warning ?? 0} color={(summary?.warning ?? 0) > 0 ? 'text-warn' : 'text-ink'} />
+                    <StatCard label="Info" value={summary?.info ?? 0} color="text-ink" />
+                    <StatCard label="Accepted" value={summary?.accepted ?? 0} color="text-ink" />
+                </CounterGrid>
+            </>)} cards={complianceCards(state, canAct).map((c) => ({ ...c, content: (
+                <div className="space-y-4 sm:space-y-6 min-w-0">
+                    {/* State, then filters */}
+                    <DataTable<ComplianceFinding>
+                        width="full"
+                        above={(
+                            <div className="flex flex-wrap gap-3 items-center">
+                                <div className="flex rounded overflow-x-auto border border-line-strong max-w-full">
+                                    {FINDING_STATES.map((s) => (
+                                        <button key={s.key} onClick={() => firstPage(setState)(s.key)} aria-pressed={state === s.key}
+                                            className={`shrink-0 px-3 py-1.5 text-xs font-medium transition-colors ${state === s.key ? 'bg-accent text-on-accent' : 'bg-sunken text-ink hover:bg-hover'}`}>
+                                            {s.label}
+                                        </button>
+                                    ))}
                                 </div>
-                            )}
-                            {v.certificateId && (
-                                <div>
-                                    <span className="text-xs font-semibold text-ink-muted">Certificate</span>
-                                    <p className="text-sm mt-1">
-                                        <a href={`/admin/certificates?search=${encodeURIComponent(v.certificateSerial || v.certificateId)}`} className="text-accent-ink hover:underline underline font-mono">
-                                            {displaySerial(v.certificateSerial ?? '') || v.certificateId}
-                                        </a>
-                                    </p>
-                                </div>
-                            )}
-                        </div>
-                        {acceptanceLines(v).length > 0 && (
-                            <div className="flex gap-6 flex-wrap">
-                                {acceptanceLines(v).map((line) => (
-                                    <div key={line.label} className={line.label === 'Reason' ? 'basis-full' : ''}>
-                                        <span className="text-xs font-semibold text-ink-muted">{line.label}</span>
-                                        <p className="text-sm text-ink mt-1 whitespace-pre-wrap break-words">{line.value}</p>
-                                    </div>
-                                ))}
+
+                                <select
+                                    value={severityFilter}
+                                    onChange={(e) => firstPage(setSeverityFilter)(e.target.value)}
+                                    aria-label="Severity"
+                                    className="px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink focus:outline-none focus:border-accent"
+                                >
+                                    <option value="">All Severities</option>
+                                    <option value="Critical">Critical</option>
+                                    <option value="Warning">Warning</option>
+                                    <option value="Info">Info</option>
+                                </select>
+
+                                <select
+                                    value={typeFilter}
+                                    onChange={(e) => firstPage(setTypeFilter)(e.target.value)}
+                                    aria-label="Type"
+                                    className="px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink focus:outline-none focus:border-accent"
+                                >
+                                    <option value="">All Types</option>
+                                    {FINDING_TYPES.map(t => (
+                                        <option key={t.type} value={t.type}>{t.label}</option>
+                                    ))}
+                                </select>
                             </div>
                         )}
-                    </div>
-                )}
-                columns={columns}
-            />
+                        tableId="compliance-findings"
+                        title={`${stateLabel} Findings`}
+                        rows={findings}
+                        rowKey={(v) => v.id}
+                        loading={findingsLoading}
+                        error={findingsError}
+                        empty={emptyFindingsText(state, summary?.scan, filtered)}
+                        exportFileName={`compliance-findings-${state}`}
+                        sort={sort}
+                        onSortChange={firstPage(setSort)}
+                        page={page}
+                        pageSize={pageSize}
+                        totalCount={totalCount}
+                        onPageChange={setPage}
+                        pageSizeOptions={PAGE_SIZES}
+                        onPageSizeChange={firstPage(setPageSize)}
+                        renderExpanded={(v) => (
+                            <div className="space-y-2">
+                                <div>
+                                    <span className="text-xs font-semibold text-ink-muted">Full Description</span>
+                                    <p className="text-sm text-ink mt-1">{v.description}</p>
+                                </div>
+                                <div className="flex gap-6 flex-wrap">
+                                    <div>
+                                        <span className="text-xs font-semibold text-ink-muted">Type</span>
+                                        <p className="text-sm text-ink mt-1">{findingTypeLabel(v.type)} <span className="text-ink-muted data-mono">({v.type})</span></p>
+                                    </div>
+                                    <div>
+                                        <span className="text-xs font-semibold text-ink-muted">Severity</span>
+                                        <p className="text-sm text-ink mt-1">{v.severity}</p>
+                                    </div>
+                                    <div>
+                                        <span className="text-xs font-semibold text-ink-muted">Detected</span>
+                                        <p className="text-sm text-ink mt-1">{listDate(v.detectedAt)}</p>
+                                    </div>
+                                    {v.resolvedAt && (
+                                        <div>
+                                            <span className="text-xs font-semibold text-ink-muted">Closed</span>
+                                            <p className="text-sm text-ink mt-1">{listDate(v.resolvedAt)}</p>
+                                        </div>
+                                    )}
+                                    {v.certificateId && (
+                                        <div>
+                                            <span className="text-xs font-semibold text-ink-muted">Certificate</span>
+                                            <p className="text-sm mt-1">
+                                                <a href={`/admin/certificates?search=${encodeURIComponent(v.certificateSerial || v.certificateId)}`} className="text-accent-ink hover:underline underline font-mono">
+                                                    {displaySerial(v.certificateSerial ?? '') || v.certificateId}
+                                                </a>
+                                            </p>
+                                        </div>
+                                    )}
+                                </div>
+                                {acceptanceLines(v).length > 0 && (
+                                    <div className="flex gap-6 flex-wrap">
+                                        {acceptanceLines(v).map((line) => (
+                                            <div key={line.label} className={line.label === 'Reason' ? 'basis-full' : ''}>
+                                                <span className="text-xs font-semibold text-ink-muted">{line.label}</span>
+                                                <p className="text-sm text-ink mt-1 whitespace-pre-wrap break-words">{line.value}</p>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        )}
+                        columns={columns}
+                    />
 
-            {/* The certificates in scope, counted as Certificate Inventory counts them; the charts are there. */}
-            {summary && (() => {
-                const [before, linked, after] = linkParts(inScopeSentence(summary), 'Certificate Inventory');
-                return (
-                    <p className="text-sm text-ink-muted">
-                        {before}<Link to="/intel/inventory" className="text-accent-ink hover:underline underline">{linked}</Link>{after}
-                    </p>
-                );
-            })()}
+                    {/* The certificates in scope, counted as Certificate Inventory counts them; the charts are there. */}
+                    {summary && (() => {
+                        const [before, linked, after] = linkParts(inScopeSentence(summary), 'Certificate Inventory');
+                        return (
+                            <p className="text-sm text-ink-muted">
+                                {before}<Link to="/intel/inventory" className="text-accent-ink hover:underline underline">{linked}</Link>{after}
+                            </p>
+                        );
+                    })()}
+                </div>
+            ) }))} />
 
             {/* Accept: a reason, and an optional end date */}
             {acceptFor && (

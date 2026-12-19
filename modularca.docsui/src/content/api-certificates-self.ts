@@ -1,9 +1,6 @@
 // Content unit "api-certificates-self": one part of the API reference; its audiences are in ../docs/catalog.ts.
-import type { ApiEndpoint } from '../data/endpoints/types';
-import { userCertificates } from '../data/endpoints/user/certificates';
-import { userCaCertificates } from '../data/endpoints/user/ca-certificates';
+// Generated from the API's OpenAPI document by scripts/generate-api-reference.mjs; do not edit the JSON.
+import type { ApiReferenceUnit } from '../components/apiReference';
+import unit from '../data/api-reference/api-certificates-self.json';
 
-export const endpoints: ApiEndpoint[] = [
-    ...userCertificates,
-    ...userCaCertificates,
-];
+export const reference = unit as unknown as ApiReferenceUnit;

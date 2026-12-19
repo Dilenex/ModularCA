@@ -3,7 +3,7 @@ import { displaySerial } from '@shared/serial';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { InlineNotice } from '@shared/components/InlineNotice';
 import { errorNotice } from '@shared-auth/api/notices';
-import { Link, useParams, useNavigate } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { apiGet, apiPost, apiDelete, apiPostWithMfa, apiDeleteWithMfa, apiBlob } from '../api/client';
 import { useStepUp } from '../components/StepUpMfaContext';
 import { useToast } from '@shared/context/ToastContext';
@@ -13,7 +13,8 @@ import { ThumbprintFields } from '../components/ThumbprintFields';
 import { COMPOSITE_EXPERIMENTAL_LABEL, algorithmDisplay, isCompositeMlDsa } from '@shared/compositeMlDsa';
 import { actionButton, actionButtonDanger, actionButtonPrimary } from '@shared/components/actionButtons';
 import CertificateReissueModal from '../components/CertificateReissueModal';
-import { DetailPage, DetailSection } from '../components/DetailPage';
+import { DetailPage, DetailSection, detailCards } from '../components/DetailPage';
+import { certificateCards } from './detailPageLayout';
 import { StepUpOps } from '@shared/generated';
 import { FieldHint } from '@shared/components/forms';
 import { type CeremonyRefusal, readCeremonyRefusal } from './ceremonyRefusal';
@@ -100,7 +101,6 @@ export const RevocationReasonHint: React.FC<{ reason: string; id?: string }> = (
 /// </summary>
 const CertificateDetail: React.FC = () => {
     const { serial } = useParams<{ serial: string }>();
-    const navigate = useNavigate();
     const { requireStepUp } = useStepUp();
     const { showToast } = useToast();
     // A CA's own certificates are its business: revoking one, or replacing a service certificate on the CA's page, needs ca.manage.
@@ -298,17 +298,21 @@ const CertificateDetail: React.FC = () => {
     useRecordTitle(certificateTabTitle(cert));
 
     if (loading) return <div className="p-6 text-sm text-ink-muted">Loading…</div>;
-    if (error) return (
-        <div className="p-6 space-y-3">
-            <InlineNotice notice={error} variant="line" />
-            <button onClick={() => navigate('/certificates')} className="px-3 py-1.5 text-sm bg-sunken rounded">Back to Leaf Certificates</button>
-        </div>
-    );
-    if (!cert) return (
-        <div className="p-6 space-y-3">
-            <p className="text-sm text-ink-muted [overflow-wrap:anywhere]">No certificate with serial {displaySerial(serial)} was found, or you do not have access to it.</p>
-            <button onClick={() => navigate('/certificates')} className="px-3 py-1.5 text-sm bg-sunken rounded">Back to Leaf Certificates</button>
-        </div>
+    // A certificate that could not be loaded, or that matches nothing, still gets the page's
+    // shell: a title, the trail back to Leaf Certificates and the Back button.
+    if (error || !cert) return (
+        <DetailPage
+            breadcrumbs={[{ label: 'Leaf Certificates', to: '/certificates' }, { label: displaySerial(serial) }]}
+            title={error ? 'Certificate not loaded' : 'Certificate not found'}
+            backTo="/certificates"
+        >
+            {() => ({
+                notices: error
+                    ? <InlineNotice notice={error} />
+                    : <p className="text-sm text-ink-muted max-w-3xl [overflow-wrap:anywhere]">No certificate with serial {displaySerial(serial)} was found, or you do not have access to it.</p>,
+                cards: certificateCards({ found: false }).map((c) => ({ ...c, content: null })),
+            })}
+        </DetailPage>
     );
 
     const status = certStatus(cert);
@@ -369,7 +373,8 @@ const CertificateDetail: React.FC = () => {
                 </div>
             }
         >
-            {() => (<>
+            {() => ({
+                notices: (<>
                 {cert.caServiceUse && (
                     <InlineNotice severity="info" notice={{
                         title: `This is the ${caServiceRoleLabel(cert.caServiceUse.role)} certificate of ${cert.caServiceUse.caName}`,
@@ -434,8 +439,11 @@ const CertificateDetail: React.FC = () => {
                 )}
 
                 {isRestoredFromJournal(cert) && <InlineNotice severity="info" notice={RESTORED_FROM_JOURNAL_NOTICE} />}
+                </>),
+                cards: detailCards(certificateCards({ found: true }), {
+                certificate: (
                 <DetailSection title="Certificate">
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
+                    <div className="grid grid-cols-1 @[48rem]:grid-cols-2 gap-x-8">
                         <div>
                             <DetailField label="Subject" value={cert.subjectDN} />
                             <DetailField label="Issuer" value={cert.issuer} />
@@ -465,7 +473,8 @@ const CertificateDetail: React.FC = () => {
                     </div>
                     <ThumbprintFields thumbprints={cert.thumbprints} />
                 </DetailSection>
-
+                ),
+                extensions: (
                 <DetailSection title="Extensions">
                     {extLoading && <div className="text-xs text-ink-muted">Loading extensions...</div>}
                     {extError && <InlineNotice notice={extError} />}
@@ -481,7 +490,8 @@ const CertificateDetail: React.FC = () => {
                         {ext.certificatePolicies?.length > 0 && <DetailField label="Certificate Policies" value={ext.certificatePolicies.join(', ')} mono />}
                     </>)}
                 </DetailSection>
-
+                ),
+                acl: (
                 <DetailSection title="Access Control (ACL)">
                     <p className="text-[11px] text-ink-muted mb-3">
                         Per-certificate grants for individual users. Anyone with CA-wide access (or the original requestor) can already view/manage this certificate and isn't listed here. <strong>Manage</strong> allows revoke/reissue; <strong>View</strong> is read-only.
@@ -547,7 +557,9 @@ const CertificateDetail: React.FC = () => {
                         </div>
                     </>)}
                 </DetailSection>
-
+                ),
+                }),
+                dialogs: (<>
                 {/* Revoke modal */}
                 {revokeOpen && (
                     <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim" onClick={() => !revokeLoading && closeRevoke()}>
@@ -657,7 +669,8 @@ const CertificateDetail: React.FC = () => {
                 )}
 
                 <CertificateReissueModal open={reissueOpen} onClose={() => setReissueOpen(false)} onSuccess={(msg, severity) => { showToast(severity ?? 'success', msg); setRefresh((r) => r + 1); }} cert={reissueTarget} />
-            </>)}
+                </>),
+            })}
         </DetailPage>
     );
 };

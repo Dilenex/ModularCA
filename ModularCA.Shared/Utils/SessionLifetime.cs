@@ -25,6 +25,43 @@ public static class SessionLifetime
     public const int RecommendedIdleMinutes = 30;
 
     /// <summary>
+    /// How long an access token is valid, in minutes. Fixed, not a setting: the idle timeout
+    /// (<see cref="ModularCA.Shared.Entities.SecurityPolicyEntity.SessionIdleTimeoutMinutes"/>) is
+    /// the one number an administrator sets. Every session's access token gets it, whatever the
+    /// caller asks for.
+    /// </summary>
+    public const int AccessTokenMinutes = 7;
+
+    /// <summary>
+    /// How old an access token is, in minutes, when the console renews it: two minutes before it
+    /// expires, so a renewal that is late or retried still lands in time.
+    /// </summary>
+    public const int RenewAfterMinutes = 5;
+
+    /// <summary>
+    /// The shortest idle timeout, in minutes, other than 0 (none). A stored value below it is in
+    /// force as this many minutes (<see cref="SessionIdle.Effective"/>).
+    /// </summary>
+    public const int MinimumIdleMinutes = 5;
+
+    /// <summary>
+    /// The clock skew bearer validation allows past an access token's expiry. A revocation of an
+    /// access token must outlast it by this much (<see cref="RevocationLifetime"/>).
+    /// </summary>
+    public static readonly TimeSpan AccessTokenClockSkew = TimeSpan.FromMinutes(1);
+
+    /// <summary>
+    /// How long the revocation of an access token expiring at <paramref name="expiresUtc"/> must be
+    /// kept at <paramref name="nowUtc"/>: until bearer validation stops accepting it, its expiry
+    /// plus <see cref="AccessTokenClockSkew"/>. Null when that moment has passed.
+    /// </summary>
+    public static TimeSpan? RevocationLifetime(DateTimeOffset expiresUtc, DateTimeOffset nowUtc)
+    {
+        var left = expiresUtc + AccessTokenClockSkew - nowUtc;
+        return left > TimeSpan.Zero ? left : null;
+    }
+
+    /// <summary>
     /// The moment a session that began at <paramref name="sessionStartedUtc"/> must end, or null
     /// when <paramref name="maxSessionLifetimeHours"/> is 0 or less (no maximum). A value too
     /// large for the calendar gives <see cref="DateTime.MaxValue"/> instead of an exception.

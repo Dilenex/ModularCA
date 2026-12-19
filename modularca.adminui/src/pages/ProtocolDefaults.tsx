@@ -127,7 +127,7 @@ const ProtocolDefaults: React.FC<ProtocolDefaultsProps> = ({
     const requestSetAside = item ? setAsideRequestNotice(item) : null;
 
     return (
-        <section aria-labelledby="protocol-defaults-heading" className="lg:w-1/2 bg-raised border border-line rounded-lg overflow-hidden">
+        <section aria-labelledby="protocol-defaults-heading" className="bg-raised border border-line rounded-lg overflow-hidden">
             <div className="px-4 py-3 border-b border-line flex flex-wrap items-center justify-between gap-2">
                 <h2 id="protocol-defaults-heading" className="text-sm font-semibold text-ink">
                     {spaceId ? `Defaults for new CAs in ${spaceName ?? 'this space'}` : 'Defaults for new CAs of the instance'}

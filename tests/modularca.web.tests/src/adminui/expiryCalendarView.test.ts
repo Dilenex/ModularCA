@@ -111,8 +111,8 @@ describe('the Expiry Calendar header, tiles and month grid', () => {
         expect(line).toContain('RANGE_OPTIONS.map');
         expect(tileRowLabel(18)).toBe('Expiring in this range');
         expect(tileRowLabel('all')).toBe('Every certificate in scope');
-        // The tiles share the calendar's grid column, so the two rows end at the same edge.
-        expect(page.indexOf('{tileRowLabel(range)}')).toBeGreaterThan(page.indexOf('lg:[grid-template-columns:var(--expiry-columns)]'));
+        // The tiles stand in one grid as wide as the header, as Certificate Inventory's and Compliance's do.
+        expect(page.indexOf('<CounterGrid count={tiles.length}>')).toBeGreaterThan(page.indexOf('{tileRowLabel(range)}'));
         expect(page.indexOf('{tileRowLabel(range)}')).toBeLessThan(page.indexOf('<MonthGrid'));
     });
 

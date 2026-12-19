@@ -596,7 +596,8 @@ public class WebAuthnController : ControllerBase
         {
             Token = Token,
             ExpiresAt = ExpiresAt,
-            RefreshToken = refreshPlaintext
+            RefreshToken = refreshPlaintext,
+            IdleTimeoutMinutes = ModularCA.Shared.Utils.SessionIdle.Effective((await _securityPolicy.GetAsync()).SessionIdleTimeoutMinutes)
         });
     }
 

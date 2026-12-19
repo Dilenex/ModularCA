@@ -7,7 +7,8 @@ import { StatusBadge } from '@shared/components/cards/StatusBadge';
 import { actionButton } from '@shared/components/actionButtons';
 import { apiBlob, apiGet } from '../../api/client';
 import { useToast } from '@shared/context/ToastContext';
-import { DetailPage, DetailSection } from '../../components/DetailPage';
+import { DetailPage, DetailSection, detailCards } from '../../components/DetailPage';
+import { mySshCertificateCards } from '../detailPageLayout';
 import { SignedCertificateHandOver } from '../../components/SshCertificateParts';
 import { certificateBadge, certificateStatus, type SshCertificateView } from '../sshLoginNames';
 import { SELF_SSH_CERTIFICATES_PATH, SELF_SSH_REQUEST_PATH, signedHandOver } from '../sshPlaces';
@@ -73,8 +74,8 @@ const MySshCertificate: React.FC = () => {
             modeToggle={false}
             actions={<button onClick={handleDownload} className={actionButton}>Download Certificate</button>}
         >
-            {() => (<>
-                {handOver && (
+            {() => ({
+                notices: handOver && (
                     <SignedCertificateHandOver
                         title="Your certificate is ready"
                         signedCertificate={handOver.signedCertificate}
@@ -83,11 +84,15 @@ const MySshCertificate: React.FC = () => {
                     >
                         It stays under <Link to={SELF_SSH_CERTIFICATES_PATH} className="text-accent-ink hover:underline">My Certificates, on the SSH tab</Link>; Download Certificate above names the file after you, so rename it the same way. <Link to={SELF_SSH_REQUEST_PATH} className="text-accent-ink hover:underline">Request another</Link>.
                     </SignedCertificateHandOver>
-                )}
-                <DetailSection title="Certificate">
-                    <MySshCertificateFields cert={cert} />
-                </DetailSection>
-            </>)}
+                ),
+                cards: detailCards(mySshCertificateCards(), {
+                    certificate: (
+                        <DetailSection title="Certificate">
+                            <MySshCertificateFields cert={cert} />
+                        </DetailSection>
+                    ),
+                }),
+            })}
         </DetailPage>
     );
 };

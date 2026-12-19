@@ -191,7 +191,7 @@ const CaServiceCertificatesPanel: React.FC<{ ca: any; caKey: string; onChanged: 
             {cmpNotice && <InlineNotice severity="warning" notice={cmpNotice} className="max-w-3xl" />}
 
             <DataTable<ServiceRole>
-                tableId="ca-service-certificates"
+                tableId="ca-service-certificates" width="full"
                 rows={answer.roles}
                 rowKey={(r) => r.key}
                 columns={columns}

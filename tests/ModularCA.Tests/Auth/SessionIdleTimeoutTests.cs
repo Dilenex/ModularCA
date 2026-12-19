@@ -35,8 +35,8 @@ namespace ModularCA.Tests.Auth;
 /// session's last activity, a reported idle time moves it within [stored, now], and a session that
 /// rotates every minute with nothing reported ends once the timeout passes, its token revoked.
 /// Drives the real <c>AuthController.Refresh</c> and <c>AccessBadgeSwitchController.Switch</c>;
-/// the clock is moved by ageing the rows. Also the request's wire shape, and the security policy
-/// refusing an idle timeout shorter than the access token's lifetime.
+/// the clock is moved by ageing the rows. Also the request's wire shape, the security policy
+/// refusing an idle timeout under the 5-minute minimum, and a smaller stored value running as 5.
 /// </summary>
 public sealed class SessionIdleTimeoutTests
 {
@@ -71,7 +71,7 @@ public sealed class SessionIdleTimeoutTests
         public SecurityPolicyEntity Policy { get; } = new() { SessionIdleTimeoutMinutes = IdleMinutes, MaxSessionLifetimeHours = 0, LoginResponseDelayMs = 0 };
         public SystemConfig Config { get; } = new()
         {
-            JWT = new JwtConfig { Secret = new string('k', 64), ExpirationMinutes = 15 },
+            JWT = new JwtConfig { Secret = new string('k', 64) },
             Security = new SecurityConfig { BindRefreshTokenToIp = false, BindRefreshTokenToFingerprint = false },
             Tokens = new TokenConfig { RefreshTokenDays = 7 },
         };
@@ -301,17 +301,52 @@ public sealed class SessionIdleTimeoutTests
         Assert.False(w.Row(token).IsRevoked);
     }
 
-    /// <summary>A laptop that slept: nothing refreshed the session for a whole idle period, so the input that woke it cannot revive it.</summary>
+    /// <summary>
+    /// A laptop that slept: nothing refreshed the session for a whole idle period plus an access
+    /// token's lifetime, so the input that woke it cannot revive it.
+    /// </summary>
     [Fact]
     public async Task A_session_not_refreshed_for_a_whole_idle_period_is_refused_whatever_it_reports()
     {
         using var w = new World();
         var token = w.SignedIn();
-        w.Pass(TimeSpan.FromMinutes(IdleMinutes + 1));
+        w.Pass(TimeSpan.FromMinutes(IdleMinutes + SessionLifetime.AccessTokenMinutes + 1));
 
         AssertIdle(await w.RefreshAsync(token, 0));
 
         Assert.False(w.AnyLive());
+    }
+
+    /// <summary>
+    /// The slack on "last seen": input comes after the renewal that last reached the server. A
+    /// client that renewed, saw input 4 minutes later and refreshes idle-minus-one minutes after
+    /// that input is not idle, though the server last saw it longer ago than the idle timeout. One
+    /// minute past idle plus the access token's lifetime it is refused, whatever it reports.
+    /// </summary>
+    [Fact]
+    public async Task The_server_allows_an_access_token_lifetime_of_slack_after_it_last_saw_the_session()
+    {
+        using var w = new World();
+        var token = w.SignedIn();
+        w.Pass(TimeSpan.FromMinutes(IdleMinutes + 3));
+
+        Refreshed(await w.RefreshAsync(token, Ms(TimeSpan.FromMinutes(IdleMinutes - 1))));
+
+        using var w2 = new World();
+        var token2 = w2.SignedIn();
+        w2.Pass(TimeSpan.FromMinutes(IdleMinutes + SessionLifetime.AccessTokenMinutes) + TimeSpan.FromSeconds(30));
+        AssertIdle(await w2.RefreshAsync(token2, 0));
+    }
+
+    [Fact]
+    public void The_last_seen_rule_has_an_access_token_lifetime_of_slack()
+    {
+        var now = new DateTime(2026, 12, 18, 12, 32, 0, DateTimeKind.Utc);
+        // Renewed 12:00, input 12:04, reopened 12:32, idle 30: 28 minutes idle.
+        Assert.False(SessionIdle.IsOver(now, now.AddMinutes(-28), now.AddMinutes(-32), 30));
+        Assert.False(SessionIdle.IsOver(now, now, now.AddMinutes(-(30 + SessionLifetime.AccessTokenMinutes)), 30));
+        Assert.True(SessionIdle.IsOver(now, now, now.AddMinutes(-(30 + SessionLifetime.AccessTokenMinutes)).AddSeconds(-1), 30));
+        Assert.True(SessionIdle.IsOver(now, now.AddMinutes(-30).AddSeconds(-1), now, 30));
     }
 
     /// <summary>
@@ -339,7 +374,7 @@ public sealed class SessionIdleTimeoutTests
         var token = w.SignedIn();
         w.Pass(TimeSpan.FromMinutes(3));
         Assert.IsType<OkObjectResult>(await w.SwitchBadgeAsync(token));
-        w.Pass(TimeSpan.FromMinutes(IdleMinutes + 1));
+        w.Pass(TimeSpan.FromMinutes(IdleMinutes + SessionLifetime.AccessTokenMinutes + 1));
 
         AssertIdle(await w.RefreshAsync(token, 0));
     }
@@ -394,7 +429,7 @@ public sealed class SessionIdleTimeoutTests
 
         Assert.False(SessionIdle.IsOver(now, now.AddMinutes(-4), now.AddMinutes(-1), 5));
         Assert.True(SessionIdle.IsOver(now, now.AddMinutes(-6), now.AddMinutes(-1), 5));
-        Assert.True(SessionIdle.IsOver(now, now, now.AddMinutes(-6), 5));
+        Assert.True(SessionIdle.IsOver(now, now, now.AddMinutes(-(6 + SessionLifetime.AccessTokenMinutes)), 5));
         Assert.False(SessionIdle.IsOver(now, now.AddDays(-6), now.AddDays(-6), 0));
     }
 
@@ -449,9 +484,9 @@ public sealed class SessionIdleTimeoutTests
         Assert.False(state.IsValid);
     }
 
-    // --- The security policy: an idle timeout shorter than the access token's lifetime ---
+    // --- The security policy: the 5-minute minimum ---
 
-    private static async Task<(IActionResult Result, SecurityPolicyEntity Stored)> SavePolicyAsync(int storedIdle, int? sentIdle, int accessMinutes, int? sentLockout = null)
+    private static async Task<(IActionResult Result, SecurityPolicyEntity Stored)> SavePolicyAsync(int storedIdle, int? sentIdle, int? sentLockout = null)
     {
         var db = InMemoryDbContextFactory.Create();
         db.SecurityPolicies.Add(new SecurityPolicyEntity { SessionIdleTimeoutMinutes = storedIdle, LockoutMinutes = 15 });
@@ -466,8 +501,7 @@ public sealed class SessionIdleTimeoutTests
             InstanceCeremonyEndpointTests.Fake<ISpacePolicyChangeService>.Create(), cache)!;
         var http = new DefaultHttpContext
         {
-            RequestServices = new ServiceCollection()
-                .AddSingleton(new SystemConfig { JWT = new JwtConfig { ExpirationMinutes = accessMinutes } }).BuildServiceProvider(),
+            RequestServices = new ServiceCollection().BuildServiceProvider(),
             User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("sub", actor.ToString()) }, "test")),
         };
         http.Items["IsSystemAdmin"] = true;
@@ -486,62 +520,110 @@ public sealed class SessionIdleTimeoutTests
         return (result, await db.SecurityPolicies.AsNoTracking().SingleAsync());
     }
 
-    [Fact]
-    public async Task An_idle_timeout_shorter_than_the_access_token_is_refused_naming_both()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public async Task An_idle_timeout_under_the_minimum_is_refused_naming_the_field(int idle)
     {
-        var (result, stored) = await SavePolicyAsync(storedIdle: 30, sentIdle: 10, accessMinutes: 15);
+        var (result, stored) = await SavePolicyAsync(storedIdle: 30, sentIdle: idle);
 
         var bad = Assert.IsType<BadRequestObjectResult>(result);
         var body = JsonSerializer.SerializeToElement(bad.Value);
-        var error = body.GetProperty("error").GetString()!;
-        Assert.Contains("(10 minutes)", error);
-        Assert.Contains("(15 minutes)", error);
+        Assert.Contains("5 minutes", body.GetProperty("error").GetString()!);
         Assert.Equal("sessionIdleTimeoutMinutes", body.GetProperty("parameter").GetString());
         Assert.Equal(30, stored.SessionIdleTimeoutMinutes);
     }
 
+    /// <summary>The access token's lifetime no longer limits the idle timeout: 5 and 6 are below 7 and are saved.</summary>
     [Theory]
-    [InlineData(15, 15)]
-    [InlineData(0, 15)]
-    [InlineData(45, 15)]
-    [InlineData(30, 30)]
-    public async Task An_idle_timeout_of_none_or_at_least_the_access_token_is_saved(int idle, int access)
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(0)]
+    [InlineData(15)]
+    [InlineData(45)]
+    public async Task An_idle_timeout_of_none_or_at_least_the_minimum_is_saved(int idle)
     {
-        var (result, stored) = await SavePolicyAsync(storedIdle: 20, sentIdle: idle, accessMinutes: access);
+        var (result, stored) = await SavePolicyAsync(storedIdle: 20, sentIdle: idle);
 
         Assert.IsNotType<BadRequestObjectResult>(result);
         Assert.Equal(idle, stored.SessionIdleTimeoutMinutes);
     }
 
-    /// <summary>A value stored before the rule is left alone: sent back unchanged with another field, nothing is refused or rewritten.</summary>
+    /// <summary>A value stored before the minimum is left alone: sent back unchanged with another field, nothing is refused or rewritten.</summary>
     [Fact]
     public async Task A_short_idle_timeout_stored_earlier_is_left_alone()
     {
-        var (result, stored) = await SavePolicyAsync(storedIdle: 5, sentIdle: 5, accessMinutes: 15, sentLockout: 20);
+        var (result, stored) = await SavePolicyAsync(storedIdle: 3, sentIdle: 3, sentLockout: 20);
 
         Assert.IsNotType<BadRequestObjectResult>(result);
-        Assert.Equal(5, stored.SessionIdleTimeoutMinutes);
+        Assert.Equal(3, stored.SessionIdleTimeoutMinutes);
         Assert.Equal(20, stored.LockoutMinutes);
     }
 
-    /// <summary>The rule both ways: an access token longer than the idle timeout is the same conflict.</summary>
     [Theory]
-    [InlineData(10, 15, true)]
-    [InlineData(30, 60, true)]
-    [InlineData(14, 15, true)]
-    [InlineData(15, 15, false)]
-    [InlineData(30, 15, false)]
-    [InlineData(0, 60, false)]
-    public void The_idle_timeout_and_the_access_token_lifetime_are_checked_together(int idle, int access, bool refused)
+    [InlineData(1, true)]
+    [InlineData(4, true)]
+    [InlineData(5, false)]
+    [InlineData(6, false)]
+    [InlineData(0, false)]
+    [InlineData(-1, false)]
+    public void The_minimum_is_checked(int idle, bool refused)
     {
-        Assert.Equal(refused, SessionIdle.CheckAgainstAccessToken(idle, access) is not null);
+        Assert.Equal(refused, SessionIdle.CheckMinimum(idle) is not null);
+    }
+
+    [Theory]
+    [InlineData(-3, 0)]
+    [InlineData(0, 0)]
+    [InlineData(1, 5)]
+    [InlineData(3, 5)]
+    [InlineData(4, 5)]
+    [InlineData(5, 5)]
+    [InlineData(30, 30)]
+    public void A_stored_value_under_the_minimum_runs_as_the_minimum(int stored, int effective)
+    {
+        Assert.Equal(effective, SessionIdle.Effective(stored));
     }
 
     [Fact]
-    public void The_shipped_defaults_satisfy_the_rule()
+    public void The_shipped_default_satisfies_the_minimum()
     {
-        Assert.Null(SessionIdle.CheckAgainstAccessToken(new SecurityPolicyEntity().SessionIdleTimeoutMinutes, new JwtConfig().ExpirationMinutes));
-        Assert.Null(SessionIdle.CheckAgainstAccessToken(new SecurityPolicyEntity().SessionIdleTimeoutMinutes,
-            new ModularCA.Shared.Models.Setup.SetupSecurity().JwtExpirationMinutes));
+        Assert.Null(SessionIdle.CheckMinimum(new SecurityPolicyEntity().SessionIdleTimeoutMinutes));
+    }
+
+    /// <summary>
+    /// A stored 3 is in force as 5 at refresh: four minutes without input lives, and the answer
+    /// tells the console 5. Six minutes without input is refused, naming 5.
+    /// </summary>
+    [Fact]
+    public async Task A_stored_idle_timeout_of_3_runs_as_5_and_the_refresh_says_so()
+    {
+        using var w = new World();
+        w.Policy.SessionIdleTimeoutMinutes = 3;
+        var token = w.SignedIn();
+        w.Pass(TimeSpan.FromMinutes(4));
+
+        var ok = Assert.IsType<OkObjectResult>(await w.RefreshAsync(token, Ms(TimeSpan.FromMinutes(4))));
+        Assert.Equal(5, JsonSerializer.SerializeToElement(ok.Value).GetProperty("IdleTimeoutMinutes").GetInt32());
+        token = Refreshed(ok);
+
+        w.Pass(TimeSpan.FromMinutes(2));
+        var body = JsonSerializer.SerializeToElement(Assert.IsType<UnauthorizedObjectResult>(
+            await w.RefreshAsync(token, Ms(TimeSpan.FromMinutes(6)))).Value);
+        Assert.Equal("SESSION_IDLE", body.GetProperty("code").GetString());
+        Assert.Equal(5, body.GetProperty("idleMinutes").GetInt32());
+    }
+
+    [Fact]
+    public async Task A_refresh_tells_the_console_the_idle_timeout_and_0_for_none()
+    {
+        using var w = new World();
+        var token = w.SignedIn();
+        var ok = Assert.IsType<OkObjectResult>(await w.RefreshAsync(token));
+        Assert.Equal(IdleMinutes, JsonSerializer.SerializeToElement(ok.Value).GetProperty("IdleTimeoutMinutes").GetInt32());
+
+        w.Policy.SessionIdleTimeoutMinutes = 0;
+        var none = Assert.IsType<OkObjectResult>(await w.RefreshAsync(Refreshed(ok)));
+        Assert.Equal(0, JsonSerializer.SerializeToElement(none.Value).GetProperty("IdleTimeoutMinutes").GetInt32());
     }
 }

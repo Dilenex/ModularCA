@@ -22,6 +22,8 @@ import { useStepUp } from '../components/StepUpMfaContext';
 import { InlineNotice } from '@shared/components/InlineNotice';
 import { usePqcOnlyState } from '../hooks/usePqcOnlyState';
 import { PQC_ONLY_N15, pqcOnlyColumnText } from './pqcOnly';
+import { SPACE_COLUMN_SIZES, spacesPolicyCards } from './spacesPolicyLayout';
+import { CardLayout } from '@shared/components/CardLayout';
 
 /* ── shared helpers (re-used by SpaceDetail) ─────────────────────────────── */
 export function formatDate(d: string | null) {
@@ -219,17 +221,17 @@ const SpacesAndQuotas: React.FC = () => {
     };
 
     const columns: DataTableColumn<Space>[] = [
-        { key: 'status', header: 'Status', defaultWidth: 110, truncate: false, exportValue: (t) => (t.isEnabled !== false ? 'Enabled' : 'Disabled'), render: (t) => <StatusBadge status={t.isEnabled !== false ? 'active' : 'disabled'} label={t.isEnabled !== false ? 'Enabled' : 'Disabled'} /> },
+        { key: 'status', header: 'Status', ...SPACE_COLUMN_SIZES.status, truncate: false, exportValue: (t) => (t.isEnabled !== false ? 'Enabled' : 'Disabled'), render: (t) => <StatusBadge status={t.isEnabled !== false ? 'active' : 'disabled'} label={t.isEnabled !== false ? 'Enabled' : 'Disabled'} /> },
         {
-            key: 'name', header: 'Name', defaultWidth: 240, minWidth: 140, truncate: false,
+            key: 'name', header: 'Name', ...SPACE_COLUMN_SIZES.name, truncate: false,
             exportValue: (t) => t.name,
             render: (t) => <span className="text-ink font-medium truncate">{t.name}</span>,
         },
-        { key: 'cas', header: 'CAs', defaultWidth: 100, exportValue: (t) => String(t.caCount), render: (t) => <span className="text-xs text-ink-muted">{t.caCount}</span> },
-        { key: 'users', header: 'Users', defaultWidth: 100, exportValue: (t) => String(t.userCount), render: (t) => <span className="text-xs text-ink-muted">{t.userCount}</span> },
-        { key: 'certs', header: 'Certs', defaultWidth: 120, headerTitle: 'Active certificates', exportValue: (t) => String(t.issuedCertificates), render: (t) => <span className="text-xs text-ink-muted">{t.issuedCertificates}</span> },
-        { key: 'pqcOnly', header: 'PQC Only', defaultWidth: 150, headerTitle: 'Since when the space issues only post-quantum certificates', exportValue: (t) => pqcOnlyColumnText(pqcOnly, t.id), render: (t) => <span className="text-xs text-ink-muted">{pqcOnlyColumnText(pqcOnly, t.id)}</span> },
-        { key: 'created', header: 'Created', dateTime: true, defaultWidth: 160, exportValue: (t) => formatDate(t.createdAt), render: (t) => <span className="text-xs text-ink-muted">{formatDate(t.createdAt)}</span> },
+        { key: 'cas', header: 'CAs', ...SPACE_COLUMN_SIZES.cas, exportValue: (t) => String(t.caCount), render: (t) => <span className="text-xs text-ink-muted">{t.caCount}</span> },
+        { key: 'users', header: 'Users', ...SPACE_COLUMN_SIZES.users, exportValue: (t) => String(t.userCount), render: (t) => <span className="text-xs text-ink-muted">{t.userCount}</span> },
+        { key: 'certs', header: 'Certs', ...SPACE_COLUMN_SIZES.certs, headerTitle: 'Active certificates', exportValue: (t) => String(t.issuedCertificates), render: (t) => <span className="text-xs text-ink-muted">{t.issuedCertificates}</span> },
+        { key: 'pqcOnly', header: 'PQC Only', ...SPACE_COLUMN_SIZES.pqcOnly, headerTitle: 'Since when the space issues only post-quantum certificates', exportValue: (t) => pqcOnlyColumnText(pqcOnly, t.id), render: (t) => <span className="text-xs text-ink-muted">{pqcOnlyColumnText(pqcOnly, t.id)}</span> },
+        { key: 'created', header: 'Created', ...SPACE_COLUMN_SIZES.created, exportValue: (t) => formatDate(t.createdAt), render: (t) => <span className="text-xs text-ink-muted">{formatDate(t.createdAt)}</span> },
     ];
 
     const drawer = (t: Space) => (
@@ -247,70 +249,63 @@ const SpacesAndQuotas: React.FC = () => {
         </div>
     );
 
-    return (
-        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <div className="flex items-start justify-between flex-wrap gap-3">
-                <div>
-                    <h1 className="text-xl font-semibold text-ink">Spaces Policy</h1>
-                    <p className="text-sm text-ink-muted mt-1">A space groups CAs for delegated administration and carries their ceilings. Open a space to edit its ceilings and set per-CA issuance quotas. The instance&apos;s own CAs have their policy in the Instance card below.</p>
-                </div>
+    const newSpaceForm = showCreate && (
+        <form onSubmit={handleCreate} className="bg-raised border border-line rounded-lg p-4 space-y-3">
+            <h3 className="text-sm font-semibold text-ink">New Space</h3>
+            <p className="bg-info-soft border border-info/40 rounded p-3 text-xs text-info">{SPACE_INTERSTITIAL}</p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <input type="text" placeholder="Space Name" required value={createForm.name}
+                    onChange={(e) => setCreateForm({ ...createForm, name: e.target.value })}
+                    className="px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink placeholder-ink-faint focus:outline-none focus:border-accent" />
+                <input type="text" placeholder="Description" value={createForm.description}
+                    onChange={(e) => setCreateForm({ ...createForm, description: e.target.value })}
+                    className="px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink placeholder-ink-faint focus:outline-none focus:border-accent" />
+                <div><label className={labelCls}>Max Cert Validity (days, 0 = unlimited)</label>
+                    <input inputMode="numeric" value={createForm.maxValidityDays} onChange={(e) => setCreateForm({ ...createForm, maxValidityDays: parseInt(e.target.value.replace(/[^0-9]/g, '') || '0', 10) })} className={numInput} /></div>
+                <div><label className={labelCls}>Over the ceiling</label>
+                    <select value={createForm.validityCeilingBehavior}
+                        onChange={(e) => setCreateForm({ ...createForm, validityCeilingBehavior: e.target.value as ValidityCeilingBehavior })}
+                        className={numInput}>
+                        <option value="Shorten">Shorten to the ceiling</option>
+                        <option value="Refuse">Refuse the request</option>
+                    </select>
+                    <p className="text-[11px] text-ink-muted mt-1">Refuse applies to admin issuance only; ACME/EST/SCEP/CMP enrollments and automatic renewals always shorten.</p></div>
             </div>
+            <div className="space-y-2">
+                <label className="flex items-center gap-2 text-xs text-ink">
+                    <input type="checkbox" checked={createForm.pqcOnly} onChange={(e) => setCreateForm({ ...createForm, pqcOnly: e.target.checked })}
+                        className="h-4 w-4 rounded border-line-strong" />
+                    Create in PQC Only
+                </label>
+                {createForm.pqcOnly && <InlineNotice notice={PQC_ONLY_N15} severity="info" />}
+            </div>
+            <div className="flex gap-2">
+                <button type="submit" disabled={creating} className="px-4 py-2 text-sm bg-ok text-on-accent rounded hover:bg-ok-hover disabled:opacity-50">{creating ? 'Creating…' : 'Create'}</button>
+                <button type="button" onClick={() => setShowCreate(false)} className={actionButton}>Cancel</button>
+            </div>
+        </form>
+    );
 
-            {/* summary tiles */}
-            {totals && (
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                    {[
-                        { label: 'Spaces', value: totals.totalSpaces, cls: 'text-ink' },
-                        { label: 'Total CAs', value: totals.totalCAs, cls: 'text-ink' },
-                        { label: 'CAs at Limit', value: totals.casAtLimit, cls: totals.casAtLimit > 0 ? 'text-crit' : 'text-ink' },
-                        { label: 'CAs Near Limit (>80%)', value: totals.casNearLimit, cls: totals.casNearLimit > 0 ? 'text-warn' : 'text-ink' },
-                    ].map((t) => (
-                        <div key={t.label} className="bg-raised border border-line rounded-lg p-4">
-                            <div className="text-xs text-ink-muted uppercase tracking-wider">{t.label}</div>
-                            <div className={`text-2xl font-bold mt-1 ${t.cls}`}>{t.value}</div>
-                        </div>
-                    ))}
-                </div>
-            )}
-
-            {showCreate && (
-                <form onSubmit={handleCreate} className="bg-raised border border-line rounded-lg p-4 space-y-3">
-                    <h3 className="text-sm font-semibold text-ink">New Space</h3>
-                    <p className="bg-info-soft border border-info/40 rounded p-3 text-xs text-info">{SPACE_INTERSTITIAL}</p>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                        <input type="text" placeholder="Space Name" required value={createForm.name}
-                            onChange={(e) => setCreateForm({ ...createForm, name: e.target.value })}
-                            className="px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink placeholder-ink-faint focus:outline-none focus:border-accent" />
-                        <input type="text" placeholder="Description" value={createForm.description}
-                            onChange={(e) => setCreateForm({ ...createForm, description: e.target.value })}
-                            className="px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink placeholder-ink-faint focus:outline-none focus:border-accent" />
-                        <div><label className={labelCls}>Max Cert Validity (days, 0 = unlimited)</label>
-                            <input inputMode="numeric" value={createForm.maxValidityDays} onChange={(e) => setCreateForm({ ...createForm, maxValidityDays: parseInt(e.target.value.replace(/[^0-9]/g, '') || '0', 10) })} className={numInput} /></div>
-                        <div><label className={labelCls}>Over the ceiling</label>
-                            <select value={createForm.validityCeilingBehavior}
-                                onChange={(e) => setCreateForm({ ...createForm, validityCeilingBehavior: e.target.value as ValidityCeilingBehavior })}
-                                className={numInput}>
-                                <option value="Shorten">Shorten to the ceiling</option>
-                                <option value="Refuse">Refuse the request</option>
-                            </select>
-                            <p className="text-[11px] text-ink-muted mt-1">Refuse applies to admin issuance only; ACME/EST/SCEP/CMP enrollments and automatic renewals always shorten.</p></div>
+    const nodes: Record<string, React.ReactNode> = {
+        counters: totals && (
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                {[
+                    { label: 'Spaces', value: totals.totalSpaces, cls: 'text-ink' },
+                    { label: 'Total CAs', value: totals.totalCAs, cls: 'text-ink' },
+                    { label: 'CAs at Limit', value: totals.casAtLimit, cls: totals.casAtLimit > 0 ? 'text-crit' : 'text-ink' },
+                    { label: 'CAs Near Limit (>80%)', value: totals.casNearLimit, cls: totals.casNearLimit > 0 ? 'text-warn' : 'text-ink' },
+                ].map((t) => (
+                    <div key={t.label} className="bg-raised border border-line rounded-lg p-4">
+                        <div className="text-xs text-ink-muted uppercase tracking-wider">{t.label}</div>
+                        <div className={`text-2xl font-bold mt-1 ${t.cls}`}>{t.value}</div>
                     </div>
-                    <div className="space-y-2">
-                        <label className="flex items-center gap-2 text-xs text-ink">
-                            <input type="checkbox" checked={createForm.pqcOnly} onChange={(e) => setCreateForm({ ...createForm, pqcOnly: e.target.checked })}
-                                className="h-4 w-4 rounded border-line-strong" />
-                            Create in PQC Only
-                        </label>
-                        {createForm.pqcOnly && <InlineNotice notice={PQC_ONLY_N15} severity="info" />}
-                    </div>
-                    <div className="flex gap-2">
-                        <button type="submit" disabled={creating} className="px-4 py-2 text-sm bg-ok text-on-accent rounded hover:bg-ok-hover disabled:opacity-50">{creating ? 'Creating…' : 'Create'}</button>
-                        <button type="button" onClick={() => setShowCreate(false)} className={actionButton}>Cancel</button>
-                    </div>
-                </form>
-            )}
-
+                ))}
+            </div>
+        ),
+        spaces: (
             <DataTable<Space>
+                width="full"
+                above={newSpaceForm || undefined}
                 tableId="spaces"
                 toolbarAction={<NewButton what="space" open={showCreate} onClick={() => setShowCreate(!showCreate)} />}
                 title="All Spaces"
@@ -326,50 +321,61 @@ const SpacesAndQuotas: React.FC = () => {
                 drawerTitle={(t) => t.name}
                 detailPath={(t) => `/spaces/${t.id}`}
             />
-
-            {instance && (
-                <div className="bg-raised border border-line rounded-lg overflow-hidden">
-                    <div className="px-4 py-3 border-b border-line">
-                        <h3 className="text-sm font-semibold text-ink">Instance</h3>
-                        <p className="text-xs text-ink-muted mt-1">
-                            The instance&apos;s own CAs (the system signing CA and SSH CAs) belong to no space. Their policy is set here and is
-                            independent of every space&apos;s: nothing merges. System administrators only.
-                        </p>
-                    </div>
-                    <InstancePolicyEditor instance={instance} onSaved={load} />
-                    <div className="px-4 py-2 border-t border-line grid grid-cols-2 md:grid-cols-4 gap-x-4 text-sm">
-                        <DetailField label="Users" value={String(instance.userCount)} />
-                        <DetailField label="Active Certs" value={String(instance.issuedCertificates)} />
-                    </div>
-                    {instance.certificateAuthorities.length === 0 ? (
-                        <div className="px-4 py-2 text-xs text-ink-muted">No instance CAs.</div>
-                    ) : (
-                        <div className="overflow-x-auto border-t border-line">
-                            <CaQuotaHeader />
-                            {instance.certificateAuthorities.map((ca) => <CaQuotaRow key={ca.id} ca={ca} readOnly />)}
-                        </div>
-                    )}
+        ),
+        instance: instance && (
+            <div className="bg-raised border border-line rounded-lg overflow-hidden">
+                <div className="px-4 py-3 border-b border-line">
+                    <h3 className="text-sm font-semibold text-ink">Instance</h3>
+                    <p className="text-xs text-ink-muted mt-1">
+                        The instance&apos;s own CAs (the system signing CA and SSH CAs) belong to no space. Their policy is set here and is
+                        independent of every space&apos;s: nothing merges. System administrators only.
+                    </p>
                 </div>
-            )}
+                <InstancePolicyEditor instance={instance} onSaved={load} />
+                <div className="px-4 py-2 border-t border-line grid grid-cols-2 md:grid-cols-4 gap-x-4 text-sm">
+                    <DetailField label="Users" value={String(instance.userCount)} />
+                    <DetailField label="Active Certs" value={String(instance.issuedCertificates)} />
+                </div>
+                {instance.certificateAuthorities.length === 0 ? (
+                    <div className="px-4 py-2 text-xs text-ink-muted">No instance CAs.</div>
+                ) : (
+                    <div className="overflow-x-auto border-t border-line">
+                        <CaQuotaHeader />
+                        {instance.certificateAuthorities.map((ca) => <CaQuotaRow key={ca.id} ca={ca} readOnly />)}
+                    </div>
+                )}
+            </div>
+        ),
+        // The instance's Kerberos realms (GET /admin/instance/kerberos-realms): Windows autoenrollment
+        // for the instance CAs. Each space binds its own forests on its page.
+        realms: instance && (
+            <div id={INSTANCE_REALMS_ANCHOR} className="scroll-mt-4 bg-raised border border-line rounded-lg px-4 py-3 space-y-2">
+                <div>
+                    <h3 className="text-sm font-semibold text-ink">Kerberos realms for instance CAs</h3>
+                    <p className="text-xs text-ink-muted mt-1">
+                        Active Directory forests whose machines and users enroll with the instance&apos;s own CAs through Windows autoenrollment.
+                        A space&apos;s CAs use the forests bound on that space&apos;s page. Each forest holds a service account with the
+                        enrollment SPN; its key is imported here and never shown again.
+                    </p>
+                </div>
+                <KerberosRealmsPanel spaceId={null} spaceName="Instance" caLabels={instance.certificateAuthorities.filter((c) => !c.isSshCa && c.label).map((c) => c.label!)} />
+            </div>
+        ),
+        // System-scope controlled-user approval quorum: space and CA scopes live on each space's page.
+        quorum: <SystemQuorumCard />,
+    };
 
-            {/* The instance's Kerberos realms (GET /admin/instance/kerberos-realms): Windows autoenrollment
-                for the instance CAs. Each space binds its own forests on its page. */}
-            {instance && (
-                <div id={INSTANCE_REALMS_ANCHOR} className="scroll-mt-4 bg-raised border border-line rounded-lg px-4 py-3 space-y-2">
+    return (
+        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
+            {/* Every card states the width it asks for (spacesPolicyLayout.ts) and the Synergy layout places it; the heading moves with the cards. */}
+            <CardLayout header={(
+                <div className="flex items-start justify-between flex-wrap gap-3">
                     <div>
-                        <h3 className="text-sm font-semibold text-ink">Kerberos realms for instance CAs</h3>
-                        <p className="text-xs text-ink-muted mt-1">
-                            Active Directory forests whose machines and users enroll with the instance&apos;s own CAs through Windows autoenrollment.
-                            A space&apos;s CAs use the forests bound on that space&apos;s page. Each forest holds a service account with the
-                            enrollment SPN; its key is imported here and never shown again.
-                        </p>
+                        <h1 className="text-xl font-semibold text-ink">Spaces Policy</h1>
+                        <p className="text-sm text-ink-muted mt-1">A space groups CAs for delegated administration and carries their ceilings. Open a space to edit its ceilings and set per-CA issuance quotas. The instance&apos;s own CAs have their policy in the Instance card below.</p>
                     </div>
-                    <KerberosRealmsPanel spaceId={null} spaceName="Instance" caLabels={instance.certificateAuthorities.filter((c) => !c.isSshCa && c.label).map((c) => c.label!)} />
                 </div>
-            )}
-
-            {/* System-scope controlled-user approval quorum — space/CA scopes live on each space's page. */}
-            <SystemQuorumCard />
+            )} cards={spacesPolicyCards({ totals: !!totals, instance: !!instance }).map((c) => ({ ...c, content: nodes[c.id] }))} />
         </div>
     );
 };

@@ -139,7 +139,6 @@ const Review: React.FC<ReviewProps> = ({ database, organization, rootCa, issuing
             security: {
                 maxFailedLoginAttempts: security.maxFailedLoginAttempts,
                 lockoutMinutes: security.lockoutMinutes,
-                jwtExpirationMinutes: security.jwtExpirationMinutes,
                 swaggerEnabled: security.swaggerEnabled,
                 webAuthnEnabled: security.webAuthnEnabled,
                 backupEnabled: security.backupEnabled,
@@ -400,7 +399,6 @@ const Review: React.FC<ReviewProps> = ({ database, organization, rootCa, issuing
                 )}
                 <SummaryRow label="Max Failed Logins" value={String(security.maxFailedLoginAttempts)} />
                 <SummaryRow label="Lockout Duration" value={`${security.lockoutMinutes} min`} />
-                <SummaryRow label="JWT Lifetime" value={`${security.jwtExpirationMinutes} min`} />
                 <SummaryRow label="Swagger UI" value={security.swaggerEnabled ? 'Enabled' : 'Disabled'} />
                 <SummaryRow label="WebAuthn" value={security.webAuthnEnabled ? 'Enabled' : 'Disabled'} />
                 <SummaryRow label="Backup" value={security.backupEnabled ? 'Enabled' : 'Disabled'} />

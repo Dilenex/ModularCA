@@ -290,7 +290,7 @@ Logging:
 # Where a section is split, the keys that stay are documented above.
 #
 #   JWT                      Secret (wrapped by the signer; rotate it from the console),
-#                            ExpirationMinutes, Issuer, Audience
+#                            Issuer, Audience (access tokens last 7 minutes; not a setting)
 #   Tokens                   RefreshTokenDays
 #   Security                 all but BehindReverseProxy
 #   LdapAuth                 all; BindPassword is wrapped by the signer

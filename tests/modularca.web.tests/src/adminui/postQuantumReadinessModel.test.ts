@@ -564,7 +564,7 @@ describe('the sections that shrink to one line', () => {
         expect(page).toContain('{pqcOnlyStoppedRows(report.pqcOnly).length > 0 && (');
         expect(page).toContain('{pqcOnlyBreachRows(report.pqcOnly).length > 0 && (');
         expect(page).not.toContain('none.</span>');
-        expect(page).toContain('{!lines.ssh && (');
+        expect(page).toContain("['ssh', !lines.ssh && (");
         expect(page).not.toContain('title={TEXT.ssh.title} text={lines.ssh}');
     });
 
@@ -589,7 +589,9 @@ describe('the sections that shrink to one line', () => {
             expect(text).not.toMatch(/roadmap/i);
             expect(text).not.toMatch(/\bQ\d+\.\d+/);
         }
-        expect(page).toContain("header: 'What It Protects'");
+        // What a key protects is a paragraph, in the row's details rather than a column of its own.
+        expect(page).not.toContain("header: 'What It Protects'");
+        expect(page).toMatch(/renderExpanded=\{\(k\) => \([\s\S]*?What it protects[\s\S]*?\{k\.restsOnIt\}/);
         expect(storedKeyRows({ basis: '', awaitingRewrap: 1, onCertificates: 1, onRequests: 0, rsaWrapped: 0, wrapNotKnown: 0 })[0].label).toBe('Waiting to be re-encrypted');
     });
 });

@@ -197,6 +197,20 @@ export function monthCells(m: YearMonth): (number | null)[] {
     return cells;
 }
 
+/** A cell of the month grid: a day of the month, a cell of one of its weeks outside it, or a blank after its last week. */
+export type MonthCell = { kind: 'day'; day: number } | { kind: 'outside' } | { kind: 'blank' };
+
+/**
+ * The 42 cells of the six-week grid (monthCells) by kind: every week that holds a day of the month
+ * is seven cells, those before the 1st and after the last day `outside`; the rows after the last
+ * week stay `blank`, so the grid keeps one height from month to month.
+ */
+export function monthWeekCells(m: YearMonth): MonthCell[] {
+    const cells = monthCells(m);
+    const lastWeek = Math.floor(cells.lastIndexOf(daysIn(m)) / 7);
+    return cells.map((d, i): MonthCell => (d !== null ? { kind: 'day', day: d } : Math.floor(i / 7) <= lastWeek ? { kind: 'outside' } : { kind: 'blank' }));
+}
+
 /**
  * A link to the certificate list for the local days `firstDay` to `lastDay` (yyyy-MM-dd), both
  * included. With revoked certificates hidden, days wholly past ask for expired certificates and days

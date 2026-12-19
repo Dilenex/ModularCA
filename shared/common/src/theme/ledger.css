@@ -227,12 +227,17 @@
 /* A row of tabs that scrolls within itself where it does not fit, so the page never scrolls
    sideways and the last tab is never out of reach. On a narrow screen the right edge fades out:
    the cue that the row goes on. The end padding is as wide as the fade, so the last tab, scrolled
-   to, sits clear of it. */
+   to, sits clear of it. The row and its line are only as wide as the tabs, so the line never runs
+   past content that stops short of the page's edge. It never scrolls up and down: a tab must not
+   reach below the line (no negative bottom margin), or it would be cut off. */
 @utility tab-strip {
     display: flex;
     gap: 0.25rem;
+    width: fit-content;
+    max-width: 100%;
     border-bottom: 1px solid var(--line);
     overflow-x: auto;
+    overflow-y: hidden;
     & > * {
         flex-shrink: 0;
         white-space: nowrap;

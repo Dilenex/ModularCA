@@ -217,7 +217,7 @@ export const SectionHeader: React.FC<{ title: string; expanded: boolean; onToggl
     const described = fieldsApply(React.useContext(SettingsMetaContext), fields);
     const shown = tag === 'read-only' ? tag : described ?? tag;
     return (
-        <button onClick={onToggle} className="w-full px-4 py-3 flex items-center gap-2 text-left hover:bg-hover bg-sunken transition-colors">
+        <button onClick={onToggle} className="w-full px-4 py-3 flex items-center gap-2 text-left hover:bg-hover transition-colors">
             <span className="text-ink-muted text-xs"><Chevron open={expanded} className="w-3 h-3" /></span>
             <span className="text-sm font-semibold text-ink">{title}</span>
             {description && <span className="text-xs text-ink-muted ml-2">{description}</span>}

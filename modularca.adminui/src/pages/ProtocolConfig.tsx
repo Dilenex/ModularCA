@@ -15,6 +15,8 @@ import { useScope } from '../context/ScopeContext';
 import { useStepUp } from '../components/StepUpMfaContext';
 import { usePqcOnlyState } from '../hooks/usePqcOnlyState';
 import ProtocolDefaults from './ProtocolDefaults';
+import { PROTOCOL_COLUMN_SIZES, protocolConfigCards } from './protocolConfigLayout';
+import { CardLayout } from '@shared/components/CardLayout';
 import { issuableCertProfiles } from './protocolDefaultsModel';
 import { PROTOCOL_CANNOT_RUN, advisoriesOf, advisoryCode, classicalOnlyNotice, isBlockingAdvisory, openEnrollmentNotice, systemProfileNotice, type ProtocolAdvisory } from './protocolAdvisories';
 import {
@@ -246,12 +248,12 @@ const ProtocolConfig: React.FC = () => {
     const profileFailures = failedProfileLists({ signingProfiles: signingProfileList, certProfiles: certProfileList, requestProfiles: requestProfileList });
 
     const columns: DataTableColumn<TableCa>[] = [
-        { key: 'ca', header: 'CA', defaultWidth: 220, minWidth: 140, card: 'title', sortable: true, exportValue: (ca) => ca.name,
+        { key: 'ca', header: 'CA', ...PROTOCOL_COLUMN_SIZES.ca, card: 'title', sortable: true, exportValue: (ca) => ca.name,
             render: (ca) => <span className="text-ink truncate">{ca.name}</span> },
-        { key: 'space', header: 'Space', defaultWidth: 140, sortable: true, exportValue: (ca) => ca.spaceName,
+        { key: 'space', header: 'Space', ...PROTOCOL_COLUMN_SIZES.space, sortable: true, exportValue: (ca) => ca.spaceName,
             render: (ca) => <span className="text-xs text-ink-muted truncate">{ca.spaceName || '-'}</span> },
         ...protocols.map((protocol): DataTableColumn<TableCa> => ({
-            key: `protocol-${protocol}`, header: protocol, defaultWidth: 120, truncate: false, card: 'fact',
+            key: `protocol-${protocol}`, header: protocol, ...PROTOCOL_COLUMN_SIZES.protocol, truncate: false, card: 'fact',
             headerTitle: `Whether each CA runs ${protocol}. A cell opens its ${protocol} settings.`,
             sortValue: (ca) => ['cannotRun', 'on', 'off'].indexOf(cellState(ca, protocol)), sortable: true,
             exportValue: (ca) => CELL_WORDS[cellState(ca, protocol)],
@@ -273,43 +275,11 @@ const ProtocolConfig: React.FC = () => {
 
     const settingsCa = selectedTableCa ?? (selectedCa ? toTableCa(selectedCa, freshRows[selectedCaId]) : null);
 
-    return (
-        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-                <h1 className="text-xl font-semibold text-ink">Protocol Configuration</h1>
-                <button type="button" onClick={() => { setShowDefaults(true); setSelectedProtocol(null); dispatchConfig({ type: 'select', caId: '' }); }}
-                    aria-pressed={showDefaults} className={actionButton}>
-                    Defaults for New CAs
-                </button>
-            </div>
-            <p className="text-sm text-ink-muted max-w-3xl">
-                Which enrollment protocols each CA in scope serves. Select a cell to open that protocol&apos;s settings for the CA;
-                change the scope in the top bar, or find a CA in the table.
-            </p>
-
-            {hidden.length > 0 && protocols.length > 0 && (
-                <p className="text-xs text-ink-muted">
-                    Not listed: {hidden.join(', ')}, disabled system-wide under{' '}
-                    <Link to="/settings" className="text-accent-ink hover:underline">Settings, Features</Link>.
-                    Their configuration is kept and returns when the flag does.
-                </p>
-            )}
-            {!loading && !error && protocols.length === 0 && (
-                <InlineNotice
-                    className="lg:w-1/2"
-                    severity="info"
-                    notice={{
-                        title: 'No enrollment protocols are enabled on this system',
-                        detail: 'Every protocol is switched off by its system feature flag, so there is nothing to configure here.',
-                        remediation: 'Turn a protocol on under Settings, Features; the configuration it had is still there.',
-                    }}
-                />
-            )}
-            {/* A profile list that failed: the page stays usable, and that list's picker is locked. */}
-            {!loading && !error && profileFailures.length > 0 && listNotices.map((n, i) => <InlineNotice key={i} notice={n} className="lg:w-1/2" />)}
-
+    const panelOpen = showDefaults || (!!selectedProtocol && !!settingsCa);
+    const nodes: Record<string, React.ReactNode> = {
+        table: (
             <DataTable<TableCa>
-                tableId="protocol-configuration"
+                tableId="protocol-configuration" width="full"
                 title="CAs by Protocol"
                 columns={columns}
                 rows={error ? [] : tableCas}
@@ -321,7 +291,8 @@ const ProtocolConfig: React.FC = () => {
                 sort={{ key: 'ca', dir: 'asc' }}
                 exportFileName="protocol-configuration"
             />
-
+        ),
+        panel: (
             <div ref={panelRef}>
                 {showDefaults && (
                     <ProtocolDefaults
@@ -359,6 +330,46 @@ const ProtocolConfig: React.FC = () => {
                     />
                 )}
             </div>
+        ),
+    };
+
+    return (
+        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
+            {/* The table and the panel a cell opens, as two cards (protocolConfigLayout.ts); the heading and notices move with them. */}
+            <CardLayout header={(<>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                    <h1 className="text-xl font-semibold text-ink">Protocol Configuration</h1>
+                    <button type="button" onClick={() => { setShowDefaults(true); setSelectedProtocol(null); dispatchConfig({ type: 'select', caId: '' }); }}
+                        aria-pressed={showDefaults} className={actionButton}>
+                        Defaults for New CAs
+                    </button>
+                </div>
+                <p className="text-sm text-ink-muted max-w-3xl">
+                    Which enrollment protocols each CA in scope serves. Select a cell to open that protocol&apos;s settings for the CA;
+                    change the scope in the top bar, or find a CA in the table.
+                </p>
+
+                {hidden.length > 0 && protocols.length > 0 && (
+                    <p className="text-xs text-ink-muted">
+                        Not listed: {hidden.join(', ')}, disabled system-wide under{' '}
+                        <Link to="/settings" className="text-accent-ink hover:underline">Settings, Features</Link>.
+                        Their configuration is kept and returns when the flag does.
+                    </p>
+                )}
+                {!loading && !error && protocols.length === 0 && (
+                    <InlineNotice
+                        className="lg:w-1/2"
+                        severity="info"
+                        notice={{
+                            title: 'No enrollment protocols are enabled on this system',
+                            detail: 'Every protocol is switched off by its system feature flag, so there is nothing to configure here.',
+                            remediation: 'Turn a protocol on under Settings, Features; the configuration it had is still there.',
+                        }}
+                    />
+                )}
+                {/* A profile list that failed: the page stays usable, and that list's picker is locked. */}
+                {!loading && !error && profileFailures.length > 0 && listNotices.map((n, i) => <InlineNotice key={i} notice={n} className="lg:w-1/2" />)}
+            </>)} cards={protocolConfigCards({ protocols: protocols.length, panel: panelOpen }).map((c) => ({ ...c, content: nodes[c.id] }))} />
         </div>
     );
 };
@@ -392,7 +403,7 @@ interface ProtocolSettingsProps {
 }
 
 /**
- * One protocol's settings on one CA, in a card packed left at half width: what stops it at the
+ * One protocol's settings on one CA, in a card of the card layout (protocolConfigLayout.ts): what stops it at the
  * top, then the fields, each with the notice about it beneath, and Update once something changed.
  * The header tag says one state, Cannot run when it is on but blocked, as the table's cell does.
  */
@@ -453,7 +464,7 @@ const ProtocolSettings: React.FC<ProtocolSettingsProps> = ({
     };
 
     return (
-        <section aria-labelledby="protocol-settings-heading" className="lg:w-1/2 bg-raised border border-line rounded-lg overflow-hidden">
+        <section aria-labelledby="protocol-settings-heading" className="bg-raised border border-line rounded-lg overflow-hidden">
             <div className="px-4 py-3 border-b border-line flex flex-wrap items-center gap-x-3 gap-y-2">
                 <h2 id="protocol-settings-heading" className="text-sm font-semibold text-ink">{protocol} on {tableCa.name}</h2>
                 {loaded && (config

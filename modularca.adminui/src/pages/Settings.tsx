@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { InlineNotice } from '@shared/components/InlineNotice';
+import { CardLayout } from '@shared/components/CardLayout';
 import { errorNotice } from '@shared-auth/api/notices';
 import { isApiError } from '@shared-auth/api/problem';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -46,7 +47,7 @@ import { caLifecycleBody, caLifecycleProblem, caLifecycleSummary } from './caLif
 import { InstanceModeLine } from '../components/InstanceModeCard';
 import { PqcOnlyCard } from '../components/PqcOnlyCard';
 import {
-    NIST_PASSWORD_PRESET, NIST_PRESET_SUMMARY, RECOMMENDED_SESSION_HOURS, hoursPhrase, refreshTokenRule, sessionMaximumAdvice,
+    NIST_PASSWORD_PRESET, NIST_PRESET_SUMMARY, RECOMMENDED_SESSION_HOURS, hoursPhrase, idleMinimumNote, refreshTokenRule, sessionMaximumAdvice,
     type PasswordPolicyGuidance,
 } from './tighterDefaults';
 import {
@@ -1089,7 +1090,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                         (tokens) and JWT/refresh binding (security middleware), each group with its own Save. */}
                     <div className={cardClass}>
                         <SectionHeader fields={CARD_FIELDS.tokenBinding} title="Sessions" expanded={expanded === 'tokenBinding'} onToggle={() => toggle('tokenBinding')}
-                            description={`Session maximum ${securityPolicy ? hoursPhrase(securityPolicy.maxSessionLifetimeHours) : '...'}, refresh ${config.tokens?.refreshTokenDays || 7}d, access token ${config.jwt?.expirationMinutes || 15}m — JWT IP binding: ${jwtIpBindingMode(config.security?.bindJwtToIp)}`} />
+                            description={`Session maximum ${securityPolicy ? hoursPhrase(securityPolicy.maxSessionLifetimeHours) : '...'}, refresh ${config.tokens?.refreshTokenDays || 7}d, access token 7m (fixed) — JWT IP binding: ${jwtIpBindingMode(config.security?.bindJwtToIp)}`} />
                         {expanded === 'tokenBinding' && (
                             <div className="p-4 border-t border-line space-y-4">
                                 <div className="bg-info-soft border border-info/40 rounded p-3 text-xs text-info">
@@ -1103,10 +1104,12 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                     <>
                                         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                                             <div>
-                                                <ConfigNumber label="Session Idle Timeout (min, 0 = none)" value={securityPolicy.sessionIdleTimeoutMinutes}
+                                                <ConfigNumber label="Session Idle Timeout (min, 0 = none, minimum 5)" value={securityPolicy.sessionIdleTimeoutMinutes}
                                                     onChange={(v) => { setIdleTimeoutRefusal(null); updateSecurityPolicyField('sessionIdleTimeoutMinutes', v); }}
-                                                    hint="Minutes without user activity (a click, key press, touch or scroll in the console) before the session ends and the user must sign in again. 0 means a session never ends from inactivity. Not shorter than the access token's lifetime. NIST SP 800-63B allows at most 30 at AAL2 and 15 at AAL3." />
+                                                    hint="Minutes without activity in any console tab before the console signs the user out, after a one-minute warning. 0 means no idle sign-out. NIST SP 800-63B allows at most 30 at AAL2 and 15 at AAL3." />
                                                 {idleTimeoutRefusal && <InlineNotice variant="line" notice={idleTimeoutRefusal} className="mt-1" />}
+                                                <InlineNotice severity="warning" className="mt-1"
+                                                    notice={idleMinimumNote(savedValue('securityPolicy')?.sessionIdleTimeoutMinutes)} />
                                             </div>
                                             <ConfigNumber label="Max Concurrent Sessions (0 = unlimited)" value={securityPolicy.maxConcurrentSessions} onChange={(v) => updateSecurityPolicyField('maxConcurrentSessions', v)}
                                                 hint="Devices or browsers one user may be logged in from at once. Logging in beyond this ends the oldest session." />
@@ -1160,8 +1163,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                 </div>
                                 <SaveButton saving={saving === 'securityBinding'} onClick={() => saveSecurityFields(['bindJwtToIp', 'bindRefreshTokenToIp', 'bindRefreshTokenToFingerprint', 'allowRefreshTokenMismatch'], 'securityBinding')} label="Save Binding Rules" />
                                 <p className="text-[11px] text-ink-muted pt-2">
-                                    Access tokens (JWT) expire after {config.jwt?.expirationMinutes || 15} minutes and are renewed with the refresh token. That
-                                    expiry is set on the host; see the JWT card below.
+                                    Access tokens last 7 minutes and the console renews them from minute 5. This is fixed.
                                 </p>
                             </div>
                         )}
@@ -1170,14 +1172,13 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                     {/* JWT (read-only) */}
                     <div className={cardClass}>
                         <SectionHeader title="JWT" expanded={expanded === 'jwt'} onToggle={() => toggle('jwt')}
-                            description={`Expiry: ${config.jwt?.expirationMinutes || 15}m`} tag="restart" />
+                            description={`Issuer: ${config.jwt?.issuer ?? '...'}`} tag="restart" />
                         {expanded === 'jwt' && (
                             <div className="p-4 border-t border-line space-y-2">
-                                <DetailField label="Expiration (minutes)" value={String(config.jwt.expirationMinutes)} />
                                 <DetailField label="Issuer" value={config.jwt.issuer} />
                                 <DetailField label="Audience" value={config.jwt.audience} />
                                 <DetailField label="Secret" value={jwtSecretLine} />
-                                <div className="text-xs text-ink-muted mt-2">Expiration, issuer and audience are changed on the host with the <code className="mono">--settings</code> command, and a change takes effect when the node next starts. The secret is never shown.</div>
+                                <div className="text-xs text-ink-muted mt-2">Issuer and audience are changed on the host with the <code className="mono">--settings</code> command, and a change takes effect when the node next starts. The secret is never shown.</div>
                                 {jwtSecretState === 'waiting' && (
                                     <div className="bg-warn-soft border border-warn/40 rounded p-3 text-xs text-warn">
                                         A new secret is stored and waits for a restart. This node signs and accepts sessions with the previous
@@ -1878,6 +1879,12 @@ const FeatureFlagsTab: React.FC = () => {
 };
 
 /* --- Settings Page --- */
+/**
+ * The Settings page: the heading and tabs above one card that spans the page. Its sections stay a
+ * stack of full-width collapsible sections, one open at a time: as cards in columns, opening one
+ * would push the cards under it down and could move them to another column. The card keeps one id
+ * across the configuration tabs, so switching tabs keeps unsaved edits as before.
+ */
 const Settings: React.FC = () => {
     // `?tab=Security` opens that tab directly so other pages can deep-link to a card.
     const [params] = useSearchParams();
@@ -1886,26 +1893,28 @@ const Settings: React.FC = () => {
 
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <h1 className="text-xl font-semibold text-ink">Settings</h1>
+            <CardLayout header={(<>
+                <h1 className="text-xl font-semibold text-ink">Settings</h1>
 
-            {/* Tabs */}
-            <div className="tab-strip">
-                {TABS.map((tab) => (
-                    <button
-                        key={tab}
-                        onClick={() => setActiveTab(tab)}
-                        className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 ${activeTab === tab
-                            ? 'text-accent-ink border-accent'
-                            : 'text-ink-muted border-transparent hover:text-ink'
-                            }`}
-                    >
-                        {tab}
-                    </button>
-                ))}
-            </div>
-
-            {/* Tab Content */}
-            {activeTab === 'Features' ? <FeatureFlagsTab /> : <ConfigTab tab={activeTab} />}
+                {/* Tabs */}
+                <div className="tab-strip">
+                    {TABS.map((tab) => (
+                        <button
+                            key={tab}
+                            onClick={() => setActiveTab(tab)}
+                            className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 ${activeTab === tab
+                                ? 'text-accent-ink border-accent'
+                                : 'text-ink-muted border-transparent hover:text-ink'
+                                }`}
+                        >
+                            {tab}
+                        </button>
+                    ))}
+                </div>
+            </>)} cards={[{
+                id: 'settings', ask: 0, static: 'top',
+                content: activeTab === 'Features' ? <FeatureFlagsTab /> : <ConfigTab tab={activeTab} />,
+            }]} />
         </div>
     );
 };

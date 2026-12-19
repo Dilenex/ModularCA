@@ -19,6 +19,8 @@ import { useAuth } from '../context/AuthContext';
 import AuditTable from '../components/AuditTable';
 import { IpAccessSwitchCard, type IpAccessSwitch } from '../components/IpAccessSwitchCard';
 import { IpAccessTestBox } from '../components/IpAccessTestBox';
+import { RULE_COLUMN_SIZES, whitelistsCards } from './whitelistsLayout';
+import { CardLayout } from '@shared/components/CardLayout';
 import { LockoutWarning, useCallerAddress, useLockoutConfirm, useLockoutPreview, type LockoutChange } from '../components/IpAccessLockout';
 import {
     BUILT_IN_BADGE, OPEN_TO_EVERY_ADDRESS, PAGE_TITLE, PRECEDENCE_LINE, PRECEDENCE_STEPS, SCOPE_ORDER, appliesTo, cidrSummary, enforcementState, inOpenArea,
@@ -318,7 +320,7 @@ const Whitelists: React.FC = () => {
 
     const columns: DataTableColumn<AccessRule>[] = [
         {
-            key: 'name', header: 'Name', defaultWidth: 260, minWidth: 160, truncate: false, sortable: true,
+            key: 'name', header: 'Name', ...RULE_COLUMN_SIZES.name, truncate: false, sortable: true,
             exportValue: (wl) => wl.name,
             render: (wl) => (
                 <div className="min-w-0">
@@ -332,16 +334,16 @@ const Whitelists: React.FC = () => {
                 </div>
             ),
         },
-        { key: 'appliesTo', header: 'Applies to', defaultWidth: 200, sortable: true, truncate: false,
+        { key: 'appliesTo', header: 'Applies to', ...RULE_COLUMN_SIZES.appliesTo, sortable: true, truncate: false,
             sortValue: (wl) => SCOPE_ORDER.indexOf(wl.scope), exportValue: (wl) => appliesTo(wl),
             render: (wl) => <span className="text-ink">{appliesTo(wl)}</span> },
-        ...(anyCa ? [{ key: 'ca', header: 'CA', defaultWidth: 150, sortable: true,
+        ...(anyCa ? [{ key: 'ca', header: 'CA', ...RULE_COLUMN_SIZES.ca, sortable: true,
             exportValue: (wl: AccessRule) => (wl.certificateAuthorityId ? caNameById(wl.certificateAuthorityId) : ''),
             render: (wl: AccessRule) => (wl.certificateAuthorityId ? caNameById(wl.certificateAuthorityId) : '-') }] : []),
-        { key: 'cidrs', header: 'Addresses', defaultWidth: 280, truncate: false, sortable: true,
+        { key: 'cidrs', header: 'Addresses', ...RULE_COLUMN_SIZES.cidrs, truncate: false, sortable: true,
             sortValue: (wl) => (wl.cidrs || []).length, exportValue: (wl) => (wl.cidrs || []).join(' '),
             render: (wl) => <CidrCell cidrs={wl.cidrs || []} openWarn={warnsOpen(wl)} /> },
-        { key: 'enabled', header: 'Status', defaultWidth: 160, truncate: false, sortable: true, sortValue: (wl) => wl.isEnabled,
+        { key: 'enabled', header: 'Status', ...RULE_COLUMN_SIZES.enabled, truncate: false, sortable: true, sortValue: (wl) => wl.isEnabled,
             exportValue: (wl) => ruleStatus(wl.isEnabled, enforcing).label,
             render: (wl) => {
                 const status = ruleStatus(wl.isEnabled, enforcing);
@@ -354,7 +356,7 @@ const Whitelists: React.FC = () => {
                     </div>
                 );
             } },
-        { key: 'updated', header: 'Updated', dateTime: true, defaultWidth: 150, sortable: true, sortValue: (wl) => wl.updatedAt ? new Date(wl.updatedAt) : null, exportValue: (wl) => wl.updatedAt, render: (wl) => formatDate(wl.updatedAt) },
+        { key: 'updated', header: 'Updated', ...RULE_COLUMN_SIZES.updated, sortable: true, sortValue: (wl) => wl.updatedAt ? new Date(wl.updatedAt) : null, exportValue: (wl) => wl.updatedAt, render: (wl) => formatDate(wl.updatedAt) },
     ];
 
     const renderExpanded = (wl: AccessRule) => (
@@ -408,63 +410,66 @@ const Whitelists: React.FC = () => {
 
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <div>
-                <TourHeading title={PAGE_TITLE} tourId="admin-ip-access" />
-                <div data-tour="ip-access-precedence" className="mt-1 max-w-4xl text-xs text-ink-muted">
-                    <p>{PRECEDENCE_LINE}</p>
-                    <details className="mt-1">
-                        <summary className="cursor-pointer select-none hover:text-ink">How rules are chosen</summary>
-                        <p className="mt-1">The first of these with an enabled rule decides:</p>
-                        <ol className="mt-1 list-decimal list-outside pl-5 space-y-0.5">
-                            {PRECEDENCE_STEPS.map((step) => <li key={step}>{step}</li>)}
-                        </ol>
-                    </details>
+            {/* The rules table and the address test box as cards (whitelistsLayout.ts); the heading, the banner and the master switch move with them. */}
+            <CardLayout header={(<>
+                <div>
+                    <TourHeading title={PAGE_TITLE} tourId="admin-ip-access" />
+                    <div data-tour="ip-access-precedence" className="mt-1 max-w-4xl text-xs text-ink-muted">
+                        <p>{PRECEDENCE_LINE}</p>
+                        <details className="mt-1">
+                            <summary className="cursor-pointer select-none hover:text-ink">How rules are chosen</summary>
+                            <p className="mt-1">The first of these with an enabled rule decides:</p>
+                            <ol className="mt-1 list-decimal list-outside pl-5 space-y-0.5">
+                                {PRECEDENCE_STEPS.map((step) => <li key={step}>{step}</li>)}
+                            </ol>
+                        </details>
+                    </div>
                 </div>
-            </div>
 
-            <div data-tour="ip-access-banner" className="space-y-2">
-                {enforcement.kind === 'quiet'
-                    ? <p className="text-xs text-ink-muted">{enforcement.text}</p>
-                    : <InlineNotice severity="warning" notice={{ severity: 'warning', title: enforcement.title, detail: enforcement.detail }} />}
-                <p className="text-xs text-ink-muted">
-                    {caller?.address
-                        ? <>Your address, as enforcement sees it: <span className="font-mono text-ink">{caller.address}</span>
-                            {adminSurface && enforcing && (adminSurface.exempt
-                                ? '. The admin console is on an exempt path.'
-                                : adminSurface.denied
-                                    ? '. The rules refuse it on the admin console.'
-                                    : adminSurface.ruleName ? `. The rule "${adminSurface.ruleName}" lets it into the admin console.` : '. The rules let it into the admin console.')}
-                        </>
-                        : callerFailed ? 'Your address could not be read.' : caller ? 'Your address could not be determined from this connection.' : 'Reading your address...'}
-                </p>
-            </div>
-
-            {isSystemAdmin && (
-                <div data-tour="ip-access-switch">
-                    <IpAccessSwitchCard value={switchValue} error={switchError} onSaved={refresh} />
+                <div data-tour="ip-access-banner" className="space-y-2">
+                    {enforcement.kind === 'quiet'
+                        ? <p className="text-xs text-ink-muted">{enforcement.text}</p>
+                        : <InlineNotice severity="warning" notice={{ severity: 'warning', title: enforcement.title, detail: enforcement.detail }} />}
+                    <p className="text-xs text-ink-muted">
+                        {caller?.address
+                            ? <>Your address, as enforcement sees it: <span className="font-mono text-ink">{caller.address}</span>
+                                {adminSurface && enforcing && (adminSurface.exempt
+                                    ? '. The admin console is on an exempt path.'
+                                    : adminSurface.denied
+                                        ? '. The rules refuse it on the admin console.'
+                                        : adminSurface.ruleName ? `. The rule "${adminSurface.ruleName}" lets it into the admin console.` : '. The rules let it into the admin console.')}
+                            </>
+                            : callerFailed ? 'Your address could not be read.' : caller ? 'Your address could not be determined from this connection.' : 'Reading your address...'}
+                    </p>
                 </div>
-            )}
 
-            <div data-tour="ip-access-rules">
-                <DataTable<AccessRule>
-                    tableId="whitelists"
-                    toolbarAction={<NewButton what="access list rule" onClick={openCreate} />}
-                    title="Rules"
-                    rows={sorted}
-                    rowKey={(wl) => wl.id}
-                    columns={columns}
-                    renamedColumns={{ scope: 'appliesTo' }}
-                    loading={loading}
-                    error={error}
-                    empty="No rules found. Setup creates the built-in rules; reload after running setup."
-                    selectable
-                    bulkActions={bulkActions}
-                    exportFileName="ip-access-lists"
-                    renderExpanded={renderExpanded}
-                />
-            </div>
-
-            <IpAccessTestBox defaultAddress={caller?.address} caLabels={caLabels} caName={caNameById} refresh={refreshTrigger} />
+                {isSystemAdmin && (
+                    <div data-tour="ip-access-switch">
+                        <IpAccessSwitchCard value={switchValue} error={switchError} onSaved={refresh} />
+                    </div>
+                )}
+            </>)} cards={whitelistsCards(anyCa).map((c) => ({ ...c, content: c.id === 'rules' ? (
+                <div data-tour="ip-access-rules">
+                    <DataTable<AccessRule>
+                        tableId="whitelists" width="full"
+                        toolbarAction={<NewButton what="access list rule" onClick={openCreate} />}
+                        title="Rules"
+                        rows={sorted}
+                        rowKey={(wl) => wl.id}
+                        columns={columns}
+                        renamedColumns={{ scope: 'appliesTo' }}
+                        loading={loading}
+                        error={error}
+                        empty="No rules found. Setup creates the built-in rules; reload after running setup."
+                        selectable
+                        bulkActions={bulkActions}
+                        exportFileName="ip-access-lists"
+                        renderExpanded={renderExpanded}
+                    />
+                </div>
+            ) : (
+                <IpAccessTestBox defaultAddress={caller?.address} caLabels={caLabels} caName={caNameById} refresh={refreshTrigger} />
+            ) }))} />
 
             {showModal && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4">

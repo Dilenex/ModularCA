@@ -1,13 +1,24 @@
 import { Link } from 'react-router-dom';
-import EndpointCard from './EndpointCard';
-import type { Endpoint } from './EndpointCard';
+import ApiOperationList from './ApiOperationList';
+import type { ApiReferenceUnit } from './apiReference';
+import { Notice } from './DocBlocks';
+
+/** The one sentence every API page carries about where the reference comes from and what it lacks. */
+export function GeneratedNotice() {
+    return (
+        <Notice>
+            Generated from the API itself. Most endpoints do not yet declare the shape of a successful
+            response; where one does not, its card says so.
+        </Notice>
+    );
+}
 
 /**
- * One page of the API reference: the endpoints of the parts the account may read, in the order
- * the parts list them. It holds no endpoint data itself; the reader loads the parts (each a
- * gated content file) and passes them in.
+ * One page of the API reference: the operations of the parts the account may read, with the
+ * search box and the category filter. It holds no endpoint data itself; the reader loads the
+ * parts (each a gated content file) and passes them in.
  */
-export default function ApiCategoryView({ title, endpoints }: { title: string; endpoints: Endpoint[] }) {
+export default function ApiCategoryView({ title, reference }: { title: string; reference: ApiReferenceUnit }) {
     return (
         <div className="max-w-4xl mx-auto">
             {/* Breadcrumb */}
@@ -24,18 +35,18 @@ export default function ApiCategoryView({ title, endpoints }: { title: string; e
                 <span className="text-ink font-medium">{title}</span>
             </nav>
 
-            <div className="mb-8">
+            <div className="mb-6">
                 <h1 className="text-2xl font-semibold text-ink mb-2">{title}</h1>
                 <p className="text-ink-muted">
-                    {endpoints.length} endpoint{endpoints.length !== 1 ? 's' : ''} in this category.
+                    {reference.operations.length} endpoint{reference.operations.length !== 1 ? 's' : ''} in this category.
                 </p>
             </div>
 
-            <div className="space-y-2">
-                {endpoints.map((ep, idx) => (
-                    <EndpointCard key={`${ep.method}-${ep.path}-${idx}`} endpoint={ep} />
-                ))}
+            <div className="mb-6">
+                <GeneratedNotice />
             </div>
+
+            <ApiOperationList reference={reference} />
         </div>
     );
 }

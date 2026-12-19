@@ -235,6 +235,7 @@ public class AuditService : IAuditService
             AuditActionType.UserCertLogin or
             AuditActionType.UserLogout or
             AuditActionType.UserSessionsEnded or
+            AuditActionType.RefreshTokenReuse or
             // MFA
             AuditActionType.MfaTotpVerified or
             AuditActionType.MfaTotpFailed or

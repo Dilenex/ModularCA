@@ -208,9 +208,8 @@ describe('the top bar on a narrow screen', () => {
         expect(bar).toContain("${searchOpen ? 'flex' : 'hidden'} lg:flex");
     });
 
-    it('hides nothing below lg except the portal label and a badge row with nothing to choose', () => {
-        expect(count(bar, 'hidden lg:')).toBe(2);
-        expect(bar).toContain('<span className="hidden lg:inline text-xs text-ink-muted">{PORTAL_LABEL}</span>');
+    it('hides nothing below lg except a badge row with nothing to choose', () => {
+        expect(count(bar, 'hidden lg:')).toBe(1);
         expect(bar).toContain("${narrowControlsRow ? 'flex' : 'hidden lg:flex'}");
     });
 
@@ -368,9 +367,10 @@ describe('nothing is wider than a phone unless it scrolls within itself', () => 
     });
 
     it('the API reference stacks its field tables, and the documentation scrolls a code block or a table within itself', () => {
-        const card = read('modularca.docsui/src/components/EndpointCard.tsx');
-        expect(count(card, '<table')).toBe(3);
-        expect(count(card, '<table className="stack-table ')).toBe(3);
+        // The card's parameters, and the fields of a request or response shape.
+        const card = read('modularca.docsui/src/components/EndpointCard.tsx') + read('modularca.docsui/src/components/SchemaView.tsx');
+        expect(count(card, '<table')).toBe(2);
+        expect(count(card, '<table className="stack-table ')).toBe(2);
         const narrow = blocks(read('modularca.docsui/src/index.css'), NARROW_MEDIA).join('\n');
         expect(narrow).toMatch(/main pre \{[^}]*overflow-x: auto;/);
         expect(narrow).toMatch(/main table:not\(\.stack-table\) \{[^}]*overflow-x: auto;/);

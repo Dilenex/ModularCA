@@ -32,6 +32,8 @@ import {
     waitingOn, type CeremonyCounts, type CeremonyFamily, type CeremonyRequirement, type CeremonyRow, type CeremonyView, type CeremonyViewer,
 } from './ceremoniesPage';
 import { SYSTEM_ADMIN } from '../gates';
+import { TablePage } from '@shared/components/TablePage';
+import { tableAskWidth } from '@shared/tableTracks';
 
 const APPROVALS_HINT = 'Approvals collected / required. The initiator is never counted.';
 
@@ -581,10 +583,12 @@ const Ceremonies: React.FC = () => {
 
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
+            {/* One table card, centered with the heading and the requirement line above it (TablePage). */}
+            <TablePage ask={tableAskWidth(columns, { open: true })} header={(<>
             <h1 className="text-xl font-semibold text-ink">Ceremonies</h1>
 
             {requirementLine && (
-                <div role="status" className={`max-w-3xl flex flex-wrap items-start gap-3 px-3 py-2 rounded-md border ${NOTICE_BOX[requirementLine.notice.severity ?? 'info']}`}>
+                <div role="status" className={`flex flex-wrap items-start gap-3 px-3 py-2 rounded-md border ${NOTICE_BOX[requirementLine.notice.severity ?? 'info']}`}>
                     <div className="flex-1 min-w-[16rem] space-y-1">
                         {requirementLine.notice.title && <p className={`text-sm font-semibold ${NOTICE_TITLE[requirementLine.notice.severity ?? 'info']}`}>{requirementLine.notice.title}</p>}
                         <p className="text-sm text-ink">{requirementLine.notice.detail}</p>
@@ -592,26 +596,28 @@ const Ceremonies: React.FC = () => {
                     {settingsLink && <Link to={settingsLink.to} className={`${actionButton} flex-shrink-0`}>{settingsLink.label}</Link>}
                 </div>
             )}
-
-            <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
-                <div className="tab-strip" role="tablist" aria-label="Ceremonies to show">
-                    <button type="button" role="tab" aria-selected={view === 'mine'} className={viewTab(view === 'mine')} onClick={() => chooseView('mine')}>Needs my action ({counts?.needsMyAction ?? 0})</button>
-                    <button type="button" role="tab" aria-selected={view === 'pending'} className={viewTab(view === 'pending')} onClick={() => chooseView('pending')}>Pending ({counts?.pending ?? 0})</button>
-                    <button type="button" role="tab" aria-selected={view === 'all'} className={viewTab(view === 'all')} onClick={() => chooseView('all')}>All ({counts?.all ?? 0})</button>
-                </div>
-                {/* Only the kinds this viewer can ever see; with one kind or none there is nothing to choose. */}
-                {typeOptions.length > 2 && (
-                    <>
-                        <label htmlFor="ceremony-type" className="sr-only">Type</label>
-                        <select id="ceremony-type" value={family} onChange={(e) => { setFamily(e.target.value as 'all' | CeremonyFamily); setPage(1); }}
-                            className="px-3 py-1.5 text-xs bg-raised border border-line-strong rounded text-ink focus:outline-none focus:border-accent">
-                            {typeOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                        </select>
-                    </>
-                )}
-            </div>
-
+            </>)}>
             <DataTable<CeremonyRow>
+                width="full"
+                above={(
+                    <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
+                        <div className="tab-strip" role="tablist" aria-label="Ceremonies to show">
+                            <button type="button" role="tab" aria-selected={view === 'mine'} className={viewTab(view === 'mine')} onClick={() => chooseView('mine')}>Needs my action ({counts?.needsMyAction ?? 0})</button>
+                            <button type="button" role="tab" aria-selected={view === 'pending'} className={viewTab(view === 'pending')} onClick={() => chooseView('pending')}>Pending ({counts?.pending ?? 0})</button>
+                            <button type="button" role="tab" aria-selected={view === 'all'} className={viewTab(view === 'all')} onClick={() => chooseView('all')}>All ({counts?.all ?? 0})</button>
+                        </div>
+                        {/* Only the kinds this viewer can ever see; with one kind or none there is nothing to choose. */}
+                        {typeOptions.length > 2 && (
+                            <>
+                                <label htmlFor="ceremony-type" className="sr-only">Type</label>
+                                <select id="ceremony-type" value={family} onChange={(e) => { setFamily(e.target.value as 'all' | CeremonyFamily); setPage(1); }}
+                                    className="px-3 py-1.5 text-xs bg-raised border border-line-strong rounded text-ink focus:outline-none focus:border-accent">
+                                    {typeOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                                </select>
+                            </>
+                        )}
+                    </div>
+                )}
                 tableId="ceremonies"
                 title="Ceremonies"
                 rows={rows}
@@ -629,6 +635,7 @@ const Ceremonies: React.FC = () => {
                 pageSizeOptions={CEREMONY_PAGE_SIZES}
                 onPageSizeChange={(size) => { setPageSize(size); setPage(1); }}
             />
+            </TablePage>
 
             <Drawer open={!!openId} onClose={closeDrawer} title={opened ? operationName(opened, changeType) : 'Ceremony'} footer={drawerFooter}>
                 {opened

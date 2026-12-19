@@ -372,8 +372,9 @@ namespace ModularCA.API.Controllers.v1.Account
         /// <remarks>
         /// <para>
         /// The cookie is HttpOnly, Secure, SameSite=Strict, host-only and sent on <c>/docs</c>
-        /// alone. It lives as long as an access token does (<c>JWT.ExpirationMinutes</c>, held
-        /// between 1 and 60 minutes), and the documentation app asks again before it runs out.
+        /// alone. It lives as long as an access token does
+        /// (<see cref="ModularCA.Shared.Utils.SessionLifetime.AccessTokenMinutes"/>), and the
+        /// documentation app asks again before it runs out.
         /// It carries the account id, the account's documentation audiences
         /// (<see cref="ModularCA.Auth.Docs.DocsAudiences.Derive"/>) and the expiry, protected with
         /// the instance's Data Protection key ring.
@@ -390,13 +391,11 @@ namespace ModularCA.API.Controllers.v1.Account
         /// </para>
         /// </remarks>
         /// <param name="tickets">Issues the ticket.</param>
-        /// <param name="config">The instance configuration, for the access-token lifetime.</param>
         /// <returns>The audiences the ticket carries and when it expires; the ticket itself is only in the cookie.</returns>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
         [HttpPost("docs-session")]
         public async Task<IActionResult> PostDocsSession(
-            [FromServices] ModularCA.Auth.Docs.DocsTicketProtector tickets,
-            [FromServices] ModularCA.Shared.Models.Config.SystemConfig config)
+            [FromServices] ModularCA.Auth.Docs.DocsTicketProtector tickets)
         {
             await _currentUser.EnsureLoadedAsync();
             if (!_currentUser.IsAuthenticated || _currentUser.User == null)
@@ -407,7 +406,7 @@ namespace ModularCA.API.Controllers.v1.Account
                 await _groupAuth.GetEffectiveCapabilitiesAsync(userId),
                 await _groupAuth.IsSystemAdminAsync(userId));
 
-            var lifetime = TimeSpan.FromMinutes(Math.Clamp(config.JWT.ExpirationMinutes, 1, 60));
+            var lifetime = TimeSpan.FromMinutes(ModularCA.Shared.Utils.SessionLifetime.AccessTokenMinutes);
             var (ticket, value) = tickets.Issue(userId, audiences, lifetime);
             Response.Cookies.Append(ModularCA.Auth.Docs.DocsTicketProtector.CookieName, value,
                 ModularCA.Auth.Docs.DocsTicketProtector.CookieOptions(ticket.ExpiresUtc));

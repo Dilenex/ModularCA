@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-    CLI_RESTORE_NOTE, ENCRYPTION_MODE_NAMES, MAX_UPLOAD_BYTES, RESTORE_NEEDS_NOTICE, RESTORE_WARNING, UPLOADS_NOT_PRUNED, archivesOnHostNotice,
+    CLI_RESTORE_NOTE, ENCRYPTION_MODE_NAMES, MAX_UPLOAD_BYTES, RESTORE_NEEDS_HELP, RESTORE_WARNING, UPLOADS_NOT_PRUNED, archivesOnHostNotice,
     backupSettingsSummary, backupStatusLine, deleteUploadMessage, encryptionModeName, latestBackup, shortArchiveName, storedUploadName, uploadProblem, verificationLabel,
     type BackupEntry,
 } from '@adminui/pages/backupPage';
@@ -148,8 +148,8 @@ describe('a file chosen for upload', () => {
 
 describe('the page notices', () => {
     it('keep a notice to 20-40 words and the restore warning to 40, without a WARNING label', () => {
-        expect(words(RESTORE_NEEDS_NOTICE)).toBeGreaterThanOrEqual(20);
-        expect(words(RESTORE_NEEDS_NOTICE)).toBeLessThanOrEqual(40);
+        expect(words(RESTORE_NEEDS_HELP)).toBeGreaterThanOrEqual(20);
+        expect(words(RESTORE_NEEDS_HELP)).toBeLessThanOrEqual(40);
         expect(words(CLI_RESTORE_NOTE)).toBeGreaterThanOrEqual(20);
         expect(words(CLI_RESTORE_NOTE)).toBeLessThanOrEqual(40);
         expect(words(RESTORE_WARNING)).toBeLessThanOrEqual(40);
@@ -157,10 +157,10 @@ describe('the page notices', () => {
     });
 
     it('name the three things a restore depends on that no archive holds', () => {
-        expect(RESTORE_NEEDS_NOTICE).toMatch(/backup key file or password/);
-        expect(RESTORE_NEEDS_NOTICE).toMatch(/keystore passphrases/);
-        expect(RESTORE_NEEDS_NOTICE).toMatch(/database credentials/);
-        expect(RESTORE_NEEDS_NOTICE).toMatch(/web certificate's key/);
+        expect(RESTORE_NEEDS_HELP).toMatch(/backup key file or password/);
+        expect(RESTORE_NEEDS_HELP).toMatch(/keystore passphrases/);
+        expect(RESTORE_NEEDS_HELP).toMatch(/database credentials/);
+        expect(RESTORE_NEEDS_HELP).toMatch(/web certificate's key/);
     });
 
     it('say the archives are only on this host and name the directory, in 20-40 words', () => {

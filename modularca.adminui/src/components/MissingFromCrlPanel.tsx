@@ -168,7 +168,7 @@ const MissingFromCrlPanel: React.FC<{ caId: string; caName: string; onChanged?: 
             {journalRefusal && <div className="max-w-3xl"><InlineNotice notice={journalRefusal} severity="error" /></div>}
             <div className="overflow-x-auto">
                 <DataTable<MissingSerialRow>
-                    tableId="ca-missing-from-crl"
+                    tableId="ca-missing-from-crl" width="full"
                     title="Serials missing from the CRL"
                     rows={rows}
                     rowKey={(r) => r.serialNumber}

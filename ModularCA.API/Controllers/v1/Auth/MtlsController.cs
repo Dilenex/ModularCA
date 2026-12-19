@@ -716,7 +716,8 @@ public class MtlsController : ControllerBase
             Token = Token,
             ExpiresAt = ExpiresAt,
             RefreshToken = refreshPlaintext,
-            MfaSetupRequired = standing.SetupRequired ? true : null
+            MfaSetupRequired = standing.SetupRequired ? true : null,
+            IdleTimeoutMinutes = SessionIdle.Effective((await _securityPolicy.GetAsync()).SessionIdleTimeoutMinutes)
         });
     }
 
@@ -1177,7 +1178,8 @@ public class MtlsController : ControllerBase
     /// <summary>
     /// Exchanges a one-time authorization code (issued by verify-redirect or login-redirect)
     /// for what it carries: the session tokens of a password-and-certificate sign-in (with
-    /// <c>mfaSetupRequired</c> when the session is confined to enrollment), or the pending-MFA
+    /// <c>mfaSetupRequired</c> when the session is confined to enrollment, and the idle timeout in
+    /// force as <c>idleTimeoutMinutes</c>, read at the exchange), or the pending-MFA
     /// token of a certificate-first one. The code expires after 30 seconds and is claimed through
     /// <see cref="ModularCA.Auth.Services.IReplayGuard"/>, so of concurrent exchanges exactly one
     /// gets it. It must come from the browser that holds the <see cref="FlowBindingCookie"/> it was
@@ -1248,7 +1250,8 @@ public class MtlsController : ControllerBase
                 token = data.GetProperty("Token").GetString(),
                 expiresAt = data.GetProperty("ExpiresAt").GetString(),
                 refreshToken = refreshPlaintext,
-                mfaSetupRequired = setupRequired ? true : (bool?)null
+                mfaSetupRequired = setupRequired ? true : (bool?)null,
+                idleTimeoutMinutes = SessionIdle.Effective((await _securityPolicy.GetAsync()).SessionIdleTimeoutMinutes)
             });
         }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)

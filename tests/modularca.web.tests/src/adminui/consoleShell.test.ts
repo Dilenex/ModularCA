@@ -58,9 +58,9 @@ describe('the console name', () => {
         expect((await loadUnder('/user/dashboard')).portal.PORTAL_LABEL).toBe('Self-Service');
     });
 
-    it('is what the wordmark and the top bar show', () => {
+    it('is what the wordmark shows, once: the top bar does not say it again', () => {
         expect(read('modularca.adminui/src/components/Layout.tsx')).toContain('<p className="text-xs text-ink-muted">{PORTAL_LABEL}</p>');
-        expect(read('modularca.adminui/src/components/TopBar.tsx')).toContain('{PORTAL_LABEL}</span>');
+        expect(read('modularca.adminui/src/components/TopBar.tsx')).not.toContain('PORTAL_LABEL');
     });
 });
 

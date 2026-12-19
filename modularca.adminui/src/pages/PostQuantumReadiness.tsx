@@ -11,6 +11,10 @@ import { apiGet } from '../api/client';
 import { useScope } from '../context/ScopeContext';
 import { gateOfPath } from '../linkGates';
 import { useScrollToHash } from '../hooks/useScrollToHash';
+import { CardLayout } from '@shared/components/CardLayout';
+import { tableAskWidth } from '@shared/tableTracks';
+import { CounterGrid } from '../components/CounterGrid';
+import { PQ_HEADER_BLOCKS, postQuantumCards } from './postQuantumLayout';
 import {
     NO_VALUE, PQ_ANCHORS, TEXT, algorithmLabel, caLongLivedClassical, caTags, countedLine, dateHintLine, familyLabel, formatCount, formatLocalDay, instanceKeyAlgorithm,
     instanceKeyRows, instanceWide, keySignerRows, longLivedClassical, nextSteps, pageIntro, policyRuleLabels, policySentence, pqcOnlyBeforeModeText, pqcOnlyBreachNotices,
@@ -20,13 +24,10 @@ import {
     type PqcOnlyStoppedRow, type ReadinessCa, type ReadinessProtocol, type ReadinessReport, type SshKeyType,
 } from './postQuantumReadinessModel';
 
-/** The width the verdict, the figures, the notices and the one-line sections stop at on a wide screen, packed left. */
-const BLOCK_WIDTH = 'max-w-5xl';
-
 /** A section: its title and what it says, then its table, which carries no second title. */
 const Section: React.FC<{ id?: string; title: string; says: string; children: React.ReactNode }> = ({ id, title, says, children }) => (
     <section id={id} className="space-y-2 scroll-mt-4">
-        <div className={BLOCK_WIDTH}>
+        <div>
             <h2 className="text-sm font-semibold text-ink">{title}</h2>
             <p className="text-xs text-ink-muted mt-0.5">{says}</p>
         </div>
@@ -36,7 +37,7 @@ const Section: React.FC<{ id?: string; title: string; says: string; children: Re
 
 /** A section with nothing to report, in one line: "Stored Private Keys: none waiting to be re-encrypted." */
 const OneLine: React.FC<{ id?: string; title: string; text: string; children?: React.ReactNode }> = ({ id, title, text, children }) => (
-    <div id={id} className={`${BLOCK_WIDTH} bg-raised border border-line rounded-lg px-4 py-3 flex flex-wrap items-baseline gap-x-2 gap-y-1 scroll-mt-4`}>
+    <div id={id} className={`bg-raised border border-line rounded-lg px-4 py-3 flex flex-wrap items-baseline gap-x-2 gap-y-1 scroll-mt-4`}>
         <h3 className="text-sm font-semibold text-ink">{title}:</h3>
         <span className="text-sm text-ink-muted">{text}.</span>
         {children}
@@ -60,7 +61,7 @@ const NextStepsCard: React.FC<{ report: ReadinessReport | null; failed: boolean;
         ? <Link key={to} to={to} className="text-accent-ink hover:underline">{text}</Link>
         : <span key={to} className="text-ink-muted">{text}</span>;
     return (
-        <div id={PQ_ANCHORS.nextSteps} className={`${BLOCK_WIDTH} bg-raised border border-line rounded-lg overflow-hidden scroll-mt-4`}>
+        <div id={PQ_ANCHORS.nextSteps} className={`bg-raised border border-line rounded-lg overflow-hidden scroll-mt-4`}>
             <div className={`px-4 py-3 ${next.steps.length > 0 ? 'border-b border-line' : ''}`}>
                 <h2 className="text-lg font-bold text-ink">{next.headline}</h2>
                 {next.done && (
@@ -164,242 +165,240 @@ const PostQuantumReadiness: React.FC = () => {
     const lines = report ? sectionLines(report) : null;
     const wide = instanceWide(!!(caId || spaceId), report?.scope);
 
-    return (
-        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <div className={BLOCK_WIDTH}>
-                <h1 className="text-xl font-semibold text-ink">{TEXT.title}</h1>
-                <p className="text-sm text-ink-muted mt-1">{pageIntro(wide)}</p>
-            </div>
+    // Every topic is one card of one width, the column's: the smallest step that holds the widest
+    // table shown (each table's columns at their defaults), and Classical by Design's, which opens.
+    const asks: number[] = [tableAskWidth([{ defaultWidth: 200 }, { defaultWidth: 220 }, { defaultWidth: 300 }, { defaultWidth: 240 }])];
+    const track = <C extends DataTableColumn<any>>(columns: C[], open = false): C[] => { asks.push(tableAskWidth(columns, { open })); return columns; };
 
-            {error && <div className={BLOCK_WIDTH}><InlineNotice notice={error} /></div>}
-            {(report || error || !loading) && <NextStepsCard report={report} failed={error !== null} onShowProtocols={showProtocols} />}
-            {loading && !report && <div className="text-ink-muted text-sm">Loading the readiness report...</div>}
-
-            {report && lines && (<>
-                {report.scope.visibility === 'scoped' && <div className={BLOCK_WIDTH}><InlineNotice notice={TEXT.scopedNotice} severity="info" /></div>}
-                {pqcOnlyBreachNotices(report.pqcOnly).map((n) => <div key={n.key} className={BLOCK_WIDTH}><InlineNotice notice={n.text} severity="error" /></div>)}
-
-                <div className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 ${BLOCK_WIDTH}`}>
+    const blocks: [string, React.ReactNode][] = [
+        ['next-steps', (report || error || !loading) && <NextStepsCard report={report} failed={error !== null} onShowProtocols={showProtocols} />],
+        ['loading', loading && !report && <div className="text-ink-muted text-sm">Loading the readiness report...</div>],
+    ];
+    if (report && lines) {
+        blocks.push(
+            ['scoped', report.scope.visibility === 'scoped' && <InlineNotice notice={TEXT.scopedNotice} severity="info" />],
+            ...pqcOnlyBreachNotices(report.pqcOnly).map((n): [string, React.ReactNode] => [`breach-${n.key}`, <InlineNotice notice={n.text} severity="error" />]),
+            ['figures', (
+                <CounterGrid count={summaryFigures(report).length}>
                     {summaryFigures(report).map((f) => (
                         <StatCard key={f.key} label={f.label} value={f.value} parts={f.parts} sub={f.sub} color={f.tone === 'warn' ? 'text-warn' : 'text-ink'} />
                     ))}
-                </div>
-
-                {lines.pqcOnly && (
-                    <OneLine title={TEXT.pqcOnly.title} text={lines.pqcOnly}>
-                        <Link to="/settings?tab=Certificates" className="text-xs text-accent-ink hover:underline">PQC Only in Settings</Link>
-                    </OneLine>
-                )}
-                {report.pqcOnly && !lines.pqcOnly && (
-                    <Section title={TEXT.pqcOnly.title} says={TEXT.pqcOnly.says}>
-                        <div className={BLOCK_WIDTH}><InlineNotice notice={TEXT.pqcOnly.n13} severity="info" /></div>
-                        <DataTable<PqcOnlyScope>
-                            tableId="pq-readiness-pqc-only-scopes"
-                            rows={report.pqcOnly.scopes}
-                            rowKey={(sc) => sc.spaceId ?? 'instance'}
+                </CounterGrid>
+            )],
+            ['pqc-only', lines.pqcOnly ? (
+                <OneLine title={TEXT.pqcOnly.title} text={lines.pqcOnly}>
+                    <Link to="/settings?tab=Certificates" className="text-xs text-accent-ink hover:underline">PQC Only in Settings</Link>
+                </OneLine>
+            ) : report.pqcOnly && (
+                <Section title={TEXT.pqcOnly.title} says={TEXT.pqcOnly.says}>
+                    <InlineNotice notice={TEXT.pqcOnly.n13} severity="info" />
+                    <DataTable<PqcOnlyScope>
+                        tableId="pq-readiness-pqc-only-scopes" width="full"
+                        rows={report.pqcOnly.scopes}
+                        rowKey={(sc) => sc.spaceId ?? 'instance'}
+                        loading={loading}
+                        empty="No scope in view"
+                        columns={track([
+                            { key: 'scope', header: 'Scope', card: 'title', defaultWidth: 200, minWidth: 160, grow: false, sortable: true, exportValue: (sc) => pqcOnlyScopeName(sc), render: (sc) => <span className="text-ink truncate">{pqcOnlyScopeName(sc)}</span> },
+                            { key: 'state', header: 'PQC Only', card: 'status', defaultWidth: 240, grow: false, truncate: false, exportValue: (sc) => pqcOnlyScopeState(sc), render: (sc) => <span className="text-ink-muted whitespace-normal">{pqcOnlyScopeState(sc)}</span> },
+                            { key: 'stopped', header: 'Stopped CAs', card: 'fact', defaultWidth: 130, grow: false, align: 'right', sortable: true, sortValue: (sc) => sc.stoppedCaCount, exportValue: (sc) => sc.stoppedCaCount, render: (sc) => count(sc.on ? sc.stoppedCaCount : null) },
+                            { key: 'before', header: 'Classical Issued Before', defaultWidth: 260, grow: false, truncate: false, exportValue: (sc) => pqcOnlyBeforeModeText(sc), render: (sc) => <span className="text-ink-muted whitespace-normal">{pqcOnlyBeforeModeText(sc)}</span> },
+                            { key: 'breaches', header: 'Breaches', card: 'fact', defaultWidth: 120, grow: false, align: 'right', sortable: true, sortValue: (sc) => sc.breaches, exportValue: (sc) => sc.breaches, render: (sc) => <span className={`tabular-nums ${sc.breaches > 0 ? 'text-crit font-semibold' : 'text-ink'}`}>{sc.on ? formatCount(sc.breaches) : NO_VALUE}</span> },
+                        ] as DataTableColumn<PqcOnlyScope>[])}
+                    />
+                    {/* The stopped CAs and the breaches are listed only when there are some: the table above already counts them. */}
+                    {pqcOnlyStoppedRows(report.pqcOnly).length > 0 && (
+                        <DataTable<PqcOnlyStoppedRow>
+                            tableId="pq-readiness-pqc-only-stopped" width="full"
+                            title={TEXT.pqcOnly.stoppedTitle}
+                            rows={pqcOnlyStoppedRows(report.pqcOnly)}
+                            rowKey={(ca) => `${ca.scope}-${ca.caId}`}
                             loading={loading}
-                            empty="No scope in view"
-                            columns={[
-                                { key: 'scope', header: 'Scope', card: 'title', defaultWidth: 200, minWidth: 160, grow: false, sortable: true, exportValue: (sc) => pqcOnlyScopeName(sc), render: (sc) => <span className="text-ink truncate">{pqcOnlyScopeName(sc)}</span> },
-                                { key: 'state', header: 'PQC Only', card: 'status', defaultWidth: 240, grow: false, truncate: false, exportValue: (sc) => pqcOnlyScopeState(sc), render: (sc) => <span className="text-ink-muted whitespace-normal">{pqcOnlyScopeState(sc)}</span> },
-                                { key: 'stopped', header: 'Stopped CAs', card: 'fact', defaultWidth: 130, grow: false, align: 'right', sortable: true, sortValue: (sc) => sc.stoppedCaCount, exportValue: (sc) => sc.stoppedCaCount, render: (sc) => count(sc.on ? sc.stoppedCaCount : null) },
-                                { key: 'before', header: 'Classical Issued Before', defaultWidth: 260, grow: false, truncate: false, exportValue: (sc) => pqcOnlyBeforeModeText(sc), render: (sc) => <span className="text-ink-muted whitespace-normal">{pqcOnlyBeforeModeText(sc)}</span> },
-                                { key: 'breaches', header: 'Breaches', card: 'fact', defaultWidth: 120, grow: false, align: 'right', sortable: true, sortValue: (sc) => sc.breaches, exportValue: (sc) => sc.breaches, render: (sc) => <span className={`tabular-nums ${sc.breaches > 0 ? 'text-crit font-semibold' : 'text-ink'}`}>{sc.on ? formatCount(sc.breaches) : NO_VALUE}</span> },
-                            ] as DataTableColumn<PqcOnlyScope>[]}
-                        />
-                        {/* The stopped CAs and the breaches are listed only when there are some: the table above already counts them. */}
-                        {pqcOnlyStoppedRows(report.pqcOnly).length > 0 && (
-                            <DataTable<PqcOnlyStoppedRow>
-                                tableId="pq-readiness-pqc-only-stopped"
-                                title={TEXT.pqcOnly.stoppedTitle}
-                                rows={pqcOnlyStoppedRows(report.pqcOnly)}
-                                rowKey={(ca) => `${ca.scope}-${ca.caId}`}
-                                loading={loading}
-                                empty={TEXT.pqcOnly.stoppedEmpty}
-                                columns={[
-                                    { key: 'name', header: 'CA', card: 'title', defaultWidth: 240, minWidth: 160, grow: false, sortable: true, exportValue: (ca) => ca.name, render: (ca) => (
-                                        <span className="flex items-center gap-2 min-w-0">
-                                            <span className="text-ink truncate" title={ca.name}>{ca.name}</span>
-                                            {!ca.enabled && <Tag label="Disabled" />}
-                                        </span>
-                                    ) },
-                                    { key: 'scope', header: 'Scope', defaultWidth: 150, grow: false, sortable: true, exportValue: (ca) => ca.scope, render: (ca) => <span className="text-ink-muted truncate">{ca.scope}</span> },
-                                    { key: 'why', header: 'Why It Stops', card: 'status', defaultWidth: 260, grow: false, truncate: false, exportValue: (ca) => pqcOnlyStoppedReason(ca), render: (ca) => <span className="text-ink-muted whitespace-normal">{pqcOnlyStoppedReason(ca)}</span> },
-                                    { key: 'key', header: 'Key', defaultWidth: 160, grow: false, exportValue: (ca) => ca.key, render: (ca) => <span className="text-ink truncate">{ca.key}</span> },
-                                    { key: 'live', header: 'Live Certificates', card: 'fact', defaultWidth: 190, grow: false, align: 'right', sortable: true, sortValue: (ca) => ca.liveCertificates, exportValue: (ca) => ca.liveCertificates, render: (ca) => count(ca.liveCertificates) },
-                                    { key: 'last', header: 'Last Expiry', defaultWidth: 140, grow: false, sortable: true, sortValue: (ca) => (ca.lastExpiry ? new Date(ca.lastExpiry) : null), exportValue: (ca) => formatLocalDay(ca.lastExpiry), render: (ca) => <span className="text-ink-muted whitespace-nowrap">{formatLocalDay(ca.lastExpiry)}</span> },
-                                    { key: 'responder', header: 'OCSP Responder Expires', defaultWidth: 220, grow: false, sortable: true, sortValue: (ca) => (ca.ocspResponderNotAfter ? new Date(ca.ocspResponderNotAfter) : null), exportValue: (ca) => formatLocalDay(ca.ocspResponderNotAfter), render: (ca) => <span className="text-ink-muted whitespace-nowrap">{formatLocalDay(ca.ocspResponderNotAfter)}</span> },
-                                ] as DataTableColumn<PqcOnlyStoppedRow>[]}
-                            />
-                        )}
-                        {pqcOnlyBreachRows(report.pqcOnly).length > 0 && (
-                            <DataTable<PqcOnlyBreachRow>
-                                tableId="pq-readiness-pqc-only-breaches"
-                                title={TEXT.pqcOnly.breachTitle}
-                                rows={pqcOnlyBreachRows(report.pqcOnly)}
-                                rowKey={(b) => b.key}
-                                loading={loading}
-                                empty={TEXT.pqcOnly.breachEmpty}
-                                columns={[
-                                    { key: 'subject', header: 'Certificate', card: 'title', defaultWidth: 240, minWidth: 160, grow: false, exportValue: (b) => b.subject, render: (b) => <span className="text-ink truncate" title={b.subject}>{b.subject}</span> },
-                                    { key: 'serial', header: 'Serial', defaultWidth: 200, grow: false, exportValue: (b) => b.serialNumber, render: (b) => <span className="data-mono text-ink-muted truncate">{b.serialNumber}</span> },
-                                    { key: 'scope', header: 'Scope', defaultWidth: 150, grow: false, exportValue: (b) => b.scope, render: (b) => <span className="text-ink-muted truncate">{b.scope}</span> },
-                                    { key: 'found', header: 'What Was Found', card: 'fact', defaultWidth: 420, minWidth: 240, grow: false, truncate: false, exportValue: (b) => b.description, render: (b) => <span className="text-ink-muted whitespace-normal">{b.description}</span> },
-                                ] as DataTableColumn<PqcOnlyBreachRow>[]}
-                            />
-                        )}
-                        <p className={`text-xs text-ink-muted ${BLOCK_WIDTH}`}>{pqcOnlyBreachScanSentence(report.pqcOnly.breachScan)}</p>
-                        {/* One notice to a section: N13 above is it, so N11 is a plain sentence here. */}
-                        {report.pqcOnly.consoleCertificate && (
-                            <p className={`text-xs text-ink-muted ${BLOCK_WIDTH}`}>{TEXT.pqcOnly.n11} {pqcOnlyConsoleCertificateText(report.pqcOnly.consoleCertificate)}</p>
-                        )}
-                    </Section>
-                )}
-
-                {lines.cas ? <OneLine title={TEXT.cas.title} text={lines.cas} /> : (
-                    <Section title={TEXT.cas.title} says={TEXT.cas.says}>
-                        <DataTable<ReadinessCa>
-                            tableId="pq-readiness-cas"
-                            rows={report.cas.items}
-                            rowKey={(ca) => ca.id}
-                            loading={loading}
-                            empty={TEXT.cas.empty}
-                            columns={[
-                                { key: 'name', header: 'CA', card: 'title', defaultWidth: 280, minWidth: 180, grow: false, truncate: false, sortable: true, sortValue: (ca) => ca.name, exportValue: (ca) => ca.name, render: (ca) => (
+                            empty={TEXT.pqcOnly.stoppedEmpty}
+                            columns={track([
+                                { key: 'name', header: 'CA', card: 'title', defaultWidth: 240, minWidth: 160, grow: false, sortable: true, exportValue: (ca) => ca.name, render: (ca) => (
                                     <span className="flex items-center gap-2 min-w-0">
-                                        {canOpenCa
-                                            ? <Link to={`/authorities/manage/${encodeURIComponent(ca.id)}`} className="text-ink truncate hover:underline" title={ca.name}>{ca.name}</Link>
-                                            : <span className="text-ink truncate" title={ca.name}>{ca.name}</span>}
-                                        {caTags(ca).map((tag) => <Tag key={tag} label={tag} />)}
+                                        <span className="text-ink truncate" title={ca.name}>{ca.name}</span>
+                                        {!ca.enabled && <Tag label="Disabled" />}
                                     </span>
                                 ) },
-                                { key: 'key', header: 'Key', card: 'fact', defaultWidth: 200, grow: false, sortable: true, exportValue: (ca) => algorithmLabel(ca.keyAlgorithm, ca), render: (ca) => <span className="text-ink truncate" title={ca.keyAlgorithm ?? ''}>{algorithmLabel(ca.keyAlgorithm, ca)}</span> },
-                                { key: 'family', header: 'Family', card: 'status', defaultWidth: 120, grow: false, truncate: false, sortable: true, exportValue: (ca) => familyLabel(ca.family), render: (ca) => <Tag label={familyLabel(ca.family)} /> },
-                                { key: 'signedBy', header: 'Signed With', defaultWidth: 180, grow: false, sortable: true, exportValue: (ca) => algorithmLabel(ca.signedByAlgorithm), render: (ca) => <span className="text-ink-muted truncate" title={familyLabel(ca.signedByFamily)}>{algorithmLabel(ca.signedByAlgorithm)}</span> },
-                                { key: 'expires', header: 'Expires', card: 'fact', defaultWidth: 130, grow: false, sortable: true, sortValue: (ca) => (ca.notAfter ? new Date(ca.notAfter) : null), exportValue: (ca) => formatLocalDay(ca.notAfter), render: (ca) => <span className={`whitespace-nowrap ${caLongLivedClassical(ca, threeYearsFrom) ? 'text-warn font-semibold' : 'text-ink-muted'}`}>{formatLocalDay(ca.notAfter)}</span> },
-                                { key: 'live', header: 'Live Certificates', defaultWidth: 190, grow: false, align: 'right', sortable: true, sortValue: (ca) => ca.liveCertificates, exportValue: (ca) => ca.liveCertificates, render: (ca) => count(ca.liveCertificates) },
-                            ] as DataTableColumn<ReadinessCa>[]}
+                                { key: 'scope', header: 'Scope', defaultWidth: 150, grow: false, sortable: true, exportValue: (ca) => ca.scope, render: (ca) => <span className="text-ink-muted truncate">{ca.scope}</span> },
+                                { key: 'why', header: 'Why It Stops', card: 'status', defaultWidth: 260, grow: false, truncate: false, exportValue: (ca) => pqcOnlyStoppedReason(ca), render: (ca) => <span className="text-ink-muted whitespace-normal">{pqcOnlyStoppedReason(ca)}</span> },
+                                { key: 'key', header: 'Key', defaultWidth: 160, grow: false, exportValue: (ca) => ca.key, render: (ca) => <span className="text-ink truncate">{ca.key}</span> },
+                                { key: 'live', header: 'Live Certificates', card: 'fact', defaultWidth: 190, grow: false, align: 'right', sortable: true, sortValue: (ca) => ca.liveCertificates, exportValue: (ca) => ca.liveCertificates, render: (ca) => count(ca.liveCertificates) },
+                                { key: 'last', header: 'Last Expiry', defaultWidth: 140, grow: false, sortable: true, sortValue: (ca) => (ca.lastExpiry ? new Date(ca.lastExpiry) : null), exportValue: (ca) => formatLocalDay(ca.lastExpiry), render: (ca) => <span className="text-ink-muted whitespace-nowrap">{formatLocalDay(ca.lastExpiry)}</span> },
+                                { key: 'responder', header: 'OCSP Responder Expires', defaultWidth: 220, grow: false, sortable: true, sortValue: (ca) => (ca.ocspResponderNotAfter ? new Date(ca.ocspResponderNotAfter) : null), exportValue: (ca) => formatLocalDay(ca.ocspResponderNotAfter), render: (ca) => <span className="text-ink-muted whitespace-nowrap">{formatLocalDay(ca.ocspResponderNotAfter)}</span> },
+                            ] as DataTableColumn<PqcOnlyStoppedRow>[])}
                         />
-                    </Section>
-                )}
-
-                {lines.certificates ? <OneLine id={PQ_ANCHORS.certificates} title={TEXT.certificates.title} text={lines.certificates} /> : (
-                    <Section id={PQ_ANCHORS.certificates} title={TEXT.certificates.title} says={TEXT.certificates.says}>
-                        {/* The date counts only in this table (its last column is the certificates still valid after it), so it
-                            sits on the table's header beside the table's own tools, with its one hint line under it. */}
-                        <DataTable<KeySignerCounts>
-                            tableId="pq-readiness-certificates"
-                            rows={keySignerRows(report.certificates)}
-                            rowKey={(r) => `${r.algorithm}|${r.signedByAlgorithm}`}
+                    )}
+                    {pqcOnlyBreachRows(report.pqcOnly).length > 0 && (
+                        <DataTable<PqcOnlyBreachRow>
+                            tableId="pq-readiness-pqc-only-breaches" width="full"
+                            title={TEXT.pqcOnly.breachTitle}
+                            rows={pqcOnlyBreachRows(report.pqcOnly)}
+                            rowKey={(b) => b.key}
                             loading={loading}
-                            empty={TEXT.certificates.empty}
-                            columns={certificateColumns(reference)}
-                            headerControls={(
-                                <div className="flex flex-col gap-0.5">
-                                    <div className="flex items-center gap-2 flex-wrap">
-                                        <label htmlFor="pq-outlives" className="text-xs text-ink">{TEXT.dateLabel}</label>
-                                        <input
-                                            id="pq-outlives"
-                                            type="date"
-                                            value={outlives}
-                                            onChange={(e) => setOutlives(e.target.value)}
-                                            aria-describedby="pq-outlives-hint"
-                                            className="px-2 py-1 bg-raised border border-line-strong rounded text-xs text-ink focus:outline-none focus:border-accent"
-                                        />
-                                        {outlives && <button type="button" onClick={() => setOutlives('')} className="px-2.5 py-1 text-xs rounded border border-line-strong bg-raised text-ink hover:bg-hover transition-colors">Clear date</button>}
-                                    </div>
-                                    <FieldHint id="pq-outlives-hint">{dateHintLine(report.certificates)}</FieldHint>
+                            empty={TEXT.pqcOnly.breachEmpty}
+                            columns={track([
+                                { key: 'subject', header: 'Certificate', card: 'title', defaultWidth: 240, minWidth: 160, grow: false, exportValue: (b) => b.subject, render: (b) => <span className="text-ink truncate" title={b.subject}>{b.subject}</span> },
+                                { key: 'serial', header: 'Serial', defaultWidth: 200, grow: false, exportValue: (b) => b.serialNumber, render: (b) => <span className="data-mono text-ink-muted truncate">{b.serialNumber}</span> },
+                                { key: 'scope', header: 'Scope', defaultWidth: 150, grow: false, exportValue: (b) => b.scope, render: (b) => <span className="text-ink-muted truncate">{b.scope}</span> },
+                                { key: 'found', header: 'What Was Found', card: 'fact', defaultWidth: 420, minWidth: 240, grow: false, truncate: false, exportValue: (b) => b.description, render: (b) => <span className="text-ink-muted whitespace-normal">{b.description}</span> },
+                            ] as DataTableColumn<PqcOnlyBreachRow>[])}
+                        />
+                    )}
+                    <p className="text-xs text-ink-muted">{pqcOnlyBreachScanSentence(report.pqcOnly.breachScan)}</p>
+                    {/* One notice to a section: N13 above is it, so N11 is a plain sentence here. */}
+                    {report.pqcOnly.consoleCertificate && (
+                        <p className="text-xs text-ink-muted">{TEXT.pqcOnly.n11} {pqcOnlyConsoleCertificateText(report.pqcOnly.consoleCertificate)}</p>
+                    )}
+                </Section>
+            )],
+            ['cas', lines.cas ? <OneLine title={TEXT.cas.title} text={lines.cas} /> : (
+                <Section title={TEXT.cas.title} says={TEXT.cas.says}>
+                    <DataTable<ReadinessCa>
+                        tableId="pq-readiness-cas" width="full"
+                        rows={report.cas.items}
+                        rowKey={(ca) => ca.id}
+                        loading={loading}
+                        empty={TEXT.cas.empty}
+                        columns={track([
+                            { key: 'name', header: 'CA', card: 'title', defaultWidth: 280, minWidth: 180, grow: false, truncate: false, sortable: true, sortValue: (ca) => ca.name, exportValue: (ca) => ca.name, render: (ca) => (
+                                <span className="flex items-center gap-2 min-w-0">
+                                    {canOpenCa
+                                        ? <Link to={`/authorities/manage/${encodeURIComponent(ca.id)}`} className="text-ink truncate hover:underline" title={ca.name}>{ca.name}</Link>
+                                        : <span className="text-ink truncate" title={ca.name}>{ca.name}</span>}
+                                    {caTags(ca).map((tag) => <Tag key={tag} label={tag} />)}
+                                </span>
+                            ) },
+                            { key: 'key', header: 'Key', card: 'fact', defaultWidth: 200, grow: false, sortable: true, exportValue: (ca) => algorithmLabel(ca.keyAlgorithm, ca), render: (ca) => <span className="text-ink truncate" title={ca.keyAlgorithm ?? ''}>{algorithmLabel(ca.keyAlgorithm, ca)}</span> },
+                            { key: 'family', header: 'Family', card: 'status', defaultWidth: 120, grow: false, truncate: false, sortable: true, exportValue: (ca) => familyLabel(ca.family), render: (ca) => <Tag label={familyLabel(ca.family)} /> },
+                            { key: 'signedBy', header: 'Signed With', defaultWidth: 180, grow: false, sortable: true, exportValue: (ca) => algorithmLabel(ca.signedByAlgorithm), render: (ca) => <span className="text-ink-muted truncate" title={familyLabel(ca.signedByFamily)}>{algorithmLabel(ca.signedByAlgorithm)}</span> },
+                            { key: 'expires', header: 'Expires', card: 'fact', defaultWidth: 130, grow: false, sortable: true, sortValue: (ca) => (ca.notAfter ? new Date(ca.notAfter) : null), exportValue: (ca) => formatLocalDay(ca.notAfter), render: (ca) => <span className={`whitespace-nowrap ${caLongLivedClassical(ca, threeYearsFrom) ? 'text-warn font-semibold' : 'text-ink-muted'}`}>{formatLocalDay(ca.notAfter)}</span> },
+                            { key: 'live', header: 'Live Certificates', defaultWidth: 190, grow: false, align: 'right', sortable: true, sortValue: (ca) => ca.liveCertificates, exportValue: (ca) => ca.liveCertificates, render: (ca) => count(ca.liveCertificates) },
+                        ] as DataTableColumn<ReadinessCa>[])}
+                    />
+                </Section>
+            )],
+            ['certificates', lines.certificates ? <OneLine id={PQ_ANCHORS.certificates} title={TEXT.certificates.title} text={lines.certificates} /> : (
+                <Section id={PQ_ANCHORS.certificates} title={TEXT.certificates.title} says={TEXT.certificates.says}>
+                    {/* The date counts only in this table (its last column is the certificates still valid after it), so it
+                        sits on the table's header beside the table's own tools, with its one hint line under it. */}
+                    <DataTable<KeySignerCounts>
+                        tableId="pq-readiness-certificates" width="full"
+                        rows={keySignerRows(report.certificates)}
+                        rowKey={(r) => `${r.algorithm}|${r.signedByAlgorithm}`}
+                        loading={loading}
+                        empty={TEXT.certificates.empty}
+                        columns={track(certificateColumns(reference))}
+                        headerControls={(
+                            <div className="flex flex-col gap-0.5">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                    <label htmlFor="pq-outlives" className="text-xs text-ink">{TEXT.dateLabel}</label>
+                                    <input
+                                        id="pq-outlives"
+                                        type="date"
+                                        value={outlives}
+                                        onChange={(e) => setOutlives(e.target.value)}
+                                        aria-describedby="pq-outlives-hint"
+                                        className="px-2 py-1 bg-raised border border-line-strong rounded text-xs text-ink focus:outline-none focus:border-accent"
+                                    />
+                                    {outlives && <button type="button" onClick={() => setOutlives('')} className="px-2.5 py-1 text-xs rounded border border-line-strong bg-raised text-ink hover:bg-hover transition-colors">Clear date</button>}
                                 </div>
-                            )}
-                        />
-                    </Section>
-                )}
-
-                {lines.policy ? (
-                    <OneLine title={TEXT.policy.title} text={lines.policy}>
-                        <Link to="/settings?tab=Certificates" className="text-xs text-accent-ink hover:underline">Certificate Policy in Settings</Link>
-                    </OneLine>
-                ) : (
-                    <Section title={TEXT.policy.title} says={TEXT.policy.says}>
-                        <DataTable<PolicyRule>
-                            tableId="pq-readiness-policy"
-                            rows={report.algorithmPolicy.rules}
-                            rowKey={(r) => `${r.kind}-${r.scope ?? 'all'}-${r.algorithm}-${r.date ?? ''}`}
-                            loading={loading}
-                            empty={TEXT.policy.empty}
-                            columns={[
-                                { key: 'rule', header: 'Rule', card: 'fact', defaultWidth: 110, grow: false, truncate: false, sortable: true, exportValue: (r) => policyRuleLabels(r).rule, render: (r) => <Tag label={policyRuleLabels(r).rule} /> },
-                                { key: 'algorithm', header: 'Algorithm', card: 'title', defaultWidth: 240, minWidth: 160, grow: false, sortable: true, exportValue: (r) => r.algorithm, render: (r) => <span className="data-mono text-ink truncate" title={r.algorithm}>{r.algorithm}</span> },
-                                { key: 'family', header: 'Family', card: 'status', defaultWidth: 120, grow: false, truncate: false, sortable: true, exportValue: (r) => familyLabel(r.family), render: (r) => <Tag label={familyLabel(r.family)} /> },
-                                { key: 'date', header: 'From', card: 'fact', defaultWidth: 130, grow: false, sortable: true, sortValue: (r) => (r.date ? new Date(r.date) : null), exportValue: (r) => policyRuleLabels(r).date, render: (r) => <span className="text-ink-muted whitespace-nowrap">{policyRuleLabels(r).date}</span> },
-                                { key: 'inEffect', header: 'Refused Now', defaultWidth: 140, grow: false, sortable: true, exportValue: (r) => policyRuleLabels(r).inEffect, render: (r) => <span className="text-ink-muted">{policyRuleLabels(r).inEffect}</span> },
-                                { key: 'after', header: 'Live Certificates After', defaultWidth: 240, grow: false, align: 'right', sortable: true, sortValue: (r) => r.liveCertificatesAfter ?? 0, exportValue: (r) => r.liveCertificatesAfter, render: (r) => count(r.liveCertificatesAfter, (r.liveCertificatesAfter ?? 0) > 0) },
-                            ] as DataTableColumn<PolicyRule>[]}
-                        />
-                        <p className={`text-xs text-ink-muted ${BLOCK_WIDTH}`}>{policySentence(report.algorithmPolicy)}</p>
-                    </Section>
-                )}
-
-                {report.storedKeys && (lines.storedKeys ? <OneLine id={PQ_ANCHORS.storedKeys} title={TEXT.storedKeys.title} text={lines.storedKeys} /> : (
-                    <Section id={PQ_ANCHORS.storedKeys} title={TEXT.storedKeys.title} says={TEXT.storedKeys.says}>
-                        <DataTable<CountRow>
-                            tableId="pq-readiness-stored-keys"
-                            rows={storedKeyRows(report.storedKeys)}
-                            rowKey={(r) => r.key}
-                            loading={loading}
-                            empty={TEXT.storedKeys.empty}
-                            columns={[
-                                { key: 'label', header: 'Stored Keys', card: 'title', defaultWidth: 280, minWidth: 180, grow: false, exportValue: (r) => r.label, render: (r) => <span className="text-ink">{r.label}</span> },
-                                { key: 'count', header: 'Count', card: 'fact', defaultWidth: 100, grow: false, align: 'right', exportValue: (r) => r.count, render: (r) => count(r.count, r.warn) },
-                            ] as DataTableColumn<CountRow>[]}
-                        />
-                    </Section>
-                ))}
-
-                {report.instanceKeys && (
-                    <Section id={PQ_ANCHORS.instanceKeys} title={TEXT.instanceKeys.title} says={TEXT.instanceKeys.says}>
-                        <DataTable<InstanceKeyRow>
-                            tableId="pq-readiness-instance-keys"
-                            rows={instanceKeyRows(report.instanceKeys.items)}
-                            rowKey={(k) => k.key}
-                            loading={loading}
-                            empty={TEXT.instanceKeys.empty}
-                            columns={[
-                                { key: 'name', header: 'Key', card: 'title', defaultWidth: 200, minWidth: 160, grow: false, exportValue: (k) => k.name, render: (k) => <span className="text-ink">{k.name}</span> },
-                                { key: 'algorithm', header: 'Algorithm', card: 'fact', defaultWidth: 170, grow: false, exportValue: (k) => instanceKeyAlgorithm(k), render: (k) => <span className="text-ink truncate">{instanceKeyAlgorithm(k)}</span> },
-                                { key: 'family', header: 'Family', card: 'status', defaultWidth: 120, grow: false, truncate: false, exportValue: (k) => familyLabel(k.family), render: (k) => <Tag label={familyLabel(k.family)} /> },
-                                { key: 'signedBy', header: 'Signed With', defaultWidth: 170, grow: false, exportValue: (k) => algorithmLabel(k.signedByAlgorithm), render: (k) => <span className="text-ink-muted truncate">{algorithmLabel(k.signedByAlgorithm)}</span> },
-                                { key: 'expires', header: 'Expires', defaultWidth: 130, grow: false, exportValue: (k) => formatLocalDay(k.notAfter), render: (k) => <span className="text-ink-muted whitespace-nowrap">{formatLocalDay(k.notAfter)}</span> },
-                                { key: 'inUse', header: 'In Use', defaultWidth: 90, grow: false, exportValue: (k) => (k.inUse ? 'Yes' : 'No'), render: (k) => <span className="text-ink-muted">{k.inUse ? 'Yes' : 'No'}</span> },
-                                { key: 'restsOnIt', header: 'What It Protects', defaultWidth: 360, minWidth: 240, grow: false, truncate: false, exportValue: (k) => k.restsOnIt, render: (k) => <span className="text-ink-muted whitespace-normal">{k.restsOnIt}</span> },
-                            ] as DataTableColumn<InstanceKeyRow>[]}
-                        />
-                        <p className={`text-xs text-ink-muted ${BLOCK_WIDTH}`}>{sealedSecretsSentence(report.instanceKeys.sealedSecrets)}</p>
-                    </Section>
-                )}
-
-                {/* SSH CA keys only when there are some: an empty section has nothing to say. */}
-                {!lines.ssh && (
-                    <Section title={TEXT.ssh.title} says={TEXT.ssh.says}>
-                        <DataTable<SshKeyType>
-                            tableId="pq-readiness-ssh"
-                            rows={report.sshCas.items}
-                            rowKey={(k) => `${k.keyType}-${k.algorithm}`}
-                            loading={loading}
-                            empty={TEXT.ssh.empty}
-                            columns={[
-                                { key: 'keyType', header: 'Key Type', card: 'title', defaultWidth: 220, minWidth: 160, grow: false, sortable: true, exportValue: (k) => k.keyType, render: (k) => <span className="data-mono text-ink truncate">{k.keyType}</span> },
-                                { key: 'algorithm', header: 'Algorithm', card: 'fact', defaultWidth: 160, grow: false, sortable: true, exportValue: (k) => k.algorithm, render: (k) => <span className="text-ink">{k.algorithm}</span> },
-                                { key: 'family', header: 'Family', card: 'status', defaultWidth: 120, grow: false, truncate: false, exportValue: (k) => familyLabel(k.family), render: (k) => <Tag label={familyLabel(k.family)} /> },
-                                { key: 'count', header: 'Keys', card: 'fact', defaultWidth: 90, grow: false, align: 'right', sortable: true, sortValue: (k) => k.count, exportValue: (k) => k.count, render: (k) => count(k.count) },
-                                { key: 'enabled', header: 'Enabled', defaultWidth: 110, grow: false, align: 'right', sortable: true, sortValue: (k) => k.enabled, exportValue: (k) => k.enabled, render: (k) => count(k.enabled) },
-                            ] as DataTableColumn<SshKeyType>[]}
-                        />
-                    </Section>
-                )}
-
-                {/* The same list on every install, so it starts folded to its one line; the verdict's link unfolds it. */}
-                <div id={PQ_ANCHORS.protocols} className={`${BLOCK_WIDTH} bg-raised border border-line rounded-lg overflow-hidden scroll-mt-4`}>
+                                <FieldHint id="pq-outlives-hint">{dateHintLine(report.certificates)}</FieldHint>
+                            </div>
+                        )}
+                    />
+                </Section>
+            )],
+            ['policy', lines.policy ? (
+                <OneLine title={TEXT.policy.title} text={lines.policy}>
+                    <Link to="/settings?tab=Certificates" className="text-xs text-accent-ink hover:underline">Certificate Policy in Settings</Link>
+                </OneLine>
+            ) : (
+                <Section title={TEXT.policy.title} says={TEXT.policy.says}>
+                    <DataTable<PolicyRule>
+                        tableId="pq-readiness-policy" width="full"
+                        rows={report.algorithmPolicy.rules}
+                        rowKey={(r) => `${r.kind}-${r.scope ?? 'all'}-${r.algorithm}-${r.date ?? ''}`}
+                        loading={loading}
+                        empty={TEXT.policy.empty}
+                        columns={track([
+                            { key: 'rule', header: 'Rule', card: 'fact', defaultWidth: 110, grow: false, truncate: false, sortable: true, exportValue: (r) => policyRuleLabels(r).rule, render: (r) => <Tag label={policyRuleLabels(r).rule} /> },
+                            { key: 'algorithm', header: 'Algorithm', card: 'title', defaultWidth: 240, minWidth: 160, grow: false, sortable: true, exportValue: (r) => r.algorithm, render: (r) => <span className="data-mono text-ink truncate" title={r.algorithm}>{r.algorithm}</span> },
+                            { key: 'family', header: 'Family', card: 'status', defaultWidth: 120, grow: false, truncate: false, sortable: true, exportValue: (r) => familyLabel(r.family), render: (r) => <Tag label={familyLabel(r.family)} /> },
+                            { key: 'date', header: 'From', card: 'fact', defaultWidth: 130, grow: false, sortable: true, sortValue: (r) => (r.date ? new Date(r.date) : null), exportValue: (r) => policyRuleLabels(r).date, render: (r) => <span className="text-ink-muted whitespace-nowrap">{policyRuleLabels(r).date}</span> },
+                            { key: 'inEffect', header: 'Refused Now', defaultWidth: 140, grow: false, sortable: true, exportValue: (r) => policyRuleLabels(r).inEffect, render: (r) => <span className="text-ink-muted">{policyRuleLabels(r).inEffect}</span> },
+                            { key: 'after', header: 'Live Certificates After', defaultWidth: 240, grow: false, align: 'right', sortable: true, sortValue: (r) => r.liveCertificatesAfter ?? 0, exportValue: (r) => r.liveCertificatesAfter, render: (r) => count(r.liveCertificatesAfter, (r.liveCertificatesAfter ?? 0) > 0) },
+                        ] as DataTableColumn<PolicyRule>[])}
+                    />
+                    <p className="text-xs text-ink-muted">{policySentence(report.algorithmPolicy)}</p>
+                </Section>
+            )],
+            ['stored-keys', report.storedKeys && (lines.storedKeys ? <OneLine id={PQ_ANCHORS.storedKeys} title={TEXT.storedKeys.title} text={lines.storedKeys} /> : (
+                <Section id={PQ_ANCHORS.storedKeys} title={TEXT.storedKeys.title} says={TEXT.storedKeys.says}>
+                    <DataTable<CountRow>
+                        tableId="pq-readiness-stored-keys" width="full"
+                        rows={storedKeyRows(report.storedKeys)}
+                        rowKey={(r) => r.key}
+                        loading={loading}
+                        empty={TEXT.storedKeys.empty}
+                        columns={track([
+                            { key: 'label', header: 'Stored Keys', card: 'title', defaultWidth: 280, minWidth: 180, grow: false, exportValue: (r) => r.label, render: (r) => <span className="text-ink">{r.label}</span> },
+                            { key: 'count', header: 'Count', card: 'fact', defaultWidth: 100, grow: false, align: 'right', exportValue: (r) => r.count, render: (r) => count(r.count, r.warn) },
+                        ] as DataTableColumn<CountRow>[])}
+                    />
+                </Section>
+            ))],
+            ['instance-keys', report.instanceKeys && (
+                <Section id={PQ_ANCHORS.instanceKeys} title={TEXT.instanceKeys.title} says={TEXT.instanceKeys.says}>
+                    <DataTable<InstanceKeyRow>
+                        tableId="pq-readiness-instance-keys" width="full"
+                        rows={instanceKeyRows(report.instanceKeys.items)}
+                        rowKey={(k) => k.key}
+                        loading={loading}
+                        empty={TEXT.instanceKeys.empty}
+                        columns={track([
+                            { key: 'name', header: 'Key', card: 'title', defaultWidth: 200, minWidth: 160, grow: false, exportValue: (k) => k.name, render: (k) => <span className="text-ink">{k.name}</span> },
+                            { key: 'algorithm', header: 'Algorithm', card: 'fact', defaultWidth: 170, grow: false, exportValue: (k) => instanceKeyAlgorithm(k), render: (k) => <span className="text-ink truncate">{instanceKeyAlgorithm(k)}</span> },
+                            { key: 'family', header: 'Family', card: 'status', defaultWidth: 120, grow: false, truncate: false, exportValue: (k) => familyLabel(k.family), render: (k) => <Tag label={familyLabel(k.family)} /> },
+                            { key: 'signedBy', header: 'Signed With', defaultWidth: 170, grow: false, exportValue: (k) => algorithmLabel(k.signedByAlgorithm), render: (k) => <span className="text-ink-muted truncate">{algorithmLabel(k.signedByAlgorithm)}</span> },
+                            { key: 'expires', header: 'Expires', defaultWidth: 130, grow: false, exportValue: (k) => formatLocalDay(k.notAfter), render: (k) => <span className="text-ink-muted whitespace-nowrap">{formatLocalDay(k.notAfter)}</span> },
+                            { key: 'inUse', header: 'In Use', defaultWidth: 90, grow: false, exportValue: (k) => (k.inUse ? 'Yes' : 'No'), render: (k) => <span className="text-ink-muted">{k.inUse ? 'Yes' : 'No'}</span> },
+                        ] as DataTableColumn<InstanceKeyRow>[], true)}
+                        // What a key protects is a paragraph: it reads in the row's details, not in a column.
+                        renderExpanded={(k) => (
+                            <div className="max-w-3xl">
+                                <span className="text-xs font-semibold text-ink-muted">What it protects</span>
+                                <p className="text-sm text-ink mt-1">{k.restsOnIt}</p>
+                            </div>
+                        )}
+                    />
+                    <p className="text-xs text-ink-muted">{sealedSecretsSentence(report.instanceKeys.sealedSecrets)}</p>
+                </Section>
+            )],
+            // SSH CA keys only when there are some: an empty section has nothing to say.
+            ['ssh', !lines.ssh && (
+                <Section title={TEXT.ssh.title} says={TEXT.ssh.says}>
+                    <DataTable<SshKeyType>
+                        tableId="pq-readiness-ssh" width="full"
+                        rows={report.sshCas.items}
+                        rowKey={(k) => `${k.keyType}-${k.algorithm}`}
+                        loading={loading}
+                        empty={TEXT.ssh.empty}
+                        columns={track([
+                            { key: 'keyType', header: 'Key Type', card: 'title', defaultWidth: 220, minWidth: 160, grow: false, sortable: true, exportValue: (k) => k.keyType, render: (k) => <span className="data-mono text-ink truncate">{k.keyType}</span> },
+                            { key: 'algorithm', header: 'Algorithm', card: 'fact', defaultWidth: 160, grow: false, sortable: true, exportValue: (k) => k.algorithm, render: (k) => <span className="text-ink">{k.algorithm}</span> },
+                            { key: 'family', header: 'Family', card: 'status', defaultWidth: 120, grow: false, truncate: false, exportValue: (k) => familyLabel(k.family), render: (k) => <Tag label={familyLabel(k.family)} /> },
+                            { key: 'count', header: 'Keys', card: 'fact', defaultWidth: 90, grow: false, align: 'right', sortable: true, sortValue: (k) => k.count, exportValue: (k) => k.count, render: (k) => count(k.count) },
+                            { key: 'enabled', header: 'Enabled', defaultWidth: 110, grow: false, align: 'right', sortable: true, sortValue: (k) => k.enabled, exportValue: (k) => k.enabled, render: (k) => count(k.enabled) },
+                        ] as DataTableColumn<SshKeyType>[])}
+                    />
+                </Section>
+            )],
+            // The same list on every install, so it starts folded to its one line; the verdict's link unfolds it.
+            ['protocols', (
+                <div id={PQ_ANCHORS.protocols} className={`bg-raised border border-line rounded-lg overflow-hidden scroll-mt-4`}>
                     <button type="button" onClick={() => setProtocolsOpen(!protocolsOpen)} aria-expanded={protocolsOpen}
                         className="w-full px-4 py-3 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-left hover:bg-hover transition-colors">
                         <span className="text-ink-muted text-xs"><Chevron open={protocolsOpen} className="w-3 h-3" /></span>
@@ -410,7 +409,7 @@ const PostQuantumReadiness: React.FC = () => {
                         <div className="p-4 border-t border-line space-y-3">
                             <p className="text-xs text-ink-muted">{TEXT.protocols.says}</p>
                             <DataTable<ReadinessProtocol>
-                                tableId="pq-readiness-protocols"
+                                tableId="pq-readiness-protocols" width="full"
                                 rows={report.protocols.items}
                                 rowKey={(p) => p.key}
                                 loading={loading}
@@ -425,9 +424,28 @@ const PostQuantumReadiness: React.FC = () => {
                         </div>
                     )}
                 </div>
+            )],
+            ['counted', <p className="text-[11px] text-ink-muted">{countedLine(report.generatedAt)}</p>],
+        );
+    }
+    // The verdict, the notices and the figures are the header, at the top with the title; each topic
+    // after them is a card of the column's width, in the page's order (postQuantumLayout.ts).
+    const shown = blocks.filter(([, node]) => !!node);
+    const inHeader = (id: string) => PQ_HEADER_BLOCKS.includes(id) || id.startsWith('breach-');
+    const top = shown.filter(([id]) => inHeader(id));
+    const topics = shown.filter(([id]) => !inHeader(id));
+    const cards = postQuantumCards(topics.map(([id]) => id), Math.max(...asks)).map((c, i) => ({ ...c, content: topics[i][1] }));
 
-                <p className="text-[11px] text-ink-muted">{countedLine(report.generatedAt)}</p>
-            </>)}
+    return (
+        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
+            <CardLayout header={(<>
+                <div>
+                    <h1 className="text-xl font-semibold text-ink">{TEXT.title}</h1>
+                    <p className="text-sm text-ink-muted mt-1">{pageIntro(wide)}</p>
+                </div>
+                {error && <InlineNotice notice={error} />}
+                {top.map(([id, node]) => <React.Fragment key={id}>{node}</React.Fragment>)}
+            </>)} cards={cards} />
         </div>
     );
 };

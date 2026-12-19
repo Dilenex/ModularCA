@@ -148,7 +148,7 @@ const RevokedSerialsPanel: React.FC<{ caId: string; caName: string }> = ({ caId,
             {rows.length > 0 && (
                 <div className="overflow-x-auto">
                     <DataTable<RevokedSerialRow>
-                        tableId="ca-revoked-serials"
+                        tableId="ca-revoked-serials" width="full"
                         rows={rows}
                         rowKey={(r) => r.id}
                         empty="No serial is recorded as revoked without its certificate"

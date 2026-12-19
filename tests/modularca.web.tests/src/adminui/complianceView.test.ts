@@ -128,7 +128,8 @@ describe('the Compliance page', () => {
     const page = source('modularca.adminui/src/pages/Compliance.tsx');
 
     it('shows the findings first: the last scan, the tiles, the states and filters, the table, then the certificate line', () => {
-        const order = ['lastScanLine(summary?.scan)', 'label="Critical"', 'label="Accepted"', 'FINDING_STATES.map', '<DataTable<ComplianceFinding>', 'inScopeSentence(summary)'];
+        // The states and filters are the table's `above` row, so they are written inside its tag.
+        const order = ['lastScanLine(summary?.scan)', 'label="Critical"', 'label="Accepted"', '<DataTable<ComplianceFinding>', 'above={(', 'FINDING_STATES.map', 'tableId="compliance-findings"', 'inScopeSentence(summary)'];
         const at = order.map((marker) => page.indexOf(marker));
         expect(at.every((i) => i >= 0)).toBe(true);
         expect([...at].sort((a, b) => a - b)).toEqual(at);

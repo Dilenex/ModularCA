@@ -28,6 +28,9 @@ import SearchPickList from '../components/SearchPickList';
 import AccountActions from '../components/AccountActions';
 import TemporaryPasswordModal from '../components/TemporaryPasswordModal';
 import type { PickOption } from '../components/pickList';
+import { USER_COLUMN_SIZES, USERS_BLOCK_SETS } from './listPageLayout';
+import { TablePage } from '@shared/components/TablePage';
+import { tableAskWidth } from '@shared/tableTracks';
 
 const emptyForm = {
     username: '', email: '', firstName: '', lastName: '', password: '',
@@ -189,46 +192,49 @@ const Users: React.FC = () => {
     const statusLabel = (u: UserEntityDto) => (u.isLocked ? 'Locked' : lockedOut(u, now) ? 'Locked out' : u.isActive === false ? 'Disabled' : 'Active');
 
     const columns: DataTableColumn<UserEntityDto>[] = [
-        { key: 'status', header: 'Status', card: 'status', defaultWidth: 110, truncate: false, exportValue: statusLabel,
+        { key: 'status', header: 'Status', ...USER_COLUMN_SIZES.status, card: 'status', truncate: false, exportValue: statusLabel,
             render: (u) => <StatusBadge status={userStatus(u, now)} label={statusLabel(u)} /> },
-        { key: 'username', header: 'Username', card: 'title', defaultWidth: 160, minWidth: 120, truncate: false, exportValue: (u) => u.username,
+        { key: 'username', header: 'Username', ...USER_COLUMN_SIZES.username, card: 'title', truncate: false, exportValue: (u) => u.username,
             render: (u) => <span className="text-ink font-medium truncate">{u.username}</span> },
-        { key: 'fullName', header: 'Full name', card: 'fact', defaultWidth: 170, grow: false, exportValue: (u) => fullName(u), render: (u) => <span className="text-xs text-ink truncate">{fullName(u)}</span> },
-        { key: 'email', header: 'Email', card: 'fact', defaultWidth: 200, grow: false, exportValue: (u) => u.email || '', render: (u) => <span className="text-xs text-ink-muted truncate">{u.email || '-'}</span> },
+        { key: 'fullName', header: 'Full name', ...USER_COLUMN_SIZES.fullName, card: 'fact', exportValue: (u) => fullName(u), render: (u) => <span className="text-xs text-ink truncate">{fullName(u)}</span> },
+        { key: 'email', header: 'Email', ...USER_COLUMN_SIZES.email, card: 'fact', exportValue: (u) => u.email || '', render: (u) => <span className="text-xs text-ink-muted truncate">{u.email || '-'}</span> },
         {
-            key: 'groups', header: 'Groups', defaultWidth: 100,
+            key: 'groups', header: 'Groups', ...USER_COLUMN_SIZES.groups,
             exportValue: (u) => groupNames(u).join(', '), sortValue: (u) => groupNames(u).length,
             render: (u) => <span className={`text-xs ${groupNames(u).length ? 'text-ink' : 'text-ink-muted'}`}>{groupCountText(groupNames(u).length)}</span>,
         },
-        { key: 'mfa', header: '2nd factor', headerTitle: 'Second factor', defaultWidth: 110, exportValue: mfaText, render: (u) => <span className="text-xs text-ink">{mfaText(u)}</span> },
-        { key: 'passwordSource', header: 'Password source', defaultWidth: 130, defaultHidden: true, exportValue: (u) => PASSWORD_SOURCE_TEXT[accountPasswordSource(u)].label,
+        { key: 'mfa', header: '2nd factor', ...USER_COLUMN_SIZES.mfa, headerTitle: 'Second factor', exportValue: mfaText, render: (u) => <span className="text-xs text-ink">{mfaText(u)}</span> },
+        { key: 'passwordSource', header: 'Password source', ...USER_COLUMN_SIZES.passwordSource, exportValue: (u) => PASSWORD_SOURCE_TEXT[accountPasswordSource(u)].label,
             render: (u) => <span className="text-xs text-ink">{PASSWORD_SOURCE_TEXT[accountPasswordSource(u)].label}</span> },
-        { key: 'passwordExpires', header: 'Password expires', dateTime: true, defaultWidth: 160, exportValue: (u) => passwordExpiryText(u, now, (d) => listDate(d, now)),
+        { key: 'passwordExpires', header: 'Password expires', ...USER_COLUMN_SIZES.passwordExpires, exportValue: (u) => passwordExpiryText(u, now, (d) => listDate(d, now)),
             render: (u) => <span className="text-xs text-ink-muted">{passwordExpiryText(u, now, (d) => listDate(d, now))}</span> },
-        { key: 'lastLogin', header: 'Last sign-in', card: 'fact', defaultWidth: 140, dateTime: true, exportValue: (u) => u.lastLoginAt || '',
+        { key: 'lastLogin', header: 'Last sign-in', ...USER_COLUMN_SIZES.lastLogin, card: 'fact', exportValue: (u) => u.lastLoginAt || '',
             render: (u) => <span className="text-xs text-ink-muted">{u.lastLoginAt ? listDate(u.lastLoginAt, now) : 'Never'}</span> },
     ];
 
     const setF = (patch: Partial<UserFilter>) => setFilter((f) => ({ ...f, ...patch }));
 
+    // Each tab is one table card, centered with the heading and the tabs above it (TablePage), all three in one block.
+    const header = (<>
+            <h1 className="text-xl font-semibold text-ink">Users</h1>
+            <div className="tab-strip" role="tablist" aria-label="Accounts to show">
+                {([['people', 'People'], ['service', 'Service identities'], ['deleted', 'Deleted']] as const).map(([k, label]) => (
+                    <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
+                        className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 ${tab === k ? 'border-accent text-accent-ink' : 'border-transparent text-ink-muted hover:text-ink'}`}>
+                        {label}
+                    </button>
+                ))}
+            </div>
+    </>);
+
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <div className="flex items-center gap-4 flex-wrap">
-                <h1 className="text-xl font-semibold text-ink">Users</h1>
-                <div className="flex gap-1 border-b border-line">
-                    {([['people', 'People'], ['service', 'Service identities'], ['deleted', 'Deleted']] as const).map(([k, label]) => (
-                        <button key={k} onClick={() => setTab(k)}
-                            className={`px-3 py-1.5 text-sm font-medium border-b-2 -mb-px transition-colors ${tab === k ? 'border-accent text-accent-ink' : 'border-transparent text-ink-muted hover:text-ink'}`}>
-                            {label}
-                        </button>
-                    ))}
-                </div>
-            </div>
+            {tab === 'service' && <ServiceIdentitiesPanel header={header} />}
+            {tab === 'deleted' && <DeletedAccountsPanel header={header} />}
 
-            {tab === 'service' && <ServiceIdentitiesPanel />}
-            {tab === 'deleted' && <DeletedAccountsPanel />}
-
-            {tab === 'people' && (<>
+            {tab === 'people' && (
+                <TablePage ask={tableAskWidth(columns, { open: true })} blockSets={USERS_BLOCK_SETS} header={(<>
+                {header}
                 {showCreate && (
                     <form onSubmit={handleCreate} className="bg-raised border border-line rounded-lg p-4 space-y-3 max-w-3xl">
                         <h3 className="text-sm font-semibold text-ink">New user</h3>
@@ -297,38 +303,40 @@ const Users: React.FC = () => {
                         </div>
                     </form>
                 )}
-
-                <FilterBar>
-                    <FilterField label="Search" grow>
-                        <input type="text" placeholder="Username or email" value={filter.search} onChange={(e) => setF({ search: e.target.value })} className={filterControlClass} />
-                    </FilterField>
-                    <FilterField label="Status">
-                        <select value={filter.status} onChange={(e) => setF({ status: e.target.value })} className={filterControlClass}>
-                            <option value="">Any</option>
-                            <option value="active">Active</option>
-                            <option value="locked">Locked or locked out</option>
-                            <option value="disabled">Disabled</option>
-                        </select>
-                    </FilterField>
-                    <FilterField label="Signed in">
-                        <select value={filter.signIn} onChange={(e) => setF({ signIn: e.target.value })} className={filterControlClass}>
-                            <option value="">Any</option>
-                            <option value="never">Never</option>
-                            <option value="90">Not in the last 90 days</option>
-                        </select>
-                    </FilterField>
-                    <FilterField label="Group">
-                        <select value={filter.groupId} onChange={(e) => setF({ groupId: e.target.value })} className={filterControlClass}>
-                            <option value="">Any</option>
-                            {allGroups.map((g: any) => <option key={g.id} value={g.id}>{g.displayName || g.name}</option>)}
-                        </select>
-                    </FilterField>
-                    {(filter.search || filter.status || filter.signIn || filter.groupId) && (
-                        <button onClick={() => setFilter({ search: '', status: '', signIn: '', groupId: '' })} className="px-3 py-2 text-sm text-ink-muted hover:text-ink transition-colors">Clear filters</button>
-                    )}
-                </FilterBar>
-
+                </>)}>
                 <DataTable<UserEntityDto>
+                    width="full"
+                    above={(
+                        <FilterBar>
+                            <FilterField label="Search" grow>
+                                <input type="text" placeholder="Username or email" value={filter.search} onChange={(e) => setF({ search: e.target.value })} className={filterControlClass} />
+                            </FilterField>
+                            <FilterField label="Status">
+                                <select value={filter.status} onChange={(e) => setF({ status: e.target.value })} className={filterControlClass}>
+                                    <option value="">Any</option>
+                                    <option value="active">Active</option>
+                                    <option value="locked">Locked or locked out</option>
+                                    <option value="disabled">Disabled</option>
+                                </select>
+                            </FilterField>
+                            <FilterField label="Signed in">
+                                <select value={filter.signIn} onChange={(e) => setF({ signIn: e.target.value })} className={filterControlClass}>
+                                    <option value="">Any</option>
+                                    <option value="never">Never</option>
+                                    <option value="90">Not in the last 90 days</option>
+                                </select>
+                            </FilterField>
+                            <FilterField label="Group">
+                                <select value={filter.groupId} onChange={(e) => setF({ groupId: e.target.value })} className={filterControlClass}>
+                                    <option value="">Any</option>
+                                    {allGroups.map((g: any) => <option key={g.id} value={g.id}>{g.displayName || g.name}</option>)}
+                                </select>
+                            </FilterField>
+                            {(filter.search || filter.status || filter.signIn || filter.groupId) && (
+                                <button onClick={() => setFilter({ search: '', status: '', signIn: '', groupId: '' })} className="px-3 py-2 text-sm text-ink-muted hover:text-ink transition-colors">Clear filters</button>
+                            )}
+                        </FilterBar>
+                    )}
                     tableId="users"
                     toolbarAction={<NewButton what="user" open={showCreate} onClick={openCreate} />}
                     title="Users"
@@ -344,7 +352,8 @@ const Users: React.FC = () => {
                     drawerTitle={(u) => u.username}
                     detailPath={(u) => `/users/${u.id}`}
                 />
-            </>)}
+                </TablePage>
+            )}
 
             <TemporaryPasswordModal password={created?.password ?? null} username={created?.username} reason="created" onClose={() => setCreated(null)} />
         </div>

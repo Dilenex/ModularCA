@@ -39,6 +39,8 @@ import { CA_MANAGE } from '../gates';
 import { useStepUp } from '../components/StepUpMfaContext';
 import { listDate } from './listDisplay';
 import { requestProfileOptionLabel } from './requestProfileLabel';
+import { TablePage } from '@shared/components/TablePage';
+import { tableAskWidth } from '@shared/tableTracks';
 
 /** A stored restriction as the patterns the server reads from it, or null when unset. */
 function restrictionView(text: string | null | undefined, types: readonly TypedEntryType[]) {
@@ -446,6 +448,8 @@ const EnrollmentManagement: React.FC = () => {
 
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
+            {/* One table card, centered with the heading, the form and the new credential above it (TablePage). */}
+            <TablePage ask={tableAskWidth(record.columns, { open: true, tick: true })} header={(<>
             <h1 className="text-xl font-semibold text-ink">Enrollment Credentials</h1>
 
             {showCreate && (
@@ -646,8 +650,9 @@ const EnrollmentManagement: React.FC = () => {
             )}
 
             {created && <CreatedPanel created={created} onDone={() => setCreated(null)} />}
-
+            </>)}>
             <DataTable<any>
+                width="full"
                 tableId="enrollment-tokens"
                 toolbarAction={<NewButton what="enrollment credential" open={showCreate} onClick={() => (showCreate ? setShowCreate(false) : openCreate())} />}
                 title="Enrollment Credentials"
@@ -671,6 +676,7 @@ const EnrollmentManagement: React.FC = () => {
                 bulkActions={bulkActions}
                 exportFileName="enrollment-credentials"
             />
+            </TablePage>
 
             <ConfirmModal
                 isOpen={!!confirmBulk}

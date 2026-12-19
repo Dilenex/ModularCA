@@ -17,7 +17,12 @@
  * a `1fr` track sees any. Beside a blank spacer that costs nothing. Beside a flexible column it
  * starves that column, which sits at its minimum until every growing column is full; on the CA
  * page's certificate history that pushed the action buttons off the table's edge.
+ *
+ * The frame around the columns is not as wide as they are: it takes one of three steps of its
+ * container (`tableStep`), so tables on different pages line up on the same few edges.
  */
+
+import { NARROW_SCREEN_BELOW_PX } from './narrowScreen';
 
 /** Default width, in px, of a column that declares none. */
 export const DEFAULT_COLUMN_WIDTH = 120;
@@ -90,18 +95,10 @@ export const defaultColumnWidth = (column: TrackColumn): number => {
 };
 
 /**
- * Whether a table's frame is as wide as its columns rather than the whole width: as `fit` says,
- * and when it says nothing, whenever no column is flexible (a flexible column exists to take the
- * width, so its table spans it).
- */
-export const tableFits = (columns: readonly TrackColumn[], fit?: boolean): boolean =>
-    fit ?? !columns.some((c) => c.flex);
-
-/**
  * The width, in px, a table's columns take when there is room for all of them: a user-set width
  * as set, a column that may grow at its limit, any other at its default, a flexible one at its
- * minimum. `leading` is the width of the open and tick columns before them. A fitted frame is
- * never narrower than this while there is room, so it keeps its width while it loads or is empty.
+ * minimum. `leading` is the width of the open and tick columns before them. It is what
+ * `tableStep` must find room for.
  */
 export function tableFitWidth<C extends TrackColumn>(
     columns: readonly C[],
@@ -118,6 +115,75 @@ export function tableFitWidth<C extends TrackColumn>(
         width += !c.dateTime && columnGrows(c.grow, hasFlex) ? growLimit(base) : base;
     }
     return width;
+}
+
+/** Width, in px, of the leading column that opens a row (expand, drawer or page). */
+export const OPEN_COLUMN_WIDTH = 32;
+/** Width, in px, of the leading tick column of a selectable table. */
+export const TICK_COLUMN_WIDTH = 36;
+/** The table frame's left and right border, in px. */
+export const TABLE_BORDER_WIDTH = 2;
+
+/** What a table card adds around its columns. */
+export interface TableAskOptions {
+    /** Rows open something (expand, drawer, page or a click handler): the open column is shown. */
+    open?: boolean;
+    /** Rows can be ticked: the tick column is shown. */
+    tick?: boolean;
+}
+
+/**
+ * The width, in px, a table asks for as a Synergy card (cardLayout.ts): every column shown by
+ * default at its default width (a growing column too, not its GROWTH limit; a date-and-time
+ * column at least DATE_TIME_WIDTH; a flexible one at its minimum), plus the open and tick columns
+ * and the frame's border. Columns that start hidden are left out. Widths a reader set are not
+ * counted, so a card's ask, and with it the page's layout, is the same for every reader.
+ */
+export function tableAskWidth<C extends TrackColumn & { defaultHidden?: boolean }>(columns: readonly C[], options: TableAskOptions = {}): number {
+    let width = (options.open ? OPEN_COLUMN_WIDTH : 0) + (options.tick ? TICK_COLUMN_WIDTH : 0) + TABLE_BORDER_WIDTH;
+    for (const c of columns) {
+        if (c.defaultHidden) continue;
+        width += c.flex ? (c.minWidth ?? FLEX_MIN_WIDTH) : defaultColumnWidth(c);
+    }
+    return width;
+}
+
+/** A table frame's width as a share of its container: half, three quarters, or all of it. */
+export type TableStep = 'half' | 'threeQuarters' | 'full';
+
+/** The steps from narrowest to widest, with the share of the container each takes. */
+export const TABLE_STEPS: ReadonlyArray<{ step: TableStep; share: number }> = [
+    { step: 'half', share: 0.5 },
+    { step: 'threeQuarters', share: 0.75 },
+    { step: 'full', share: 1 },
+];
+
+/**
+ * How much room to spare a narrower step must leave before a table moves down to it. More than
+ * a scroll bar: a frame that narrows can make the page shorter, its scroll bar go, and its
+ * container wider by that much, which must not move the table back and forth.
+ */
+export const STEP_SLACK = 24;
+
+const rank = (step: TableStep): number => TABLE_STEPS.findIndex((s) => s.step === step);
+
+/**
+ * The frame step of a table whose columns need `neededWidth` px, in a container `containerWidth`
+ * px wide: the smallest step that holds the columns whole, or full when none does (the table
+ * then shrinks its growing columns and scrolls). A container under the phone width always gets
+ * full.
+ *
+ * `previous` is the step the table has now. A wider step is taken as soon as it is needed; a
+ * narrower one only with STEP_SLACK px to spare, so the step chosen at a width stays chosen when
+ * the frame taking it changes the container by a scroll bar.
+ */
+export function tableStep(neededWidth: number, containerWidth: number, previous?: TableStep): TableStep {
+    if (containerWidth < NARROW_SCREEN_BELOW_PX) return 'full';
+    const fits = TABLE_STEPS.find((s) => neededWidth <= s.share * containerWidth)?.step ?? 'full';
+    if (previous == null || rank(fits) >= rank(previous)) return fits;
+    if (containerWidth - STEP_SLACK < NARROW_SCREEN_BELOW_PX) return previous;
+    return TABLE_STEPS.slice(0, rank(previous))
+        .find((s) => neededWidth <= s.share * containerWidth - STEP_SLACK)?.step ?? previous;
 }
 
 /**

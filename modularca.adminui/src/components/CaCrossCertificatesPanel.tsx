@@ -182,7 +182,7 @@ const CaCrossCertificatesPanel: React.FC<{ ca: any; onChanged: () => void }> = (
             <p className={`rounded border p-3 text-xs max-w-3xl ${advisoryBox('notice').box} ${advisoryBox('notice').text}`}>{CROSS_CERTIFICATES_NOTICE}</p>
             {rows.length > 0 && (
                 <DataTable<CaCrossCertificateRow>
-                    tableId="ca-cross-certificates"
+                    tableId="ca-cross-certificates" width="full"
                     rows={rows}
                     rowKey={(r) => r.certificateId}
                     empty="No cross-certificate"

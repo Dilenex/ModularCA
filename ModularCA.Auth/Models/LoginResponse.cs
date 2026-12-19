@@ -17,5 +17,12 @@
         /// also set up TOTP or WebAuthn for step-up verification of destructive operations.
         /// </summary>
         public bool? MtlsOnlyWarning { get; set; }
+
+        /// <summary>
+        /// The idle timeout in force, in minutes (0 = none), so the console can run the idle timer
+        /// and sign out at the set time. Sent with every sign-in and every refresh, so a change to
+        /// the setting reaches a console within one access-token renewal.
+        /// </summary>
+        public int? IdleTimeoutMinutes { get; set; }
     }
 }

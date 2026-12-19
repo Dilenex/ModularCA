@@ -7,6 +7,7 @@
  * generated constant. Both were reconciled before this move.
  */
 import React, { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useAuthClient } from '../api/AuthClientContext';
 import { useStepUp } from '../components/StepUpMfaContext';
 import { useToast } from '@shared/context/ToastContext';
@@ -15,6 +16,9 @@ import { MySecurity } from './MySecurity';
 import { AccessBadgesPanel } from '../components/AccessBadgesPanel';
 import { StepUpOps } from '@shared/generated';
 import { actionButton } from '@shared/components/actionButtons';
+import { accountTabFrom, type AccountTab } from './accountTab';
+import { accountCards } from './accountLayout';
+import { CardLayout } from '@shared/components/CardLayout';
 
 const inputClass =
     'w-full px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink placeholder-ink-faint focus:outline-none focus:border-accent';
@@ -175,14 +179,28 @@ const GeneralTab: React.FC = () => {
     );
 };
 
-/* ─── Account page: General + Security tabs ─── */
+/**
+ * The My Account page: General, Security and Badges tabs, each one card on the card layout
+ * (accountLayout.ts), centered with the heading and tabs where it is narrower than the page. The
+ * address carries the tab (`?tab=security`, which the old security page's path redirects to);
+ * choosing a tab replaces it.
+ */
 export const AccountDetail: React.FC = () => {
-    const [tab, setTab] = useState<'general' | 'security' | 'badges'>('general');
+    const [params, setParams] = useSearchParams();
+    const tab = accountTabFrom(params);
+    const setTab = (key: AccountTab) => {
+        const next = new URLSearchParams(params);
+        if (key === 'general') next.delete('tab'); else next.set('tab', key);
+        setParams(next, { replace: true });
+    };
 
-    const tabBtn = (key: 'general' | 'security' | 'badges', label: string) => (
+    const tabBtn = (key: AccountTab, label: string) => (
         <button
+            type="button"
+            role="tab"
+            aria-selected={tab === key}
             onClick={() => setTab(key)}
-            className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
+            className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${
                 tab === key
                     ? 'border-accent text-accent-ink'
                     : 'border-transparent text-ink-muted hover:text-ink'
@@ -192,22 +210,26 @@ export const AccountDetail: React.FC = () => {
         </button>
     );
 
+    const content: Record<AccountTab, React.ReactNode> = {
+        general: <GeneralTab />,
+        security: <MySecurity embedded />,
+        badges: <AccessBadgesPanel basePath="/api/v1/account/badges" />,
+    };
+
     return (
-        <div className="p-6 max-w-3xl mx-auto space-y-6">
-            <div>
-                <h1 className="text-xl font-semibold text-ink">My Account</h1>
-                <p className="text-sm text-ink-muted mt-1">Manage your account details and security settings.</p>
-            </div>
+        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
+            <CardLayout header={(<>
+                <div>
+                    <h1 className="text-xl font-semibold text-ink">My Account</h1>
+                    <p className="text-sm text-ink-muted mt-1">Manage your account details and security settings.</p>
+                </div>
 
-            <div className="flex gap-1 border-b border-line">
-                {tabBtn('general', 'General')}
-                {tabBtn('security', 'Security')}
-                {tabBtn('badges', 'Badges')}
-            </div>
-
-            {tab === 'general' && <GeneralTab />}
-            {tab === 'security' && <MySecurity embedded />}
-            {tab === 'badges' && <AccessBadgesPanel basePath="/api/v1/account/badges" />}
+                <div className="tab-strip" role="tablist" aria-label="Account">
+                    {tabBtn('general', 'General')}
+                    {tabBtn('security', 'Security')}
+                    {tabBtn('badges', 'Badges')}
+                </div>
+            </>)} cards={accountCards(tab).map((c) => ({ ...c, content: content[tab] }))} />
         </div>
     );
 };

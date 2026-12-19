@@ -116,6 +116,14 @@ public static class AuditActionType
     /// the reason, the credential or certificate, and how many refresh tokens were revoked.
     /// </summary>
     public const string UserSessionsEnded = "UserSessionsEnded";
+    /// <summary>
+    /// A refresh token that had already been rotated was presented again (a replay, or the loser
+    /// of a concurrent rotation that got no second chance): its family was revoked and every
+    /// session of the account ended. Written as a failure, with the session family in the error
+    /// message; also raised as the security alert <c>RefreshTokenReuse</c>. A token revoked by a
+    /// logout or a credential change and presented again is not this: it stays <see cref="UserLoginFailed"/>.
+    /// </summary>
+    public const string RefreshTokenReuse = "RefreshTokenReuse";
 
     // MFA
     public const string MfaTokenInvalid = "MfaTokenInvalid";

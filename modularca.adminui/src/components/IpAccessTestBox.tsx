@@ -11,7 +11,7 @@ const CUSTOM = '__custom__';
 /**
  * Tests one address against one request path with the live rules, through
  * GET /api/v1/admin/whitelists/evaluate, which runs the matcher the middleware runs. Changes
- * nothing and is not audited.
+ * nothing and is not audited. Its fields go side by side when its card is wide enough.
  */
 export const IpAccessTestBox: React.FC<{
     defaultAddress?: string | null;
@@ -50,12 +50,12 @@ export const IpAccessTestBox: React.FC<{
     const verdict = answer ? evaluationText(answer) : null;
 
     return (
-        <div data-tour="ip-access-test" className="bg-raised border border-line rounded-lg p-4 space-y-3">
+        <div data-tour="ip-access-test" className="@container bg-raised border border-line rounded-lg p-4 space-y-3">
             <div>
                 <h2 className="text-sm font-semibold text-ink">Test an address</h2>
                 <p className="text-xs text-ink-muted mt-0.5">Runs the live rules for one address and one path, the way a request is checked. It changes nothing.</p>
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+            <div className="grid grid-cols-1 @2xl:grid-cols-3 gap-3 items-end">
                 <div>
                     <label htmlFor="ip-test-address" className={labelClass}>Address</label>
                     <input id="ip-test-address" type="text" value={address} onChange={(e) => setAddress(e.target.value)} placeholder="192.0.2.10 or 2001:db8::10"
@@ -74,7 +74,7 @@ export const IpAccessTestBox: React.FC<{
                         <input id="ip-test-path" type="text" value={customPath} onChange={(e) => setCustomPath(e.target.value)} placeholder="/acme/my-ca/directory"
                             autoComplete="off" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other" className={`${inputClass} font-mono`} />
                     </div>
-                ) : <div className="hidden md:block" />}
+                ) : <div className="hidden @2xl:block" />}
             </div>
             <div>
                 <button type="button" onClick={run} disabled={busy || !address.trim() || !path}

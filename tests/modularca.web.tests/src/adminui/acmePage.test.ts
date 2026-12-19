@@ -96,12 +96,13 @@ describe('the client address card', () => {
         expect(list.map((d) => d.caId)).toEqual(['a', 'b']);
     });
 
-    it('names each CA by its display name, half width, with a certbot command only where it works', () => {
+    it('names each CA by its display name, as wide as the header, with a certbot command only where it works', () => {
         const page = read('modularca.adminui/src/pages/AcmeManagement.tsx');
         expect(page).toContain('servingDirectories(all.directories)');
         expect(page).toContain('serving.map((d) =>');
         expect(page).toContain('serving.filter(offersCertbot)');
-        expect(page).toContain('`${cardClass} lg:w-1/2`');
+        expect(page).toContain('<section className={cardClass} aria-labelledby="acme-client-address">');
+        expect(page).not.toContain('lg:w-1/2');
         expect(page).not.toContain('d.caLabel ?');
         expect(page).toContain('d.stockClientsRefused && <FieldHint tone="warn">');
     });

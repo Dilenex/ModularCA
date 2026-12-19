@@ -374,6 +374,57 @@ public sealed class SettingsRuntimeTests : IDisposable
         Assert.Equal(revision, next.Snapshot.Revision);
     }
 
+    /// <summary>
+    /// The access-token lifetime stopped being a setting in 0.4.7. A row an earlier build stored
+    /// for it is not reported as unknown at every start: another role passes over it, the control
+    /// role clears it once with a record of why, and the store takes no new value for it.
+    /// </summary>
+    [Fact]
+    public async Task A_start_clears_the_retired_access_token_lifetime_once_and_reports_nothing()
+    {
+        await SettingsRuntime.ImportAsync(Store(), FromFile(), NoEnvironment);
+        await using (var seed = Db())
+        {
+            seed.Settings.Add(new ModularCA.Shared.Entities.SettingEntity
+            {
+                Key = RetiredSettingKeys.JwtExpirationMinutes, ValueJson = "20", Version = 1, Revision = 1, ActorName = "earlier", Source = "Import",
+            });
+            await seed.SaveChangesAsync();
+        }
+        var path = Path.Combine(_dir, "config.yaml");
+        ConfigYamlWriter.Write(path, new SystemConfig { Https = { Port = 9443 } });
+
+        var other = YamlConfigLoader.Load(path);
+        var otherReport = await SettingsRuntime.StartAsync(Store(), other, new SettingsPersistence(other, new EnvVarConfigOverlay(), path), NoEnvironment, mayMove: false);
+        Assert.Empty(otherReport.Load.Problems);
+        Assert.Empty(otherReport.SupersededCleared ?? []);
+        Assert.Empty((await Store().LoadAsync()).ApplyTo(new SystemConfig()));
+
+        var config = YamlConfigLoader.Load(path);
+        var report = await SettingsRuntime.StartAsync(Store(), config, new SettingsPersistence(config, new EnvVarConfigOverlay(), path), NoEnvironment, mayMove: true);
+        Assert.Equal([RetiredSettingKeys.JwtExpirationMinutes], report.SupersededCleared);
+        Assert.Empty(report.Load.Problems);
+        Assert.Null(report.Snapshot.Settings[RetiredSettingKeys.JwtExpirationMinutes].ValueJson);
+        var cleared = (await Store().HistoryAsync(RetiredSettingKeys.JwtExpirationMinutes))[0];
+        Assert.Equal((null, "Upgrade"), (cleared.ValueJson, cleared.Source));
+        Assert.Equal("JWT.ExpirationMinutes is no longer a setting; access tokens last 7 minutes.",
+            RetiredSettingKeys.Notice(RetiredSettingKeys.JwtExpirationMinutes));
+
+        var again = YamlConfigLoader.Load(path);
+        var next = await SettingsRuntime.StartAsync(Store(), again, new SettingsPersistence(again, new EnvVarConfigOverlay(), path), NoEnvironment, mayMove: true);
+        Assert.Equal(report.Snapshot.Revision, next.Snapshot.Revision);
+        Assert.Empty(next.SupersededCleared ?? []);
+        Assert.Empty(next.Load.Problems);
+
+        var refused = await Assert.ThrowsAsync<SettingsRefusedException>(() => Store().WriteAsync(new SettingsChange
+        {
+            Set = new Dictionary<string, System.Text.Json.Nodes.JsonNode?> { [RetiredSettingKeys.JwtExpirationMinutes] = System.Text.Json.Nodes.JsonValue.Create(30) },
+            Actor = Alice, Source = "Test",
+        }));
+        Assert.Equal(SettingsRefusal.UnknownKey, refused.Reason);
+        Assert.Null(SettingsCatalog.Find(RetiredSettingKeys.JwtExpirationMinutes));
+    }
+
     // ---- a whole start ------------------------------------------------------------------------
 
     private string WriteFullFile(SystemConfig config)

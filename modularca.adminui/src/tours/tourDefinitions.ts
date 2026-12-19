@@ -175,7 +175,7 @@ export const TOURS: Tour[] = [
             {
                 target: 'dashboard-cas',
                 title: 'CA Overview',
-                text: 'CA Overview lists up to eight of the certificate authorities in scope, each with its certificate count and whether it is enabled; the internal system signing CA is left out. View All leads to the Authorities page.',
+                text: 'CA Overview lists up to five of the certificate authorities in scope, each with its certificate count and whether it is enabled; the internal system signing CA is left out. View All leads to the Authorities page.',
             },
             {
                 target: 'dashboard-activity',

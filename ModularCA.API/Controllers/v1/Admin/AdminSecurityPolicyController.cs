@@ -104,10 +104,10 @@ public class AdminSecurityPolicyController(
     /// when any of the three changes, the resulting triple must pass
     /// <see cref="KeystoreScryptPolicy.CheckNewSetting"/>, or the answer is 400 and nothing is
     /// saved. Values sent back unchanged are not checked. A changed, non-zero
-    /// <c>SessionIdleTimeoutMinutes</c> shorter than the access-token lifetime
-    /// (<c>JWT.ExpirationMinutes</c>) is refused the same way
-    /// (<see cref="SessionIdle.CheckAgainstAccessToken"/>), the 400 naming the field as
-    /// <c>parameter</c>. The instance CA policy fields
+    /// <c>SessionIdleTimeoutMinutes</c> under <see cref="SessionLifetime.MinimumIdleMinutes"/> is
+    /// refused the same way (<see cref="SessionIdle.CheckMinimum"/>), the 400 naming the field as
+    /// <c>parameter</c>; a smaller value stored earlier runs as the minimum
+    /// (<see cref="SessionIdle.Effective"/>). The instance CA policy fields
     /// (<c>RequireKeyCeremony</c>, <c>CeremonyRequiredApprovals</c>, <c>MaxValidityDays</c>,
     /// <c>ValidityCeilingBehavior</c>) need a system admin; a change to the first two by anyone
     /// but a system-super opens an InstancePolicyChange ceremony and returns 202. Every refusal,
@@ -181,14 +181,9 @@ public class AdminSecurityPolicyController(
             return BadRequest(new { error = scryptError });
 
         // Checked only when it changes, like the scrypt cost: a value stored earlier is left alone.
-        if (request.SessionIdleTimeoutMinutes is int idleNew && idleNew >= 0 && idleNew != policy.SessionIdleTimeoutMinutes)
-        {
-            var accessMinutes = (HttpContext.RequestServices?.GetService(typeof(ModularCA.Shared.Models.Config.SystemConfig))
-                as ModularCA.Shared.Models.Config.SystemConfig)?.JWT?.ExpirationMinutes
-                ?? new ModularCA.Shared.Models.Config.JwtConfig().ExpirationMinutes;
-            if (SessionIdle.CheckAgainstAccessToken(idleNew, accessMinutes) is { } idleError)
-                return BadRequest(new { error = idleError, parameter = "sessionIdleTimeoutMinutes" });
-        }
+        if (request.SessionIdleTimeoutMinutes is int idleNew && idleNew >= 0 && idleNew != policy.SessionIdleTimeoutMinutes
+            && SessionIdle.CheckMinimum(idleNew) is { } idleError)
+            return BadRequest(new { error = idleError, parameter = "sessionIdleTimeoutMinutes" });
 
         Guid? ceremonyId = null;
         if (instanceCeremonyGate)

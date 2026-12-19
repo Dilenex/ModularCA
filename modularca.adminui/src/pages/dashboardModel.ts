@@ -1,8 +1,8 @@
 /*
  * The Dashboard's own decisions, apart from "Needs attention" (dashboardAttention.ts): the
  * database line, which CAs and certificates its lists leave out, the counts shown as tiles, the
- * rows of Recent Activity, the two columns of cards, and the "Start here" row of a nearly empty
- * instance. No React here, so the web tests cover it.
+ * rows of Recent Activity, and the "Start here" row of a nearly empty instance. Where the cards
+ * go is dashboardLayout.ts. No React here, so the web tests cover it.
  */
 import type { LifecycleHealthItem } from './certLifecycle';
 import { isSystemSigningCa } from './caKeys';
@@ -68,72 +68,33 @@ export interface ActivityRow {
     timestamp?: string | null;
 }
 
-/** A row of Recent Activity: the newest of a run of identical system events, and how many there were. */
+/** A row of Recent Activity: the newest of a run of rows with the same actor and action, and how many there were. */
 export type CollapsedActivity<T extends ActivityRow> = T & { repeatCount: number };
 
-/** Whether a row was written by the system itself (no account acted), such as "Keystore loaded" at start. */
-const isSystemRow = (r: ActivityRow): boolean => !r.actorUserId;
-
+/**
+ * Whether two audit rows are the same event for Recent Activity: the same action by the same
+ * actor (account and name), with the same result. The target is not compared: "Keystore loaded"
+ * at a start is one row per keystore, each naming its own keystore, which is why runs of it were
+ * never folded while the target counted. A failure is never folded into a success.
+ */
 const sameEvent = (a: ActivityRow, b: ActivityRow): boolean =>
-    a.actionType === b.actionType && (a.actorUsername ?? null) === (b.actorUsername ?? null) && a.success === b.success
-    && (a.targetEntityType ?? null) === (b.targetEntityType ?? null) && (a.targetEntityId ?? null) === (b.targetEntityId ?? null);
+    a.actionType === b.actionType && (a.actorUserId ?? null) === (b.actorUserId ?? null)
+    && (a.actorUsername ?? null) === (b.actorUsername ?? null) && a.success === b.success;
 
 /**
  * Recent Activity's rows, newest first as the audit log gives them, with each run of consecutive
- * identical system events (same action, actor name, target and result, no account) shown as its
- * newest row and a count, so the rows written at every start do not fill the card. Display only:
- * the audit log keeps every row. A row an account wrote is never folded.
+ * rows by the same actor with the same action and result shown as its newest row and a count
+ * ("Keystore loaded x3"), so the rows written at every start, or one person's run of the same
+ * action, do not fill the card. Display only: the audit log keeps every row.
  */
-export function collapseSystemRuns<T extends ActivityRow>(rows: readonly T[]): CollapsedActivity<T>[] {
+export function collapseRepeatedRuns<T extends ActivityRow>(rows: readonly T[]): CollapsedActivity<T>[] {
     const out: CollapsedActivity<T>[] = [];
     for (const row of rows) {
         const last = out[out.length - 1];
-        if (last && isSystemRow(row) && isSystemRow(last) && sameEvent(last, row)) last.repeatCount++;
+        if (last && sameEvent(last, row)) last.repeatCount++;
         else out.push({ ...row, repeatCount: 1 });
     }
     return out;
-}
-
-/** A card of the Dashboard's two columns and its height, estimated in pixels. */
-export interface DashboardCard {
-    key: string;
-    height: number;
-}
-
-/** The estimated heights the column balance uses: a card's header, and one row of each list. */
-export const CARD_HEIGHTS = { header: 46, caRow: 45, certificateRow: 41, activityRow: 37, requestRow: 41, empty: 52 } as const;
-
-/**
- * The cards of the Dashboard's two columns: CA Overview, Recent Certificates, Recent Activity
- * for a viewer who may read the audit log (`activity`, the gate of Audit Logs and of the Events
- * bar; true when left out), and Pending Certificate Requests only while there are some; each
- * card's height estimated from how many rows it lists. Recent Activity is taken as full, since a
- * running instance always has some.
- */
-export function dashboardCards(facts: { cas: number; casShown: number; certificates: number; pendingRequests: number; activity?: boolean }): DashboardCard[] {
-    const h = CARD_HEIGHTS;
-    const rows = (n: number, row: number) => h.header + (n > 0 ? n * row : h.empty);
-    const cards: DashboardCard[] = [
-        { key: 'cas', height: rows(Math.min(facts.cas, facts.casShown), h.caRow) + (facts.cas > facts.casShown ? h.activityRow : 0) },
-        { key: 'certificates', height: rows(Math.min(facts.certificates, 5), h.certificateRow) },
-    ];
-    if (facts.activity !== false) cards.push({ key: 'activity', height: rows(8, h.activityRow) });
-    if (facts.pendingRequests > 0) cards.push({ key: 'requests', height: rows(Math.min(facts.pendingRequests, 5), h.requestRow) });
-    return cards;
-}
-
-/**
- * Splits the cards into two columns that end near each other: tallest first, each into the
- * shorter column (the left on a tie), then each column in the cards' own order.
- */
-export function balanceColumns(cards: readonly DashboardCard[]): [string[], string[]] {
-    const order = new Map(cards.map((c, i) => [c.key, i]));
-    const columns: [DashboardCard[], DashboardCard[]] = [[], []];
-    const total = (col: DashboardCard[]) => col.reduce((sum, c) => sum + c.height, 0);
-    for (const card of [...cards].sort((a, b) => b.height - a.height || order.get(a.key)! - order.get(b.key)!))
-        columns[total(columns[1]) < total(columns[0]) ? 1 : 0].push(card);
-    const keys = (col: DashboardCard[]) => col.sort((a, b) => order.get(a.key)! - order.get(b.key)!).map((c) => c.key);
-    return [keys(columns[0]), keys(columns[1])];
 }
 
 /** The Dashboard's read of the instance's administrators (`/api/v1/admin/security-policy/administrators`), as far as it reads it. */

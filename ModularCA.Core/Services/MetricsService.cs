@@ -173,6 +173,12 @@ public class MetricsService
     public static readonly Counter AuthTokenRevocationsTotal = Metrics.CreateCounter(
         "modularca_auth_token_revocations_total", "Token revocations");
 
+    /// <summary>
+    /// Refreshes given the second chance: a lost answer handed out again instead of ending every session.
+    /// </summary>
+    public static readonly Counter AuthRefreshSecondChancesTotal = Metrics.CreateCounter(
+        "modularca_auth_refresh_second_chances_total", "Refreshes answered again within the second-chance window");
+
     // ── Legacy auth counter (kept for backward compatibility) ────────
     public static readonly Counter AuthLogins = Metrics.CreateCounter(
         "modularca_auth_logins_total", "Login attempts", new CounterConfiguration

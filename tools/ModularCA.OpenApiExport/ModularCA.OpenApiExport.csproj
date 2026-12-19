@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Writes the API's OpenAPI document to a file, with no server and no database: the
+       controllers are read from the compiled API, with the host's own generator settings
+       (ApiSwagger.Configure). scripts/generate-api-reference.mjs builds and runs it, and turns the
+       document into the documentation's API reference. Not part of any install. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <IsPublishable>false</IsPublishable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\ModularCA.API\ModularCA.API.csproj" />
+  </ItemGroup>
+
+</Project>

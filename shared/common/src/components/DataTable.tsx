@@ -21,7 +21,7 @@ import { Chevron } from './Chevron';
 import { Drawer } from './Drawer';
 import { sortRows } from '../tableSort';
 import { findRows, pagerHasPages, rowCountLabel } from '../tableFind';
-import { defaultColumnWidth, tableColumnTracks, tableFitWidth, tableFits } from '../tableTracks';
+import { OPEN_COLUMN_WIDTH, TABLE_BORDER_WIDTH, TICK_COLUMN_WIDTH, defaultColumnWidth, tableColumnTracks, tableFitWidth, tableStep, type TableStep } from '../tableTracks';
 import type { SortSpec } from '../tableQuery';
 import { CARD_PANEL_ATTRIBUTE, cardLayout, cardTapOpens, sortFromOptionValue, sortOptionValue, type CardRole } from '../tableCard';
 import { useNarrowScreen } from '../hooks/useNarrowScreen';
@@ -116,10 +116,14 @@ export interface DataTableProps<Row> {
     /** How many rows the list holds before the page's own filters. When it differs from the row count, the title's count reads "(3 of 4)". */
     unfilteredCount?: number;
     /**
-     * Whether the frame is as wide as its columns (from `md` up; the whole width on a phone)
-     * rather than the whole width. Left unset, a table with no `flex` column fits.
+     * The frame's width as a share of its container. `auto` (the default) takes the smallest of
+     * half, three quarters and full that holds the columns whole (tableStep), and full on a phone.
+     * A table that fills a card, a drawer or a grid cell passes `full`; as a Synergy card
+     * (CardLayout) it passes `full` and the card asks for `tableAskWidth` of its columns.
      */
-    fit?: boolean;
+    width?: 'auto' | TableStep;
+    /** What sits directly above the frame, such as the page's filter row: it gets the frame's width at every step, inside the card when the table is one. A row's cells can reveal a control on hover with `group-hover/row:`. */
+    above?: React.ReactNode;
     /** The table's own "+ New" button: at the right end of the selection line, or of the header's first line when there is none. */
     toolbarAction?: React.ReactNode;
     /** Controls that change what the table shows, such as a date field, on the header's first line before the table's own tools. Not for "+ New". */
@@ -207,7 +211,7 @@ const EMPTY_SET: Set<string> = new Set();
 /* ── component ────────────────────────────────────────────────────────────── */
 export function DataTable<Row>({
     tableId, renamedColumns, columns, rows: loadedRows, rowKey, loading, error, empty, title, findable: findableProp, toolbarAction, onRowClick: onRowOpen,
-    search, onSearchChange, searchPlaceholder, unfilteredCount, fit: fitProp, headerControls,
+    search, onSearchChange, searchPlaceholder, unfilteredCount, width = 'auto', above, headerControls,
     onRefresh, autoRefreshSeconds = AUTO_REFRESH_SECONDS,
     selectable, rowSelectable, bulkActions, exportFileName, disableExport, renderExpanded,
     renderDrawer, drawerTitle, detailPath,
@@ -384,8 +388,8 @@ export function DataTable<Row>({
     // horizontal scroll kicks in past `tableMinWidth`.
     const gridTemplate = useMemo(() => {
         const parts: string[] = [];
-        if (hasRowOpen) parts.push('32px');
-        if (selectable) parts.push('36px');
+        if (hasRowOpen) parts.push(`${OPEN_COLUMN_WIDTH}px`);
+        if (selectable) parts.push(`${TICK_COLUMN_WIDTH}px`);
         parts.push(...tableColumnTracks(visibleCols, widthFor));
         return parts.join(' ');
         // dragging/force drive live width updates via dragRef
@@ -396,21 +400,43 @@ export function DataTable<Row>({
     // Identical for the header and every row so columns stay aligned and scroll in unison (this is
     // why we don't use content-driven `max-content`, which would let rows compute different widths).
     const tableMinWidth = useMemo(() => {
-        let min = (hasRowOpen ? 32 : 0) + (selectable ? 36 : 0);
+        let min = (hasRowOpen ? OPEN_COLUMN_WIDTH : 0) + (selectable ? TICK_COLUMN_WIDTH : 0);
         for (const c of visibleCols) min += flexKeys.has(c.key) ? (c.minWidth ?? 80) : (widthFor(c) ?? defaultColumnWidth(c));
         return min;
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [visibleCols, selectable, hasRowOpen, prefs.widths, flexKeys, dragging]);
 
-    // A fitted frame (tableFits) is as wide as its columns; its floor keeps that width while it
-    // loads or is empty. Its 2px are the frame's border.
-    const fits = tableFits(visibleCols, fitProp);
-    const fitFloor = useMemo(
-        () => tableFitWidth(visibleCols, widthFor, (hasRowOpen ? 32 : 0) + (selectable ? 36 : 0)) + 2,
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-        [visibleCols, selectable, hasRowOpen, prefs.widths, dragging]);
-    // In a fitted frame, text that is not a column (a notice, an open row's panel) wraps at the columns' width rather than widening the frame.
-    const wrapAtColumns = fits ? 'w-0 min-w-full' : '';
+    /* frame step (tableStep): the container is the wrapper's parent, measured by one observer.
+       The needed width counts stored widths only, so a drag in progress does not move the frame;
+       it reads no rows, so the step holds while the table loads or is empty. Its 2px are the border. */
+    const neededWidth = useMemo(
+        () => tableFitWidth(visibleCols, (c) => prefs.widths[c.key], (hasRowOpen ? OPEN_COLUMN_WIDTH : 0) + (selectable ? TICK_COLUMN_WIDTH : 0)) + TABLE_BORDER_WIDTH,
+        [visibleCols, selectable, hasRowOpen, prefs.widths]);
+    const wrapRef = useRef<HTMLDivElement>(null);
+    const [containerWidth, setContainerWidth] = useState<number | null>(null);
+    useEffect(() => {
+        const parent = wrapRef.current?.parentElement;
+        if (width !== 'auto' || !parent || typeof ResizeObserver === 'undefined') return;
+        let frame = 0;
+        const observer = new ResizeObserver((entries) => {
+            const measured = Math.round(entries[entries.length - 1].contentRect.width);
+            // A hidden tab panel measures 0: keep the step it had until it is shown.
+            if (measured === 0) return;
+            cancelAnimationFrame(frame);
+            frame = requestAnimationFrame(() => setContainerWidth(measured));
+        });
+        observer.observe(parent);
+        return () => { observer.disconnect(); cancelAnimationFrame(frame); };
+    }, [width]);
+    // Full until the first measurement. The step taken is kept from render to render (set while
+    // rendering, React's pattern for state derived from a previous render) so tableStep can hold it.
+    const [autoStep, setAutoStep] = useState<{ step: TableStep | null; needed: number; container: number | null }>(
+        { step: null, needed: neededWidth, container: null });
+    if (containerWidth != null && (autoStep.needed !== neededWidth || autoStep.container !== containerWidth)) {
+        setAutoStep({ step: tableStep(neededWidth, containerWidth, autoStep.step ?? undefined), needed: neededWidth, container: containerWidth });
+    }
+    const step: TableStep = width === 'auto' ? (autoStep.step ?? 'full') : width;
+    const stepClass = step === 'half' ? 'md:w-1/2' : step === 'threeQuarters' ? 'md:w-3/4' : '';
 
     /* column visibility menu */
     const [menuOpen, setMenuOpen] = useState(false);
@@ -454,8 +480,9 @@ export function DataTable<Row>({
                 : 'bg-raised text-ink border-line-strong hover:bg-hover';
 
     return (
-        <div className={`bg-raised border border-line rounded-lg overflow-hidden ${fits ? 'md:w-fit max-w-full' : ''}`}
-            style={fits ? { minWidth: `min(${fitFloor}px, 100%)` } : undefined}>
+        <div ref={wrapRef} data-table-step={step} className={stepClass}>
+        {above != null && <div className="mb-4">{above}</div>}
+        <div className="bg-raised border border-line rounded-lg overflow-hidden">
             {/* header, first line: what the table is, and the tools for looking at it */}
             <div className="px-3 py-2 border-b border-line flex items-center justify-between gap-2 flex-wrap">
                 <h3 className="text-sm font-semibold text-ink min-h-[28px] flex items-center gap-1">{title}<span className={`text-ink-muted font-normal ${title ? '' : 'text-xs'}`}>{rowCountLabel(!!title, rows.length, loadedRows.length, totalCount, unfilteredCount)}</span></h3>
@@ -601,12 +628,10 @@ export function DataTable<Row>({
 
             {/* states */}
             {busy && <div className="p-4 text-sm text-ink-muted text-center">Loading…</div>}
-            {error && <div className="p-3"><div className={wrapAtColumns}><InlineNotice notice={error} /></div></div>}
+            {error && <div className="p-3"><InlineNotice notice={error} /></div>}
             {!busy && !loading && !error && rows.length === 0 && (
                 <div className={bare ? 'px-3 py-3 text-xs text-ink-muted' : 'p-6 text-sm text-ink-muted text-center'}>
-                    <div className={wrapAtColumns}>
-                        {loadedRows.length > 0 ? <>Nothing here matches "{typed}". <button onClick={() => setTyped('')} className="text-accent-ink hover:underline">Clear</button></> : (empty || 'No rows')}
-                    </div>
+                    {loadedRows.length > 0 ? <>Nothing here matches "{typed}". <button onClick={() => setTyped('')} className="text-accent-ink hover:underline">Clear</button></> : (empty || 'No rows')}
                 </div>
             )}
 
@@ -757,7 +782,7 @@ export function DataTable<Row>({
                         return (
                             <React.Fragment key={k}>
                                 <div style={{ gridTemplateColumns: gridTemplate, minWidth: tableMinWidth }} onClick={onRowClick}
-                                    className={`grid items-center border-b border-line tabular-nums transition-colors ${hasRowOpen ? 'cursor-pointer' : ''} ${isSel ? 'bg-accent-soft' : isExp ? 'bg-sunken' : 'hover:bg-hover'}`}>
+                                    className={`group/row grid items-center border-b border-line tabular-nums transition-colors ${hasRowOpen ? 'cursor-pointer' : ''} ${isSel ? 'bg-accent-soft' : isExp ? 'bg-sunken' : 'hover:bg-hover'}`}>
                                     {hasRowOpen && (
                                         <div className="flex items-center justify-center py-2 text-ink-faint select-none">
                                             <Chevron {...(expandable ? { open: isExp } : { direction: 'right' as const })} className="w-2.5 h-2.5" />
@@ -780,7 +805,7 @@ export function DataTable<Row>({
                                 </div>
                                 {isExp && renderExpanded && (
                                     <div className="border-b border-line bg-sunken px-4 py-3" style={{ minWidth: tableMinWidth }}>
-                                        <div className={wrapAtColumns}>{renderExpanded(r)}</div>
+                                        {renderExpanded(r)}
                                     </div>
                                 )}
                             </React.Fragment>
@@ -838,6 +863,7 @@ export function DataTable<Row>({
                     {drawerRow ? renderDrawer(drawerRow) : null}
                 </Drawer>
             )}
+        </div>
         </div>
     );
 }

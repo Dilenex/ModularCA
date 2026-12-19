@@ -61,9 +61,11 @@ public class LoginRateLimitMiddleware
         ["/api/v1/auth/login"] = (10, 5),
         // A certificate sign-in is a primary login, so it gets the password login's budget.
         ["/api/v1/auth/cert-login"] = (10, 5),
-        // Every open console tab refreshes once per access-token lifetime; the budget is sized for
+        // A signed-in browser renews its access token every 5 minutes; the budget is sized for
         // many users behind one address and only stops floods of guessed or replayed tokens.
-        ["/api/v1/auth/refresh"] = (120, 5),
+        ["/api/v1/auth/refresh"] = (300, 5),
+        // The console's idle sign-out: one request per session that ends. Anonymous, so throttled.
+        ["/api/v1/auth/session/end"] = (120, 5),
         ["/api/v1/auth/totp/verify"] = (25, 5),
         ["/api/v1/auth/totp/verify-setup"] = (5, 5),
         // Unauthenticated and credential-checking: a recovery code is a bearer credential, so

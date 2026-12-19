@@ -308,8 +308,8 @@ describe('the places on System Health that links point at', () => {
         expect(page).toContain("healthyOpen ?? (touring || (hashCard !== null && states[hashCard] === 'healthy'))");
         expect(source('components/InstanceModeCard.tsx')).toContain('id={INSTANCE_MODE_ANCHOR}');
         // Two places for the mode card: the top while the mode restricts anything, the bottom otherwise.
-        expect(page).toContain('{modeTop && modeCard}');
-        expect(page).toContain('{!modeTop && modeCard}');
+        expect(page).toContain('mode: modeCard,');
+        expect(page).toContain('systemHealthCards({ modeTop, findings, healthy: healthy.length > 0 })');
         expect(page).not.toContain('DR Readiness');
         expect(page).not.toContain('Oldest last CRL');
         expect(page).not.toContain('Trusted Certs');

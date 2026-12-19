@@ -9,7 +9,8 @@ import { useStepUp } from '../components/StepUpMfaContext';
 import { Tag } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import ConfirmModal from '../components/ConfirmModal';
-import { DetailPage, DetailSection } from '../components/DetailPage';
+import { DetailPage, DetailSection, detailCards } from '../components/DetailPage';
+import { roleCards } from './detailPageLayout';
 import { StepUpOps } from '@shared/generated';
 import { FieldHint, inputClass, labelClass } from '@shared/components/forms';
 import { checkboxInputClass } from '@shared/components/CheckboxList';
@@ -215,17 +216,17 @@ const RoleDetail: React.FC = () => {
             {(mode) => {
                 const held = unlimited(mode === 'edit' ? bindings : original);
                 const shownLimited = limited(mode === 'edit' ? bindings : original);
-                return (<>
-                    {role.isBuiltIn && (
-                        <InlineNotice severity="info" className="max-w-3xl" notice={{
+                return {
+                    notices: role.isBuiltIn && (
+                        <InlineNotice severity="info" notice={{
                             title: 'Built-in role: read-only',
                             detail: 'Built-in roles are the same on every instance, so their capabilities cannot be changed. Make a custom role for anything else and give it to a custom group.',
                         }} />
-                    )}
-
-                    {mode === 'edit' ? (
+                    ),
+                    cards: detailCards(roleCards({ mode }), {
+                    roleForm: (
                         <DetailSection title="Edit role">
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-3xl">
+                            <div className="grid grid-cols-1 @[34rem]:grid-cols-2 gap-3 max-w-3xl">
                                 <div>
                                     <label htmlFor="role-name" className={labelClass}>Name</label>
                                     <input id="role-name" type="text" maxLength={100} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className={inputClass} />
@@ -236,16 +237,17 @@ const RoleDetail: React.FC = () => {
                                 </div>
                             </div>
                         </DetailSection>
-                    ) : (
+                    ),
+                    role: (
                         <DetailSection title="Role">
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
+                            <div className="grid grid-cols-1 @[48rem]:grid-cols-2 gap-x-8">
                                 {!role.isBuiltIn && <DetailField label="Kind" value="Custom" />}
                                 <DetailField label="Created" value={listDate(role.createdAt)} />
                                 <DetailField label="Held by" value={assignments ? holdersText(groupHolders.length, userHolders.length) : '…'} />
                             </div>
                         </DetailSection>
-                    )}
-
+                    ),
+                    gives: (
                     <DetailSection title="What it gives">
                         {!catalog && <InlineNotice severity="warning" notice="The capability list could not be loaded. Reload the page to try again." />}
                         <div className="space-y-4">
@@ -301,7 +303,7 @@ const RoleDetail: React.FC = () => {
                                         </ul>
                                     )}
                                     {mode === 'edit' && (
-                                        <div className="mt-2 grid grid-cols-1 sm:grid-cols-3 gap-2 max-w-3xl items-end">
+                                        <div className="mt-2 grid grid-cols-1 @[34rem]:grid-cols-3 gap-2 max-w-3xl items-end">
                                             <div>
                                                 <label htmlFor="limit-capability" className={labelClass}>Capability</label>
                                                 <select id="limit-capability" value={limit.capability} onChange={(e) => setLimit({ ...limit, capability: e.target.value })} className={inputClass}>
@@ -322,7 +324,7 @@ const RoleDetail: React.FC = () => {
                                                     {(profiles[limit.resourceType] ?? []).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                                                 </select>
                                             </div>
-                                            <div className="sm:col-span-3 flex items-center gap-2">
+                                            <div className="@[34rem]:col-span-3 flex items-center gap-2">
                                                 <button type="button" onClick={addLimit} disabled={!limit.capability || !limit.resourceId} className={actionButton}>Add for this profile</button>
                                                 <FieldHint className="mt-0">Holding a capability for one profile lets members see or use that profile wherever they are.</FieldHint>
                                             </div>
@@ -332,8 +334,9 @@ const RoleDetail: React.FC = () => {
                             )}
                         </div>
                     </DetailSection>
-
-                    <div id="held-by" className="scroll-mt-4">
+                    ),
+                    heldBy: (
+                    <div id="held-by" className="scroll-mt-4 grid">
                     <DetailSection title="Held by">
                         <div className="space-y-3">
                             {assignments === null && <p className="text-sm text-ink-muted">Loading…</p>}
@@ -379,7 +382,9 @@ const RoleDetail: React.FC = () => {
                         </div>
                     </DetailSection>
                     </div>
-
+                    ),
+                    }),
+                    dialogs: (
                     <ConfirmModal
                         isOpen={!!confirm}
                         title={confirm?.title || ''}
@@ -395,7 +400,8 @@ const RoleDetail: React.FC = () => {
                         }}
                         onCancel={() => setConfirm(null)}
                     />
-                </>);
+                    ),
+                };
             }}
         </DetailPage>
     );

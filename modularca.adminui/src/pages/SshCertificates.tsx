@@ -24,6 +24,10 @@ import { signBlockedReason, sshKeyCustody, sshSignerState } from './sshKeyCustod
 import { SshPlaintextNoticeBanner } from '../components/SshPlaintextNotice';
 import { SshSignKeyForm, type SshSignResult } from '../components/SshSignKeyForm';
 import { SshLogLineLookup } from '../components/SshLogLineLookup';
+import { CardLayout } from '@shared/components/CardLayout';
+import { SSH_COLUMN_SIZES, sshCards } from './certificatesLayout';
+import type { CardSpec } from '@shared/cardLayout';
+import { sshSignCards } from './requestCertificateLayout';
 import { LoginNameGrounds } from '../components/SshCertificateParts';
 import {
     canOnSshCa, certificateBadge, certificateStatus, dayText, dayTimeText, isUserCertificate, issuedByDetail, issuedByText, issuedToDetail, issuedToText, jsonList,
@@ -40,6 +44,9 @@ import {
     REVIEW_DATE_ACTS_ON_NOTHING, SSH_CA_MAX_VALIDITY_HOURS, WHY_ONE_TYPE, emptySshCaKeyForm, hoursProblem, hoursText, sshCaKeyBody, sshCaKeyReview, withHours, withKind,
     type SshCaKeyForm,
 } from './sshCaDefaults';
+import { TablePage } from '@shared/components/TablePage';
+import { tableAskWidth } from '@shared/tableTracks';
+import { SSH_CA_KEY_COLUMN_SIZES } from './listPageLayout';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -60,9 +67,10 @@ function downloadText(content: string, filename: string) {
 /// <summary>
 /// The SSH CA keys, the form for a new one and the pending key ceremonies. While the instance is
 /// in PQC Only the page says so (W12) and "+ New" is disabled with the reason beside it, since
-/// the server creates no SSH CA then.
+/// the server creates no SSH CA then. `header` (the page's heading, tabs and the plaintext key
+/// notice) is laid out with the table card, so it moves with it.
 /// </summary>
-const SshCaKeys: React.FC<{ refreshTrigger: number; onRefresh: () => void }> = ({ refreshTrigger, onRefresh }) => {
+const SshCaKeys: React.FC<{ refreshTrigger: number; onRefresh: () => void; header?: React.ReactNode; blockSets?: readonly CardSpec[][] }> = ({ refreshTrigger, onRefresh, header, blockSets }) => {
     const { showToast } = useToast();
     // Generating an SSH CA key is SystemOperator on the server: ca.manage at system scope.
     const { can } = useAuth();
@@ -183,17 +191,17 @@ const SshCaKeys: React.FC<{ refreshTrigger: number; onRefresh: () => void }> = (
     };
 
     const columns: DataTableColumn<any>[] = [
-        { key: 'name', header: 'Name', defaultWidth: 200, minWidth: 140, truncate: false, exportValue: (k) => k.name || 'Unnamed', render: (k) => <span className="text-ink font-medium truncate">{k.name || 'Unnamed'}</span> },
-        { key: 'status', header: 'Status', defaultWidth: 130, truncate: false, exportValue: keyStatusLabel, render: keyStatusBadge },
+        { key: 'name', header: 'Name', ...SSH_CA_KEY_COLUMN_SIZES.name, truncate: false, exportValue: (k) => k.name || 'Unnamed', render: (k) => <span className="text-ink font-medium truncate">{k.name || 'Unnamed'}</span> },
+        { key: 'status', header: 'Status', ...SSH_CA_KEY_COLUMN_SIZES.status, truncate: false, exportValue: keyStatusLabel, render: keyStatusBadge },
         {
-            key: 'storage', header: 'Storage', defaultWidth: 160, truncate: false,
+            key: 'storage', header: 'Storage', ...SSH_CA_KEY_COLUMN_SIZES.storage, truncate: false,
             headerTitle: 'Where the private key is held. Open a row for the reason when the signer does not hold it.',
             exportValue: (k) => { const c = sshKeyCustody(k); return c.reason ? `${c.badge.label}: ${c.reason}` : c.badge.label; },
             render: (k) => { const c = sshKeyCustody(k); return <span title={c.reason || c.summary}><StatusBadge status={c.badge.status} label={c.badge.label} /></span>; },
         },
-        { key: 'algorithm', header: 'Algorithm', defaultWidth: 150, exportValue: (k) => `${k.keyType || k.algorithm}${k.keySize ? ` (${k.keySize})` : ''}`, render: (k) => <span className="text-xs text-ink">{k.keyType || k.algorithm}{k.keySize ? ` (${k.keySize})` : ''}</span> },
+        { key: 'algorithm', header: 'Algorithm', ...SSH_CA_KEY_COLUMN_SIZES.algorithm, exportValue: (k) => `${k.keyType || k.algorithm}${k.keySize ? ` (${k.keySize})` : ''}`, render: (k) => <span className="text-xs text-ink">{k.keyType || k.algorithm}{k.keySize ? ` (${k.keySize})` : ''}</span> },
         {
-            key: 'role', header: 'Role', defaultWidth: 120, truncate: false,
+            key: 'role', header: 'Role', ...SSH_CA_KEY_COLUMN_SIZES.role, truncate: false,
             exportValue: (k) => [k.isUserCa ? 'User' : null, k.isHostCa ? 'Host' : null].filter(Boolean).join(', '),
             render: (k) => (
                 <span className="flex gap-1">
@@ -203,9 +211,9 @@ const SshCaKeys: React.FC<{ refreshTrigger: number; onRefresh: () => void }> = (
                 </span>
             ),
         },
-        { key: 'created', header: 'Created', dateTime: true, defaultWidth: 160, exportValue: (k) => formatDate(k.createdAt), render: (k) => <span className="text-xs text-ink-muted">{formatDate(k.createdAt)}</span> },
+        { key: 'created', header: 'Created', ...SSH_CA_KEY_COLUMN_SIZES.created, exportValue: (k) => formatDate(k.createdAt), render: (k) => <span className="text-xs text-ink-muted">{formatDate(k.createdAt)}</span> },
         {
-            key: 'reviewBy', header: 'Review by', defaultWidth: 220, truncate: false,
+            key: 'reviewBy', header: 'Review by', ...SSH_CA_KEY_COLUMN_SIZES.reviewBy, truncate: false,
             headerTitle: 'A reminder to review the key. Nothing stops working on this date.',
             exportValue: (k) => { const r = sshCaKeyReview(k, new Date()); return k.reviewBy ? `${dayText(k.reviewBy)}${r.badge ? ` (${r.badge.label})` : ''}` : ''; },
             render: (k) => {
@@ -253,6 +261,10 @@ const SshCaKeys: React.FC<{ refreshTrigger: number; onRefresh: () => void }> = (
 
     return (
         <div className="space-y-4">
+            {/* One table card, centered with the heading, the notices and the form above it (TablePage). */}
+            <TablePage ask={tableAskWidth(columns, { open: true, tick: true })} blockSets={blockSets} header={(<>
+            {header}
+            <div className="space-y-4">
             {pqcBlocked && <InlineNotice notice={PQC_ONLY_W12} severity="warning" />}
             {canGenerate && showGenForm && !pqcBlocked && (
                 <form onSubmit={handleGenerate} className="bg-raised border border-line rounded-lg p-4 space-y-3">
@@ -365,8 +377,10 @@ const SshCaKeys: React.FC<{ refreshTrigger: number; onRefresh: () => void }> = (
                     ))}
                 </div>
             )}
-
+            </div>
+            </>)}>
             <DataTable<any>
+                width="full"
                 tableId="ssh-ca-keys"
                 toolbarAction={!canGenerate ? undefined : pqcBlocked ? (
                     <span className="inline-flex items-center gap-2">
@@ -388,6 +402,7 @@ const SshCaKeys: React.FC<{ refreshTrigger: number; onRefresh: () => void }> = (
                 drawerTitle={(k) => k.name || 'Unnamed'}
                 detailPath={(k) => sshCaKeyPath(k.id)}
             />
+            </TablePage>
 
             <ConfirmModal
                 isOpen={!!confirmAction}
@@ -426,9 +441,10 @@ const CERTIFICATE_PAGE_SIZE = 50;
 /// The SSH tab of Leaf Certificates: the SSH certificates of every SSH CA key the reader may view,
 /// a page at a time, with the key as a column and as a filter, finding a certificate from a host
 /// log line, and download and revoke for the certificates of the keys the reader may revoke on.
-/// While the instance is in PQC Only the page says so (W12).
+/// While the instance is in PQC Only the page says so (W12). `header` (the page's heading and tabs)
+/// leads the layout's header, the notice and the find box under it; `blockSets` is the page's block.
 /// </summary>
-const SshCertificateList: React.FC = () => {
+const SshCertificateList: React.FC<{ header?: React.ReactNode; blockSets?: readonly CardSpec[][] }> = ({ header, blockSets }) => {
     const { showToast } = useToast();
     const { requireStepUp } = useStepUp();
     const { capabilities } = useAuth();
@@ -519,19 +535,19 @@ const SshCertificateList: React.FC = () => {
 
     const columns: DataTableColumn<SshCertificateView>[] = [
         {
-            key: 'status', header: 'Status', defaultWidth: 110, truncate: false,
+            key: 'status', header: 'Status', ...SSH_COLUMN_SIZES.status, truncate: false,
             exportValue: (c) => certificateBadge(statusOf(c)).label,
             render: (c) => <StatusBadge {...certificateBadge(statusOf(c))} />,
         },
-        { key: 'type', header: 'Type', defaultWidth: 90, truncate: false, exportValue: (c) => (isUserCertificate(c) ? 'User' : 'Host'), render: (c) => <Tag label={isUserCertificate(c) ? 'User' : 'Host'} /> },
-        { key: 'serial', header: 'Serial', defaultWidth: 110, exportValue: (c) => String(c.serialNumber), render: (c) => <span className="data-mono text-ink-muted">{String(c.serialNumber)}</span> },
+        { key: 'type', header: 'Type', ...SSH_COLUMN_SIZES.type, truncate: false, exportValue: (c) => (isUserCertificate(c) ? 'User' : 'Host'), render: (c) => <Tag label={isUserCertificate(c) ? 'User' : 'Host'} /> },
+        { key: 'serial', header: 'Serial', ...SSH_COLUMN_SIZES.serial, exportValue: (c) => String(c.serialNumber), render: (c) => <span className="data-mono text-ink-muted">{String(c.serialNumber)}</span> },
         {
-            key: 'sshCa', header: 'SSH CA', defaultWidth: 170, minWidth: 120,
+            key: 'sshCa', header: 'SSH CA', ...SSH_COLUMN_SIZES.sshCa,
             headerTitle: 'The SSH CA key that signed the certificate.',
             exportValue: (c) => c.sshCaKey?.name || c.sshCaKeyId, render: (c) => <span className="text-ink">{c.sshCaKey?.name || c.sshCaKeyId}</span>,
         },
         {
-            key: 'issuedTo', header: 'Issued to', defaultWidth: 180, minWidth: 130,
+            key: 'issuedTo', header: 'Issued to', ...SSH_COLUMN_SIZES.issuedTo,
             headerTitle: 'Who the certificate is for: a user of this console, a service identity (svc: and its label) or a host.',
             exportValue: (c) => issuedToText(c),
             render: (c) => c.subject?.kind === 'user' && c.subject.userId
@@ -539,12 +555,12 @@ const SshCertificateList: React.FC = () => {
                 : <span className={c.subject?.kind === 'unknown' ? 'text-ink-muted' : 'text-ink'}>{issuedToText(c)}</span>,
         },
         {
-            key: 'loginNames', header: 'Login names', defaultWidth: 220,
+            key: 'loginNames', header: 'Login names', ...SSH_COLUMN_SIZES.loginNames,
             headerTitle: 'The accounts a user certificate may log in as. For a host certificate, its hostnames.',
             exportValue: namesOf, render: (c) => <span className="data-mono text-ink-muted">{namesOf(c)}</span>,
         },
-        { key: 'validBefore', header: 'Valid until', dateTime: true, defaultWidth: 180, exportValue: (c) => dayTimeText(c.validBefore), render: (c) => <span className="text-xs text-ink-muted tabular-nums">{dayTimeText(c.validBefore)}</span> },
-        { key: 'issuedBy', header: 'Issued by', defaultWidth: 190, headerTitle: 'Who asked for the certificate.', exportValue: (c) => issuedByText(c), render: (c) => <span className="text-ink-muted">{issuedByText(c)}</span> },
+        { key: 'validBefore', header: 'Valid until', ...SSH_COLUMN_SIZES.validBefore, exportValue: (c) => dayTimeText(c.validBefore), render: (c) => <span className="text-xs text-ink-muted tabular-nums">{dayTimeText(c.validBefore)}</span> },
+        { key: 'issuedBy', header: 'Issued by', ...SSH_COLUMN_SIZES.issuedBy, headerTitle: 'Who asked for the certificate.', exportValue: (c) => issuedByText(c), render: (c) => <span className="text-ink-muted">{issuedByText(c)}</span> },
     ];
 
     // Download and revoke need cert.revoke on the certificate's own SSH CA, as their routes do.
@@ -578,22 +594,21 @@ const SshCertificateList: React.FC = () => {
         );
     };
 
-    return (
-        <div className="space-y-4">
-            {sshBlockedByPqcOnly(pqcOnly) && <InlineNotice notice={PQC_ONLY_W12} severity="warning" />}
-            <SshLogLineLookup />
-
-            <FilterBar>
-                <FilterField label="SSH CA">
-                    <select id="ssh-cert-key" aria-label="SSH CA" value={keyFilter} onChange={(e) => { setKeyFilter(e.target.value); setPage(1); }} className={filterControlClass}>
-                        <option value="">Every SSH CA you may view</option>
-                        {keyChoices.map((k) => <option key={k.id} value={k.id}>{k.name}</option>)}
-                    </select>
-                </FilterField>
-            </FilterBar>
-
-            {/* Certificate List */}
+    // The notice and the find box are the header, over the table card (certificatesLayout.ts).
+    const nodes: Record<string, React.ReactNode> = {
+        'ssh-certificates': (
             <DataTable<SshCertificateView>
+                width="full"
+                above={(
+                    <FilterBar>
+                        <FilterField label="SSH CA">
+                            <select id="ssh-cert-key" aria-label="SSH CA" value={keyFilter} onChange={(e) => { setKeyFilter(e.target.value); setPage(1); }} className={filterControlClass}>
+                                <option value="">Every SSH CA you may view</option>
+                                {keyChoices.map((k) => <option key={k.id} value={k.id}>{k.name}</option>)}
+                            </select>
+                        </FilterField>
+                    </FilterBar>
+                )}
                 tableId="ssh-certs"
                 renamedColumns={RENAMED_CERT_COLUMNS}
                 title="SSH Certificates"
@@ -613,6 +628,16 @@ const SshCertificateList: React.FC = () => {
                 pageSize={CERTIFICATE_PAGE_SIZE}
                 onPageChange={setPage}
             />
+        ),
+    };
+
+    return (
+        <div className="space-y-4">
+            <CardLayout header={(<>
+                {header}
+                {sshBlockedByPqcOnly(pqcOnly) && <InlineNotice notice={PQC_ONLY_W12} severity="warning" />}
+                <SshLogLineLookup />
+            </>)} blockSets={blockSets} cards={sshCards().map((c) => ({ ...c, content: nodes[c.id] }))} />
 
             <ConfirmModal
                 isOpen={!!confirmRevoke}
@@ -639,7 +664,7 @@ const SshCertificateList: React.FC = () => {
 /// PQC Only the page says so (W12), the form cannot be submitted, and it does not send the reader
 /// to create a key the server would refuse.
 /// </summary>
-const SshSign: React.FC = () => {
+const SshSign: React.FC<{ header?: React.ReactNode; blockSets?: readonly CardSpec[][] }> = ({ header, blockSets }) => {
     const navigate = useNavigate();
     const { capabilities } = useAuth();
     const { state: pqcOnly } = usePqcOnlyState();
@@ -696,11 +721,14 @@ const SshSign: React.FC = () => {
         navigate(sshCertificatePath({ id: result.id, sshCaKeyId: selectedCaKeyId }), { state: { signed } });
     };
 
-    if (loading) return <p className="text-sm text-ink-muted">Loading…</p>;
-    if (error) return <InlineNotice notice={error} />;
+    if (loading) return <>{header}<p className="text-sm text-ink-muted">Loading…</p></>;
+    if (error) return <>{header}<InlineNotice notice={error} /></>;
 
+    // The Sign key form is the one card (requestCertificateLayout.ts); the page's heading and tabs, the CA key
+    // picker and what stops signing are its header.
     return (
-        <div className="space-y-4">
+        <CardLayout header={(<>
+            {header}
             {pqcBlocked && <InlineNotice notice={PQC_ONLY_W12} severity="warning" />}
 
             {/* CA Key Selector */}
@@ -740,20 +768,18 @@ const SshSign: React.FC = () => {
             {signerStateUnknown && (
                 <FieldHint tone="warn">The signer could not be asked whether it holds this key. Signing is refused while the signer is locked or out of reach.</FieldHint>
             )}
-
-            {selectedCaKey && (
-                <SshSignKeyForm
-                    key={`${selectedCaKey.id}:${formRound}`}
-                    caKey={selectedCaKey}
-                    signBlocked={pqcBlocked ? PQC_ONLY_W12 : signBlocked}
-                    signingProfiles={signingProfiles}
-                    certProfiles={certProfiles}
-                    requestProfiles={requestProfiles}
-                    onSigned={openSigned}
-                    onCancel={() => setFormRound((r) => r + 1)}
-                />
-            )}
-        </div>
+        </>)} blockSets={blockSets} cards={sshSignCards(!!selectedCaKey).map((c) => ({ ...c, content: selectedCaKey && (
+            <SshSignKeyForm
+                key={`${selectedCaKey.id}:${formRound}`}
+                caKey={selectedCaKey}
+                signBlocked={pqcBlocked ? PQC_ONLY_W12 : signBlocked}
+                signingProfiles={signingProfiles}
+                certProfiles={certProfiles}
+                requestProfiles={requestProfiles}
+                onSigned={openSigned}
+                onCancel={() => setFormRound((r) => r + 1)}
+            />
+        ) }))} />
     );
 };
 
@@ -761,37 +787,40 @@ const SshSign: React.FC = () => {
 /// <summary>
 /// The SSH tab of Authorities: the SSH CA keys, the form for a new one, and the notice that keys
 /// were plaintext files on the node. SSH CAs belong to the instance, so under a scope confined
-/// to a space the tab says so and shows nothing else.
+/// to a space the tab says so and shows nothing else. `header` is the page's heading and tabs:
+/// with the plaintext key notice it goes above the keys' table card and moves with it, in the
+/// page's block (`blockSets`).
 /// </summary>
 /// <remarks>The scope is an input so that the tab can list a space's SSH CAs once an SSH CA can be assigned to spaces.</remarks>
-export const SshCaKeysTab: React.FC<{ scope: Scope }> = ({ scope }) => {
+export const SshCaKeysTab: React.FC<{ scope: Scope; header?: React.ReactNode; blockSets?: readonly CardSpec[][] }> = ({ scope, header, blockSets }) => {
     const [refreshTrigger, setRefreshTrigger] = useState(0);
     const sentence = sshScopeSentence(scope);
-    if (sentence) return <SshScopeSentence text={sentence} />;
+    if (sentence) return <>{header}<SshScopeSentence text={sentence} /></>;
     return (
         <div className="space-y-4 sm:space-y-6">
-            <SshPlaintextNoticeBanner refreshTrigger={refreshTrigger} />
-            <SshCaKeys refreshTrigger={refreshTrigger} onRefresh={() => setRefreshTrigger((t) => t + 1)} />
+            <SshCaKeys refreshTrigger={refreshTrigger} onRefresh={() => setRefreshTrigger((t) => t + 1)} blockSets={blockSets}
+                header={<>{header}<SshPlaintextNoticeBanner refreshTrigger={refreshTrigger} /></>} />
         </div>
     );
 };
 
 /// <summary>
 /// The SSH tab of Leaf Certificates. Under a scope confined to a space it says that SSH CAs belong
-/// to the instance and shows nothing else.
+/// to the instance and shows nothing else. `header` and `blockSets` are the page's, as the list takes them.
 /// </summary>
 /// <remarks>The scope is an input so that the tab can list a space's SSH certificates once an SSH CA can be assigned to spaces.</remarks>
-export const SshCertificatesTab: React.FC<{ scope: Scope }> = ({ scope }) => {
+export const SshCertificatesTab: React.FC<{ scope: Scope; header?: React.ReactNode; blockSets?: readonly CardSpec[][] }> = ({ scope, header, blockSets }) => {
     const sentence = sshScopeSentence(scope);
-    return sentence ? <SshScopeSentence text={sentence} /> : <SshCertificateList />;
+    return sentence ? <>{header}<SshScopeSentence text={sentence} /></> : <SshCertificateList header={header} blockSets={blockSets} />;
 };
 
 /// <summary>
 /// The SSH tab of Request Certificate. Under a scope confined to a space it says that SSH CAs
-/// belong to the instance and shows nothing else.
+/// belong to the instance and shows nothing else. `header` is the page's heading and tabs: it goes
+/// above the Sign key form's card and moves with it, in the page's block (`blockSets`).
 /// </summary>
 /// <remarks>The scope is an input so that the tab can offer a space's SSH CAs once an SSH CA can be assigned to spaces.</remarks>
-export const SshSignTab: React.FC<{ scope: Scope }> = ({ scope }) => {
+export const SshSignTab: React.FC<{ scope: Scope; header?: React.ReactNode; blockSets?: readonly CardSpec[][] }> = ({ scope, header, blockSets }) => {
     const sentence = sshScopeSentence(scope);
-    return sentence ? <SshScopeSentence text={sentence} /> : <SshSign />;
+    return sentence ? <>{header}<SshScopeSentence text={sentence} /></> : <SshSign header={header} blockSets={blockSets} />;
 };

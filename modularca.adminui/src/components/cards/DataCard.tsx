@@ -4,6 +4,7 @@ import { InlineNotice } from '@shared/components/InlineNotice';
 import { errorNotice } from '@shared-auth/api/notices';
 import { useNavigate } from 'react-router-dom';
 import ExpandableRow from './ExpandableRow';
+import { LIST_ROW_PX } from '../../pages/dashboardLayout';
 
 interface Action {
     label: string;
@@ -20,6 +21,11 @@ interface DataCardProps<T> {
     actions?: (item: T) => Action[];
     onViewAll?: () => void;
     maxItems?: number;
+    /**
+     * Rows the card keeps room for whether it has them or not, so its height holds while it loads,
+     * when it has fewer, and on a refresh. Rows are one line, LIST_ROW_PX each (dashboardLayout.ts).
+     */
+    reserveRows?: number;
     emptyMessage?: string;
     keyExtractor: (item: T) => string;
     refreshTrigger?: number;
@@ -39,6 +45,7 @@ export default function DataCard<T>({
     actions,
     onViewAll,
     maxItems = 5,
+    reserveRows,
     emptyMessage = 'No items found',
     keyExtractor,
     refreshTrigger = 0,
@@ -148,7 +155,7 @@ export default function DataCard<T>({
                 </div>
 
                 {/* Content: at most maxItems rows, so the card never scrolls inside the page. */}
-                <div>
+                <div style={reserveRows ? { minHeight: reserveRows * LIST_ROW_PX } : undefined}>
                     {loading && (
                         <div className="p-4 text-sm text-ink-muted text-center">Loading...</div>
                     )}
@@ -168,7 +175,7 @@ export default function DataCard<T>({
                             return (
                                 <div
                                     key={key}
-                                    className="flex items-center justify-between px-4 py-3 cursor-pointer hover:bg-hover transition-colors border-b border-line last:border-b-0"
+                                    className={`flex items-center justify-between px-4 cursor-pointer hover:bg-hover transition-colors border-b border-line ${reserveRows ? 'h-11' : 'py-3 last:border-b-0'}`}
                                     onClick={() => handleItemClick(item, key)}
                                 >
                                     <div className="flex-1 text-sm text-ink truncate">

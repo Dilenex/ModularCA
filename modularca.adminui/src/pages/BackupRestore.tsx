@@ -14,7 +14,7 @@ import {
     restoreRefusal, shouldPoll, startFollow, type RestoreAnswer, type RestoreFollowState, type RestorePreview,
 } from './restoreFollow';
 import {
-    CLI_RESTORE_NOTE, RESTORE_NEEDS_NOTICE, RESTORE_WARNING, UPLOADS_NOT_PRUNED, archivesOnHostNotice, backupStatusLine, deleteUploadMessage,
+    CLI_RESTORE_NOTE, RESTORE_NEEDS_HELP, RESTORE_WARNING, UPLOADS_NOT_PRUNED, archivesOnHostNotice, backupStatusLine, deleteUploadMessage,
     encryptionModeName, isEncryptedArchive, latestBackup, shortArchiveName, uploadProblem, verificationLabel, type BackupEntry, type BackupSchedule,
 } from './backupPage';
 import { listDate } from './listDisplay';
@@ -24,6 +24,8 @@ import { useStepUp } from '../components/StepUpMfaContext';
 import { StepUpOps } from '@shared/generated';
 import ConfirmModal from '../components/ConfirmModal';
 import { BackupSettingsCard } from '../components/BackupSettingsCard';
+import { BACKUP_COLUMN_SIZES, backupCards } from './backupLayout';
+import { CardLayout } from '@shared/components/CardLayout';
 
 const formatDate = (d: string | null) => listDate(d);
 
@@ -85,7 +87,6 @@ const BackupStatusSection: React.FC<{ backups: BackupEntry[]; loading: boolean }
                 )}
             </div>
             <InlineNotice notice={{ severity: 'warning', detail: archivesOnHostNotice(directory) }} />
-            <InlineNotice notice={{ severity: 'warning', detail: RESTORE_NEEDS_NOTICE }} />
         </div>
     );
 };
@@ -163,11 +164,11 @@ const BackupHistorySection: React.FC<{
     };
 
     const columns: DataTableColumn<BackupEntry>[] = [
-        { key: 'created', header: 'Created', dateTime: true, defaultWidth: 170, sortable: true, card: 'fact', sortValue: (b) => (b.createdUtc ? new Date(b.createdUtc) : null), exportValue: (b) => formatDate(b.createdUtc), render: (b) => <span className="text-xs text-ink-muted whitespace-nowrap">{formatDate(b.createdUtc)}</span> },
-        { key: 'fileName', header: 'Filename', defaultWidth: 380, minWidth: 220, truncate: false, sortable: true, card: 'title', exportValue: (b) => b.fileName, render: (b) => <FileNameCell entry={b} /> },
-        { key: 'size', header: 'Size', defaultWidth: 100, align: 'right', sortable: true, sortValue: (b) => b.sizeBytes ?? null, exportValue: (b) => b.sizeBytes ?? '', render: (b) => <span className="text-xs text-ink-muted tabular-nums">{formatSize(b.sizeBytes)}</span> },
+        { key: 'created', header: 'Created', ...BACKUP_COLUMN_SIZES.created, sortable: true, card: 'fact', sortValue: (b) => (b.createdUtc ? new Date(b.createdUtc) : null), exportValue: (b) => formatDate(b.createdUtc), render: (b) => <span className="text-xs text-ink-muted whitespace-nowrap">{formatDate(b.createdUtc)}</span> },
+        { key: 'fileName', header: 'Filename', ...BACKUP_COLUMN_SIZES.fileName, truncate: false, sortable: true, card: 'title', exportValue: (b) => b.fileName, render: (b) => <FileNameCell entry={b} /> },
+        { key: 'size', header: 'Size', ...BACKUP_COLUMN_SIZES.size, align: 'right', sortable: true, sortValue: (b) => b.sizeBytes ?? null, exportValue: (b) => b.sizeBytes ?? '', render: (b) => <span className="text-xs text-ink-muted tabular-nums">{formatSize(b.sizeBytes)}</span> },
         {
-            key: 'verified', header: 'Verified', defaultWidth: 120, truncate: false, sortable: true, card: 'status',
+            key: 'verified', header: 'Verified', ...BACKUP_COLUMN_SIZES.verified, truncate: false, sortable: true, card: 'status',
             headerTitle: 'What the last integrity check found. For an encrypted archive it checks the header only; nothing is decrypted.',
             sortValue: (b) => b.verification?.state ?? 'unchecked',
             exportValue: (b) => verificationLabel(b.verification, formatDate, isEncryptedArchive(b.fileName, b.encrypted)).detail,
@@ -177,7 +178,7 @@ const BackupHistorySection: React.FC<{
             },
         },
         {
-            key: 'actions', header: '', defaultWidth: 240, align: 'right', truncate: false, hideable: false, resizable: false, exportValue: () => '',
+            key: 'actions', header: '', ...BACKUP_COLUMN_SIZES.actions, align: 'right', truncate: false, hideable: false, resizable: false, exportValue: () => '',
             render: (b) => (
                 <div className="flex justify-end gap-1.5">
                     <button type="button" onClick={() => download(b.fileName)} disabled={downloading !== null || !b.fileName.endsWith('.enc')}
@@ -203,6 +204,7 @@ const BackupHistorySection: React.FC<{
             {deleteNotice && <InlineNotice notice={deleteNotice} className="max-w-3xl" onDismiss={() => setDeleteNotice(null)} />}
 
             <DataTable<BackupEntry>
+                width="full"
                 tableId="backups"
                 title="Backup History"
                 rows={backups}
@@ -825,6 +827,7 @@ const BackupEncryptionSection: React.FC = () => {
                     derived from a password you set (Password), so the password alone restores them if the key file
                     is lost. You can switch back to Key file at any time while the key file is still on this host.
                 </p>
+                <p className="text-ink-muted text-sm mt-1">{RESTORE_NEEDS_HELP}</p>
             </div>
 
             {loading && (
@@ -983,17 +986,16 @@ const BackupRestore: React.FC = () => {
     const chooseForRestore = (fileName: string) => setChoice((c) => ({ fileName, seq: (c?.seq ?? 0) + 1 }));
     const uploaded = (fileName: string) => { void loadBackups().then(() => chooseForRestore(fileName)); };
 
-    return (
-        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <h1 className="text-xl font-semibold text-ink">Backup & Restore</h1>
-            <BackupStatusSection backups={backups} loading={loading} />
+    const nodes: Record<string, React.ReactNode> = {
+        create: <CreateBackupSection onBackupCreated={() => { void loadBackups(); }} />,
+        history: (
             <BackupHistorySection backups={backups} loading={loading} error={error} onRefresh={() => { void loadBackups(); }} onRestore={chooseForRestore}
                 onDeleted={() => { void loadBackups(); }} />
-            <CreateBackupSection onBackupCreated={() => { void loadBackups(); }} />
-            <RestoreSection backups={backups} choice={choice} onUploaded={uploaded} />
-            <BackupEncryptionSection />
-            <BackupSettingsCard />
-
+        ),
+        encryption: <BackupEncryptionSection />,
+        restore: <RestoreSection backups={backups} choice={choice} onUploaded={uploaded} />,
+        settings: <BackupSettingsCard />,
+        commandLine: (
             <details className="bg-raised border border-line rounded-lg p-6">
                 <summary className="text-ink font-semibold cursor-pointer select-none hover:text-ink-muted">From the command line</summary>
                 {/* The commands are a plain notice (the console's info style). Only the instruction
@@ -1012,6 +1014,16 @@ const BackupRestore: React.FC = () => {
                     <p className="data-mono text-xs">sudo systemctl stop modularca</p>
                 </div>
             </details>
+        ),
+    };
+
+    return (
+        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
+            {/* Every card states the width it asks for (backupLayout.ts) and the Synergy layout places it; the last-backup line and its warning sit with the heading. */}
+            <CardLayout header={(<>
+                <h1 className="text-xl font-semibold text-ink">Backup & Restore</h1>
+                <BackupStatusSection backups={backups} loading={loading} />
+            </>)} cards={backupCards().map((c) => ({ ...c, content: nodes[c.id] }))} />
         </div>
     );
 };

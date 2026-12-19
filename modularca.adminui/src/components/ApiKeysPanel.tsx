@@ -198,7 +198,7 @@ export const ApiKeysPanel: React.FC<ApiKeysPanelProps> = ({ integration }) => {
             )}
 
             <DataTable<ApiKeyRow>
-                tableId={`api-keys-${integration}`}
+                tableId={`api-keys-${integration}`} width="full"
                 title="API keys"
                 toolbarAction={<NewButton what="API key" open={showCreate} onClick={() => { setShowCreate(!showCreate); setCreated(null); setActionError(null); }} />}
                 rows={keys}

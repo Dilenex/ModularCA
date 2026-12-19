@@ -30,6 +30,9 @@ import {
 import { TypedEntryListEditor, type TypedEntryRowStatus } from '@shared/components/TypedEntryListEditor';
 import { SAN_TYPES as SAN_TYPE_DEFS } from '@shared/generalNames';
 import { dnFieldPlaceholder, dnRuleInWords, errorsShown, fieldsFilledByCsr, isRequiredField, verdictShown, visibleDnFields } from '../pages/requestFieldRules';
+import type { CardSpec } from '@shared/cardLayout';
+import { requestFormCards } from '../pages/requestCertificateLayout';
+import { CardLayout } from '@shared/components/CardLayout';
 
 /**
  * The certificate request form, rendered by both the admin Issue Certificate page and the user
@@ -81,7 +84,8 @@ import { dnFieldPlaceholder, dnRuleInWords, errorsShown, fieldsFilledByCsr, isRe
  *   by the issuance service, which understands UPN.
  *
  * The later steps keep to Step 1's column so the form does not stretch across a wide screen, and
- * on a wide screen the panel of what the profiles allow stays in view beside them. Not After
+ * on a wide screen the panel of what the profiles allow stays in view beside them; on the card
+ * layout (`header`) each step is a card and the panel sits beside Step 1. Not After
  * and Not Before follow the chosen profiles until edited by hand (`suggestedNotAfter`,
  * `suggestedNotBefore`): both are empty until a signing and a certificate profile are chosen. While
  * the submit button is disabled the first thing missing is said beside its field, and in one line
@@ -174,6 +178,15 @@ export interface CertificateRequestFormProps {
     requestsPath: string;
     /** The form is a tab of a page that draws the heading and the padding itself. */
     embedded?: boolean;
+    /**
+     * The page's heading and tabs, on a page that puts the form on the card layout (the admin
+     * Request Certificate page): each step is then a card (requestCertificateLayout.ts), the panel
+     * of what the profiles allow beside Step 1, and the header moves with the cards. Left out, the
+     * steps stand in their own two-column grid.
+     */
+    header?: React.ReactNode;
+    /** With `header`: every card set the page shows there, one per tab (CardLayout's `blockSets`). */
+    blockSets?: readonly CardSpec[][];
     /**
      * Whether the caller can submit a request against a CA. Passed where the signing profile
      * list holds what the caller may see, which can be more than they may submit against (the
@@ -315,6 +328,8 @@ const PANEL_CELL = 'lg:col-start-2 lg:row-start-1 lg:row-span-2 lg:self-stretch 
 const PANEL_STICKY = 'lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto';
 /** Two fields side by side, except in the half-width column of a narrower wide screen. */
 const FIELD_PAIR = 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2 gap-4';
+/** Two fields side by side in a step card of the card layout, by the card's own width, packed left on a wide card. */
+const FIELD_PAIR_IN_CARD = 'grid grid-cols-1 @xl:grid-cols-2 gap-4 max-w-4xl';
 const FIELD_INPUT = 'flex-1 px-3 py-2 bg-raised border rounded text-sm text-ink placeholder-ink-faint focus:outline-none focus:border-accent';
 
 // --- Helpers ---
@@ -434,7 +449,7 @@ function statusText(status: string) {
 
 // --- Component ---
 
-export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ mode, endpoints, requestsPath, embedded, canUseCa }) => {
+export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ mode, endpoints, requestsPath, embedded, header, blockSets, canUseCa }) => {
     // The console's scope; in the self-service portal it is always "mine", which narrows nothing.
     const { scope } = useScope();
     // What the user API leaves out; see the header comment for the reason behind each.
@@ -1179,6 +1194,681 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
     const dismissSuccess = () => setSuccess(null);
 
     const showFields = (!!parsedCsr || tab === 'generate' || tab === 'kem') && !!selectedRequestProfile;
+    const fieldPair = header !== undefined ? FIELD_PAIR_IN_CARD : FIELD_PAIR;
+
+    // The form's parts: each step, the panel of what the profiles allow, the Request button and the result.
+    const stepProfiles = (
+        <div data-tour="request-profiles" className={CARD}>
+            <div className={CARD_HEAD}>
+                <h3 className={CARD_TITLE}>Step 1: CA and Profiles</h3>
+                <p className="text-xs text-ink-muted mt-1">The CA issues the certificate and decides which profiles can be used. The request profile sets the rules for the names and the certificate profiles allowed. The certificate profile and the signing profile decide which keys are accepted.</p>
+            </div>
+            <div className="p-4 space-y-3">
+                <div className="space-y-4">
+                    <div data-tour="request-field-ca">
+                        {offeredCas.length === 1
+                            ? <span className={labelClass}>Certificate Authority</span>
+                            : <label htmlFor="request-ca" className={labelClass}>Certificate Authority</label>}
+                        {offeredCas.length === 1 ? (
+                            <>
+                                <p id="request-ca" className="py-2 text-sm text-ink">{offeredCas[0].name}</p>
+                                <FieldHint>
+                                    {scope.kind === 'ca' ? 'The console is scoped to this CA.'
+                                        : scope.kind === 'space' ? 'The only CA of this space you can request from.'
+                                        : 'The only CA you can request from.'}
+                                </FieldHint>
+                            </>
+                        ) : (
+                            <>
+                                <select
+                                    id="request-ca"
+                                    value={selectedCa}
+                                    onChange={(e) => pickCa(e.target.value)}
+                                    disabled={offeredCas.length === 0}
+                                    className={inputClass}
+                                >
+                                    <option value="">Choose a certificate authority…</option>
+                                    {offeredCas.map((ca) => (
+                                        <option key={ca.id} value={ca.id}>{ca.name}{ca.id === defaultCaId ? ' (default)' : ''}</option>
+                                    ))}
+                                </select>
+                                {missingAt('ca')}
+                                {offeredCas.length > 1 && chosenCa && (
+                                    <FieldHint>
+                                        {!caPicked && chosenCa.id === defaultCaId
+                                            ? 'Starts on the default CA. Changing the CA clears the profiles chosen below.'
+                                            : 'Changing the CA clears the profiles chosen below.'}
+                                    </FieldHint>
+                                )}
+                                {signingProfilesLoaded && offeredCas.length === 0 && (
+                                    <FieldHint tone="warn">
+                                        {scope.kind === 'ca' || scope.kind === 'space'
+                                            ? 'No CA in the console\'s scope has a signing profile you can request against. Change the scope to request from another CA.'
+                                            : 'No CA has a signing profile you can request against.'}
+                                    </FieldHint>
+                                )}
+                            </>
+                        )}
+                        <FieldHint>{REQUEST_FIELD_EXPLANATIONS.ca.text}</FieldHint>
+                    </div>
+                    <div data-tour="request-field-request-profile">
+                        <label htmlFor="request-profile" className={labelClass}>Request Profile</label>
+                        <select
+                            id="request-profile"
+                            value={selectedRequestProfile}
+                            onChange={(e) => setSelectedRequestProfile(e.target.value)}
+                            disabled={!chosenCa}
+                            className={inputClass}
+                        >
+                            <option value="">Choose a request profile…</option>
+                            {requestProfileGroups.first.map((p) => (
+                                <option key={p.id} value={p.id}>{p.name}</option>
+                            ))}
+                            {requestProfileGroups.last.length > 0 && (
+                                <optgroup label={PROTOCOL_PROFILES_GROUP}>
+                                    {requestProfileGroups.last.map((p) => (
+                                        <option key={p.id} value={p.id}>{p.name}</option>
+                                    ))}
+                                </optgroup>
+                            )}
+                        </select>
+                        {missingAt('requestProfile')}
+                        {listedProfile?.description && <FieldHint>{listedProfile.description}</FieldHint>}
+                        <FieldHint>{REQUEST_FIELD_EXPLANATIONS.requestProfile.text}</FieldHint>
+                    </div>
+                    <div data-tour="request-field-cert-profile">
+                        <label htmlFor="cert-profile" className={labelClass}>Certificate Profile</label>
+                        <select
+                            id="cert-profile"
+                            value={selectedCertProfile}
+                            onChange={(e) => setSelectedCertProfile(e.target.value)}
+                            disabled={!chosenCa || !selectedRequestProfile}
+                            className={inputClass}
+                        >
+                            <option value="">Choose a certificate profile…</option>
+                            {certProfileChoices.map((p) => (
+                                <option key={p.id} value={p.id}>{p.name}</option>
+                            ))}
+                        </select>
+                        {missingAt('certProfile')}
+                        {selectedRequestProfile && !offersEveryCertProfile && (
+                            <FieldHint>The ones the request profile allows and the CA can issue under.</FieldHint>
+                        )}
+                        <FieldHint>{REQUEST_FIELD_EXPLANATIONS.certProfile.text}</FieldHint>
+                    </div>
+                    <div data-tour="request-field-signing-profile">
+                        <label htmlFor="signing-profile" className={labelClass}>Signing Profile</label>
+                        <select
+                            id="signing-profile"
+                            value={selectedSigningProfile}
+                            onChange={(e) => setSelectedSigningProfile(e.target.value)}
+                            disabled={!chosenCa}
+                            className={inputClass}
+                        >
+                            <option value="">Choose a signing profile…</option>
+                            {caSigningProfiles.map((p) => (
+                                <option key={p.id || p.name} value={p.id}>
+                                    {p.name || p.id}{p.isDefault ? ' (default)' : ''}
+                                </option>
+                            ))}
+                        </select>
+                        {missingAt('signingProfile')}
+                        <FieldHint>{REQUEST_FIELD_EXPLANATIONS.signingProfile.text}</FieldHint>
+                    </div>
+                </div>
+                {selectedProfileObj?.requireApproval && (
+                    <div className="flex flex-wrap gap-2">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-warn-soft text-warn border border-warn/40">
+                            Requires Approval{selectedProfileObj.requiredApprovalCount ? ` (${selectedProfileObj.requiredApprovalCount})` : ''}
+                        </span>
+                        {approvalOutlook?.requesterMaySelfApprove && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-sunken text-ink-muted border border-line">
+                                Self-approval allowed
+                            </span>
+                        )}
+                    </div>
+                )}
+                {approvalOutlook?.requesterMaySelfApprove && (
+                    <FieldHint>You may approve this request yourself once it is made; your approval completes it. It stays recorded as self-approved.</FieldHint>
+                )}
+                {approvalOutlook && !approvalOutlook.canComplete && (
+                    <FieldHint tone="warn">
+                        Nobody could complete this approval: it needs {approvalOutlook.requiredCount} {approvalOutlook.requiredCount === 1 ? 'approval' : 'approvals'}, and {approvalOutlook.othersWhoCanApprove === 1 ? '1 other account' : `${approvalOutlook.othersWhoCanApprove} other accounts`} can approve requests on this CA. The request would wait until someone can.
+                    </FieldHint>
+                )}
+                {requestProfileLacksCertProfile && (
+                    <FieldHint tone="warn">This request profile names no certificate profile this CA can issue under, so it cannot be used from here. Ask an administrator to set one.</FieldHint>
+                )}
+            </div>
+        </div>
+    );
+    const allowedPanel = (sticky: boolean) => (
+        <div data-tour="request-allowed" className={sticky ? `${CARD} ${PANEL_STICKY}` : CARD}>
+            <div className={CARD_HEAD}>
+                <h3 className={CARD_TITLE}>What These Profiles Allow</h3>
+                <p className="text-xs text-ink-muted mt-1">The server holds the request to these at submission, approval and issuance.</p>
+            </div>
+            <div className="p-4">
+                <ConstraintPanel
+                    groups={constraintGroups}
+                    empty="Choose a CA, then a request profile to see its rules for the names, and a signing and a certificate profile to see the issuing CA, the certificate's usages and validity, and the keys they accept."
+                    pending={keyOptionsLoading ? 'Checking what the signing and certificate profile allow…' : null}
+                />
+                {keyOptionsError && tab !== 'generate' && (
+                    <div className="mt-3"><InlineNotice notice={keyOptionsError} variant="line" /></div>
+                )}
+                {keyOptions?.pqcOnly && <div className="mt-3"><InlineNotice notice={PQC_ONLY_Q1} severity="info" /></div>}
+            </div>
+        </div>
+    );
+    // Step 2: the key, in a CSR made elsewhere or generated by the CA
+    const stepKey = (
+        <div data-tour="request-key" className={CARD}>
+            <div className={CARD_HEAD}>
+                <h3 className={CARD_TITLE}>Step 2: Key</h3>
+            </div>
+            <div className="p-4 space-y-4">
+                {/* The ways to supply the key, as underlined tabs, with one hint line for the chosen way. */}
+                <div>
+                    <div className="tab-strip" role="tablist" aria-label="How the key is supplied">
+                        <button type="button" role="tab" aria-selected={tab === 'paste'} data-tour="request-key-paste" onClick={() => setTab('paste')} className={keyTabClass(tab === 'paste')}>
+                            Paste CSR
+                        </button>
+                        <button type="button" role="tab" aria-selected={tab === 'upload'} data-tour="request-key-upload" onClick={() => setTab('upload')} className={keyTabClass(tab === 'upload')}>
+                            Upload CSR File
+                        </button>
+                        <button type="button" role="tab" aria-selected={tab === 'generate'} data-tour="request-key-generate" onClick={() => setTab('generate')} className={keyTabClass(tab === 'generate')}>
+                            Generate Key Pair
+                        </button>
+                        {kemOffered && (
+                            <button type="button" role="tab" aria-selected={tab === 'kem'} onClick={() => setTab('kem')} className={keyTabClass(tab === 'kem')}>
+                                I Have an ML-KEM Key
+                            </button>
+                        )}
+                    </div>
+                    {tab !== 'kem' && <FieldHint className="mt-2">{REQUEST_FIELD_EXPLANATIONS[KEY_TAB_EXPLANATION[tab]].text}</FieldHint>}
+                    {missingAt('key')}
+                </div>
+
+                {tab === 'paste' && (
+                    <div>
+                        <label className={labelClass}>PEM-encoded CSR</label>
+                        <textarea
+                            value={csrPem}
+                            onChange={(e) => setCsrPem(e.target.value)}
+                            placeholder={"-----BEGIN CERTIFICATE REQUEST-----\n...\n-----END CERTIFICATE REQUEST-----"}
+                            rows={8}
+                            className={`${inputClass} font-mono resize-y`}
+                        />
+                    </div>
+                )}
+
+                {tab === 'upload' && (
+                    <div>
+                        <label className={labelClass}>CSR File (.pem, .csr)</label>
+                        <input
+                            type="file"
+                            accept=".pem,.csr,.req,.txt"
+                            onChange={handleFileUpload}
+                            className="block w-full text-sm text-ink-muted file:mr-4 file:py-2 file:px-4 file:rounded file:border file:border-line-strong file:text-sm file:bg-sunken file:text-ink hover:file:bg-hover"
+                        />
+                        {fileName && (
+                            <p className="mt-2 text-xs text-ink-muted">Loaded: {fileName}</p>
+                        )}
+                        {csrPem && (
+                            <pre className="mt-2 p-2 bg-sunken border border-line rounded text-ink-muted data-mono max-h-40 overflow-auto">
+                                {csrPem.substring(0, 500)}{csrPem.length > 500 ? '...' : ''}
+                            </pre>
+                        )}
+                    </div>
+                )}
+
+                {tab === 'generate' && (
+                    <div className="space-y-4">
+                        {!keyOptionsWanted && (
+                            <FieldHint>Choose a signing profile and a certificate profile in step 1. The keys they accept are then listed here.</FieldHint>
+                        )}
+                        {keyOptionsLoading && (
+                            <p className="text-xs text-ink-muted">Checking which keys these profiles accept...</p>
+                        )}
+                        {keyOptionsError && (
+                            <div className="bg-crit-soft border border-crit/40 rounded p-3">
+                                <InlineNotice notice={keyOptionsError} variant="line" />
+                            </div>
+                        )}
+                        {keyOptions && offeredKeys.length === 0 && (
+                            <FieldHint tone="warn">
+                                Signing profile <span className="font-semibold">{keyOptions.signingProfileName}</span> and certificate profile <span className="font-semibold">{keyOptions.certProfileName}</span> accept no key the CA can generate. Choose other profiles in step 1, or paste or upload a CSR made elsewhere.
+                            </FieldHint>
+                        )}
+                        {keyOptions && offeredKeys.length > 0 && (
+                            <>
+                                <div className={fieldPair}>
+                                    <div>
+                                        <label htmlFor="key-algorithm" className={labelClass}>Key Algorithm</label>
+                                        <select
+                                            id="key-algorithm"
+                                            value={keyChoice?.algorithm ?? ''}
+                                            onChange={(e) => setKeyChoice(chooseAlgorithm(offeredKeys, e.target.value))}
+                                            className={inputClass}
+                                        >
+                                            {/* An ML-KEM key is never pre-selected: with only ML-KEM keys on offer, the requester chooses. */}
+                                            {!keyChoice && <option value="" disabled>Choose a key algorithm</option>}
+                                            {offeredAlgorithms(offeredKeys, defaultKeyFamilyOf(keyOptions.defaultKeyFamily)).map(a => (
+                                                <option key={a} value={a}>{algorithmOptionLabel(a, defaultKeyFamilyOf(keyOptions.defaultKeyFamily))}</option>
+                                            ))}
+                                        </select>
+                                        {keyChoiceHints(keyChoice).map((hint) => <FieldHint key={hint.text} tone={hint.tone}>{hint.text}</FieldHint>)}
+                                    </div>
+                                    {keyChoice && chosenKeySizes.length > 0 && (
+                                        <div>
+                                            <label htmlFor="key-size" className={labelClass}>{keyChoice.algorithm === 'ECDSA' ? 'Curve' : 'Key Size'}</label>
+                                            <select
+                                                id="key-size"
+                                                value={keyChoice.keySize ?? ''}
+                                                onChange={(e) => setKeyChoice({ algorithm: keyChoice.algorithm, keySize: e.target.value })}
+                                                className={inputClass}
+                                            >
+                                                {chosenKeySizes.map(s => (
+                                                    <option key={s} value={s}>{sizeLabel(s)}</option>
+                                                ))}
+                                            </select>
+                                            {keyChoice.algorithm === 'RSA' && (keyChoice.keySize === '7680' || keyChoice.keySize === '8192') && (
+                                                <p className="text-xs text-warn mt-1">
+                                                    High-compute RSA: key generation may take 30 seconds or more.
+                                                </p>
+                                            )}
+                                        </div>
+                                    )}
+                                </div>
+                                <FieldHint>
+                                    Only the keys that signing profile <span className="font-semibold">{keyOptions.signingProfileName}</span> and certificate profile <span className="font-semibold">{keyOptions.certProfileName}</span> accept are offered.
+                                    {chosenKey && !choiceSignsNoRequest(keyChoice) && <> The CA generates the key and signs the request with <span className="data-mono">{chosenKey.signatureAlgorithm}</span>.</>}
+                                </FieldHint>
+                            </>
+                        )}
+                        {keyOptions && keyOptions.refused.length > 0 && (
+                            <details className="text-xs text-ink-muted" open={offeredKeys.length === 0}>
+                                <summary className="cursor-pointer">Keys not offered ({keyOptions.refused.length})</summary>
+                                <ul className="mt-2 space-y-1">
+                                    {groupRefusals(keyOptions.refused).map(g => (
+                                        <li key={g.reason}><span className="text-ink">{g.keys.join(', ')}</span>: {g.reason}</li>
+                                    ))}
+                                </ul>
+                            </details>
+                        )}
+                        <InlineNotice notice="The CA holds the private key only until the certificate is issued and you download the .pfx; it is deleted on delivery." severity="info" />
+                    </div>
+                )}
+
+                {tab === 'kem' && (
+                    <div className="space-y-4">
+                        <InlineNotice notice={KEM_OWN_KEY_NOTICE} severity="info" />
+                        <div>
+                            <label htmlFor="kem-public-key" className={labelClass}>ML-KEM public key (PEM)</label>
+                            <textarea
+                                id="kem-public-key"
+                                value={kemPublicKey}
+                                onChange={(e) => { setKemPublicKey(e.target.value); setKemChallenge(null); setKemProof(''); }}
+                                placeholder={"-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----"}
+                                rows={6}
+                                className={`${inputClass} font-mono resize-y`}
+                            />
+                            <FieldHint className="mt-1">To make a key with OpenSSL 3.5 or later:</FieldHint>
+                            <pre className="mt-1 p-2 bg-sunken border border-line rounded text-ink data-mono text-xs overflow-x-auto">{KEM_KEYGEN_COMMANDS.join('\n')}</pre>
+                        </div>
+                        <button type="button" onClick={requestKemChallenge} disabled={kemBusy || !looksLikePublicKey(kemPublicKey)}
+                            className="px-4 py-2 text-sm rounded border border-line-strong bg-raised text-ink hover:bg-hover disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
+                            {kemBusy ? 'Getting challenge…' : (kemChallenge ? 'Get a New Challenge' : 'Get Challenge')}
+                        </button>
+                        {kemError && (
+                            <div className="bg-crit-soft border border-crit/40 rounded p-3">
+                                <InlineNotice notice={kemError} variant="line" />
+                            </div>
+                        )}
+                        {kemChallenge && (
+                            <div className="space-y-3">
+                                <p className="text-xs text-ink-muted">
+                                    Challenge for an <span className="font-semibold text-ink">{kemChallenge.algorithm}</span> key.{' '}
+                                    {kemExpired ? <span className="text-warn">It has expired; get a new one.</span> : <>Answer it within {timeLeft(kemChallenge, kemNow)}; it is accepted once.</>}
+                                </p>
+                                <div className="flex flex-wrap gap-2">
+                                    <button type="button" onClick={() => downloadText(ciphertextBytes(kemChallenge) as Uint8Array<ArrayBuffer>, KEM_FILES.challenge, 'application/octet-stream')}
+                                        className="px-3 py-1.5 text-xs font-medium rounded border border-line-strong text-ink hover:bg-hover transition-colors">
+                                        Download {KEM_FILES.challenge}
+                                    </button>
+                                    <button type="button" onClick={() => downloadText(kemChallenge.token, KEM_FILES.token, 'text/plain')}
+                                        className="px-3 py-1.5 text-xs font-medium rounded border border-line-strong text-ink hover:bg-hover transition-colors">
+                                        Download {KEM_FILES.token}
+                                    </button>
+                                </div>
+                                <div>
+                                    <FieldHint>In the folder with your private key and the two files, in a POSIX shell:</FieldHint>
+                                    <pre className="mt-1 p-2 bg-sunken border border-line rounded text-ink data-mono text-xs overflow-x-auto">{KEM_ANSWER_COMMANDS.join('\n')}</pre>
+                                </div>
+                                <div>
+                                    <label htmlFor="kem-proof" className={labelClass}>Proof</label>
+                                    <input id="kem-proof" type="text" value={kemProof} onChange={(e) => setKemProof(e.target.value)}
+                                        autoComplete="off" spellCheck={false} placeholder="The 64 hexadecimal characters after = " className={`${inputClass} font-mono`} />
+                                    {kemProof.trim() && !kemProofValue && (
+                                        <FieldHint tone="warn">Paste the 64 hexadecimal characters openssl printed after the equals sign.</FieldHint>
+                                    )}
+                                </div>
+                            </div>
+                        )}
+                    </div>
+                )}
+
+                {/* Parse status */}
+                {parsing && (
+                    <p className="text-xs text-ink-muted">Parsing CSR...</p>
+                )}
+                {parseError && (
+                    <div className="bg-crit-soft border border-crit/40 rounded p-3">
+                        <InlineNotice notice={parseError} variant="line" />
+                    </div>
+                )}
+
+                {/* Key info badges */}
+                {parsedCsr && (
+                    <div className="flex flex-wrap gap-2">
+                        <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-info-soft text-info border border-info/40">
+                            {compositeDescription(parsedCsr.keyAlgorithm)} {parsedCsr.keySize && `(${parsedCsr.keySize})`}
+                        </span>
+                        <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-accent-soft text-accent-ink border border-accent/40">
+                            {compositeDescription(parsedCsr.signatureAlgorithm)}
+                        </span>
+                        {parsedCsr.valid ? (
+                            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-ok-soft text-ok border border-ok/40">
+                                Signature Valid
+                            </span>
+                        ) : (
+                            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-crit-soft text-crit border border-crit/40">
+                                Signature Invalid
+                            </span>
+                        )}
+                        {(parsedCsr.requestedExtensions?.keyUsage?.length ?? 0) > 0 && (
+                            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-sunken text-ink border border-line-strong" title={parsedCsr.requestedExtensions!.keyUsage.join(', ')}>
+                                KU: {parsedCsr.requestedExtensions!.keyUsage.length}
+                            </span>
+                        )}
+                        {(parsedCsr.requestedExtensions?.extendedKeyUsage?.length ?? 0) > 0 && (
+                            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-sunken text-ink border border-line-strong" title={parsedCsr.requestedExtensions!.extendedKeyUsage.join(', ')}>
+                                EKU: {parsedCsr.requestedExtensions!.extendedKeyUsage.length}
+                            </span>
+                        )}
+                    </div>
+                )}
+            </div>
+        </div>
+    );
+    // Step 3: Editable Certificate Fields
+    const stepFields = showFields && (
+        <div className={CARD}>
+            <div className={`${CARD_HEAD} flex items-start justify-between gap-3`}>
+                <div>
+                    <h3 className={CARD_TITLE}>Step 3: Certificate Fields</h3>
+                    <p className="text-xs text-ink-muted mt-1">{parsedCsr ? 'Pre-filled from CSR. Edit as needed.' : tab === 'kem' ? 'The certificate carries these names; there is no CSR.' : 'The server builds the CSR from these fields.'}</p>
+                </div>
+                {validating && <span className="text-xs text-ink-muted">Validating...</span>}
+                {validationResult && !validating && (
+                    validationResult.valid
+                        ? <span className="text-xs text-ok">All checks passed</span>
+                        : validationErrorsShown && <span className="text-xs text-crit">Fix the fields marked in error</span>
+                )}
+            </div>
+            <div className="p-4 space-y-4">
+                {/* Subject DN Fields */}
+                <div>
+                    <h4 className="text-xs font-semibold text-ink mb-3 uppercase tracking-wide">Subject DN</h4>
+                    <div className="space-y-3">
+                        {shownDnFields.map((field) => {
+                            const rule = getRuleForField(field);
+                            const validation = verdictShown(touchedFields.has(field), submitAttempted) ? getFieldValidation(field) : undefined;
+                            const required = isRequiredField(rule);
+                            const words = dnRuleInWords(rule);
+                            const inputId = `request-dn-${field}`;
+                            return (
+                                <div key={field} className="flex items-start gap-3">
+                                    <label htmlFor={inputId} className="w-12 pt-2 data-mono font-semibold text-ink-muted text-right flex-shrink-0">
+                                        {field}{required && <span aria-hidden="true">*</span>}:
+                                    </label>
+                                    <div className="flex-1">
+                                        <div className="flex items-center">
+                                            <input
+                                                id={inputId}
+                                                type="text"
+                                                value={subjectFields[field] || ''}
+                                                onChange={(e) => updateSubjectField(field, e.target.value)}
+                                                onBlur={() => leaveField(field)}
+                                                className={`${FIELD_INPUT} ${statusBorder(validation?.status)}`}
+                                                placeholder={dnFieldPlaceholder(field, rule)}
+                                                aria-required={required || undefined}
+                                                disabled={!!rule?.fixedValue}
+                                            />
+                                            {statusIcon(validation?.status)}
+                                        </div>
+                                        {/* The verdict once the field is left or submission tried; until then the rule in words, its pattern on hover. */}
+                                        {validation?.message && (
+                                            <p className={`text-xs mt-1 ${statusText(validation.status)}`}>
+                                                {validation.message}
+                                            </p>
+                                        )}
+                                        {words && !validation?.message && (
+                                            <p className="text-xs mt-1 text-ink-muted" title={words.pattern ?? undefined}>
+                                                {words.text}
+                                            </p>
+                                        )}
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </div>
+
+                {/* SAN List */}
+                <div>
+                    <h4 className="text-xs font-semibold text-ink mb-3 uppercase tracking-wide">Subject Alternative Names</h4>
+                    <div>
+                        {/* Validation is the server's (validate-against-profile on blur), so the
+                            editor's own per-type checks are off and its status comes from there. */}
+                        <TypedEntryListEditor
+                            aria-label="Subject Alternative Names"
+                            value={sanList}
+                            onChange={setSanList}
+                            types={SAN_TYPE_DEFS}
+                            offeredTypes={sanTypes}
+                            defaultType="DNS"
+                            validate={false}
+                            rowStatus={sanRowStatus}
+                            onBlur={() => { setSansTouched(true); handleFieldBlur(); }}
+                            addLabel="+ Add SAN"
+                            actions={canAddCnAsSan && (
+                                <button
+                                    type="button"
+                                    onClick={addCnAsSan}
+                                    title={`Add ${cnValue} as a DNS Subject Alternative Name`}
+                                    className="px-3 py-1.5 text-xs text-ink border border-line-strong rounded hover:bg-hover transition-colors"
+                                >
+                                    + Use CN as DNS SAN
+                                    <span className="ml-1.5 font-mono opacity-80">{cnValue}</span>
+                                </button>
+                            )}
+                        />
+                    </div>
+
+                    {/* Clients have not used the CN for hostname verification since RFC 2818
+                        was deprecated, and the CA/Browser Forum requires the name in a SAN.
+                        A certificate with a hostname CN and no matching DNS SAN therefore
+                        looks correct here and is rejected by every browser. Say so before
+                        it is issued, not after. */}
+                    {canAddCnAsSan && (
+                        <p className="text-xs text-warn mt-2">
+                            <span className="font-semibold">{cnValue}</span> is not listed as a DNS SAN.
+                            Clients ignore the Common Name for hostname verification, so this
+                            certificate would not validate for that name.
+                        </p>
+                    )}
+                    {/* SAN rules hint */}
+                    {selectedProfileObj?.sanRules && (
+                        <p className="text-xs text-ink-muted mt-2">
+                            Allowed types: {selectedProfileObj.sanRules.allowedTypes?.join(', ') || 'Any'}
+                            {selectedProfileObj.sanRules.required ? ' | At least one SAN required' : ''}
+                        </p>
+                    )}
+                </div>
+            </div>
+        </div>
+    );
+    // Validity window
+    const stepValidity = showValidityWindow && (
+        <div className={CARD}>
+            <div className={CARD_HEAD}>
+                <h3 className={CARD_TITLE}>Step {showFields ? 4 : 3}: Validity</h3>
+            </div>
+            <div className="p-4">
+            <div className={fieldPair}>
+                <div>
+                    <label htmlFor="request-not-before" className={labelClass}>Not Before</label>
+                    <DateTimeInput
+                        id="request-not-before"
+                        value={notBefore}
+                        onChange={(e) => { setNotBefore(e.target.value); setNotBeforeEdited(true); }}
+                        className={inputClass}
+                    />
+                </div>
+                <div>
+                    <label htmlFor="request-not-after" className={labelClass}>Not After</label>
+                    <DateTimeInput
+                        id="request-not-after"
+                        value={notAfter}
+                        onChange={(e) => { setNotAfter(e.target.value); setNotAfterEdited(true); }}
+                        // Bound to the effective ceiling so the picker cannot offer a date
+                        // issuance would shorten. Browsers differ on whether they block an
+                        // out-of-range value or merely flag it, so the explicit check below
+                        // still runs — max is a convenience, not the enforcement.
+                        max={ceilingNotice?.maxInputValue || undefined}
+                        className={inputClass}
+                    />
+                    {missingAt('validity')}
+                    {ceilingNotice && (
+                        <p className={`text-[11px] mt-1 ${ceilingNotice.tone === 'warn'
+                            ? 'text-warn'
+                            : 'text-ink-muted'}`}>
+                            {ceilingNotice.text}
+                        </p>
+                    )}
+                    {notAfterExceedsCeiling && ceiling && (
+                        <p className="text-[11px] mt-1 text-crit">
+                            {ceiling.spaceBehavior === 'Refuse' && ceiling.spaceCeilingApplies && ceiling.resolution.boundBy === 'Space'
+                                ? 'This exceeds the ceiling above and will be refused.'
+                                : 'This exceeds the ceiling above and will be shortened at issuance.'}
+                        </p>
+                    )}
+                </div>
+            </div>
+            {/* One hint for the pair: both stay empty until the profiles say how long the certificate may run. */}
+            {(!notBefore && !notBeforeEdited) || (!notAfter && !notAfterEdited) ? (
+                <FieldHint className="mt-2">Both are filled in when a signing and a certificate profile are chosen: Not Before with the current time, Not After from the certificate profile's default validity, within the profiles' limits. Enter a date if one stays empty.</FieldHint>
+            ) : null}
+            </div>
+        </div>
+    );
+    const submitRow = (
+        <div data-tour="request-submit" className="flex flex-wrap items-center gap-4">
+            <button
+                onClick={handleSubmit}
+                disabled={!canSubmit}
+                className="px-6 py-2 text-sm font-semibold bg-accent text-on-accent rounded hover:bg-accent-hover disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+            >
+                {loading ? 'Submitting...' : (tab === 'generate' ? 'Generate Key & Request Certificate' : 'Request Certificate')}
+            </button>
+            {submitBlocker && !loading && (
+                <p className="text-xs text-ink-muted">{requestSubmitSummary(submitBlock!, showFields ? 4 : 3)}</p>
+            )}
+            {!submitBlocker && !loading && chosenCa && (
+                <p className="text-xs text-ink-muted">Requested from <span className="font-medium text-ink">{chosenCa.name}</span>.</p>
+            )}
+        </div>
+    );
+    const resultPanels = (<>
+        {error && (
+            <div className="bg-crit-soft border border-crit/40 rounded-lg p-4">
+                <InlineNotice notice={error} variant="line" />
+            </div>
+        )}
+        {success && (
+            <div className={`${success.requiresApproval
+                ? 'bg-warn-soft border-warn/40'
+                : 'bg-ok-soft border-ok/40'} border rounded-lg p-4 space-y-3`}>
+                <p className={`text-sm font-semibold ${success.requiresApproval ? 'text-warn' : 'text-ok'}`}>
+                    {success.message}
+                </p>
+                {success.requiresApproval && success.requiredApprovalCount != null && (
+                    <DetailField label="Approvals Required" value={String(success.requiredApprovalCount)} />
+                )}
+                {success.requestId && <DetailField label="Request" value={success.requestId} mono />}
+                {success.keyHeld && success.requestId && (
+                    <div className="bg-warn-soft border border-warn/40 rounded p-3 space-y-2">
+                        {success.certificateIssued ? (
+                            <HeldKeyDownload
+                                endpoint={endpoints.pkcs12(success.requestId)}
+                                cmsEndpoint={endpoints.keyCms?.(success.requestId)}
+                                recipientsEndpoint={endpoints.kemRecipients}
+                                requestId={success.requestId}
+                                fileName={success.subject || `request-${success.requestId}`}
+                                keyHeld
+                                issued
+                            />
+                        ) : (
+                            <p className="text-xs text-warn">
+                                Your private key is held by the CA until the certificate is issued. Download the .pfx from{' '}
+                                <Link to={requestsPath} className="underline hover:text-warn">
+                                    {mode === 'admin' ? 'the Requests page' : 'My Requests'}
+                                </Link>{' '}
+                                once it is approved.
+                            </p>
+                        )}
+                        {success.csrPem && (
+                            <div className="flex flex-wrap gap-2">
+                                <button type="button"
+                                    onClick={() => downloadText(success.csrPem!, `request-${success.requestId || 'csr'}.csr`, 'application/pkcs10')}
+                                    className="px-3 py-1.5 text-xs font-medium rounded border border-line-strong bg-raised text-ink hover:bg-hover transition-colors">
+                                    Download CSR
+                                </button>
+                            </div>
+                        )}
+                    </div>
+                )}
+                <div className="flex flex-wrap gap-3 pt-2">
+                    <Link to={requestsPath} className="px-4 py-2 text-sm rounded border border-line-strong bg-raised text-ink hover:bg-hover transition-colors">
+                        {mode === 'admin' ? 'View Requests' : 'View My Requests'}
+                    </Link>
+                    <button onClick={dismissSuccess}
+                        className="px-4 py-2 text-sm rounded border border-line-strong bg-raised text-ink hover:bg-hover transition-colors">
+                        Submit Another
+                    </button>
+                </div>
+            </div>
+        )}
+    </>);
+
+    // On a page that gives the header (the admin Request Certificate page), every part is a card of the
+    // Synergy layout (requestCertificateLayout.ts) and the heading and tabs move with the cards.
+    if (header !== undefined) {
+        const nodes: Record<string, React.ReactNode> = {
+            'step-profiles': stepProfiles,
+            allowed: allowedPanel(false),
+            'step-key': stepKey,
+            'step-fields': stepFields,
+            'step-validity': stepValidity,
+            submit: <div className="space-y-4 sm:space-y-6">{submitRow}{resultPanels}</div>,
+        };
+        return (
+            <CardLayout header={header} blockSets={blockSets} cards={requestFormCards({ fields: showFields, validity: showValidityWindow })
+                .map((c) => ({ ...c, content: <div className="@container min-w-0">{nodes[c.id]}</div> }))} />
+        );
+    }
 
     return (
         <div className={embedded ? 'space-y-4 sm:space-y-6' : 'p-3 sm:p-6 space-y-4 sm:space-y-6'}>
@@ -1186,665 +1876,17 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
 
             {/* Step 1 and the later steps on the left; what the profiles impose on the right, in view while the steps scroll */}
             <div className={STEP_ROW}>
-            <div data-tour="request-profiles" className={`${CARD} lg:col-start-1 lg:row-start-1`}>
-                <div className={CARD_HEAD}>
-                    <h3 className={CARD_TITLE}>Step 1: CA and Profiles</h3>
-                    <p className="text-xs text-ink-muted mt-1">The CA issues the certificate and decides which profiles can be used. The request profile sets the rules for the names and the certificate profiles allowed. The certificate profile and the signing profile decide which keys are accepted.</p>
-                </div>
-                <div className="p-4 space-y-3">
-                    <div className="space-y-4">
-                        <div data-tour="request-field-ca">
-                            {offeredCas.length === 1
-                                ? <span className={labelClass}>Certificate Authority</span>
-                                : <label htmlFor="request-ca" className={labelClass}>Certificate Authority</label>}
-                            {offeredCas.length === 1 ? (
-                                <>
-                                    <p id="request-ca" className="py-2 text-sm text-ink">{offeredCas[0].name}</p>
-                                    <FieldHint>
-                                        {scope.kind === 'ca' ? 'The console is scoped to this CA.'
-                                            : scope.kind === 'space' ? 'The only CA of this space you can request from.'
-                                            : 'The only CA you can request from.'}
-                                    </FieldHint>
-                                </>
-                            ) : (
-                                <>
-                                    <select
-                                        id="request-ca"
-                                        value={selectedCa}
-                                        onChange={(e) => pickCa(e.target.value)}
-                                        disabled={offeredCas.length === 0}
-                                        className={inputClass}
-                                    >
-                                        <option value="">Choose a certificate authority…</option>
-                                        {offeredCas.map((ca) => (
-                                            <option key={ca.id} value={ca.id}>{ca.name}{ca.id === defaultCaId ? ' (default)' : ''}</option>
-                                        ))}
-                                    </select>
-                                    {missingAt('ca')}
-                                    {offeredCas.length > 1 && chosenCa && (
-                                        <FieldHint>
-                                            {!caPicked && chosenCa.id === defaultCaId
-                                                ? 'Starts on the default CA. Changing the CA clears the profiles chosen below.'
-                                                : 'Changing the CA clears the profiles chosen below.'}
-                                        </FieldHint>
-                                    )}
-                                    {signingProfilesLoaded && offeredCas.length === 0 && (
-                                        <FieldHint tone="warn">
-                                            {scope.kind === 'ca' || scope.kind === 'space'
-                                                ? 'No CA in the console\'s scope has a signing profile you can request against. Change the scope to request from another CA.'
-                                                : 'No CA has a signing profile you can request against.'}
-                                        </FieldHint>
-                                    )}
-                                </>
-                            )}
-                            <FieldHint>{REQUEST_FIELD_EXPLANATIONS.ca.text}</FieldHint>
-                        </div>
-                        <div data-tour="request-field-request-profile">
-                            <label htmlFor="request-profile" className={labelClass}>Request Profile</label>
-                            <select
-                                id="request-profile"
-                                value={selectedRequestProfile}
-                                onChange={(e) => setSelectedRequestProfile(e.target.value)}
-                                disabled={!chosenCa}
-                                className={inputClass}
-                            >
-                                <option value="">Choose a request profile…</option>
-                                {requestProfileGroups.first.map((p) => (
-                                    <option key={p.id} value={p.id}>{p.name}</option>
-                                ))}
-                                {requestProfileGroups.last.length > 0 && (
-                                    <optgroup label={PROTOCOL_PROFILES_GROUP}>
-                                        {requestProfileGroups.last.map((p) => (
-                                            <option key={p.id} value={p.id}>{p.name}</option>
-                                        ))}
-                                    </optgroup>
-                                )}
-                            </select>
-                            {missingAt('requestProfile')}
-                            {listedProfile?.description && <FieldHint>{listedProfile.description}</FieldHint>}
-                            <FieldHint>{REQUEST_FIELD_EXPLANATIONS.requestProfile.text}</FieldHint>
-                        </div>
-                        <div data-tour="request-field-cert-profile">
-                            <label htmlFor="cert-profile" className={labelClass}>Certificate Profile</label>
-                            <select
-                                id="cert-profile"
-                                value={selectedCertProfile}
-                                onChange={(e) => setSelectedCertProfile(e.target.value)}
-                                disabled={!chosenCa || !selectedRequestProfile}
-                                className={inputClass}
-                            >
-                                <option value="">Choose a certificate profile…</option>
-                                {certProfileChoices.map((p) => (
-                                    <option key={p.id} value={p.id}>{p.name}</option>
-                                ))}
-                            </select>
-                            {missingAt('certProfile')}
-                            {selectedRequestProfile && !offersEveryCertProfile && (
-                                <FieldHint>The ones the request profile allows and the CA can issue under.</FieldHint>
-                            )}
-                            <FieldHint>{REQUEST_FIELD_EXPLANATIONS.certProfile.text}</FieldHint>
-                        </div>
-                        <div data-tour="request-field-signing-profile">
-                            <label htmlFor="signing-profile" className={labelClass}>Signing Profile</label>
-                            <select
-                                id="signing-profile"
-                                value={selectedSigningProfile}
-                                onChange={(e) => setSelectedSigningProfile(e.target.value)}
-                                disabled={!chosenCa}
-                                className={inputClass}
-                            >
-                                <option value="">Choose a signing profile…</option>
-                                {caSigningProfiles.map((p) => (
-                                    <option key={p.id || p.name} value={p.id}>
-                                        {p.name || p.id}{p.isDefault ? ' (default)' : ''}
-                                    </option>
-                                ))}
-                            </select>
-                            {missingAt('signingProfile')}
-                            <FieldHint>{REQUEST_FIELD_EXPLANATIONS.signingProfile.text}</FieldHint>
-                        </div>
-                    </div>
-                    {selectedProfileObj?.requireApproval && (
-                        <div className="flex flex-wrap gap-2">
-                            <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-warn-soft text-warn border border-warn/40">
-                                Requires Approval{selectedProfileObj.requiredApprovalCount ? ` (${selectedProfileObj.requiredApprovalCount})` : ''}
-                            </span>
-                            {approvalOutlook?.requesterMaySelfApprove && (
-                                <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-sunken text-ink-muted border border-line">
-                                    Self-approval allowed
-                                </span>
-                            )}
-                        </div>
-                    )}
-                    {approvalOutlook?.requesterMaySelfApprove && (
-                        <FieldHint>You may approve this request yourself once it is made; your approval completes it. It stays recorded as self-approved.</FieldHint>
-                    )}
-                    {approvalOutlook && !approvalOutlook.canComplete && (
-                        <FieldHint tone="warn">
-                            Nobody could complete this approval: it needs {approvalOutlook.requiredCount} {approvalOutlook.requiredCount === 1 ? 'approval' : 'approvals'}, and {approvalOutlook.othersWhoCanApprove === 1 ? '1 other account' : `${approvalOutlook.othersWhoCanApprove} other accounts`} can approve requests on this CA. The request would wait until someone can.
-                        </FieldHint>
-                    )}
-                    {requestProfileLacksCertProfile && (
-                        <FieldHint tone="warn">This request profile names no certificate profile this CA can issue under, so it cannot be used from here. Ask an administrator to set one.</FieldHint>
-                    )}
+                <div className="lg:col-start-1 lg:row-start-1 min-w-0">{stepProfiles}</div>
+                <div className={PANEL_CELL}>{allowedPanel(true)}</div>
+                {/* The later steps keep to the column of step 1, so the edges line up. */}
+                <div className="space-y-4 sm:space-y-6 min-w-0 lg:col-start-1 lg:row-start-2">
+                    {stepKey}
+                    {stepFields}
+                    {stepValidity}
+                    {submitRow}
+                    {resultPanels}
                 </div>
             </div>
-            <div className={PANEL_CELL}>
-            <div data-tour="request-allowed" className={`${CARD} ${PANEL_STICKY}`}>
-                <div className={CARD_HEAD}>
-                    <h3 className={CARD_TITLE}>What These Profiles Allow</h3>
-                    <p className="text-xs text-ink-muted mt-1">The server holds the request to these at submission, approval and issuance.</p>
-                </div>
-                <div className="p-4">
-                    <ConstraintPanel
-                        groups={constraintGroups}
-                        empty="Choose a CA, then a request profile to see its rules for the names, and a signing and a certificate profile to see the issuing CA, the certificate's usages and validity, and the keys they accept."
-                        pending={keyOptionsLoading ? 'Checking what the signing and certificate profile allow…' : null}
-                    />
-                    {keyOptionsError && tab !== 'generate' && (
-                        <div className="mt-3"><InlineNotice notice={keyOptionsError} variant="line" /></div>
-                    )}
-                    {keyOptions?.pqcOnly && <div className="mt-3"><InlineNotice notice={PQC_ONLY_Q1} severity="info" /></div>}
-                </div>
-            </div>
-            </div>
-
-            {/* The later steps keep to the column of step 1, so the edges line up. */}
-            <div className="space-y-4 sm:space-y-6 min-w-0 lg:col-start-1 lg:row-start-2">
-            {/* Step 2: the key, in a CSR made elsewhere or generated by the CA */}
-            <div data-tour="request-key" className={CARD}>
-                <div className={CARD_HEAD}>
-                    <h3 className={CARD_TITLE}>Step 2: Key</h3>
-                </div>
-                <div className="p-4 space-y-4">
-                    {/* The ways to supply the key, as underlined tabs, with one hint line for the chosen way. */}
-                    <div>
-                        <div className="tab-strip" role="tablist" aria-label="How the key is supplied">
-                            <button type="button" role="tab" aria-selected={tab === 'paste'} data-tour="request-key-paste" onClick={() => setTab('paste')} className={keyTabClass(tab === 'paste')}>
-                                Paste CSR
-                            </button>
-                            <button type="button" role="tab" aria-selected={tab === 'upload'} data-tour="request-key-upload" onClick={() => setTab('upload')} className={keyTabClass(tab === 'upload')}>
-                                Upload CSR File
-                            </button>
-                            <button type="button" role="tab" aria-selected={tab === 'generate'} data-tour="request-key-generate" onClick={() => setTab('generate')} className={keyTabClass(tab === 'generate')}>
-                                Generate Key Pair
-                            </button>
-                            {kemOffered && (
-                                <button type="button" role="tab" aria-selected={tab === 'kem'} onClick={() => setTab('kem')} className={keyTabClass(tab === 'kem')}>
-                                    I Have an ML-KEM Key
-                                </button>
-                            )}
-                        </div>
-                        {tab !== 'kem' && <FieldHint className="mt-2">{REQUEST_FIELD_EXPLANATIONS[KEY_TAB_EXPLANATION[tab]].text}</FieldHint>}
-                        {missingAt('key')}
-                    </div>
-
-                    {tab === 'paste' && (
-                        <div>
-                            <label className={labelClass}>PEM-encoded CSR</label>
-                            <textarea
-                                value={csrPem}
-                                onChange={(e) => setCsrPem(e.target.value)}
-                                placeholder={"-----BEGIN CERTIFICATE REQUEST-----\n...\n-----END CERTIFICATE REQUEST-----"}
-                                rows={8}
-                                className={`${inputClass} font-mono resize-y`}
-                            />
-                        </div>
-                    )}
-
-                    {tab === 'upload' && (
-                        <div>
-                            <label className={labelClass}>CSR File (.pem, .csr)</label>
-                            <input
-                                type="file"
-                                accept=".pem,.csr,.req,.txt"
-                                onChange={handleFileUpload}
-                                className="block w-full text-sm text-ink-muted file:mr-4 file:py-2 file:px-4 file:rounded file:border file:border-line-strong file:text-sm file:bg-sunken file:text-ink hover:file:bg-hover"
-                            />
-                            {fileName && (
-                                <p className="mt-2 text-xs text-ink-muted">Loaded: {fileName}</p>
-                            )}
-                            {csrPem && (
-                                <pre className="mt-2 p-2 bg-sunken border border-line rounded text-ink-muted data-mono max-h-40 overflow-auto">
-                                    {csrPem.substring(0, 500)}{csrPem.length > 500 ? '...' : ''}
-                                </pre>
-                            )}
-                        </div>
-                    )}
-
-                    {tab === 'generate' && (
-                        <div className="space-y-4">
-                            {!keyOptionsWanted && (
-                                <FieldHint>Choose a signing profile and a certificate profile in step 1. The keys they accept are then listed here.</FieldHint>
-                            )}
-                            {keyOptionsLoading && (
-                                <p className="text-xs text-ink-muted">Checking which keys these profiles accept...</p>
-                            )}
-                            {keyOptionsError && (
-                                <div className="bg-crit-soft border border-crit/40 rounded p-3">
-                                    <InlineNotice notice={keyOptionsError} variant="line" />
-                                </div>
-                            )}
-                            {keyOptions && offeredKeys.length === 0 && (
-                                <FieldHint tone="warn">
-                                    Signing profile <span className="font-semibold">{keyOptions.signingProfileName}</span> and certificate profile <span className="font-semibold">{keyOptions.certProfileName}</span> accept no key the CA can generate. Choose other profiles in step 1, or paste or upload a CSR made elsewhere.
-                                </FieldHint>
-                            )}
-                            {keyOptions && offeredKeys.length > 0 && (
-                                <>
-                                    <div className={FIELD_PAIR}>
-                                        <div>
-                                            <label htmlFor="key-algorithm" className={labelClass}>Key Algorithm</label>
-                                            <select
-                                                id="key-algorithm"
-                                                value={keyChoice?.algorithm ?? ''}
-                                                onChange={(e) => setKeyChoice(chooseAlgorithm(offeredKeys, e.target.value))}
-                                                className={inputClass}
-                                            >
-                                                {/* An ML-KEM key is never pre-selected: with only ML-KEM keys on offer, the requester chooses. */}
-                                                {!keyChoice && <option value="" disabled>Choose a key algorithm</option>}
-                                                {offeredAlgorithms(offeredKeys, defaultKeyFamilyOf(keyOptions.defaultKeyFamily)).map(a => (
-                                                    <option key={a} value={a}>{algorithmOptionLabel(a, defaultKeyFamilyOf(keyOptions.defaultKeyFamily))}</option>
-                                                ))}
-                                            </select>
-                                            {keyChoiceHints(keyChoice).map((hint) => <FieldHint key={hint.text} tone={hint.tone}>{hint.text}</FieldHint>)}
-                                        </div>
-                                        {keyChoice && chosenKeySizes.length > 0 && (
-                                            <div>
-                                                <label htmlFor="key-size" className={labelClass}>{keyChoice.algorithm === 'ECDSA' ? 'Curve' : 'Key Size'}</label>
-                                                <select
-                                                    id="key-size"
-                                                    value={keyChoice.keySize ?? ''}
-                                                    onChange={(e) => setKeyChoice({ algorithm: keyChoice.algorithm, keySize: e.target.value })}
-                                                    className={inputClass}
-                                                >
-                                                    {chosenKeySizes.map(s => (
-                                                        <option key={s} value={s}>{sizeLabel(s)}</option>
-                                                    ))}
-                                                </select>
-                                                {keyChoice.algorithm === 'RSA' && (keyChoice.keySize === '7680' || keyChoice.keySize === '8192') && (
-                                                    <p className="text-xs text-warn mt-1">
-                                                        High-compute RSA: key generation may take 30 seconds or more.
-                                                    </p>
-                                                )}
-                                            </div>
-                                        )}
-                                    </div>
-                                    <FieldHint>
-                                        Only the keys that signing profile <span className="font-semibold">{keyOptions.signingProfileName}</span> and certificate profile <span className="font-semibold">{keyOptions.certProfileName}</span> accept are offered.
-                                        {chosenKey && !choiceSignsNoRequest(keyChoice) && <> The CA generates the key and signs the request with <span className="data-mono">{chosenKey.signatureAlgorithm}</span>.</>}
-                                    </FieldHint>
-                                </>
-                            )}
-                            {keyOptions && keyOptions.refused.length > 0 && (
-                                <details className="text-xs text-ink-muted" open={offeredKeys.length === 0}>
-                                    <summary className="cursor-pointer">Keys not offered ({keyOptions.refused.length})</summary>
-                                    <ul className="mt-2 space-y-1">
-                                        {groupRefusals(keyOptions.refused).map(g => (
-                                            <li key={g.reason}><span className="text-ink">{g.keys.join(', ')}</span>: {g.reason}</li>
-                                        ))}
-                                    </ul>
-                                </details>
-                            )}
-                            <InlineNotice notice="The CA holds the private key only until the certificate is issued and you download the .pfx; it is deleted on delivery." severity="info" />
-                        </div>
-                    )}
-
-                    {tab === 'kem' && (
-                        <div className="space-y-4">
-                            <InlineNotice notice={KEM_OWN_KEY_NOTICE} severity="info" />
-                            <div>
-                                <label htmlFor="kem-public-key" className={labelClass}>ML-KEM public key (PEM)</label>
-                                <textarea
-                                    id="kem-public-key"
-                                    value={kemPublicKey}
-                                    onChange={(e) => { setKemPublicKey(e.target.value); setKemChallenge(null); setKemProof(''); }}
-                                    placeholder={"-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----"}
-                                    rows={6}
-                                    className={`${inputClass} font-mono resize-y`}
-                                />
-                                <FieldHint className="mt-1">To make a key with OpenSSL 3.5 or later:</FieldHint>
-                                <pre className="mt-1 p-2 bg-sunken border border-line rounded text-ink data-mono text-xs overflow-x-auto">{KEM_KEYGEN_COMMANDS.join('\n')}</pre>
-                            </div>
-                            <button type="button" onClick={requestKemChallenge} disabled={kemBusy || !looksLikePublicKey(kemPublicKey)}
-                                className="px-4 py-2 text-sm rounded border border-line-strong bg-raised text-ink hover:bg-hover disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
-                                {kemBusy ? 'Getting challenge…' : (kemChallenge ? 'Get a New Challenge' : 'Get Challenge')}
-                            </button>
-                            {kemError && (
-                                <div className="bg-crit-soft border border-crit/40 rounded p-3">
-                                    <InlineNotice notice={kemError} variant="line" />
-                                </div>
-                            )}
-                            {kemChallenge && (
-                                <div className="space-y-3">
-                                    <p className="text-xs text-ink-muted">
-                                        Challenge for an <span className="font-semibold text-ink">{kemChallenge.algorithm}</span> key.{' '}
-                                        {kemExpired ? <span className="text-warn">It has expired; get a new one.</span> : <>Answer it within {timeLeft(kemChallenge, kemNow)}; it is accepted once.</>}
-                                    </p>
-                                    <div className="flex flex-wrap gap-2">
-                                        <button type="button" onClick={() => downloadText(ciphertextBytes(kemChallenge) as Uint8Array<ArrayBuffer>, KEM_FILES.challenge, 'application/octet-stream')}
-                                            className="px-3 py-1.5 text-xs font-medium rounded border border-line-strong text-ink hover:bg-hover transition-colors">
-                                            Download {KEM_FILES.challenge}
-                                        </button>
-                                        <button type="button" onClick={() => downloadText(kemChallenge.token, KEM_FILES.token, 'text/plain')}
-                                            className="px-3 py-1.5 text-xs font-medium rounded border border-line-strong text-ink hover:bg-hover transition-colors">
-                                            Download {KEM_FILES.token}
-                                        </button>
-                                    </div>
-                                    <div>
-                                        <FieldHint>In the folder with your private key and the two files, in a POSIX shell:</FieldHint>
-                                        <pre className="mt-1 p-2 bg-sunken border border-line rounded text-ink data-mono text-xs overflow-x-auto">{KEM_ANSWER_COMMANDS.join('\n')}</pre>
-                                    </div>
-                                    <div>
-                                        <label htmlFor="kem-proof" className={labelClass}>Proof</label>
-                                        <input id="kem-proof" type="text" value={kemProof} onChange={(e) => setKemProof(e.target.value)}
-                                            autoComplete="off" spellCheck={false} placeholder="The 64 hexadecimal characters after = " className={`${inputClass} font-mono`} />
-                                        {kemProof.trim() && !kemProofValue && (
-                                            <FieldHint tone="warn">Paste the 64 hexadecimal characters openssl printed after the equals sign.</FieldHint>
-                                        )}
-                                    </div>
-                                </div>
-                            )}
-                        </div>
-                    )}
-
-                    {/* Parse status */}
-                    {parsing && (
-                        <p className="text-xs text-ink-muted">Parsing CSR...</p>
-                    )}
-                    {parseError && (
-                        <div className="bg-crit-soft border border-crit/40 rounded p-3">
-                            <InlineNotice notice={parseError} variant="line" />
-                        </div>
-                    )}
-
-                    {/* Key info badges */}
-                    {parsedCsr && (
-                        <div className="flex flex-wrap gap-2">
-                            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-info-soft text-info border border-info/40">
-                                {compositeDescription(parsedCsr.keyAlgorithm)} {parsedCsr.keySize && `(${parsedCsr.keySize})`}
-                            </span>
-                            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-accent-soft text-accent-ink border border-accent/40">
-                                {compositeDescription(parsedCsr.signatureAlgorithm)}
-                            </span>
-                            {parsedCsr.valid ? (
-                                <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-ok-soft text-ok border border-ok/40">
-                                    Signature Valid
-                                </span>
-                            ) : (
-                                <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-crit-soft text-crit border border-crit/40">
-                                    Signature Invalid
-                                </span>
-                            )}
-                            {(parsedCsr.requestedExtensions?.keyUsage?.length ?? 0) > 0 && (
-                                <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-sunken text-ink border border-line-strong" title={parsedCsr.requestedExtensions!.keyUsage.join(', ')}>
-                                    KU: {parsedCsr.requestedExtensions!.keyUsage.length}
-                                </span>
-                            )}
-                            {(parsedCsr.requestedExtensions?.extendedKeyUsage?.length ?? 0) > 0 && (
-                                <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-sunken text-ink border border-line-strong" title={parsedCsr.requestedExtensions!.extendedKeyUsage.join(', ')}>
-                                    EKU: {parsedCsr.requestedExtensions!.extendedKeyUsage.length}
-                                </span>
-                            )}
-                        </div>
-                    )}
-                </div>
-            </div>
-
-            {/* Step 3: Editable Certificate Fields */}
-            {showFields && (
-                <div className={CARD}>
-                    <div className={`${CARD_HEAD} flex items-start justify-between gap-3`}>
-                        <div>
-                            <h3 className={CARD_TITLE}>Step 3: Certificate Fields</h3>
-                            <p className="text-xs text-ink-muted mt-1">{parsedCsr ? 'Pre-filled from CSR. Edit as needed.' : tab === 'kem' ? 'The certificate carries these names; there is no CSR.' : 'The server builds the CSR from these fields.'}</p>
-                        </div>
-                        {validating && <span className="text-xs text-ink-muted">Validating...</span>}
-                        {validationResult && !validating && (
-                            validationResult.valid
-                                ? <span className="text-xs text-ok">All checks passed</span>
-                                : validationErrorsShown && <span className="text-xs text-crit">Fix the fields marked in error</span>
-                        )}
-                    </div>
-                    <div className="p-4 space-y-4">
-                        {/* Subject DN Fields */}
-                        <div>
-                            <h4 className="text-xs font-semibold text-ink mb-3 uppercase tracking-wide">Subject DN</h4>
-                            <div className="space-y-3">
-                                {shownDnFields.map((field) => {
-                                    const rule = getRuleForField(field);
-                                    const validation = verdictShown(touchedFields.has(field), submitAttempted) ? getFieldValidation(field) : undefined;
-                                    const required = isRequiredField(rule);
-                                    const words = dnRuleInWords(rule);
-                                    const inputId = `request-dn-${field}`;
-                                    return (
-                                        <div key={field} className="flex items-start gap-3">
-                                            <label htmlFor={inputId} className="w-12 pt-2 data-mono font-semibold text-ink-muted text-right flex-shrink-0">
-                                                {field}{required && <span aria-hidden="true">*</span>}:
-                                            </label>
-                                            <div className="flex-1">
-                                                <div className="flex items-center">
-                                                    <input
-                                                        id={inputId}
-                                                        type="text"
-                                                        value={subjectFields[field] || ''}
-                                                        onChange={(e) => updateSubjectField(field, e.target.value)}
-                                                        onBlur={() => leaveField(field)}
-                                                        className={`${FIELD_INPUT} ${statusBorder(validation?.status)}`}
-                                                        placeholder={dnFieldPlaceholder(field, rule)}
-                                                        aria-required={required || undefined}
-                                                        disabled={!!rule?.fixedValue}
-                                                    />
-                                                    {statusIcon(validation?.status)}
-                                                </div>
-                                                {/* The verdict once the field is left or submission tried; until then the rule in words, its pattern on hover. */}
-                                                {validation?.message && (
-                                                    <p className={`text-xs mt-1 ${statusText(validation.status)}`}>
-                                                        {validation.message}
-                                                    </p>
-                                                )}
-                                                {words && !validation?.message && (
-                                                    <p className="text-xs mt-1 text-ink-muted" title={words.pattern ?? undefined}>
-                                                        {words.text}
-                                                    </p>
-                                                )}
-                                            </div>
-                                        </div>
-                                    );
-                                })}
-                            </div>
-                        </div>
-
-                        {/* SAN List */}
-                        <div>
-                            <h4 className="text-xs font-semibold text-ink mb-3 uppercase tracking-wide">Subject Alternative Names</h4>
-                            <div>
-                                {/* Validation is the server's (validate-against-profile on blur), so the
-                                    editor's own per-type checks are off and its status comes from there. */}
-                                <TypedEntryListEditor
-                                    aria-label="Subject Alternative Names"
-                                    value={sanList}
-                                    onChange={setSanList}
-                                    types={SAN_TYPE_DEFS}
-                                    offeredTypes={sanTypes}
-                                    defaultType="DNS"
-                                    validate={false}
-                                    rowStatus={sanRowStatus}
-                                    onBlur={() => { setSansTouched(true); handleFieldBlur(); }}
-                                    addLabel="+ Add SAN"
-                                    actions={canAddCnAsSan && (
-                                        <button
-                                            type="button"
-                                            onClick={addCnAsSan}
-                                            title={`Add ${cnValue} as a DNS Subject Alternative Name`}
-                                            className="px-3 py-1.5 text-xs text-ink border border-line-strong rounded hover:bg-hover transition-colors"
-                                        >
-                                            + Use CN as DNS SAN
-                                            <span className="ml-1.5 font-mono opacity-80">{cnValue}</span>
-                                        </button>
-                                    )}
-                                />
-                            </div>
-
-                            {/* Clients have not used the CN for hostname verification since RFC 2818
-                                was deprecated, and the CA/Browser Forum requires the name in a SAN.
-                                A certificate with a hostname CN and no matching DNS SAN therefore
-                                looks correct here and is rejected by every browser. Say so before
-                                it is issued, not after. */}
-                            {canAddCnAsSan && (
-                                <p className="text-xs text-warn mt-2">
-                                    <span className="font-semibold">{cnValue}</span> is not listed as a DNS SAN.
-                                    Clients ignore the Common Name for hostname verification, so this
-                                    certificate would not validate for that name.
-                                </p>
-                            )}
-                            {/* SAN rules hint */}
-                            {selectedProfileObj?.sanRules && (
-                                <p className="text-xs text-ink-muted mt-2">
-                                    Allowed types: {selectedProfileObj.sanRules.allowedTypes?.join(', ') || 'Any'}
-                                    {selectedProfileObj.sanRules.required ? ' | At least one SAN required' : ''}
-                                </p>
-                            )}
-                        </div>
-                    </div>
-                </div>
-            )}
-
-            {/* Validity window */}
-            {showValidityWindow && (
-                <div className={CARD}>
-                    <div className={CARD_HEAD}>
-                        <h3 className={CARD_TITLE}>Step {showFields ? 4 : 3}: Validity</h3>
-                    </div>
-                    <div className="p-4">
-                    <div className={FIELD_PAIR}>
-                        <div>
-                            <label htmlFor="request-not-before" className={labelClass}>Not Before</label>
-                            <DateTimeInput
-                                id="request-not-before"
-                                value={notBefore}
-                                onChange={(e) => { setNotBefore(e.target.value); setNotBeforeEdited(true); }}
-                                className={inputClass}
-                            />
-                        </div>
-                        <div>
-                            <label htmlFor="request-not-after" className={labelClass}>Not After</label>
-                            <DateTimeInput
-                                id="request-not-after"
-                                value={notAfter}
-                                onChange={(e) => { setNotAfter(e.target.value); setNotAfterEdited(true); }}
-                                // Bound to the effective ceiling so the picker cannot offer a date
-                                // issuance would shorten. Browsers differ on whether they block an
-                                // out-of-range value or merely flag it, so the explicit check below
-                                // still runs — max is a convenience, not the enforcement.
-                                max={ceilingNotice?.maxInputValue || undefined}
-                                className={inputClass}
-                            />
-                            {missingAt('validity')}
-                            {ceilingNotice && (
-                                <p className={`text-[11px] mt-1 ${ceilingNotice.tone === 'warn'
-                                    ? 'text-warn'
-                                    : 'text-ink-muted'}`}>
-                                    {ceilingNotice.text}
-                                </p>
-                            )}
-                            {notAfterExceedsCeiling && ceiling && (
-                                <p className="text-[11px] mt-1 text-crit">
-                                    {ceiling.spaceBehavior === 'Refuse' && ceiling.spaceCeilingApplies && ceiling.resolution.boundBy === 'Space'
-                                        ? 'This exceeds the ceiling above and will be refused.'
-                                        : 'This exceeds the ceiling above and will be shortened at issuance.'}
-                                </p>
-                            )}
-                        </div>
-                    </div>
-                    {/* One hint for the pair: both stay empty until the profiles say how long the certificate may run. */}
-                    {(!notBefore && !notBeforeEdited) || (!notAfter && !notAfterEdited) ? (
-                        <FieldHint className="mt-2">Both are filled in when a signing and a certificate profile are chosen: Not Before with the current time, Not After from the certificate profile's default validity, within the profiles' limits. Enter a date if one stays empty.</FieldHint>
-                    ) : null}
-                    </div>
-                </div>
-            )}
-
-            {/* Submit */}
-            <div data-tour="request-submit" className="flex flex-wrap items-center gap-4">
-                <button
-                    onClick={handleSubmit}
-                    disabled={!canSubmit}
-                    className="px-6 py-2 text-sm font-semibold bg-accent text-on-accent rounded hover:bg-accent-hover disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                >
-                    {loading ? 'Submitting...' : (tab === 'generate' ? 'Generate Key & Request Certificate' : 'Request Certificate')}
-                </button>
-                {submitBlocker && !loading && (
-                    <p className="text-xs text-ink-muted">{requestSubmitSummary(submitBlock!, showFields ? 4 : 3)}</p>
-                )}
-                {!submitBlocker && !loading && chosenCa && (
-                    <p className="text-xs text-ink-muted">Requested from <span className="font-medium text-ink">{chosenCa.name}</span>.</p>
-                )}
-            </div>
-
-            {/* Result */}
-            {error && (
-                <div className="bg-crit-soft border border-crit/40 rounded-lg p-4">
-                    <InlineNotice notice={error} variant="line" />
-                </div>
-            )}
-            {success && (
-                <div className={`${success.requiresApproval
-                    ? 'bg-warn-soft border-warn/40'
-                    : 'bg-ok-soft border-ok/40'} border rounded-lg p-4 space-y-3`}>
-                    <p className={`text-sm font-semibold ${success.requiresApproval ? 'text-warn' : 'text-ok'}`}>
-                        {success.message}
-                    </p>
-                    {success.requiresApproval && success.requiredApprovalCount != null && (
-                        <DetailField label="Approvals Required" value={String(success.requiredApprovalCount)} />
-                    )}
-                    {success.requestId && <DetailField label="Request" value={success.requestId} mono />}
-                    {success.keyHeld && success.requestId && (
-                        <div className="bg-warn-soft border border-warn/40 rounded p-3 space-y-2">
-                            {success.certificateIssued ? (
-                                <HeldKeyDownload
-                                    endpoint={endpoints.pkcs12(success.requestId)}
-                                    cmsEndpoint={endpoints.keyCms?.(success.requestId)}
-                                    recipientsEndpoint={endpoints.kemRecipients}
-                                    requestId={success.requestId}
-                                    fileName={success.subject || `request-${success.requestId}`}
-                                    keyHeld
-                                    issued
-                                />
-                            ) : (
-                                <p className="text-xs text-warn">
-                                    Your private key is held by the CA until the certificate is issued. Download the .pfx from{' '}
-                                    <Link to={requestsPath} className="underline hover:text-warn">
-                                        {mode === 'admin' ? 'the Requests page' : 'My Requests'}
-                                    </Link>{' '}
-                                    once it is approved.
-                                </p>
-                            )}
-                            {success.csrPem && (
-                                <div className="flex flex-wrap gap-2">
-                                    <button type="button"
-                                        onClick={() => downloadText(success.csrPem!, `request-${success.requestId || 'csr'}.csr`, 'application/pkcs10')}
-                                        className="px-3 py-1.5 text-xs font-medium rounded border border-line-strong bg-raised text-ink hover:bg-hover transition-colors">
-                                        Download CSR
-                                    </button>
-                                </div>
-                            )}
-                        </div>
-                    )}
-                    <div className="flex flex-wrap gap-3 pt-2">
-                        <Link to={requestsPath} className="px-4 py-2 text-sm rounded border border-line-strong bg-raised text-ink hover:bg-hover transition-colors">
-                            {mode === 'admin' ? 'View Requests' : 'View My Requests'}
-                        </Link>
-                        <button onClick={dismissSuccess}
-                            className="px-4 py-2 text-sm rounded border border-line-strong bg-raised text-ink hover:bg-hover transition-colors">
-                            Submit Another
-                        </button>
-                    </div>
-                </div>
-            )}
-            </div>
-            </div>
-
         </div>
     );
 };

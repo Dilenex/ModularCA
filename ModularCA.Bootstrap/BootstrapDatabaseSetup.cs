@@ -330,7 +330,6 @@ public static class BootstrapDatabaseSetup
             JWT = new
             {
                 Secret = jwtSecret,
-                ExpirationMinutes = security?.JwtExpirationMinutes ?? 15,
                 Issuer = "ModularCA",
                 Audience = "ModularCA-API"
             },

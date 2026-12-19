@@ -25,7 +25,7 @@ import { capitalize, expiryHandling, expiryPhrase, expiryState, isRestoredFromJo
 import { KindTabStrip, useKindTabs } from '../components/KindTabs';
 import { useAuth } from '../context/AuthContext';
 import { can, canUseSshTab } from '../authz';
-import { AUTHORITIES, CERT_VIEW } from '../gates';
+import { AUTHORITIES, CA_MANAGE, CERT_VIEW } from '../gates';
 import { SshCertificatesTab } from './SshCertificates';
 import { bulkRevokeToasts, revocableSerials, selectionScopeKey } from './certSelection';
 import { caServicePageHref, serviceRowsAmong } from './serviceCertRevocation';
@@ -37,10 +37,13 @@ import { colonised } from './webTlsStatus';
 import { dayBoundParam, localDayFromNow } from './localDays';
 import { CERT_LIST_QUERY_DEFAULTS, certListFiltered, certListTitle, certListUnfilteredQuery, certListViewValues, effectiveCertStatus, savedViewStatus, withStatusKept } from './certListQuery';
 import { sanLines } from './certListDisplay';
+import { X509_COLUMN_SIZES, x509Cards, certificatesBlockSets } from './certificatesLayout';
+import type { CardSpec } from '@shared/cardLayout';
+import { CardLayout } from '@shared/components/CardLayout';
+import { consoleDateTime } from '@shared/consoleDate';
 
 function formatDate(d: string | null) {
-    if (!d) return '-';
-    return new Date(d).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    return consoleDateTime(d) || '-';
 }
 
 function certStatus(cert: any): 'active' | 'revoked' | 'expired' {
@@ -95,7 +98,9 @@ function ExpiryCell({ cert }: { cert: any }) {
 
 /**
  * The serial cell: the serial shortened (`shortSerial`) with the full value in its title, and a
- * copy control for the full value. The press does not open the row.
+ * small copy icon for the full value. The icon shows while the row is hovered or the icon has
+ * keyboard focus (it is always in the tab order), and always on a phone, which has no hover. The
+ * press does not open the row.
  */
 function SerialCell({ serial }: { serial: string }) {
     const [copied, setCopied] = useState(false);
@@ -105,11 +110,15 @@ function SerialCell({ serial }: { serial: string }) {
         if (await copyText(full)) { setCopied(true); setTimeout(() => setCopied(false), 1200); }
     };
     return (
-        <span className="inline-flex items-center gap-1.5 min-w-0">
+        <span className="inline-flex items-center gap-1 min-w-0">
             <span className="data-mono text-ink-muted truncate" title={full}>{shortSerial(serial)}</span>
-            <button type="button" onClick={copy} title="Copy the full serial" aria-label={`Copy serial ${full}`}
-                className="text-[10px] px-1 rounded border border-line-strong text-ink-muted hover:text-ink flex-shrink-0">
-                {copied ? 'copied' : 'copy'}
+            <button type="button" onClick={copy} title={copied ? 'Copied' : 'Copy the full serial'} aria-label={copied ? 'Serial copied' : `Copy serial ${full}`}
+                className={`flex-shrink-0 p-1 rounded text-ink-muted hover:text-ink hover:bg-hover focus-visible:opacity-100 max-md:opacity-100 group-hover/row:opacity-100 ${copied ? 'opacity-100' : 'opacity-0'}`}>
+                {copied ? (
+                    <svg aria-hidden="true" viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M3 8.5l3 3 7-7" /></svg>
+                ) : (
+                    <svg aria-hidden="true" viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" /><path d="M10.5 5.5V3.5a1.5 1.5 0 0 0-1.5-1.5H4a1.5 1.5 0 0 0-1.5 1.5V9A1.5 1.5 0 0 0 4 10.5h1.5" /></svg>
+                )}
             </button>
         </span>
     );
@@ -164,13 +173,16 @@ const PAGE_SIZES = [20, 50, 100];
 /**
  * The X.509 tab of Leaf Certificates: the certificate list with its filters, saved views and bulk
  * revoke. It opens on active certificates when the address names no filter (see certListQuery.ts).
+ * `header` is the page's heading and tab strip, laid out above the table card so it moves with it.
  */
-const X509Certificates: React.FC = () => {
+const X509Certificates: React.FC<{ header: React.ReactNode; blockSets: readonly CardSpec[][] }> = ({ header, blockSets }) => {
     const { showToast } = useToast();
     const { requireStepUp } = useStepUp();
     const { capabilities } = useAuth();
     // A CA's service certificate is revoked only with ca.manage on that CA, as the server asks.
     const mayRevokeRow = (c: any): boolean => !c?.caServiceUse || can(capabilities, Capabilities.CaManage, c.caServiceUse.caId);
+    // The quick view names a service certificate's CA as a link to its page, for whoever may open CA pages.
+    const mayOpenCa = useScope().allows(CA_MANAGE);
     // Page, sort and every filter live in the URL (see useTableQuery), so a filtered view is a
     // link and the back button walks through filter changes.
     const [q, setQ] = useTableQuery('certificates', QUERY_DEFAULTS);
@@ -406,19 +418,19 @@ const X509Certificates: React.FC = () => {
         title: (c) => commonNameOf(c.subjectDN) || c.serialNumber,
         status: (c) => { const st = certStatus(c); return { label: st, tone: st === 'active' ? 'ok' : st === 'revoked' ? 'bad' : st === 'expired' ? (c.replaced ? 'neutral' : 'warn') : 'neutral' }; },
         columns: [
-            { key: 'status', header: 'Status', card: 'status', defaultWidth: 100, truncate: false, exportValue: (c) => certStatus(c), render: (c) => <StatusChip cert={c} /> },
+            { key: 'status', header: 'Status', card: 'status', ...X509_COLUMN_SIZES.status, truncate: false, exportValue: (c) => certStatus(c), render: (c) => <StatusChip cert={c} /> },
             // The subject leads; the Service tag marks a CA's own OCSP responder, TSA or CMP signer certificate.
-            { key: 'subject', header: 'Subject', defaultWidth: 280, minWidth: 160, sortable: true, card: 'title', truncate: false, exportValue: (c) => c.subjectDN, render: (c) => (
+            { key: 'subject', header: 'Subject', ...X509_COLUMN_SIZES.subject, sortable: true, card: 'title', truncate: false, exportValue: (c) => c.subjectDN, render: (c) => (
                 <span className="flex items-center gap-2 min-w-0">
                     <span className="text-sm text-ink truncate" title={c.subjectDN || undefined}>{dnDisplayName(c.subjectDN)}</span>
                     {c.caServiceUse && <span className="flex-shrink-0" title={serviceUseText(c.caServiceUse)}><Tag label="Service" /></span>}
                     {isRestoredFromJournal(c) && <span className="flex-shrink-0 text-[11px] text-info" title="Restored from the signer’s journal: no escrowed private key">restored</span>}
                 </span>
             ) },
-            { key: 'serial', header: 'Serial', defaultWidth: 170, sortable: true, card: 'fact', truncate: false, exportValue: (c) => displaySerial(c.serialNumber), render: (c) => <SerialCell serial={c.serialNumber} /> },
-            { key: 'issuer', header: 'Issuer', defaultWidth: 200, minWidth: 120, sortable: true, exportValue: (c) => c.issuer || '', render: (c) => <span className="text-xs text-ink-muted truncate" title={c.issuer || undefined}>{dnDisplayName(c.issuer) || '-'}</span> },
-            { key: 'keyAlg', header: 'Key Alg', defaultWidth: 110, exportValue: (c) => c.keyAlgorithm || '', render: (c) => <span className="text-xs text-ink-muted" title={c.keyAlgorithm || undefined}>{compositeDescription(c.keyAlgorithm || '') || '-'}</span> },
-            { key: 'notAfter', header: 'Expires', dateTime: true, card: 'fact', defaultWidth: 240, minWidth: 140, sortable: true, truncate: false, exportValue: (c) => formatDate(c.notAfter), render: (c) => <ExpiryCell cert={c} /> },
+            { key: 'serial', header: 'Serial', ...X509_COLUMN_SIZES.serial, sortable: true, card: 'fact', truncate: false, exportValue: (c) => displaySerial(c.serialNumber), render: (c) => <SerialCell serial={c.serialNumber} /> },
+            { key: 'issuer', header: 'Issuer', ...X509_COLUMN_SIZES.issuer, sortable: true, exportValue: (c) => c.issuer || '', render: (c) => <span className="text-xs text-ink-muted truncate" title={c.issuer || undefined}>{dnDisplayName(c.issuer) || '-'}</span> },
+            { key: 'keyAlg', header: 'Key Alg', ...X509_COLUMN_SIZES.keyAlg, exportValue: (c) => c.keyAlgorithm || '', render: (c) => <span className="text-xs text-ink-muted" title={c.keyAlgorithm || undefined}>{compositeDescription(c.keyAlgorithm || '') || '-'}</span> },
+            { key: 'notAfter', header: 'Expires', card: 'fact', ...X509_COLUMN_SIZES.notAfter, sortable: true, truncate: false, exportValue: (c) => formatDate(c.notAfter), render: (c) => <ExpiryCell cert={c} /> },
         ],
         sections: [
             { fields: [
@@ -430,7 +442,12 @@ const X509Certificates: React.FC = () => {
                 { label: 'Certificate Profile', value: (c) => c.certProfileName },
                 { label: 'Service', value: (c) => (c.caServiceUse ? (
                     <span className="flex flex-col">
-                        <span>{serviceUseText(c.caServiceUse)}</span>
+                        <span>
+                            {caServiceRoleLabel(c.caServiceUse.role)} of{' '}
+                            {mayOpenCa
+                                ? <Link to={caServicePageHref(c.caServiceUse)} className="text-accent-ink hover:underline">{c.caServiceUse.caName}</Link>
+                                : c.caServiceUse.caName}
+                        </span>
                         {!mayRevokeRow(c) && <Link to={caServicePageHref(c.caServiceUse)} className="text-accent-ink hover:underline">{SERVICE_ELSEWHERE}</Link>}
                     </span>
                 ) : null) },
@@ -486,110 +503,115 @@ const X509Certificates: React.FC = () => {
 
     return (
         <div className="space-y-4 sm:space-y-6">
-            {/* Search and filters, packed left, with the saved views at the end of the row. The wrapper is what the page's walkthrough points at. */}
-            <div data-tour="certificates-filters">
-            <FilterBar>
-                <FilterField label="Search">
-                    <input type="text" placeholder="Subject, serial, SAN or issuer" value={search} onChange={(e) => setSearch(e.target.value)} className={`${filterControlClass} w-72 max-w-full`} />
-                </FilterField>
-                <FilterField label="Status">
-                    <select value={statusFilter} onChange={(e) => setQ({ status: e.target.value })} className={filterControlClass}>
-                        <option value="all">Any</option>
-                        <option value="active">Active</option>
-                        <option value="revoked">Revoked</option>
-                        <option value="expired">Expired</option>
-                        <option value="expiring" title="Valid certificates whose expiry warning has started, as their profile set it">In expiry warning</option>
-                        <option value="alert" title="Valid certificates whose expiry alert has started">In expiry alert</option>
-                    </select>
-                </FilterField>
-                <FilterField label="Expiring">
-                    <select value={expiringChoice} onChange={(e) => setFilter(e.target.value ? expiringWithin(Number(e.target.value)) : { notAfterFrom: '', notAfterTo: '' })}
-                        title="Active certificates that expire within the chosen number of days" className={filterControlClass}>
-                        <option value="">Any time</option>
-                        {EXPIRING_DAYS.map((n) => <option key={n} value={n}>Within {n} days</option>)}
-                    </select>
-                </FilterField>
-                <FilterField label="Replacement">
-                    <select value={replacedFilter} onChange={(e) => setFilter({ replaced: e.target.value })}
-                        title="Replaced: reissued or renewed, or a newer valid certificate from the same CA has the same subject and names" className={filterControlClass}>
-                        <option value="">Any</option>
-                        <option value="yes">Replaced</option>
-                        <option value="no">Not replaced</option>
-                    </select>
-                </FilterField>
-                <button onClick={() => setShowAdvanced((v) => !v)}
-                    className={`px-3 py-2 text-sm rounded border transition-colors ${advancedActive ? 'bg-accent-soft text-accent-ink border-accent/40' : 'bg-raised text-ink border-line hover:bg-hover'}`}>
-                    {showAdvanced ? 'Fewer filters' : 'More filters'}{advancedActive ? ' •' : ''}
-                </button>
-                <div className="min-h-[38px] flex items-center">
-                    <SavedViews tableId="certificates" current={currentView} onApply={applyView} />
-                </div>
-            </FilterBar>
-            </div>
-
-            {/* The rest of the filters. The issuing CA is offered only while the scope does not already name one. */}
-            {showAdvanced && (
-                <div className="bg-raised border border-line rounded-lg p-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 max-w-5xl">
-                    <div>
-                        <label className={advLabel}>Origin</label>
-                        <select value={restoredFilter} onChange={(e) => setFilter({ restored: e.target.value })}
-                            title="Restored: written back from the signer’s journal after the database lost it" className={advInput}>
-                            <option value="">Any</option>
-                            <option value="yes">Restored from journal</option>
-                            <option value="no">Not restored</option>
-                        </select>
-                    </div>
-                    <div><label className={advLabel}>Serial Number</label><input type="text" value={serialFilter} onChange={(e) => setSerialFilter(e.target.value)} placeholder="e.g. 01AB3F..." className={advInput} /></div>
-                    <div><label className={advLabel}>Subject Alternative Name</label><input type="text" value={sanFilter} onChange={(e) => setSanFilter(e.target.value)} placeholder="e.g. *.example.com" className={advInput} /></div>
-                    {!scopeLocked && (
-                        <div>
-                            <label className={advLabel}>Issuing CA</label>
-                            <select value={caIdFilter} onChange={(e) => setFilter({ caId: e.target.value })} className={advInput}>
-                                <option value="">All CAs</option>
-                                {authorities.map((ca) => <option key={ca.id} value={ca.id}>{ca.name || ca.commonName || ca.subjectDN || ca.id}</option>)}
-                            </select>
-                        </div>
-                    )}
-                    <div>
-                        <label className={advLabel}>Key Algorithm</label>
-                        <select value={keyAlgorithmFilter} onChange={(e) => setFilter({ keyAlgorithm: e.target.value })} className={advInput}>
-                            <option value="">All Algorithms</option>
-                            {KEY_ALGORITHM_FILTERS.map((a) => <option key={a} value={a}>{a}</option>)}
-                        </select>
-                    </div>
-                    {/* A saved view can still carry an issuer name; it is shown so it can be cleared. */}
-                    {issuerFilter && (
-                        <div><label className={advLabel}>Issuer DN</label><input type="text" value={issuerFilter} onChange={(e) => setIssuerFilter(e.target.value)} className={advInput} /></div>
-                    )}
-                    <div><label className={advLabel}>Expires On or After</label><input type="date" value={notAfterFrom} max={notAfterTo || undefined} onChange={(e) => setFilter({ notAfterFrom: e.target.value })} className={advInput} /></div>
-                    <div>
-                        <label className={advLabel}>Expires On or Before</label>
-                        <input type="date" value={notAfterTo} min={notAfterFrom || undefined} onChange={(e) => setFilter({ notAfterTo: e.target.value })} className={advInput} />
-                        {expiresRangeInverted && <FieldHint tone="warn">"Expires On or After" is later than "Expires On or Before", so no certificate can match and the list is empty. Swap the two dates.</FieldHint>}
-                    </div>
-                    <div><label className={advLabel}>Issued On or After</label><input type="date" value={issuedFrom} max={issuedTo || undefined} onChange={(e) => setFilter({ issuedFrom: e.target.value })} className={advInput} /></div>
-                    <div>
-                        <label className={advLabel}>Issued On or Before</label>
-                        <input type="date" value={issuedTo} min={issuedFrom || undefined} onChange={(e) => setFilter({ issuedTo: e.target.value })} className={advInput} />
-                        {issuedRangeInverted && <FieldHint tone="warn">"Issued On or After" is later than "Issued On or Before", so no certificate can match and the list is empty. Swap the two dates.</FieldHint>}
-                    </div>
-                    {advancedActive && (
-                        <div className="flex items-end">
-                            <button onClick={clearAdvanced} className="px-4 py-2 text-sm text-ink-muted hover:text-ink border border-line rounded transition-colors">Clear these filters</button>
-                        </div>
-                    )}
-                </div>
-            )}
-
-            {blockedServiceRows.length > 0 && (
-                <FieldHint>
-                    Revoke is off: {blockedServiceRows.length === 1 ? 'a ticked certificate is a CA service certificate' : `${blockedServiceRows.length} ticked certificates are CA service certificates`}. {SERVICE_ELSEWHERE}
-                </FieldHint>
-            )}
-
-            {/* A plain wrapper for the walkthrough to point at; the table inside is laid out as before. */}
+            {/* One table card (certificatesLayout.ts), its filter row inside it, placed by the Synergy layout; the page's heading and tabs move with it. */}
+            <CardLayout header={header} blockSets={blockSets} cards={x509Cards().map((c) => ({ ...c, content: (
             <div data-tour="certificates-table">
             <DataTable<any>
+                width="full"
+                above={(
+                    <div className="space-y-4 sm:space-y-6">
+                        {/* Search and filters, packed left, with the saved views at the end of the row. The wrapper is what the page's walkthrough points at. */}
+                        <div data-tour="certificates-filters">
+                        <FilterBar>
+                            <FilterField label="Search">
+                                <input type="text" placeholder="Subject, serial, SAN or issuer" value={search} onChange={(e) => setSearch(e.target.value)} className={`${filterControlClass} w-72 max-w-full`} />
+                            </FilterField>
+                            <FilterField label="Status">
+                                <select value={statusFilter} onChange={(e) => setQ({ status: e.target.value })} className={filterControlClass}>
+                                    <option value="all">Any</option>
+                                    <option value="active">Active</option>
+                                    <option value="revoked">Revoked</option>
+                                    <option value="expired">Expired</option>
+                                    <option value="expiring" title="Valid certificates whose expiry warning has started, as their profile set it">In expiry warning</option>
+                                    <option value="alert" title="Valid certificates whose expiry alert has started">In expiry alert</option>
+                                </select>
+                            </FilterField>
+                            <FilterField label="Expiring">
+                                <select value={expiringChoice} onChange={(e) => setFilter(e.target.value ? expiringWithin(Number(e.target.value)) : { notAfterFrom: '', notAfterTo: '' })}
+                                    title="Active certificates that expire within the chosen number of days" className={filterControlClass}>
+                                    <option value="">Any time</option>
+                                    {EXPIRING_DAYS.map((n) => <option key={n} value={n}>Within {n} days</option>)}
+                                </select>
+                            </FilterField>
+                            <FilterField label="Replacement">
+                                <select value={replacedFilter} onChange={(e) => setFilter({ replaced: e.target.value })}
+                                    title="Replaced: reissued or renewed, or a newer valid certificate from the same CA has the same subject and names" className={filterControlClass}>
+                                    <option value="">Any</option>
+                                    <option value="yes">Replaced</option>
+                                    <option value="no">Not replaced</option>
+                                </select>
+                            </FilterField>
+                            <button onClick={() => setShowAdvanced((v) => !v)}
+                                className={`px-3 py-2 text-sm rounded border transition-colors ${advancedActive ? 'bg-accent-soft text-accent-ink border-accent/40' : 'bg-raised text-ink border-line hover:bg-hover'}`}>
+                                {showAdvanced ? 'Fewer filters' : 'More filters'}{advancedActive ? ' •' : ''}
+                            </button>
+                            <div className="min-h-[38px] flex items-center">
+                                <SavedViews tableId="certificates" current={currentView} onApply={applyView} />
+                            </div>
+                        </FilterBar>
+                        </div>
+
+                        {/* The rest of the filters. The issuing CA is offered only while the scope does not already name one. */}
+                        {showAdvanced && (
+                            <div className="bg-raised border border-line rounded-lg p-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 max-w-5xl">
+                                <div>
+                                    <label className={advLabel}>Origin</label>
+                                    <select value={restoredFilter} onChange={(e) => setFilter({ restored: e.target.value })}
+                                        title="Restored: written back from the signer’s journal after the database lost it" className={advInput}>
+                                        <option value="">Any</option>
+                                        <option value="yes">Restored from journal</option>
+                                        <option value="no">Not restored</option>
+                                    </select>
+                                </div>
+                                <div><label className={advLabel}>Serial Number</label><input type="text" value={serialFilter} onChange={(e) => setSerialFilter(e.target.value)} placeholder="e.g. 01AB3F..." className={advInput} /></div>
+                                <div><label className={advLabel}>Subject Alternative Name</label><input type="text" value={sanFilter} onChange={(e) => setSanFilter(e.target.value)} placeholder="e.g. *.example.com" className={advInput} /></div>
+                                {!scopeLocked && (
+                                    <div>
+                                        <label className={advLabel}>Issuing CA</label>
+                                        <select value={caIdFilter} onChange={(e) => setFilter({ caId: e.target.value })} className={advInput}>
+                                            <option value="">All CAs</option>
+                                            {authorities.map((ca) => <option key={ca.id} value={ca.id}>{ca.name || ca.commonName || ca.subjectDN || ca.id}</option>)}
+                                        </select>
+                                    </div>
+                                )}
+                                <div>
+                                    <label className={advLabel}>Key Algorithm</label>
+                                    <select value={keyAlgorithmFilter} onChange={(e) => setFilter({ keyAlgorithm: e.target.value })} className={advInput}>
+                                        <option value="">All Algorithms</option>
+                                        {KEY_ALGORITHM_FILTERS.map((a) => <option key={a} value={a}>{a}</option>)}
+                                    </select>
+                                </div>
+                                {/* A saved view can still carry an issuer name; it is shown so it can be cleared. */}
+                                {issuerFilter && (
+                                    <div><label className={advLabel}>Issuer DN</label><input type="text" value={issuerFilter} onChange={(e) => setIssuerFilter(e.target.value)} className={advInput} /></div>
+                                )}
+                                <div><label className={advLabel}>Expires On or After</label><input type="date" value={notAfterFrom} max={notAfterTo || undefined} onChange={(e) => setFilter({ notAfterFrom: e.target.value })} className={advInput} /></div>
+                                <div>
+                                    <label className={advLabel}>Expires On or Before</label>
+                                    <input type="date" value={notAfterTo} min={notAfterFrom || undefined} onChange={(e) => setFilter({ notAfterTo: e.target.value })} className={advInput} />
+                                    {expiresRangeInverted && <FieldHint tone="warn">"Expires On or After" is later than "Expires On or Before", so no certificate can match and the list is empty. Swap the two dates.</FieldHint>}
+                                </div>
+                                <div><label className={advLabel}>Issued On or After</label><input type="date" value={issuedFrom} max={issuedTo || undefined} onChange={(e) => setFilter({ issuedFrom: e.target.value })} className={advInput} /></div>
+                                <div>
+                                    <label className={advLabel}>Issued On or Before</label>
+                                    <input type="date" value={issuedTo} min={issuedFrom || undefined} onChange={(e) => setFilter({ issuedTo: e.target.value })} className={advInput} />
+                                    {issuedRangeInverted && <FieldHint tone="warn">"Issued On or After" is later than "Issued On or Before", so no certificate can match and the list is empty. Swap the two dates.</FieldHint>}
+                                </div>
+                                {advancedActive && (
+                                    <div className="flex items-end">
+                                        <button onClick={clearAdvanced} className="px-4 py-2 text-sm text-ink-muted hover:text-ink border border-line rounded transition-colors">Clear these filters</button>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+
+                        {blockedServiceRows.length > 0 && (
+                            <FieldHint>
+                                Revoke is off: {blockedServiceRows.length === 1 ? 'a ticked certificate is a CA service certificate' : `${blockedServiceRows.length} ticked certificates are CA service certificates`}. {SERVICE_ELSEWHERE}
+                            </FieldHint>
+                        )}
+                    </div>
+                )}
                 tableId="certificates"
                 title={certListTitle(filtered, unfilteredCount != null)}
                 unfilteredCount={unfilteredCount}
@@ -621,6 +643,7 @@ const X509Certificates: React.FC = () => {
                 onPageSizeChange={(n) => setQ({ pageSize: String(n), page: '1' })}
             />
             </div>
+            ) }))} />
 
             {/* Bulk revoke — one reason, one step-up prompt */}
             {revokeOpen && (
@@ -663,13 +686,21 @@ const Certificates: React.FC = () => {
     const { scope, allows } = useScope();
     const { capabilities } = useAuth();
     const { tabs, active, setActive } = useKindTabs({ x509: allows(CERT_VIEW), ssh: canUseSshTab(capabilities, 'certificates') });
-    return (
-        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
+    const blockSets = certificatesBlockSets({ x509: tabs.includes('X.509'), ssh: tabs.includes('SSH') });
+    // The heading and tabs go in each tab's layout, one block for both tabs, so they keep their
+    // place when the tab changes; on SSH the find box joins them, over the table.
+    const header = (
+        <>
             <TourHeading title="Leaf Certificates" tourId={active === 'X.509' ? 'admin-certificates' : null}
                 subtitle={active === 'X.509' && <>CA certificates are not listed here.{allows(AUTHORITIES) && <> They are on <Link to="/authorities/manage" className="text-accent-ink hover:underline">Authorities</Link>.</>}</>} />
             <KindTabStrip tabs={tabs} active={active} onChange={setActive} />
-            {active === 'X.509' && <X509Certificates />}
-            {active === 'SSH' && <SshCertificatesTab scope={scope} />}
+        </>
+    );
+    return (
+        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
+            {active === 'X.509' && <X509Certificates header={header} blockSets={blockSets} />}
+            {active === 'SSH' && <SshCertificatesTab scope={scope} header={header} blockSets={blockSets} />}
+            {active === null && header}
         </div>
     );
 };

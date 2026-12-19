@@ -19,22 +19,31 @@ export const WalkthroughButton: React.FC<{ tourId: string; label?: string; class
 };
 
 /**
- * A page's heading with its Walkthrough button at the right: the one line most pages need to
- * gain a walkthrough. Pass null for `tourId` where the page has nothing to walk through at the
- * moment (a tab the tour does not cover): the heading then stands alone. `subtitle` is a line
- * under the heading, as on a detail page.
+ * A page's heading with its Walkthrough button at the end of the title row: the one line most
+ * pages need to gain a walkthrough. The buttons follow the title rather than the right edge of
+ * the page, so they never sit past the edge of a page whose content stops short of it, and
+ * they are in the same place on every page. Pass null for `tourId` where the page has nothing to
+ * walk through at the moment (a tab the tour does not cover): the heading then stands alone.
+ * `subtitle` is a line under the heading, as on a detail page. `children` (another page
+ * action, the dashboard's Crash course) come before the Walkthrough button.
  */
-export const TourHeading: React.FC<{ title: React.ReactNode; tourId: string | null; subtitle?: React.ReactNode; children?: React.ReactNode }> = ({ title, tourId, subtitle, children }) => (
-    <div className={`flex ${subtitle ? 'items-start' : 'items-center'} justify-between gap-3 flex-wrap`}>
-        {subtitle ? (
-            <div className="min-w-0">
-                <h1 className="text-xl font-semibold text-ink">{title}</h1>
-                <div className="text-sm text-ink-muted mt-1">{subtitle}</div>
-            </div>
-        ) : <h1 className="text-xl font-semibold text-ink">{title}</h1>}
-        <span className="flex items-center gap-2 flex-wrap">
-            {children}
-            {tourId && <WalkthroughButton tourId={tourId} />}
-        </span>
-    </div>
-);
+export const TourHeading: React.FC<{ title: React.ReactNode; tourId: string | null; subtitle?: React.ReactNode; children?: React.ReactNode }> = ({ title, tourId, subtitle, children }) => {
+    const row = (
+        <div className="flex items-center gap-x-4 gap-y-2 flex-wrap">
+            <h1 className="text-xl font-semibold text-ink">{title}</h1>
+            {(children || tourId) && (
+                <span className="flex items-center gap-2 flex-wrap">
+                    {children}
+                    {tourId && <WalkthroughButton tourId={tourId} />}
+                </span>
+            )}
+        </div>
+    );
+    if (!subtitle) return row;
+    return (
+        <div className="min-w-0">
+            {row}
+            <div className="text-sm text-ink-muted mt-1">{subtitle}</div>
+        </div>
+    );
+};

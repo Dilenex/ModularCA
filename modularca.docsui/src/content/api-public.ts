@@ -1,11 +1,6 @@
 // Content unit "api-public": one part of the API reference; its audiences are in ../docs/catalog.ts.
-import type { ApiEndpoint } from '../data/endpoints/types';
-import { publicCore } from '../data/endpoints/public/public-core';
-import { publicEnrollment } from '../data/endpoints/public/enrollment';
-import { publicShortUrls } from '../data/endpoints/public/short-urls';
+// Generated from the API's OpenAPI document by scripts/generate-api-reference.mjs; do not edit the JSON.
+import type { ApiReferenceUnit } from '../components/apiReference';
+import unit from '../data/api-reference/api-public.json';
 
-export const endpoints: ApiEndpoint[] = [
-    ...publicCore,
-    ...publicEnrollment,
-    ...publicShortUrls,
-];
+export const reference = unit as unknown as ApiReferenceUnit;

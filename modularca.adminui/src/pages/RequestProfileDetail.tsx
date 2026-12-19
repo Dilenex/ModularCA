@@ -9,7 +9,8 @@ import { useStepUp } from '../components/StepUpMfaContext';
 import { useToast } from '@shared/context/ToastContext';
 import { DetailField } from '@shared/components/cards/DetailField';
 import ConfirmModal from '../components/ConfirmModal';
-import { DetailPage, DetailSection } from '../components/DetailPage';
+import { DetailPage, DetailSection, detailCards } from '../components/DetailPage';
+import { DN_RULE_COLUMN_SIZES, profileCards } from './detailPageLayout';
 import { Capabilities, StepUpOps } from '@shared/generated';
 import { useAuth } from '../context/AuthContext';
 import { isUnboundRequestProfile, mayChangeProfile, INSTANCE_WIDE_READ_ONLY } from './profiles/instanceWide';
@@ -187,7 +188,9 @@ const RequestProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
             saveDisabled={blockedReasons.length > 0 || (!isNew && !dirty)}
             actions={isNew || readOnly ? undefined : <ProfileDeleteButton usage={usage} loading={usageLoading} deleting={deleting} onClick={() => setConfirmDelete(true)} />}
         >
-            {(viewMode) => viewMode === 'edit' ? (
+            {(viewMode) => ({
+                cards: detailCards(profileCards({ kind: 'request', mode: viewMode, inheritance: !!(p.inheritanceEnabled && p.inheritsFromId) }), {
+                form: viewMode === 'edit' && (
                 <DetailSection title={isNew ? 'New Request Profile' : 'Edit Request Profile'}>
                     <SubmitBlockedHint reasons={blockedReasons} />
                     {requestProfileInPqcOnly(pqcOnly, pqcCas, editForm.certificateAuthorityId) && <InlineNotice notice={PQC_ONLY_R1} severity="info" className="mb-2" />}
@@ -195,13 +198,16 @@ const RequestProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
                         profileId={isNew ? undefined : id} parentProfiles={profiles} certProfiles={certProfiles}
                         authorities={authorities} />
                 </DetailSection>
-            ) : (<>
+                ),
+                usedBy: viewMode === 'view' && (
                 <DetailSection title="Used By">
                     {usage ? <UsedByList usage={usage} /> : <p className="text-xs text-ink-muted">{usageLoading ? 'Loading…' : 'What uses it could not be read.'}</p>}
                 </DetailSection>
+                ),
+                profile: viewMode === 'view' && (
                 <DetailSection title="Request Profile">
                     {requestProfileInPqcOnly(pqcOnly, pqcCas, p.certificateAuthorityId) && <InlineNotice notice={PQC_ONLY_R1} severity="info" className="mb-2" />}
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
+                    <div className="grid grid-cols-1 @[48rem]:grid-cols-2 gap-x-8">
                         <DetailField label="ID" value={p.id} mono />
                         <DetailField label="Name" value={p.name} />
                         <DetailField label="Description" value={p.description} />
@@ -225,29 +231,33 @@ const RequestProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
                         </div>
                     )}
                 </DetailSection>
+                ),
 
+                dnRules: viewMode === 'view' && (
                 <DetailSection title="Subject DN Rules">
                     {dnRules.length > 0 ? (
                         <div className="overflow-x-auto">
                             <DataTable<any>
-                                tableId="request-profile-dn-rules"
+                                tableId="request-profile-dn-rules" width="full"
                                 rows={dnRules}
                                 rowKey={(rule, ) => rule.field}
                                 empty="No DN rules"
                                 disableExport
                                 columns={[
-                                    { key: 'field', header: 'Field', defaultWidth: 120, sortable: true, exportValue: (rule) => rule.field, render: (rule) => <span className="text-ink font-medium">{rule.field}</span> },
-                                    { key: 'requirement', header: 'Requirement', defaultWidth: 150, truncate: false, sortable: true, exportValue: (rule) => rule.requirement, render: (rule) => <span className={`px-2 py-0.5 rounded text-xs border ${rule.requirement === 'Required' ? 'bg-ok-soft text-ok border-ok/40' : rule.requirement === 'Forbidden' ? 'bg-crit-soft text-crit border-crit/40' : 'bg-sunken text-ink border-line-strong'}`}>{rule.requirement}</span> },
-                                    { key: 'fixed', header: 'Fixed Value', defaultWidth: 240, exportValue: (rule) => rule.fixedValue || '', render: (rule) => <span className="text-ink truncate">{rule.fixedValue || '-'}</span> },
-                                    { key: 'regex', header: 'Regex', defaultWidth: 280, minWidth: 160, exportValue: (rule) => rule.regex || '', render: (rule) => <span className="text-ink font-mono truncate">{rule.regex || '-'}</span> },
-                                    { key: 'maxLength', header: 'Max Length', defaultWidth: 130, align: 'right', exportValue: (rule) => rule.maxLength ?? '', render: (rule) => <span className="text-ink tabular-nums">{rule.maxLength ?? '-'}</span> },
-                                    { key: 'default', header: 'Default', defaultWidth: 140, exportValue: (rule) => rule.defaultValue || '', render: (rule) => <span className="text-ink truncate">{rule.defaultValue || '-'}</span> },
+                                    { key: 'field', header: 'Field', ...DN_RULE_COLUMN_SIZES.field, sortable: true, exportValue: (rule) => rule.field, render: (rule) => <span className="text-ink font-medium">{rule.field}</span> },
+                                    { key: 'requirement', header: 'Requirement', ...DN_RULE_COLUMN_SIZES.requirement, truncate: false, sortable: true, exportValue: (rule) => rule.requirement, render: (rule) => <span className={`px-2 py-0.5 rounded text-xs border ${rule.requirement === 'Required' ? 'bg-ok-soft text-ok border-ok/40' : rule.requirement === 'Forbidden' ? 'bg-crit-soft text-crit border-crit/40' : 'bg-sunken text-ink border-line-strong'}`}>{rule.requirement}</span> },
+                                    { key: 'fixed', header: 'Fixed Value', ...DN_RULE_COLUMN_SIZES.fixed, exportValue: (rule) => rule.fixedValue || '', render: (rule) => <span className="text-ink truncate">{rule.fixedValue || '-'}</span> },
+                                    { key: 'regex', header: 'Regex', ...DN_RULE_COLUMN_SIZES.regex, exportValue: (rule) => rule.regex || '', render: (rule) => <span className="text-ink font-mono truncate">{rule.regex || '-'}</span> },
+                                    { key: 'maxLength', header: 'Max Length', ...DN_RULE_COLUMN_SIZES.maxLength, align: 'right', exportValue: (rule) => rule.maxLength ?? '', render: (rule) => <span className="text-ink tabular-nums">{rule.maxLength ?? '-'}</span> },
+                                    { key: 'default', header: 'Default', ...DN_RULE_COLUMN_SIZES.default, exportValue: (rule) => rule.defaultValue || '', render: (rule) => <span className="text-ink truncate">{rule.defaultValue || '-'}</span> },
                                 ] as DataTableColumn<any>[]}
                             />
                         </div>
                     ) : <span className="text-xs text-ink-muted">No DN rules defined</span>}
                 </DetailSection>
+                ),
 
+                sanRules: viewMode === 'view' && (
                 <DetailSection title="SAN Rules">
                     <div>
                         <span className="text-xs text-ink-muted mr-2">Allowed Types:</span>
@@ -260,8 +270,9 @@ const RequestProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
                         <div className="mt-2"><DetailField label="SAN Required" value={p.sanRules?.required ? 'Yes' : 'No'} /></div>
                     </div>
                 </DetailSection>
+                ),
 
-                {p.inheritanceEnabled && p.inheritsFromId && (
+                inheritance: viewMode === 'view' && p.inheritanceEnabled && p.inheritsFromId && (
                     <DetailSection title="Inheritance">
                         <div className="flex gap-2">
                             <button onClick={fetchResolvedProfile} disabled={resolvedLoading} className="px-3 py-1 text-xs bg-accent-soft text-accent-ink border border-accent/40 rounded hover:bg-accent/15 transition-colors disabled:opacity-50">{resolvedLoading ? 'Loading...' : 'Resolved Profile'}</button>
@@ -285,8 +296,9 @@ const RequestProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
                             </div>
                         )}
                     </DetailSection>
-                )}
-
+                ),
+                }),
+                dialogs: viewMode === 'view' && (
                 <ConfirmModal
                     isOpen={confirmDelete}
                     title="Delete Request Profile"
@@ -297,7 +309,8 @@ const RequestProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
                     onConfirm={doDelete}
                     onCancel={() => setConfirmDelete(false)}
                 />
-            </>)}
+                ),
+            })}
         </DetailPage>
     );
 };

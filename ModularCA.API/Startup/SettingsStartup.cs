@@ -147,7 +147,12 @@ public static class SettingsStartup
         foreach (var problem in report.SecretProblems ?? [])
             Log.Warning("Settings: {Problem}", problem);
         foreach (var key in report.SupersededCleared ?? [])
-            Log.Warning("Settings: {Key} held a default of an earlier build, which nobody chose. It was cleared, and the current default is in force.", key);
+        {
+            if (ModularCA.Shared.Settings.RetiredSettingKeys.Notice(key) is { } notice)
+                Log.Information("Settings: {Notice} The stored value was cleared.", notice);
+            else
+                Log.Warning("Settings: {Key} held a default of an earlier build, which nobody chose. It was cleared, and the current default is in force.", key);
+        }
         if (report.FileBackup != null)
         {
             Log.Warning("Settings: config.yaml rewritten with this host's settings only; the file as it was, less the secrets that were moved, is {Backup}", report.FileBackup);

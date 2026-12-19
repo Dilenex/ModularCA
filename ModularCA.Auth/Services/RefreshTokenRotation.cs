@@ -13,18 +13,19 @@ public static class RefreshTokenRotation
     /// <summary>
     /// Revokes the presented token with a conditional UPDATE that only matches while it is still
     /// live, and inserts <paramref name="successor"/> in the same transaction. When the UPDATE
-    /// matches nothing, another request already rotated or revoked the token: that is reuse, so the
-    /// whole family is revoked, nothing is inserted, and false is returned.
+    /// matches nothing, another request already rotated or revoked the token: nothing is written
+    /// and false is returned. Losing is reuse unless the caller's second chance applies
+    /// (<see cref="RefreshGrace"/>), so the caller revokes the family itself
+    /// (<see cref="RevokeFamilyAsync"/>) once that is ruled out.
     /// </summary>
     /// <param name="db">The context to write through.</param>
     /// <param name="presentedId">Id of the refresh token the client presented.</param>
-    /// <param name="familyId">The presented token's family, revoked on reuse.</param>
     /// <param name="successor">The rotated token to insert; its <c>Token</c> hash is recorded as the replacement.</param>
     /// <param name="now">The revocation instant.</param>
     /// <param name="ct">Cancellation token.</param>
-    /// <returns>True when this call rotated the token; false on reuse.</returns>
+    /// <returns>True when this call rotated the token; false when it lost.</returns>
     public static async Task<bool> RotateAsync(
-        ModularCADbContext db, Guid presentedId, Guid? familyId, RefreshTokenEntity successor, DateTime now,
+        ModularCADbContext db, Guid presentedId, RefreshTokenEntity successor, DateTime now,
         CancellationToken ct = default)
     {
         await using var tx = await db.Database.BeginTransactionAsync(ct);
@@ -38,13 +39,7 @@ public static class RefreshTokenRotation
 
         if (claimed == 0)
         {
-            if (familyId is Guid family)
-                await db.RefreshTokens
-                    .Where(t => t.FamilyId == family && !t.IsRevoked)
-                    .ExecuteUpdateAsync(s => s
-                        .SetProperty(t => t.IsRevoked, true)
-                        .SetProperty(t => t.RevokedAt, now), ct);
-            await tx.CommitAsync(ct);
+            await tx.RollbackAsync(ct);
             return false;
         }
 
@@ -52,5 +47,19 @@ public static class RefreshTokenRotation
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return true;
+    }
+
+    /// <summary>
+    /// Revokes every live token of <paramref name="familyId"/> at <paramref name="now"/>; nothing
+    /// when the token had no family.
+    /// </summary>
+    public static async Task RevokeFamilyAsync(ModularCADbContext db, Guid? familyId, DateTime now, CancellationToken ct = default)
+    {
+        if (familyId is not Guid family) return;
+        await db.RefreshTokens
+            .Where(t => t.FamilyId == family && !t.IsRevoked)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(t => t.IsRevoked, true)
+                .SetProperty(t => t.RevokedAt, now), ct);
     }
 }

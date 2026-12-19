@@ -1,13 +1,6 @@
 // Content unit "api-users-accounts": one part of the API reference; its audiences are in ../docs/catalog.ts.
-import type { ApiEndpoint } from '../data/endpoints/types';
-import { adminUsers } from '../data/endpoints/admin/identity/users';
-import { adminServiceIdentities } from '../data/endpoints/admin/identity/service-identities';
-import { adminPasswordPolicy } from '../data/endpoints/admin/policy/password';
-import { adminSecurityPolicy } from '../data/endpoints/admin/policy/security';
+// Generated from the API's OpenAPI document by scripts/generate-api-reference.mjs; do not edit the JSON.
+import type { ApiReferenceUnit } from '../components/apiReference';
+import unit from '../data/api-reference/api-users-accounts.json';
 
-export const endpoints: ApiEndpoint[] = [
-    ...adminUsers,
-    ...adminServiceIdentities,
-    ...adminPasswordPolicy,
-    ...adminSecurityPolicy,
-];
+export const reference = unit as unknown as ApiReferenceUnit;

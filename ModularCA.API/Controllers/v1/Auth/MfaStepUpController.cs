@@ -171,7 +171,7 @@ public class MfaStepUpController : ControllerBase
         {
             await RecordStepUpFailureAsync(userId.Value);
             await LogStepUpFailureAsync(userId.Value, "TOTP", request.Operation, request.TargetId, replayed ? "replayed_code" : "invalid_code");
-            return Unauthorized(new { error = "Invalid TOTP code" });
+            return Unauthorized(new { error = TotpController.CodeRefusedMessage });
         }
 
         totpSecret.LastUsedTimeStep = timeStep;

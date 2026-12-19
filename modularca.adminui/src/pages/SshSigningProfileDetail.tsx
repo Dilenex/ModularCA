@@ -9,7 +9,8 @@ import { useToast } from '@shared/context/ToastContext';
 import { Tag } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import ConfirmModal from '../components/ConfirmModal';
-import { DetailPage, DetailSection } from '../components/DetailPage';
+import { DetailPage, DetailSection, detailCards } from '../components/DetailPage';
+import { profileCards } from './detailPageLayout';
 import { BadgeList, SubmitBlockedHint } from './profileHelpers';
 import { StepUpOps } from '@shared/generated';
 import { SshSigningProfileForm } from './profiles/SshSigningProfileForm';
@@ -136,15 +137,20 @@ const SshSigningProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false 
             saveDisabled={blockedReasons.length > 0 || (!isNew && !dirty)}
             actions={isNew ? undefined : <ProfileDeleteButton usage={usage} loading={usageLoading} deleting={deleting} onClick={() => setConfirmDelete(true)} />}
         >
-            {(viewMode) => viewMode === 'edit' ? (
+            {(viewMode) => ({
+                cards: detailCards(profileCards({ kind: 'ssh-signing', mode: viewMode }), {
+                form: viewMode === 'edit' && (
                 <DetailSection title={isNew ? 'New SSH Signing Profile' : 'Edit SSH Signing Profile'}>
                     <SubmitBlockedHint reasons={blockedReasons} />
                     <SshSigningProfileForm value={editForm} onChange={setEditForm} mode={mode} caKeys={caKeys} />
                 </DetailSection>
-            ) : (<>
+                ),
+                usedBy: viewMode === 'view' && (
                 <DetailSection title="Used By">
                     {usage ? <UsedByList usage={usage} /> : <p className="text-xs text-ink-muted">{usageLoading ? 'Loading…' : 'What uses it could not be read.'}</p>}
                 </DetailSection>
+                ),
+                profile: viewMode === 'view' && (
                 <DetailSection title="SSH Signing Profile">
                     <DetailField label="ID" value={p.id} mono />
                     <DetailField label="Name" value={p.name} />
@@ -158,7 +164,9 @@ const SshSigningProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false 
                     <div className="py-1"><span className="text-xs text-ink-muted">Default Extensions</span><BadgeList items={p.defaultExtensions} /></div>
                     {p.createdAt && <DetailField label="Created" value={new Date(p.createdAt).toLocaleString()} />}
                 </DetailSection>
-
+                ),
+                }),
+                dialogs: viewMode === 'view' && (
                 <ConfirmModal
                     isOpen={confirmDelete}
                     title="Delete SSH Signing Profile"
@@ -169,7 +177,8 @@ const SshSigningProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false 
                     onConfirm={doDelete}
                     onCancel={() => setConfirmDelete(false)}
                 />
-            </>)}
+                ),
+            })}
         </DetailPage>
     );
 };

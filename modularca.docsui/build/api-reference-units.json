@@ -1,0 +1,324 @@
+{
+    "$comment": [
+        "Which API reference unit (src/docs/catalog.ts) each operation of the OpenAPI document belongs to; the unit decides who may read it.",
+        "An operation is named by its controller or, when a controller serves more than one unit, by \"METHOD /path\" alone; it must be named exactly once.",
+        "scripts/generate-api-reference.mjs fails on an operation named by nothing or twice, and on an entry that names nothing."
+    ],
+    "units": {
+        "api-authentication": {
+            "controllers": [
+                "AccessBadgeSwitchController",
+                "AccountBadgesController",
+                "AccountManagerController",
+                "AuthController",
+                "MeController",
+                "MfaStepUpController",
+                "MtlsController",
+                "TotpController",
+                "WebAuthnController"
+            ]
+        },
+        "api-certificates-self": {
+            "controllers": [
+                "UserAcmeController",
+                "UserCaController",
+                "UserCertificateController"
+            ]
+        },
+        "api-certificates-admin": {
+            "controllers": [
+                "AdminCertPermissionManagerController",
+                "AdminCertificateController",
+                "AdminIssuanceController",
+                "AdminRevokedSerialController"
+            ],
+            "operations": [
+                "POST /api/v1/admin/certificates/bulk-revoke",
+                "POST /api/v1/admin/certificates/serial/{serial}/hold",
+                "POST /api/v1/admin/certificates/serial/{serial}/revoke",
+                "POST /api/v1/admin/certificates/serial/{serial}/unhold",
+                "POST /api/v1/admin/certificates/{certId}/hold",
+                "POST /api/v1/admin/certificates/{certId}/revoke",
+                "POST /api/v1/admin/certificates/{certId}/unhold"
+            ]
+        },
+        "api-certificates-admin-administrators": {
+            "controllers": [
+                "AdminBulkReissueController"
+            ]
+        },
+        "api-certificate-requests-self": {
+            "controllers": [
+                "UserCertSignRequestController",
+                "UserRequestProfileController"
+            ]
+        },
+        "api-certificate-requests-admin": {
+            "controllers": [
+                "AdminCertSignRequestController"
+            ],
+            "operations": [
+                "GET /api/v1/admin/request-profiles",
+                "GET /api/v1/admin/request-profiles/{id}",
+                "GET /api/v1/admin/request-profiles/{id}/resolved",
+                "GET /api/v1/admin/request-profiles/{id}/usage",
+                "POST /api/v1/admin/request-profiles/{id}/validate-inheritance"
+            ]
+        },
+        "api-certificate-requests-admin-administrators": {
+            "operations": [
+                "DELETE /api/v1/admin/request-profiles/{id}",
+                "POST /api/v1/admin/request-profiles",
+                "PUT /api/v1/admin/request-profiles/{id}"
+            ]
+        },
+        "api-ca-management": {
+            "controllers": [
+                "AdminCrlController",
+                "AdminCtLogOptionsController",
+                "AdminKeyCeremonyController"
+            ],
+            "operations": [
+                "GET /api/v1/admin/authorities",
+                "GET /api/v1/admin/authorities/hierarchy",
+                "GET /api/v1/admin/authorities/include-system-ca",
+                "GET /api/v1/admin/authorities/key-defaults",
+                "GET /api/v1/admin/authorities/system-ca",
+                "GET /api/v1/admin/authorities/{caId}/certificates",
+                "GET /api/v1/admin/authorities/{caId}/children-to-recertify",
+                "GET /api/v1/admin/authorities/{caId}/cross-certificates",
+                "GET /api/v1/admin/authorities/{caId}/cross-certify/candidates",
+                "GET /api/v1/admin/authorities/{caId}/infrastructure-profiles",
+                "GET /api/v1/admin/authorities/{caId}/keys",
+                "GET /api/v1/admin/authorities/{caId}/keys/{generation}/retirement",
+                "GET /api/v1/admin/authorities/{caId}/rollover-bundle",
+                "GET /api/v1/admin/authorities/{serial}",
+                "GET /api/v1/admin/authorities/{serial}/file",
+                "GET /api/v1/admin/ca-service-urls",
+                "GET /api/v1/admin/ca-service-urls/{caCertificateId}",
+                "GET /api/v1/admin/certificates/serial/{serial}/revocation-scope",
+                "GET /api/v1/admin/crl-schedules",
+                "GET /api/v1/admin/crl-schedules/current",
+                "GET /api/v1/admin/crl-schedules/{id}",
+                "GET /api/v1/admin/pqc-only",
+                "POST /api/v1/admin/authorities/create-intermediate",
+                "POST /api/v1/admin/authorities/{caId}/cross-certificates/{certificateId}/withdraw",
+                "POST /api/v1/admin/authorities/{caId}/cross-certify",
+                "POST /api/v1/admin/authorities/{caId}/keys/{generation}/retire",
+                "POST /api/v1/admin/authorities/{caId}/links/{certificateId}/withdraw",
+                "POST /api/v1/admin/authorities/{caId}/recertify",
+                "POST /api/v1/admin/authorities/{caId}/rekey",
+                "POST /api/v1/admin/authorities/{caId}/rekey/abort",
+                "POST /api/v1/admin/authorities/{caId}/rekey/activate",
+                "POST /api/v1/admin/authorities/{caId}/rekey/reconcile",
+                "POST /api/v1/admin/authorities/{caId}/renew-certificate",
+                "PUT /api/v1/admin/authorities/{caId}/cross-certificates/{certificateId}/in-chains",
+                "PUT /api/v1/admin/authorities/{caId}/keys/{generation}/link-in-chains"
+            ]
+        },
+        "api-ca-management-administrators": {
+            "controllers": [
+                "AdminCtLogController"
+            ],
+            "operations": [
+                "DELETE /api/v1/admin/ca-service-urls/{caCertificateId}",
+                "DELETE /api/v1/admin/crl-schedules/{id}",
+                "POST /api/v1/admin/authorities/create-root",
+                "POST /api/v1/admin/authorities/{caId}/reissue-infrastructure",
+                "POST /api/v1/admin/crl-schedules",
+                "POST /api/v1/admin/crl-schedules/bulk",
+                "POST /api/v1/admin/pqc-only/preview",
+                "POST /api/v1/admin/pqc-only/spaces/{spaceId}/preview",
+                "PUT /api/v1/admin/authorities/{caId}/infrastructure-profiles",
+                "PUT /api/v1/admin/authorities/{id}",
+                "PUT /api/v1/admin/ca-service-urls/{caCertificateId}",
+                "PUT /api/v1/admin/crl-schedules/{id}",
+                "PUT /api/v1/admin/crl-schedules/{id}/status",
+                "PUT /api/v1/admin/pqc-only",
+                "PUT /api/v1/admin/pqc-only/spaces/{spaceId}"
+            ]
+        },
+        "api-ssh-ca": {
+            "controllers": [
+                "AdminSshController",
+                "AdminSshLoginNameController",
+                "AdminSshProfileController",
+                "PublicSshController",
+                "UserSshController"
+            ]
+        },
+        "api-profiles": {
+            "controllers": [
+                "UserSigningProfileController"
+            ],
+            "operations": [
+                "GET /api/v1/admin/cert-profiles",
+                "GET /api/v1/admin/cert-profiles/{id}",
+                "GET /api/v1/admin/cert-profiles/{id}/resolved",
+                "GET /api/v1/admin/cert-profiles/{id}/usage",
+                "GET /api/v1/admin/oid-options",
+                "GET /api/v1/admin/signing-profiles",
+                "GET /api/v1/admin/signing-profiles/{id}",
+                "GET /api/v1/admin/signing-profiles/{id}/allowed-cert-profiles",
+                "GET /api/v1/admin/signing-profiles/{id}/usage",
+                "POST /api/v1/admin/cert-profiles/{id}/validate-inheritance"
+            ]
+        },
+        "api-profiles-administrators": {
+            "controllers": [
+                "AdminCertificateTemplateController"
+            ],
+            "operations": [
+                "DELETE /api/v1/admin/cert-profiles/{id}",
+                "DELETE /api/v1/admin/oid-options/{oid}",
+                "DELETE /api/v1/admin/signing-profiles/{id}",
+                "POST /api/v1/admin/cert-profiles",
+                "POST /api/v1/admin/oid-options",
+                "POST /api/v1/admin/signing-profiles",
+                "PUT /api/v1/admin/cert-profiles/{id}",
+                "PUT /api/v1/admin/signing-profiles/{id}",
+                "PUT /api/v1/admin/signing-profiles/{id}/allowed-cert-profiles"
+            ]
+        },
+        "api-groups-permissions": {
+            "controllers": [
+                "AdminGroupController",
+                "AdminKerberosRealmController",
+                "AdminQuotaController",
+                "AdminRoleAssignmentController",
+                "AdminRoleController",
+                "AdminSpaceController",
+                "AdminUserGrantController",
+                "AdminUserQuorumController",
+                "UserGroupController"
+            ]
+        },
+        "api-users-accounts": {
+            "controllers": [
+                "AdminPasswordPolicyController",
+                "AdminSecurityPolicyController",
+                "AdminServiceIdentityController",
+                "AdminUserBadgesController",
+                "AdminUserManagerController"
+            ]
+        },
+        "api-audit-compliance": {
+            "controllers": [
+                "AdminPolicyController",
+                "AdminPostQuantumReadinessController"
+            ],
+            "operations": [
+                "GET /api/v1/admin/audit",
+                "GET /api/v1/admin/audit/acme",
+                "GET /api/v1/admin/audit/acme/{id}",
+                "GET /api/v1/admin/audit/action-types",
+                "GET /api/v1/admin/audit/cmp",
+                "GET /api/v1/admin/audit/cmp/{id}",
+                "GET /api/v1/admin/audit/est",
+                "GET /api/v1/admin/audit/est/{id}",
+                "GET /api/v1/admin/audit/msae",
+                "GET /api/v1/admin/audit/msae/{id}",
+                "GET /api/v1/admin/audit/network",
+                "GET /api/v1/admin/audit/network/{id}",
+                "GET /api/v1/admin/audit/protocol-activity",
+                "GET /api/v1/admin/audit/routine",
+                "GET /api/v1/admin/audit/scep",
+                "GET /api/v1/admin/audit/scep/{id}",
+                "GET /api/v1/admin/audit/{id}",
+                "GET /api/v1/admin/compliance",
+                "GET /api/v1/admin/compliance/summary",
+                "POST /api/v1/admin/compliance/export/csv",
+                "POST /api/v1/admin/compliance/report"
+            ]
+        },
+        "api-audit-compliance-administrators": {
+            "controllers": [
+                "AdminPolicySyncController"
+            ],
+            "operations": [
+                "GET /api/v1/admin/audit/verify",
+                "GET /api/v1/admin/audit/verify/chains",
+                "POST /api/v1/admin/audit/verify/restart",
+                "POST /api/v1/admin/compliance/{id}/accept",
+                "POST /api/v1/admin/compliance/{id}/reopen"
+            ]
+        },
+        "api-protocols": {
+            "controllers": [
+                "AcmeAccountController",
+                "AcmeChallengeController",
+                "AcmeDirectoryController",
+                "AcmeOrderController",
+                "AdminEnrollmentTokenController",
+                "AdminProtocolDefaultsController",
+                "CmpController",
+                "EstController",
+                "MsaeController",
+                "ScepController"
+            ],
+            "operations": [
+                "GET /api/v1/admin/acme/accounts",
+                "GET /api/v1/admin/acme/directories",
+                "GET /api/v1/admin/acme/eab-keys",
+                "GET /api/v1/admin/protocol-configs/system-protocols",
+                "GET /api/v1/admin/protocol-configs/{caId}"
+            ]
+        },
+        "api-protocols-administrators": {
+            "controllers": [
+                "AdminMsaeReadinessController"
+            ],
+            "operations": [
+                "DELETE /api/v1/admin/acme/eab-keys/{id}",
+                "POST /api/v1/admin/acme/accounts/{id}/deactivate",
+                "POST /api/v1/admin/acme/eab-keys",
+                "PUT /api/v1/admin/protocol-configs/{caId}/{protocol}"
+            ]
+        },
+        "api-integration": {
+            "controllers": [
+                "AdminLdapController",
+                "AdminLdapPublisherListController",
+                "AdminLdapPublisherPolicyController",
+                "AdminLdapPublishersController",
+                "AdminNotificationController",
+                "CertManagerController",
+                "InfraController"
+            ]
+        },
+        "api-system": {
+            "controllers": [
+                "AdminApiKeyController",
+                "AdminBackupController",
+                "AdminConfigController",
+                "AdminContinuityController",
+                "AdminFeatureFlagController",
+                "AdminInstanceModeController",
+                "AdminRateLimitPolicyController",
+                "AdminSchedulerController",
+                "AdminSettingsController",
+                "AdminUpdateController",
+                "AdminWebTlsController",
+                "AdminWhitelistController",
+                "VersionController"
+            ]
+        },
+        "api-setup": {
+            "controllers": [
+                "SetupController"
+            ]
+        },
+        "api-public": {
+            "controllers": [
+                "CspReportController",
+                "OcspController",
+                "PublicCaCertController",
+                "PublicCrlController",
+                "PublicEnrollmentController",
+                "PublicInfoController",
+                "PublicShortUrlController",
+                "TsaController"
+            ]
+        }
+    }
+}

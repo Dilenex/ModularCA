@@ -8,7 +8,8 @@ namespace ModularCA.Auth.Interfaces
         /// Generates a signed JWT for the given user and their group memberships.
         /// When <paramref name="mfaSetupRequired"/> is true, the token includes an
         /// <c>mfa_setup_required</c> claim that restricts access to admin endpoints.
-        /// Group names are embedded as <c>groups</c> claims. The token never outlives
+        /// Group names are embedded as <c>groups</c> claims. The token lasts
+        /// <see cref="ModularCA.Shared.Utils.SessionLifetime.AccessTokenMinutes"/> and never outlives
         /// <paramref name="notAfter"/>, the horizon of the session it belongs to, when one is given.
         /// <paramref name="factors"/>, when given, is recorded in the
         /// <see cref="ModularCA.Auth.Utils.SignInFactors.ClaimType"/> claim.

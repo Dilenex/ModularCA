@@ -36,6 +36,12 @@ public sealed class RequireCaCapabilityAttribute : ActionFilterAttribute
     private readonly CaTarget _target;
     private readonly string? _argumentPath;
 
+    /// <summary>The capability this attribute requires.</summary>
+    public string Capability => _capability;
+
+    /// <summary>What the bound argument identifies, the CA or CAs the capability is required on.</summary>
+    public CaTarget Target => _target;
+
     /// <summary>Requires <paramref name="capability"/> on the CA named by the bound argument at <paramref name="argumentPath"/>.</summary>
     /// <param name="capability">A <see cref="ModularCA.Shared.Authorization.Capabilities"/> constant.</param>
     /// <param name="target">What the argument identifies.</param>

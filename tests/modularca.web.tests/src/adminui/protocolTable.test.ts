@@ -159,8 +159,9 @@ describe('the page', () => {
         expect(page).toContain('spaceId={defaults.spaceId}');
     });
 
-    it('lays the settings out in a card packed left at half width, notices inside it, and Enabled as a switch', () => {
-        expect(page).toContain('<section aria-labelledby="protocol-settings-heading" className="lg:w-1/2 bg-raised border border-line rounded-lg overflow-hidden">');
+    it('lays the settings out in a card of the card layout, notices inside it, and Enabled as a switch', () => {
+        expect(page).toContain('<section aria-labelledby="protocol-settings-heading" className="bg-raised border border-line rounded-lg overflow-hidden">');
+        expect(page).toContain('protocolConfigCards({ protocols: protocols.length, panel: panelOpen })');
         expect(page).not.toContain('<div className="lg:w-1/2 space-y-4">');
         expect(page).toContain('<ToggleField label="Enabled" checked={form.enabled}');
         expect(page).not.toContain('labelSide="left"');

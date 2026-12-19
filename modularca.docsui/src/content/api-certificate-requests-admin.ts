@@ -1,9 +1,6 @@
 // Content unit "api-certificate-requests-admin": one part of the API reference; its audiences are in ../docs/catalog.ts.
-import type { ApiEndpoint } from '../data/endpoints/types';
-import { adminCsr } from '../data/endpoints/admin/ca-and-certs/csr';
-import { adminRequestProfiles } from '../data/endpoints/admin/profiles/request-profiles';
+// Generated from the API's OpenAPI document by scripts/generate-api-reference.mjs; do not edit the JSON.
+import type { ApiReferenceUnit } from '../components/apiReference';
+import unit from '../data/api-reference/api-certificate-requests-admin.json';
 
-export const endpoints: ApiEndpoint[] = [
-    ...adminCsr,
-    ...adminRequestProfiles,
-];
+export const reference = unit as unknown as ApiReferenceUnit;

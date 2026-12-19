@@ -36,6 +36,12 @@ import { fittedKeyUsages, fittedKeyUsagesText } from './profiles/keyUsageFit';
 import { KeyUsageText } from './profiles/KeyUsageText';
 import { usePqcCaRows, usePqcOnlyState } from '../hooks/usePqcOnlyState';
 import { PQC_ONLY_W12, sshBlockedByPqcOnly } from './pqcOnly';
+import { TablePage } from '@shared/components/TablePage';
+import { tableAskWidth } from '@shared/tableTracks';
+import { CERT_PROFILE_COLUMN_SIZES, SIGNING_PROFILE_COLUMN_SIZES, SSH_CERT_PROFILE_COLUMN_SIZES, SSH_REQUEST_PROFILE_COLUMN_SIZES, SSH_SIGNING_PROFILE_COLUMN_SIZES, profilesBlockSets } from './profilesLayout';
+
+/** The six tabs' table cards: one block on every tab, so the heading and tabs keep their place. */
+const PROFILES_BLOCK_SETS = profilesBlockSets();
 
 /** How the three kinds of profile fit together, under the page's title. */
 const PROFILES_FIT_TOGETHER =
@@ -70,7 +76,7 @@ function useProfileDelete(type: ProfileType, path: (id: string) => string, op: s
 }
 
 /* ─── Certificate Profiles Tab ─── */
-const CertProfilesTab: React.FC = () => {
+const CertProfilesTab: React.FC<{ header: React.ReactNode }> = ({ header }) => {
     const ekuCatalog = useEkuCatalog();
     const [profiles, setProfiles] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
@@ -124,7 +130,7 @@ const CertProfilesTab: React.FC = () => {
 
     const columns: DataTableColumn<any>[] = [
         {
-            key: 'name', header: 'Name', defaultWidth: 240, minWidth: 160, truncate: false, exportValue: (p) => p.name,
+            key: 'name', header: 'Name', ...CERT_PROFILE_COLUMN_SIZES.name, truncate: false, exportValue: (p) => p.name,
             render: (p) => (
                 <span className="flex items-center gap-2 min-w-0">
                     <span className="text-ink font-medium truncate">{p.name}</span>
@@ -135,11 +141,11 @@ const CertProfilesTab: React.FC = () => {
                 </span>
             ),
         },
-        { key: 'type', header: 'Type', defaultWidth: 100, truncate: false, exportValue: (p) => (p.isCaProfile ? 'CA' : 'Leaf'), render: (p) => <Tag label={p.isCaProfile ? 'CA' : 'Leaf'} /> },
+        { key: 'type', header: 'Type', ...CERT_PROFILE_COLUMN_SIZES.type, truncate: false, exportValue: (p) => (p.isCaProfile ? 'CA' : 'Leaf'), render: (p) => <Tag label={p.isCaProfile ? 'CA' : 'Leaf'} /> },
         // Usages and Keys wrap rather than cut off: a profile's whole list is the point of the column.
-        { key: 'usages', header: 'Usages', defaultWidth: 360, minWidth: 200, truncate: false, exportValue: usages, render: (p) => <span className="text-xs text-ink-muted">{usagesCell(p)}</span> },
+        { key: 'usages', header: 'Usages', ...CERT_PROFILE_COLUMN_SIZES.usages, truncate: false, exportValue: usages, render: (p) => <span className="text-xs text-ink-muted">{usagesCell(p)}</span> },
         {
-            key: 'keys', header: 'Keys', defaultWidth: 240, minWidth: 140, truncate: false,
+            key: 'keys', header: 'Keys', ...CERT_PROFILE_COLUMN_SIZES.keys, truncate: false,
             exportValue: (p) => (underPqcOnly(p) ? keyFamiliesUnderPqcOnlyText(p.allowedKeyAlgorithms) : keyFamiliesText(p.allowedKeyAlgorithms)),
             render: (p) => {
                 if (!underPqcOnly(p)) return <span className="text-xs text-ink-muted">{keyFamiliesText(p.allowedKeyAlgorithms)}</span>;
@@ -154,9 +160,9 @@ const CertProfilesTab: React.FC = () => {
         },
         // CT only while some profile submits to CT logs; a column of dashes says nothing.
         ...(anyRowHas(profiles, (p) => !!p.ctEnabled)
-            ? [{ key: 'ct', header: 'CT', defaultWidth: 80, truncate: false, exportValue: (p: any) => (p.ctEnabled ? 'Yes' : 'No'), render: (p: any) => p.ctEnabled ? <Tag label="CT" /> : <span className="text-xs text-ink-muted">-</span> }]
+            ? [{ key: 'ct', header: 'CT', ...CERT_PROFILE_COLUMN_SIZES.ct, truncate: false, exportValue: (p: any) => (p.ctEnabled ? 'Yes' : 'No'), render: (p: any) => p.ctEnabled ? <Tag label="CT" /> : <span className="text-xs text-ink-muted">-</span> }]
             : []),
-        { key: 'validity', header: 'Validity', defaultWidth: 160, exportValue: (p) => periodRangeText(p.validityPeriodMin, p.validityPeriodMax), render: (p) => <span className="text-xs text-ink-muted">{periodRangeText(p.validityPeriodMin, p.validityPeriodMax) || '-'}</span> },
+        { key: 'validity', header: 'Validity', ...CERT_PROFILE_COLUMN_SIZES.validity, exportValue: (p) => periodRangeText(p.validityPeriodMin, p.validityPeriodMax), render: (p) => <span className="text-xs text-ink-muted">{periodRangeText(p.validityPeriodMin, p.validityPeriodMax) || '-'}</span> },
     ];
 
     const bulkActions: DataTableBulkAction<any>[] = [
@@ -184,8 +190,10 @@ const CertProfilesTab: React.FC = () => {
     );
 
     return (
-        <div className="space-y-4">
+        <div className="space-y-4 sm:space-y-6">
+            <TablePage header={header} blockSets={PROFILES_BLOCK_SETS} ask={tableAskWidth(columns, { open: true, tick: true })}>
             <DataTable<any>
+                width="full"
                 toolbarAction={<NewProfileButton type="cert" />}
                 tableId="cert-profiles"
                 title="Certificate Profiles"
@@ -203,13 +211,14 @@ const CertProfilesTab: React.FC = () => {
                 drawerTitle={(p) => p.name}
                 detailPath={(p) => `/profiles/cert/${cpId(p)}`}
             />
+            </TablePage>
             {del.modal}
         </div>
     );
 };
 
 /* ─── Signing Profiles Tab ─── */
-const SigningProfilesTab: React.FC = () => {
+const SigningProfilesTab: React.FC<{ header: React.ReactNode }> = ({ header }) => {
     const { can } = useAuth();
     const systemCaManage = can(Capabilities.CaManage);
     // Extended key usages come from the OID catalog, not a hardcoded list — see useEkuCatalog.
@@ -264,7 +273,7 @@ const SigningProfilesTab: React.FC = () => {
 
     const columns: DataTableColumn<any>[] = [
         {
-            key: 'name', header: 'Name', defaultWidth: 220, minWidth: 150, truncate: false, exportValue: (p) => p.name,
+            key: 'name', header: 'Name', ...SIGNING_PROFILE_COLUMN_SIZES.name, truncate: false, exportValue: (p) => p.name,
             render: (p) => (
                 <span className="flex items-center gap-2 min-w-0">
                     <span className="text-ink font-medium truncate">{p.name}</span>
@@ -273,11 +282,11 @@ const SigningProfilesTab: React.FC = () => {
                 </span>
             ),
         },
-        { key: 'issuer', header: 'Issuer', defaultWidth: 180, exportValue: (p) => authorityName(p.issuerId) || '', render: (p) => <span className="text-xs text-ink-muted truncate">{authorityName(p.issuerId) || '-'}</span> },
-        { key: 'algorithms', header: 'Algorithms', defaultWidth: 200, exportValue: (p) => parseListField(p.allowedAlgorithms).join(', ') || 'unrestricted', render: (p) => <span className="text-xs text-ink-muted truncate">{parseListField(p.allowedAlgorithms).join(', ') || 'unrestricted'}</span> },
+        { key: 'issuer', header: 'Issuer', ...SIGNING_PROFILE_COLUMN_SIZES.issuer, exportValue: (p) => authorityName(p.issuerId) || '', render: (p) => <span className="text-xs text-ink-muted truncate">{authorityName(p.issuerId) || '-'}</span> },
+        { key: 'algorithms', header: 'Algorithms', ...SIGNING_PROFILE_COLUMN_SIZES.algorithms, exportValue: (p) => parseListField(p.allowedAlgorithms).join(', ') || 'unrestricted', render: (p) => <span className="text-xs text-ink-muted truncate">{parseListField(p.allowedAlgorithms).join(', ') || 'unrestricted'}</span> },
         // Max Path only while some profile sets one.
         ...(anyRowHas(visibleProfiles, (p) => p.maxPathLength != null)
-            ? [{ key: 'maxPath', header: 'Max Path', defaultWidth: 90, exportValue: (p: any) => (p.maxPathLength != null ? String(p.maxPathLength) : ''), render: (p: any) => <span className="text-xs text-ink-muted">{p.maxPathLength != null ? p.maxPathLength : '-'}</span> }]
+            ? [{ key: 'maxPath', header: 'Max Path', ...SIGNING_PROFILE_COLUMN_SIZES.maxPath, exportValue: (p: any) => (p.maxPathLength != null ? String(p.maxPathLength) : ''), render: (p: any) => <span className="text-xs text-ink-muted">{p.maxPathLength != null ? p.maxPathLength : '-'}</span> }]
             : []),
     ];
 
@@ -300,8 +309,10 @@ const SigningProfilesTab: React.FC = () => {
     );
 
     return (
-        <div className="space-y-4">
+        <div className="space-y-4 sm:space-y-6">
+            <TablePage header={header} blockSets={PROFILES_BLOCK_SETS} ask={tableAskWidth(columns, { open: true, tick: true })}>
             <DataTable<any>
+                width="full"
                 toolbarAction={<NewProfileButton type="signing" />}
                 tableId="signing-profiles"
                 title="Signing Profiles"
@@ -319,13 +330,14 @@ const SigningProfilesTab: React.FC = () => {
                 drawerTitle={(p) => p.name}
                 detailPath={(p) => `/profiles/signing/${spId(p)}`}
             />
+            </TablePage>
             {del.modal}
         </div>
     );
 };
 
 /* ─── SSH Signing Profiles Tab ─── */
-const SshSigningProfilesTab: React.FC<{ newDisabled: string | null }> = ({ newDisabled }) => {
+const SshSigningProfilesTab: React.FC<{ newDisabled: string | null; header: React.ReactNode }> = ({ newDisabled, header }) => {
     const [profiles, setProfiles] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
@@ -369,9 +381,9 @@ const SshSigningProfilesTab: React.FC<{ newDisabled: string | null }> = ({ newDi
     const caKeyName = (id: string) => caKeys.find(k => k.id === id)?.name || id;
 
     const columns: DataTableColumn<any>[] = [
-        { key: 'name', header: 'Name', defaultWidth: 220, minWidth: 150, truncate: false, exportValue: (p) => p.name, render: (p) => <span className="text-ink font-medium truncate">{p.name}</span> },
+        { key: 'name', header: 'Name', ...SSH_SIGNING_PROFILE_COLUMN_SIZES.name, truncate: false, exportValue: (p) => p.name, render: (p) => <span className="text-ink font-medium truncate">{p.name}</span> },
         {
-            key: 'allows', header: 'Allows', defaultWidth: 130, truncate: false,
+            key: 'allows', header: 'Allows', ...SSH_SIGNING_PROFILE_COLUMN_SIZES.allows, truncate: false,
             exportValue: (p) => [p.allowUserCerts ? 'User' : null, p.allowHostCerts ? 'Host' : null].filter(Boolean).join(', '),
             render: (p) => (
                 <span className="flex gap-1">
@@ -381,8 +393,8 @@ const SshSigningProfilesTab: React.FC<{ newDisabled: string | null }> = ({ newDi
                 </span>
             ),
         },
-        { key: 'caKey', header: 'CA Key', defaultWidth: 170, exportValue: (p) => caKeyName(p.sshCaKeyId), render: (p) => <span className="text-xs text-ink-muted truncate">{caKeyName(p.sshCaKeyId)}</span> },
-        { key: 'validity', header: 'Max Validity', defaultWidth: 120, exportValue: (p) => hoursText(p.maxValidityHours), render: (p) => <span className="text-xs text-ink-muted">{hoursText(p.maxValidityHours)}</span> },
+        { key: 'caKey', header: 'CA Key', ...SSH_SIGNING_PROFILE_COLUMN_SIZES.caKey, exportValue: (p) => caKeyName(p.sshCaKeyId), render: (p) => <span className="text-xs text-ink-muted truncate">{caKeyName(p.sshCaKeyId)}</span> },
+        { key: 'validity', header: 'Max Validity', ...SSH_SIGNING_PROFILE_COLUMN_SIZES.validity, exportValue: (p) => hoursText(p.maxValidityHours), render: (p) => <span className="text-xs text-ink-muted">{hoursText(p.maxValidityHours)}</span> },
     ];
 
     const bulkActions: DataTableBulkAction<any>[] = [
@@ -405,8 +417,10 @@ const SshSigningProfilesTab: React.FC<{ newDisabled: string | null }> = ({ newDi
     );
 
     return (
-        <div className="space-y-4">
+        <div className="space-y-4 sm:space-y-6">
+            <TablePage header={header} blockSets={PROFILES_BLOCK_SETS} ask={tableAskWidth(columns, { open: true, tick: true })}>
             <DataTable<any>
+                width="full"
                 toolbarAction={<NewProfileButton type="ssh-signing" disabledReason={newDisabled} />}
                 tableId="ssh-signing-profiles"
                 title="SSH Signing Profiles"
@@ -424,13 +438,14 @@ const SshSigningProfilesTab: React.FC<{ newDisabled: string | null }> = ({ newDi
                 drawerTitle={(p) => p.name}
                 detailPath={(p) => `/profiles/ssh-signing/${p.id}`}
             />
+            </TablePage>
             {del.modal}
         </div>
     );
 };
 
 /* ─── SSH Cert Profiles Tab ─── */
-const SshCertProfilesTab: React.FC<{ newDisabled: string | null }> = ({ newDisabled }) => {
+const SshCertProfilesTab: React.FC<{ newDisabled: string | null; header: React.ReactNode }> = ({ newDisabled, header }) => {
     const [profiles, setProfiles] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
@@ -459,10 +474,10 @@ const SshCertProfilesTab: React.FC<{ newDisabled: string | null }> = ({ newDisab
     }, [currentScope]); // eslint-disable-line react-hooks/exhaustive-deps
 
     const columns: DataTableColumn<any>[] = [
-        { key: 'name', header: 'Name', defaultWidth: 240, minWidth: 160, truncate: false, exportValue: (p) => p.name, render: (p) => <span className="text-ink font-medium truncate">{p.name}</span> },
-        { key: 'certificateType', header: 'Type', defaultWidth: 100, truncate: false, headerTitle: 'The certificate type the profile is for: user, host, or either.', exportValue: (p) => profileTypeLabel(p.certificateType), render: (p) => <Tag label={profileTypeLabel(p.certificateType)} /> },
-        { key: 'maxPrincipals', header: 'Most login names', defaultWidth: 150, exportValue: (p) => (p.maxPrincipals ?? ''), render: (p) => <span className="text-xs text-ink-muted">{p.maxPrincipals}</span> },
-        { key: 'validity', header: 'Max Validity', defaultWidth: 120, exportValue: (p) => hoursText(p.maxValidityHours), render: (p) => <span className="text-xs text-ink-muted">{hoursText(p.maxValidityHours)}</span> },
+        { key: 'name', header: 'Name', ...SSH_CERT_PROFILE_COLUMN_SIZES.name, truncate: false, exportValue: (p) => p.name, render: (p) => <span className="text-ink font-medium truncate">{p.name}</span> },
+        { key: 'certificateType', header: 'Type', ...SSH_CERT_PROFILE_COLUMN_SIZES.certificateType, truncate: false, headerTitle: 'The certificate type the profile is for: user, host, or either.', exportValue: (p) => profileTypeLabel(p.certificateType), render: (p) => <Tag label={profileTypeLabel(p.certificateType)} /> },
+        { key: 'maxPrincipals', header: 'Most login names', ...SSH_CERT_PROFILE_COLUMN_SIZES.maxPrincipals, exportValue: (p) => (p.maxPrincipals ?? ''), render: (p) => <span className="text-xs text-ink-muted">{p.maxPrincipals}</span> },
+        { key: 'validity', header: 'Max Validity', ...SSH_CERT_PROFILE_COLUMN_SIZES.validity, exportValue: (p) => hoursText(p.maxValidityHours), render: (p) => <span className="text-xs text-ink-muted">{hoursText(p.maxValidityHours)}</span> },
     ];
 
     const bulkActions: DataTableBulkAction<any>[] = [
@@ -484,8 +499,10 @@ const SshCertProfilesTab: React.FC<{ newDisabled: string | null }> = ({ newDisab
     );
 
     return (
-        <div className="space-y-4">
+        <div className="space-y-4 sm:space-y-6">
+            <TablePage header={header} blockSets={PROFILES_BLOCK_SETS} ask={tableAskWidth(columns, { open: true, tick: true })}>
             <DataTable<any>
+                width="full"
                 toolbarAction={<NewProfileButton type="ssh-cert" disabledReason={newDisabled} />}
                 tableId="ssh-cert-profiles"
                 title="SSH Cert Profiles"
@@ -503,13 +520,14 @@ const SshCertProfilesTab: React.FC<{ newDisabled: string | null }> = ({ newDisab
                 drawerTitle={(p) => p.name}
                 detailPath={(p) => `/profiles/ssh-cert/${p.id}`}
             />
+            </TablePage>
             {del.modal}
         </div>
     );
 };
 
 /* ─── SSH Request Profiles Tab ─── */
-const SshRequestProfilesTab: React.FC<{ newDisabled: string | null }> = ({ newDisabled }) => {
+const SshRequestProfilesTab: React.FC<{ newDisabled: string | null; header: React.ReactNode }> = ({ newDisabled, header }) => {
     const [profiles, setProfiles] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
@@ -562,11 +580,11 @@ const SshRequestProfilesTab: React.FC<{ newDisabled: string | null }> = ({ newDi
     };
 
     const columns: DataTableColumn<any>[] = [
-        { key: 'name', header: 'Name', defaultWidth: 220, minWidth: 150, truncate: false, exportValue: (p) => p.name, render: (p) => <span className="text-ink font-medium truncate">{p.name}</span> },
-        { key: 'certificateType', header: 'Type', defaultWidth: 100, truncate: false, headerTitle: 'The certificate type the profile is for: user, host, or either.', exportValue: (p) => profileTypeLabel(p.certificateType), render: (p) => <Tag label={profileTypeLabel(p.certificateType)} /> },
-        { key: 'approval', header: 'Approval', defaultWidth: 110, truncate: false, exportValue: (p) => (p.requireApproval ? 'Required' : 'Auto'), render: (p) => <Tag label={p.requireApproval ? 'Required' : 'Auto'} /> },
-        { key: 'caScope', header: 'CA Scope', defaultWidth: 170, exportValue: (p) => (p.certificateAuthorityId ? caName(p.certificateAuthorityId) : 'Any CA'), render: (p) => <span className="text-xs text-ink-muted truncate">{p.certificateAuthorityId ? caName(p.certificateAuthorityId) : 'Any CA'}</span> },
-        { key: 'validity', header: 'Max Validity', defaultWidth: 120, exportValue: (p) => hoursText(p.maxValidityHours), render: (p) => <span className="text-xs text-ink-muted">{hoursText(p.maxValidityHours)}</span> },
+        { key: 'name', header: 'Name', ...SSH_REQUEST_PROFILE_COLUMN_SIZES.name, truncate: false, exportValue: (p) => p.name, render: (p) => <span className="text-ink font-medium truncate">{p.name}</span> },
+        { key: 'certificateType', header: 'Type', ...SSH_REQUEST_PROFILE_COLUMN_SIZES.certificateType, truncate: false, headerTitle: 'The certificate type the profile is for: user, host, or either.', exportValue: (p) => profileTypeLabel(p.certificateType), render: (p) => <Tag label={profileTypeLabel(p.certificateType)} /> },
+        { key: 'approval', header: 'Approval', ...SSH_REQUEST_PROFILE_COLUMN_SIZES.approval, truncate: false, exportValue: (p) => (p.requireApproval ? 'Required' : 'Auto'), render: (p) => <Tag label={p.requireApproval ? 'Required' : 'Auto'} /> },
+        { key: 'caScope', header: 'CA Scope', ...SSH_REQUEST_PROFILE_COLUMN_SIZES.caScope, exportValue: (p) => (p.certificateAuthorityId ? caName(p.certificateAuthorityId) : 'Any CA'), render: (p) => <span className="text-xs text-ink-muted truncate">{p.certificateAuthorityId ? caName(p.certificateAuthorityId) : 'Any CA'}</span> },
+        { key: 'validity', header: 'Max Validity', ...SSH_REQUEST_PROFILE_COLUMN_SIZES.validity, exportValue: (p) => hoursText(p.maxValidityHours), render: (p) => <span className="text-xs text-ink-muted">{hoursText(p.maxValidityHours)}</span> },
     ];
 
     const bulkActions: DataTableBulkAction<any>[] = [
@@ -595,8 +613,10 @@ const SshRequestProfilesTab: React.FC<{ newDisabled: string | null }> = ({ newDi
     };
 
     return (
-        <div className="space-y-4">
+        <div className="space-y-4 sm:space-y-6">
+            <TablePage header={header} blockSets={PROFILES_BLOCK_SETS} ask={tableAskWidth(columns, { open: true, tick: true })}>
             <DataTable<any>
+                width="full"
                 toolbarAction={<NewProfileButton type="ssh-request" disabledReason={newDisabled} />}
                 tableId="ssh-request-profiles"
                 title="SSH Request Profiles"
@@ -614,6 +634,7 @@ const SshRequestProfilesTab: React.FC<{ newDisabled: string | null }> = ({ newDi
                 drawerTitle={(p) => p.name}
                 detailPath={(p) => `/profiles/ssh-request/${p.id}`}
             />
+            </TablePage>
             {del.modal}
         </div>
     );
@@ -622,17 +643,18 @@ const SshRequestProfilesTab: React.FC<{ newDisabled: string | null }> = ({ newDi
 /**
  * The SSH tab under the console's scope: SSH CAs belong to the instance, so under a scope
  * confined to a space it says so in place of the lists, as the other SSH tabs do. Leaving the
- * space remounts the list, which loads afresh.
+ * space remounts the list, which loads afresh. `header` is the page's heading and tabs, shown
+ * above the sentence; the list shows it itself.
  */
-const SshScoped: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+const SshScoped: React.FC<{ header: React.ReactNode; children: React.ReactNode }> = ({ header, children }) => {
     const { scope } = useScope();
     const sentence = sshScopeSentence(scope);
-    return sentence ? <SshScopeSentence text={sentence} /> : <>{children}</>;
+    return sentence ? <>{header}<SshScopeSentence text={sentence} /></> : <>{children}</>;
 };
 
 /** The second tab row (Certificate, Signing, Request): smaller than the X.509 / SSH row above it, as a panel's own tabs are. */
 const subTabButton = (active: boolean) =>
-    `px-3 py-1.5 text-xs font-medium transition-colors border-b-2 -mb-px whitespace-nowrap ${active ? 'text-accent-ink border-accent' : 'text-ink-muted border-transparent hover:text-ink'}`;
+    `px-3 py-1.5 text-xs font-medium transition-colors border-b-2 whitespace-nowrap ${active ? 'text-accent-ink border-accent' : 'text-ink-muted border-transparent hover:text-ink'}`;
 
 /* ─── Profiles Page ─── */
 /// <summary>
@@ -658,8 +680,9 @@ const ProfileManagement: React.FC = () => {
     const newDisabled = sshBlocked ? PQC_ONLY_SSH_PROFILE_REASON : null;
     const shown = profileTypeOf(kind, tab);
 
-    return (
-        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
+    // Each tab is one table card; the heading, the tabs and the PQC Only notice are laid out with
+    // it (TablePage), so they move with the centered table.
+    const header = (<>
             <div className="space-y-1">
                 <h1 className="text-xl font-semibold text-ink">Profiles</h1>
                 <p className="text-sm text-ink-muted max-w-3xl">{PROFILES_FIT_TOGETHER}</p>
@@ -675,13 +698,16 @@ const ProfileManagement: React.FC = () => {
                 </div>
             </div>
             {kind === 'SSH' && sshBlocked && <InlineNotice notice={PQC_ONLY_W12} severity="warning" />}
+    </>);
 
-            {shown === 'cert' && <CertProfilesTab />}
-            {shown === 'signing' && <SigningProfilesTab />}
-            {shown === 'request' && <RequestProfilesTab />}
-            {shown === 'ssh-signing' && <SshScoped><SshSigningProfilesTab newDisabled={newDisabled} /></SshScoped>}
-            {shown === 'ssh-cert' && <SshScoped><SshCertProfilesTab newDisabled={newDisabled} /></SshScoped>}
-            {shown === 'ssh-request' && <SshScoped><SshRequestProfilesTab newDisabled={newDisabled} /></SshScoped>}
+    return (
+        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
+            {shown === 'cert' && <CertProfilesTab header={header} />}
+            {shown === 'signing' && <SigningProfilesTab header={header} />}
+            {shown === 'request' && <RequestProfilesTab header={header} />}
+            {shown === 'ssh-signing' && <SshScoped header={header}><SshSigningProfilesTab newDisabled={newDisabled} header={header} /></SshScoped>}
+            {shown === 'ssh-cert' && <SshScoped header={header}><SshCertProfilesTab newDisabled={newDisabled} header={header} /></SshScoped>}
+            {shown === 'ssh-request' && <SshScoped header={header}><SshRequestProfilesTab newDisabled={newDisabled} header={header} /></SshScoped>}
         </div>
     );
 };

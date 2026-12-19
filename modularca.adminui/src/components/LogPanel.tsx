@@ -3,6 +3,7 @@ import { Chevron } from '@shared/components/Chevron';
 import { algorithmDisplay } from '@shared/compositeMlDsa';
 import { apiGet } from '../api/client';
 import { useTablePrefs } from '@shared/context/TablePrefsContext';
+import { eventActionLabel, generalAuditPath } from './logPanelModel';
 
 const MIN_HEIGHT = 36;
 const DEFAULT_HEIGHT = 220;
@@ -27,6 +28,9 @@ const LogPanel: React.FC = () => {
     // Sizing + open/closed state persist per-user (localStorage fast path + cross-device backend sync).
     const [prefs, setPrefs] = useTablePrefs<PanelPrefs>('panel:events', { height: DEFAULT_HEIGHT, collapsed: true });
     const collapsed = prefs.collapsed;
+    // Routine rows are left out as Audit Logs leaves them out, by the reader's choice there.
+    const [auditView] = useTablePrefs('audit:view', { hideRoutine: true });
+    const hideRoutine = auditView.hideRoutine;
 
     // Live height during a drag — committed to prefs only on mouse-up so we don't write
     // localStorage / PUT the backend on every mousemove.
@@ -47,7 +51,7 @@ const LogPanel: React.FC = () => {
         try {
             // Network audit is intentionally NOT fetched — those events are excluded from this panel.
             const [general, est, scep, cmp, acme, msae] = await Promise.all([
-                apiGet<any>('/api/v1/admin/audit?pageSize=50').catch(() => ({ items: [] })),
+                apiGet<any>(generalAuditPath(hideRoutine)).catch(() => ({ items: [] })),
                 apiGet<any>('/api/v1/admin/audit/est?pageSize=50').catch(() => ({ items: [] })),
                 apiGet<any>('/api/v1/admin/audit/scep?pageSize=50').catch(() => ({ items: [] })),
                 apiGet<any>('/api/v1/admin/audit/cmp?pageSize=50').catch(() => ({ items: [] })),
@@ -56,7 +60,7 @@ const LogPanel: React.FC = () => {
             ]);
 
             const tagged = [
-                ...(general.items || []).map((l: any) => ({ ...l, _source: 'App', _action: l.actionType, _actor: l.actorUsername })),
+                ...(general.items || []).map((l: any) => ({ ...l, _source: 'App', _action: l.actionType, _actionLabel: eventActionLabel('App', l.actionType), _actor: l.actorUsername })),
                 ...(est.items || []).map((l: any) => ({ ...l, _source: 'EST', _action: l.operation, _actor: l.subjectDN })),
                 ...(scep.items || []).map((l: any) => ({ ...l, _source: 'SCEP', _action: l.operation, _actor: l.subjectDN })),
                 ...(cmp.items || []).map((l: any) => ({ ...l, _source: 'CMP', _action: l.messageType || l.operation, _actor: l.subjectDN })),
@@ -71,7 +75,7 @@ const LogPanel: React.FC = () => {
         } finally {
             setLoading(false);
         }
-    }, []);
+    }, [hideRoutine]);
 
     useEffect(() => {
         if (!collapsed) fetchLogs();
@@ -129,6 +133,7 @@ const LogPanel: React.FC = () => {
         ? logs.filter(l =>
             (l._source || '').toLowerCase().includes(filter.toLowerCase()) ||
             (l._action || '').toLowerCase().includes(filter.toLowerCase()) ||
+            (l._actionLabel || '').toLowerCase().includes(filter.toLowerCase()) ||
             (l._actor || '').toLowerCase().includes(filter.toLowerCase()) ||
             (l.targetEntityType || '').toLowerCase().includes(filter.toLowerCase()) ||
             (l.certificateSerial || '').toLowerCase().includes(filter.toLowerCase())
@@ -242,8 +247,8 @@ const LogPanel: React.FC = () => {
                                         <td className="px-2 py-1 text-accent-ink whitespace-nowrap max-w-[110px] truncate">
                                             {log._actor || '-'}
                                         </td>
-                                        <td className="px-2 py-1 text-warn whitespace-nowrap max-w-[170px] truncate">
-                                            {log._action}
+                                        <td className="px-2 py-1 text-ink whitespace-nowrap max-w-[170px] truncate font-sans" title={log._action}>
+                                            {log._actionLabel ?? log._action}
                                         </td>
                                         <td className="px-2 py-1 text-ink-muted truncate max-w-[220px]">
                                             {log._source === 'App'
@@ -264,7 +269,7 @@ const LogPanel: React.FC = () => {
                     {selectedLog && (
                         <div className="border-t border-line bg-ground px-3 py-2 space-y-1">
                             <div className="flex justify-between items-start">
-                                <span className="text-xs font-semibold text-ink">{selectedLog._source}: {selectedLog._action}</span>
+                                <span className="text-xs font-semibold text-ink">{selectedLog._source}: {selectedLog._actionLabel ?? selectedLog._action}</span>
                                 <button onClick={() => setSelectedLog(null)} className="text-ink-muted hover:text-ink text-xs">{'✕'}</button>
                             </div>
                             <div className="grid grid-cols-2 gap-x-4 gap-y-0.5 text-[11px]">
@@ -277,7 +282,7 @@ const LogPanel: React.FC = () => {
                                         <span className="text-ink-muted">Actor</span>
                                         <span className="text-accent-ink">{selectedLog.actorUsername || '-'}</span>
                                         <span className="text-ink-muted">Action</span>
-                                        <span className="text-ink">{selectedLog.actionType}</span>
+                                        <span className="text-ink">{selectedLog._actionLabel} <span className="font-mono text-ink-muted">{selectedLog.actionType}</span></span>
                                         <span className="text-ink-muted">Target</span>
                                         <span className="text-ink">{selectedLog.targetEntityType} {selectedLog.targetEntityId || ''}</span>
                                     </>

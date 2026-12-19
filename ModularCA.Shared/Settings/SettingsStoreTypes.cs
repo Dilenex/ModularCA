@@ -171,7 +171,8 @@ public sealed record SettingsSnapshot(
     /// cannot use is left out and reported, and the setting keeps what <paramref name="config"/>
     /// already held: a key the catalog does not know (a row from another build), a setting that
     /// does not live in the database, or a value that is not of the setting's type. A row under
-    /// a reserved key (<see cref="ReservedSettingKeys"/>) is not a setting and is passed over.
+    /// a reserved key (<see cref="ReservedSettingKeys"/>) is not a setting and is passed over, as
+    /// is one under a retired key (<see cref="RetiredSettingKeys"/>), which the next start clears.
     /// </summary>
     /// <returns>One sentence per row that was not applied.</returns>
     public IReadOnlyList<string> ApplyTo(SystemConfig config)
@@ -180,7 +181,7 @@ public sealed record SettingsSnapshot(
         foreach (var stored in Settings.Values.OrderBy(s => s.Key, StringComparer.Ordinal))
         {
             if (stored.ValueJson == null) continue;
-            if (ReservedSettingKeys.IsReserved(stored.Key)) continue;
+            if (ReservedSettingKeys.IsReserved(stored.Key) || RetiredSettingKeys.IsRetired(stored.Key)) continue;
 
             var definition = SettingsCatalog.Find(stored.Key);
             if (definition == null)

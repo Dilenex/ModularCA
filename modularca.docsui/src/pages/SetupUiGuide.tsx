@@ -437,8 +437,7 @@ export default function SetupUiGuide() {
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li><strong>Max Failed Login Attempts:</strong> Account lockout threshold (default: 5)</li>
                     <li><strong>Lockout Duration:</strong> Minutes to lock account after threshold (default: 15)</li>
-                    <li><strong>JWT Lifetime:</strong> Access token lifetime in minutes (default: 15)</li>
-                    <li><strong>Enable Swagger:</strong> Expose the OpenAPI/Swagger UI (default: off)</li>
+                    <li><strong>Enable Swagger:</strong> Turns on the interactive /swagger page, where API calls can be tried from the browser (default: off). The API Reference in these docs is there either way.</li>
                 </ul>
             </section>
 

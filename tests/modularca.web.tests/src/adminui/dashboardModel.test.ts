@@ -2,10 +2,11 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
-    MULTIPLE_ADMINISTRATORS_DISMISSAL_KEY, balanceColumns, collapseSystemRuns, countsLine, dashboardCards, databaseLine, multipleAdministratorsDismissal,
+    MULTIPLE_ADMINISTRATORS_DISMISSAL_KEY, collapseRepeatedRuns, countsLine, databaseLine, multipleAdministratorsDismissal,
     multipleAdministratorsNotice, readMultipleAdministratorsDismissal, showMultipleAdministratorsNotice, overviewCas, startHere, withoutServiceCertificates, type StartHereRights,
 } from '@adminui/pages/dashboardModel';
 import { dashboardHealthItems } from '@adminui/pages/dashboardAttention';
+import { TILE_IDS, dashboardCards } from '@adminui/pages/dashboardLayout';
 import type { AttentionItem } from '@adminui/pages/systemHealthModel';
 
 const source = (file: string) => readFileSync(fileURLToPath(new URL(`../../../../modularca.adminui/src/${file}`, import.meta.url)), 'utf8');
@@ -52,7 +53,8 @@ describe('the counts', () => {
         expect(dashboard).not.toContain('text-ok`}>{stat(summary?.active)}');
         expect(dashboard).not.toContain('Signing Profiles');
         expect(dashboard).not.toContain('Certificate Profiles');
-        expect(dashboard).toContain('<Link key={c.key} to={c.to} className={statLinkClass}>');
+        expect(dashboard).toContain('id: `tile-${c.key}` as TileId, node: (');
+        expect(dashboard).toContain('<Link to={c.to} className={statLinkClass}>');
         expect(dashboard).not.toContain('<p className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-ink-muted">');
     });
 
@@ -64,16 +66,15 @@ describe('the counts', () => {
         expect(line.every((c) => c.to.startsWith('/'))).toBe(true);
         const dashboard = source('pages/Dashboard.tsx');
         expect(dashboard).toContain('.filter((c) => allows(c.gate))');
-        expect(dashboard).toContain('{canSeeCertCounts && (<>');
-        expect(dashboard).toContain('{canSeeRequests && (');
+        expect(dashboard).toContain('if (canSeeCertCounts) tiles.push(');
+        expect(dashboard).toContain('if (canSeeRequests) tiles.push({');
         // No request is made for a count that is not shown.
         expect(dashboard).toContain("if (!canSeeGroups) { setGroupsLoading(false); return; }");
         expect(dashboard).toContain("if (!canSeeRequests) { setPendingLoading(false); return; }");
     });
 
-    it('leaves Recent Activity out for a viewer who may not read the audit log, and the columns close up', () => {
-        expect(dashboardCards({ cas: 3, casShown: 8, certificates: 10, pendingRequests: 2, activity: false }).map((c) => c.key)).toEqual(['cas', 'certificates', 'requests']);
-        expect(balanceColumns(dashboardCards({ cas: 3, casShown: 8, certificates: 10, pendingRequests: 0, activity: false })).flat().sort()).toEqual(['cas', 'certificates']);
+    it('leaves Recent Activity out for a viewer who may not read the audit log', () => {
+        expect(dashboardCards({ tops: [], tiles: [], activity: false, requests: true }).map((c) => c.id)).toEqual(['attention', 'cas', 'certificates', 'requests']);
         expect(source('pages/Dashboard.tsx')).toContain('activity: canOpenAudit,');
     });
 
@@ -85,18 +86,23 @@ describe('the counts', () => {
 });
 
 describe('Recent Activity', () => {
-    const row = (id: number, over: object = {}) => ({ id, actionType: 'KeystoreLoaded', actorUserId: null, actorUsername: 'system-bootstrap', success: true, targetEntityType: 'Keystore', targetEntityId: null, ...over });
+    const row = (id: number, over: object = {}) => ({ id, actionType: 'KeystoreLoaded', actorUserId: null, actorUsername: 'system-bootstrap', success: true, targetEntityType: 'Keystore', targetEntityId: 'ca.keystore', ...over });
 
-    it('shows a run of identical system events as one row with a count', () => {
-        const rows = collapseSystemRuns([row(1), row(2), row(3), row(4, { actionType: 'UserLogin', actorUserId: 'u1', actorUsername: 'alice' }), row(5)]);
+    it('shows a run of rows by one actor with one action as one row with a count, whatever each names', () => {
+        // The rows written at a start name a keystore each: the target used to keep them apart.
+        const rows = collapseRepeatedRuns([row(1), row(2, { targetEntityId: 'ssh-ca.keystore' }), row(3, { targetEntityId: 'system.keystore' }),
+            row(4, { actionType: 'UserLogin', actorUserId: 'u1', actorUsername: 'alice' }), row(5)]);
         expect(rows.map((r) => [r.id, r.repeatCount])).toEqual([[1, 3], [4, 1], [5, 1]]);
     });
 
-    it('never folds rows an account wrote, or system rows that differ', () => {
-        const alice = { actionType: 'UserLogin', actorUserId: 'u1', actorUsername: 'alice' };
-        expect(collapseSystemRuns([row(1, alice), row(2, alice)]).map((r) => r.repeatCount)).toEqual([1, 1]);
-        expect(collapseSystemRuns([row(1), row(2, { success: false }), row(3, { targetEntityId: 'x' })]).map((r) => r.repeatCount)).toEqual([1, 1, 1]);
-        expect(collapseSystemRuns([])).toEqual([]);
+    it('folds an account\'s own run too, and keeps apart another actor, another action and a failure', () => {
+        const alice = { actionType: 'CertificateRevoked', actorUserId: 'u1', actorUsername: 'alice' };
+        expect(collapseRepeatedRuns([row(1, alice), row(2, { ...alice, targetEntityId: 'x' })]).map((r) => r.repeatCount)).toEqual([2]);
+        expect(collapseRepeatedRuns([row(1, alice), row(2, { ...alice, actorUserId: 'u2', actorUsername: 'bob' })]).map((r) => r.repeatCount)).toEqual([1, 1]);
+        expect(collapseRepeatedRuns([row(1), row(2, { success: false }), row(3, { actionType: 'KeystoreUnlocked' }), row(4, { actorUsername: 'system-signer' })]).map((r) => r.repeatCount)).toEqual([1, 1, 1, 1]);
+        // Only a run: the same event again after another is a row of its own.
+        expect(collapseRepeatedRuns([row(1), row(2, alice), row(3)]).map((r) => r.repeatCount)).toEqual([1, 1, 1]);
+        expect(collapseRepeatedRuns([])).toEqual([]);
     });
 
     it('shows the count beside the row and in its detail; the audit log is untouched', () => {
@@ -106,36 +112,11 @@ describe('Recent Activity', () => {
     });
 });
 
-describe('the two columns of cards', () => {
+describe('the cards', () => {
     it('lists Pending Certificate Requests only while there are some', () => {
-        expect(dashboardCards({ cas: 3, casShown: 8, certificates: 10, pendingRequests: 0 }).map((c) => c.key)).toEqual(['cas', 'certificates', 'activity']);
-        expect(dashboardCards({ cas: 3, casShown: 8, certificates: 10, pendingRequests: 2 }).map((c) => c.key)).toContain('requests');
-        expect(source('pages/Dashboard.tsx')).toContain("pendingRequests: pendingError ? 0 : pendingCount");
-    });
-
-    it('balances the columns so they end near each other', () => {
-        const height = (keys: string[], cards: { key: string; height: number }[]) => keys.reduce((sum, k) => sum + cards.find((c) => c.key === k)!.height, 0);
-        for (const facts of [
-            { cas: 1, casShown: 8, certificates: 0, pendingRequests: 0 },
-            { cas: 3, casShown: 8, certificates: 10, pendingRequests: 0 },
-            { cas: 12, casShown: 8, certificates: 10, pendingRequests: 5 },
-            { cas: 2, casShown: 8, certificates: 3, pendingRequests: 1 },
-        ]) {
-            const cards = dashboardCards(facts);
-            const [left, right] = balanceColumns(cards);
-            expect([...left, ...right].sort()).toEqual(cards.map((c) => c.key).sort());
-            const tallest = Math.max(...cards.map((c) => c.height));
-            // The difference is never more than the tallest card: no column ends a card early.
-            expect(Math.abs(height(left, cards) - height(right, cards))).toBeLessThanOrEqual(tallest);
-        }
-        // Few CAs: Recent Activity alone on one side, CA Overview and Recent Certificates on the other.
-        expect(balanceColumns(dashboardCards({ cas: 3, casShown: 8, certificates: 10, pendingRequests: 0 }))).toEqual([['activity'], ['cas', 'certificates']]);
-    });
-
-    it('keeps each column in the cards\' own order', () => {
-        const [left, right] = balanceColumns([{ key: 'a', height: 100 }, { key: 'b', height: 300 }, { key: 'c', height: 150 }, { key: 'd', height: 140 }]);
-        expect(left).toEqual(['b']);
-        expect(right).toEqual(['a', 'c', 'd']);
+        expect(dashboardCards({ tops: [], tiles: [...TILE_IDS], activity: true, requests: false }).map((c) => c.id)).not.toContain('requests');
+        expect(dashboardCards({ tops: [], tiles: [...TILE_IDS], activity: true, requests: true }).map((c) => c.id)).toContain('requests');
+        expect(source('pages/Dashboard.tsx')).toContain('requests: !pendingLoading && !pendingError && pendingCount > 0,');
     });
 });
 

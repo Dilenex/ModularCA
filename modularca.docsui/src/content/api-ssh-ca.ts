@@ -1,13 +1,6 @@
 // Content unit "api-ssh-ca": one part of the API reference; its audiences are in ../docs/catalog.ts.
-import type { ApiEndpoint } from '../data/endpoints/types';
-import { userSsh } from '../data/endpoints/user/ssh';
-import { adminSshProfiles } from '../data/endpoints/admin/profiles/ssh-profiles';
-import { adminSsh } from '../data/endpoints/admin/ssh';
-import { publicSsh } from '../data/endpoints/public/ssh';
+// Generated from the API's OpenAPI document by scripts/generate-api-reference.mjs; do not edit the JSON.
+import type { ApiReferenceUnit } from '../components/apiReference';
+import unit from '../data/api-reference/api-ssh-ca.json';
 
-export const endpoints: ApiEndpoint[] = [
-    ...userSsh,
-    ...adminSshProfiles,
-    ...adminSsh,
-    ...publicSsh,
-];
+export const reference = unit as unknown as ApiReferenceUnit;

@@ -73,6 +73,19 @@ export function sessionMaximumAdvice(hours: unknown): string | null {
  * rule the server applies: a refresh token expires `refreshTokenDays` after it is issued, or when
  * the session reaches its maximum, whichever comes first.
  */
+/** The shortest idle timeout other than 0 (SessionLifetime.MinimumIdleMinutes on the server). */
+export const MINIMUM_IDLE_MINUTES = 5;
+
+/**
+ * The amber note for an idle timeout stored below the minimum (before it existed), which the
+ * server runs as the minimum; null for any other value.
+ */
+export function idleMinimumNote(storedMinutes: unknown): string | null {
+    const minutes = Number(storedMinutes);
+    if (!Number.isInteger(minutes) || minutes <= 0 || minutes >= MINIMUM_IDLE_MINUTES) return null;
+    return `The stored idle timeout of ${minutes} ${minutes === 1 ? 'minute' : 'minutes'} is below the ${MINIMUM_IDLE_MINUTES}-minute minimum, so ${MINIMUM_IDLE_MINUTES} minutes is in force. Save ${MINIMUM_IDLE_MINUTES} or more, or 0, to clear this.`;
+}
+
 export function refreshTokenRule(refreshTokenDays: unknown, maxSessionLifetimeHours: unknown): string {
     const days = number(refreshTokenDays) || 7;
     const max = number(maxSessionLifetimeHours);

@@ -44,7 +44,7 @@ const AuditTable: React.FC<{
 
     return (
         <DataTable<any>
-            tableId={`audit-embedded-${tab.toLowerCase()}`}
+            tableId={`audit-embedded-${tab.toLowerCase()}`} width="full"
             rows={rows}
             rowKey={(l) => l.id || `${l.timestamp}-${l.actionType || ''}`}
             loading={loading}

@@ -8,7 +8,8 @@ import { useToast } from '@shared/context/ToastContext';
 import { StatusBadge } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import { algorithmDisplay } from '@shared/compositeMlDsa';
-import { DetailPage, DetailSection } from '../components/DetailPage';
+import { DetailPage, DetailSection, detailCards } from '../components/DetailPage';
+import { certificateRequestCards } from './detailPageLayout';
 import ConfirmModal from '../components/ConfirmModal';
 import { HeldKeyDownload } from '../components/HeldKeyDownload';
 import { FieldHint } from '@shared/components/forms';
@@ -290,7 +291,8 @@ const CertificateRequestDetail: React.FC = () => {
                 </div>
             }
         >
-            {() => (<>
+            {() => ({
+                notices: (<>
                 {s === 'rejected' && (
                     <div className="bg-crit-soft border border-crit/40 rounded px-3 py-2 flex items-center gap-2">
                         <span className="text-xs font-semibold text-crit">REJECTED</span>
@@ -324,7 +326,9 @@ const CertificateRequestDetail: React.FC = () => {
                         <span className="text-xs text-ok ml-2">— Ready for certificate issuance</span>
                     </div>
                 )}
-
+                </>),
+                cards: detailCards(certificateRequestCards({ privateKey: !!(csr.keyHeld || csr.heldKeyDeliveredAt) }), {
+                request: (
                 <DetailSection title="Request">
                     <DetailField label="Subject" value={csr.subjectName || csr.subject} />
                     <DetailField label="Status" value={csrStatusLabel(csr)} />
@@ -341,10 +345,10 @@ const CertificateRequestDetail: React.FC = () => {
                     {csr.signingProfileId && <DetailField label="Signing Profile" value={<ProfileLink kind="signing" id={csr.signingProfileId} name={profileNames[csr.signingProfileId]} linked={profilesLinked} />} />}
                     <DetailField label="Request ID" value={csrId(csr)} mono />
                 </DetailSection>
-
-                {/* The key the CA generated for this request, if any: held until the certificate
-                    is issued and downloaded as one .pfx, then deleted. */}
-                {(csr.keyHeld || csr.heldKeyDeliveredAt) && (
+                ),
+                // The key the CA generated for this request, if any: held until the certificate
+                // is issued and downloaded as one .pfx, then deleted.
+                privateKey: (csr.keyHeld || csr.heldKeyDeliveredAt) && (
                     <DetailSection title="Private Key">
                         {csr.keyHeld && !csr.issuedCertificateId && (
                             <p className="text-xs text-warn">
@@ -363,8 +367,8 @@ const CertificateRequestDetail: React.FC = () => {
                             onDelivered={() => setRefresh((r) => r + 1)}
                         />
                     </DetailSection>
-                )}
-
+                ),
+                history: (
                 <DetailSection title="Action History">
                     {/* Workflow actions live here: approve (+comment) / reject when pending, issue when approved. */}
                     {(mayApprove || mayIssue) && (
@@ -397,7 +401,9 @@ const CertificateRequestDetail: React.FC = () => {
                         </div>
                     ))}
                 </DetailSection>
-
+                ),
+                }),
+                dialogs: (<>
                 {/* Issue confirmation — what will be signed, and the same optional valid-until as the bulk path */}
                 <ConfirmModal
                     isOpen={issueOpen}
@@ -484,7 +490,8 @@ const CertificateRequestDetail: React.FC = () => {
                         </div>
                     </div>
                 )}
-            </>)}
+                </>),
+            })}
         </DetailPage>
     );
 };

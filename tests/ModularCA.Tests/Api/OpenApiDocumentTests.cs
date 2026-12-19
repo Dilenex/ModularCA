@@ -53,6 +53,79 @@ public class OpenApiDocumentTests
         Assert.Equal(["id", "kvno"], PathParameters("/api/v1/admin/instance/kerberos-realms/{id}/keys/{kvno}/retire", "post"));
     }
 
+    /// <summary>
+    /// The number of operations that declare no success (2xx) response shape when this test was
+    /// written (2026-12-19): most actions return <c>IActionResult</c> with no
+    /// <c>[ProducesResponseType]</c>, and the documentation's API reference says so on each card.
+    /// It may only go down.
+    /// </summary>
+    private const int OperationsWithoutSuccessShapeBaseline = 682;
+
+    /// <summary>
+    /// A ratchet on response shapes: an action added without a declared success response shape
+    /// fails this, and one that gains a shape asks for the baseline to be lowered.
+    /// </summary>
+    [Fact]
+    public void Operations_without_a_declared_success_response_shape_do_not_grow()
+    {
+        var count = 0;
+        foreach (var path in Document.Value.RootElement.GetProperty("paths").EnumerateObject())
+        {
+            foreach (var operation in path.Value.EnumerateObject())
+            {
+                var declared = operation.Value.TryGetProperty("responses", out var responses)
+                    && responses.EnumerateObject().Any(r => r.Name.StartsWith('2')
+                        && r.Value.TryGetProperty("content", out var content)
+                        && content.EnumerateObject().Any(c => c.Value.TryGetProperty("schema", out _)));
+                if (!declared) count++;
+            }
+        }
+        Assert.True(count <= OperationsWithoutSuccessShapeBaseline,
+            $"{count} operations declare no success response shape, more than the baseline of {OperationsWithoutSuccessShapeBaseline}. " +
+            "Declare the new action's response type ([ProducesResponseType] or ActionResult<T>).");
+        Assert.True(count == OperationsWithoutSuccessShapeBaseline,
+            $"Only {count} operations declare no success response shape now. Lower OperationsWithoutSuccessShapeBaseline to {count}.");
+    }
+
+    /// <summary>The access record (<c>x-modularca-access</c>) of one operation, as compact JSON.</summary>
+    private static string Access(string path, string method) =>
+        JsonSerializer.Serialize(Document.Value.RootElement.GetProperty("paths").GetProperty(path).GetProperty(method).GetProperty("x-modularca-access"));
+
+    /// <summary>
+    /// Every operation records who may call it. An anonymous controller is anonymous; an action
+    /// with no policy is for any signed-in account; a class-level policy stacks with the action's
+    /// own, each with the capability it demands; a capability checked after binding and a step-up
+    /// attribute are named.
+    /// </summary>
+    [Fact]
+    public void Every_operation_records_who_may_call_it()
+    {
+        foreach (var path in Document.Value.RootElement.GetProperty("paths").EnumerateObject())
+            foreach (var operation in path.Value.EnumerateObject())
+                Assert.True(operation.Value.TryGetProperty("x-modularca-access", out _), $"{operation.Name} {path.Name} has no access record");
+
+        Assert.Equal("""{"access":"anonymous"}""", Access("/api/v1/public/info", "get"));
+        Assert.Equal("""{"access":"signed-in"}""", Access("/api/v1/auth/logout", "post"));
+        Assert.Equal(
+            """{"access":"restricted","policies":[{"name":"SystemAuditor","capability":"audit.view","scope":"system"},{"name":"SystemOperator","capability":"ca.manage","scope":"system"}]}""",
+            Access("/api/v1/admin/compliance/{id}/accept", "post"));
+        Assert.Equal(
+            """{"access":"restricted","capabilities":[{"capability":"ca.manage","on":"AnyCa"}],"stepUp":"create-eab-key"}""",
+            Access("/api/v1/admin/acme/eab-keys", "post"));
+    }
+
+    /// <summary>The document's version is the product's, from the repo-root VERSION file.</summary>
+    [Fact]
+    public void The_document_version_is_the_product_version()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+            dir = dir.Parent;
+        Assert.NotNull(dir);
+        Assert.Equal(File.ReadAllText(Path.Combine(dir!.FullName, "VERSION")).Trim(),
+            Document.Value.RootElement.GetProperty("info").GetProperty("version").GetString());
+    }
+
     private sealed class Outer<T>
     {
         public sealed class Inner { }

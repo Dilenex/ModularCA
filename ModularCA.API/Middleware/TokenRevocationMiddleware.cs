@@ -74,7 +74,7 @@ public class TokenRevocationMiddleware
 
             // If the JWT carries a sub claim, enforce stamp/ghash. Legacy tokens without
             // the claims (issued before this upgrade) are allowed through and will
-            // naturally expire within the configured ExpirationMinutes.
+            // naturally expire within SessionLifetime.AccessTokenMinutes.
             if (Guid.TryParse(subClaim, out var userId) && !string.IsNullOrEmpty(stampClaim))
             {
                 // Cache slot: "user-stamp:{id}" => "{stamp}|{ghash}"

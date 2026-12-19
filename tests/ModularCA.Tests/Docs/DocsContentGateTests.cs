@@ -311,6 +311,50 @@ public sealed class DocsContentGateTests : IDisposable
         Assert.Equal(StatusCodes.Status403Forbidden, system.Status);
     }
 
+    /// <summary>The API reference parts only an administrator reads about, from the catalog.</summary>
+    public static TheoryData<string> AdministratorApiParts()
+    {
+        var data = new TheoryData<string>();
+        foreach (var unit in ApiReferenceTests.UnitAudiences().Keys.Where(u => u.EndsWith("-administrators", StringComparison.Ordinal)).Order(StringComparer.Ordinal))
+            data.Add(unit);
+        return data;
+    }
+
+    /// <summary>
+    /// The administrator's part of an API reference page, with the audiences the catalog gives it
+    /// (and the build writes into the manifest): only an administrator's ticket opens its file; a
+    /// requester's, an operator's and an auditor's are refused, so the operations it holds cannot
+    /// be fetched by an account that may read only the page's other parts.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(AdministratorApiParts))]
+    public async Task An_administrators_api_reference_part_opens_to_an_administrator_alone(string unit)
+    {
+        var audiences = ApiReferenceTests.UnitAudiences()[unit];
+        Assert.Equal([DocsAudiences.Administrator], audiences);
+        var file = $"{unit}-ABCD1234.js";
+        File.WriteAllText(_manifestPath, System.Text.Json.JsonSerializer.Serialize(new
+        {
+            version = 1,
+            files = new Dictionary<string, object> { [file] = new { id = unit, audiences } },
+        }));
+
+        foreach (var reader in new[]
+                 {
+                     new[] { DocsAudiences.Requester },
+                     new[] { DocsAudiences.Operator, DocsAudiences.Requester },
+                     new[] { DocsAudiences.Auditor, DocsAudiences.Requester },
+                     new[] { DocsAudiences.Operator, DocsAudiences.Auditor, DocsAudiences.Requester },
+                 })
+        {
+            var refused = await Send($"/docs/content/{file}", Ticket(reader));
+            Assert.False(refused.Passed, string.Join(",", reader));
+            Assert.Equal(StatusCodes.Status403Forbidden, refused.Status);
+        }
+        Assert.True((await Send($"/docs/content/{file}", Ticket([.. DocsAudiences.All]))).Passed);
+        Assert.True((await Send($"/docs/content/{file}", Ticket(DocsAudiences.Administrator, DocsAudiences.Requester))).Passed);
+    }
+
     [Fact]
     public async Task An_expired_ticket_is_refused()
     {
@@ -595,9 +639,7 @@ public sealed class DocsContentGateTests : IDisposable
         var http = new DefaultHttpContext();
         controller.ControllerContext = new ControllerContext { HttpContext = http };
 
-        var config = new SystemConfig();
-        config.JWT.ExpirationMinutes = 20;
-        var result = await (Task<IActionResult>)type.GetMethod("PostDocsSession")!.Invoke(controller, [_tickets, config])!;
+        var result = await (Task<IActionResult>)type.GetMethod("PostDocsSession")!.Invoke(controller, [_tickets])!;
 
         Assert.IsType<OkObjectResult>(result);
         var cookie = Assert.Single(http.Response.Headers.SetCookie.ToArray())!;
@@ -613,7 +655,7 @@ public sealed class DocsContentGateTests : IDisposable
         Assert.Equal(w.Operator, ticket.UserId);
         Assert.Equal([DocsAudiences.Operator, DocsAudiences.Requester], ticket.Audiences);
         // As long as an access token lives.
-        Assert.Equal(Start.AddMinutes(20), ticket.ExpiresUtc);
+        Assert.Equal(Start.AddMinutes(ModularCA.Shared.Utils.SessionLifetime.AccessTokenMinutes), ticket.ExpiresUtc);
     }
 
     [Fact]

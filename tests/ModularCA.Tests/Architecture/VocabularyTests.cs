@@ -30,6 +30,8 @@ public sealed class VocabularyTests
         Upgrade,
         /// <summary>The committed rename tool and its maps.</summary>
         Tool,
+        /// <summary>Generated from sources this scan reads: the docs' API reference, from the API's XML comments.</summary>
+        Generated,
         /// <summary>This test.</summary>
         Self,
     }
@@ -159,8 +161,6 @@ public sealed class VocabularyTests
         new("modularca.adminui/src/pages/msaeRefusals.ts", Reason.Legacy, Text: "'WrongTenant'"),
         new("modularca.docsui/src/content/reader.tsx", Reason.Legacy, Text: "/architecture/tenant-model"),
         new("modularca.docsui/src/pages/AdminUiGuide.tsx", Reason.Legacy, Text: "old /admin/tenants paths"),
-        new("modularca.docsui/src/data/endpoints/admin/audit/audit.ts", Reason.Legacy, Text: "Replaces tenantId, which is refused with 400"),
-        new("modularca.docsui/src/data/endpoints/admin/ca-and-certs/certificates.ts", Reason.Legacy, Text: "The pre-0.4.0 tenantId is refused (400)"),
         new(Tests + "Shared/CeremonyParametersFixtures.cs", Reason.Legacy),
         new(Tests + "Shared/CeremonyParametersFixtureTests.cs", Reason.Legacy),
         new(Tests + "Shared/Config/LegacyConfigKeyTests.cs", Reason.Legacy),
@@ -176,8 +176,6 @@ public sealed class VocabularyTests
         new(Tests + "Api/CeremonyEndpointPipelineTests.cs", Reason.Legacy, Text: "[InlineData(\"TenantPolicyChange\")]"),
         new(Tests + "Core/Services/Hostnames/TlsServerCertificateSelectorTests.cs", Reason.Legacy, Text: "DoesNotContain(\"TenantHostname\""),
         new(Tests + "Core/Services/LdapSpaceGroupRenameTests.cs", Reason.Legacy, Text: "\"tenant-a-user\""),
-        new(Tests + "Docs/DocumentedApiPathTests.cs", Reason.Legacy, Text: "pre-0.4.0 tenant routes"),
-        new(Tests + "Docs/DocumentedApiPathTests.cs", Reason.Legacy, Text: "\"/admin/tenants\""),
         new("tests/modularca.web.tests/src/adminui/scope.test.ts", Reason.Legacy),
         new("tests/modularca.web.tests/src/adminui/spaces.test.ts", Reason.Legacy),
         new("tests/modularca.web.tests/src/common/tablePrefsKeys.test.ts", Reason.Legacy),
@@ -209,6 +207,8 @@ public sealed class VocabularyTests
         new("packaging/README-DEPLOY.md", Reason.Upgrade, Section: "### Upgrading to 0.4.0"),
 
         new("scripts/s6-rename/", Reason.Tool),
+
+        new("modularca.docsui/src/data/api-reference/", Reason.Generated),
 
         new(Tests + "Architecture/VocabularyTests.cs", Reason.Self),
     ];

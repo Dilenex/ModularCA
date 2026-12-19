@@ -42,6 +42,12 @@ public class TotpController : ControllerBase
     private readonly ModularCA.Auth.Services.IReplayGuard _replayGuard;
 
     /// <summary>
+    /// What the caller is told when an authenticator code is wrong or already used: at sign-in, at
+    /// enrollment and at step-up. The audit record keeps its own wording.
+    /// </summary>
+    internal const string CodeRefusedMessage = "That code was not accepted. Enter the current code.";
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="TotpController"/> class.
     /// <paramref name="notifications"/> tells administrators when wrong recovery codes lock an account.
     /// <paramref name="replayGuard"/> makes a TOTP time step and a pending-MFA token single-use
@@ -173,7 +179,7 @@ public class TotpController : ControllerBase
         // client treats every 401 as the end of the session, so a typo here used to sign the user
         // out in the middle of enrollment (and, on the security page, throw away the step-up).
         if (!valid || !await MfaSingleUse.TryClaimTotpStepAsync(_replayGuard, userId.Value, timeStep))
-            return BadRequest(new { error = "Invalid TOTP code. Check your authenticator app and try again." });
+            return BadRequest(new { error = CodeRefusedMessage });
 
         totpSecret.IsVerified = true;
         totpSecret.LastUsedTimeStep = timeStep;
@@ -490,7 +496,7 @@ public class TotpController : ControllerBase
                 sourceIp: sourceIp,
                 success: false,
                 errorMessage: replayed ? "TOTP code already used" : "Invalid TOTP code");
-            return Unauthorized(new { error = "Invalid TOTP code" });
+            return Unauthorized(new { error = CodeRefusedMessage });
         }
 
         // Consume the MFA token. Every concurrent request for it has read it above; the atomic
@@ -591,7 +597,8 @@ public class TotpController : ControllerBase
         {
             Token = Token,
             ExpiresAt = ExpiresAt,
-            RefreshToken = refreshPlaintext
+            RefreshToken = refreshPlaintext,
+            IdleTimeoutMinutes = ModularCA.Shared.Utils.SessionIdle.Effective((await _securityPolicy.GetAsync()).SessionIdleTimeoutMinutes)
         });
     }
 

@@ -8,7 +8,8 @@ import { useToast } from '@shared/context/ToastContext';
 import { StatusBadge } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import ConfirmModal from '../components/ConfirmModal';
-import { DetailPage, DetailSection } from '../components/DetailPage';
+import { DetailPage, DetailSection, detailCards } from '../components/DetailPage';
+import { crlScheduleCards } from './detailPageLayout';
 import { useStepUp } from '../components/StepUpMfaContext';
 import { StepUpOps, type CrlConfigurationDto } from '@shared/generated';
 import { inputClass as inputCls, labelClass as labelCls } from '@shared/components/forms';
@@ -144,52 +145,58 @@ const CrlScheduleDetail: React.FC = () => {
                 </button>
             }
         >
-            {(mode) => (<>
-                {mode === 'view' ? (<>
-                    <DetailSection title="Current CRL">
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
-                            <DetailField label="CA" value={caName} />
-                            <DetailField label="CRL Number" value={current?.crlNumber != null ? String(current.crlNumber) : '-'} />
-                            <DetailField label="Entries" value={current?.entryCount != null ? current.entryCount.toLocaleString('en-US') : '-'} />
-                            <DetailField label="Published" value={listDate(current?.thisUpdate)} />
-                            <DetailField label="Valid Until" value={listDate(current?.nextUpdate)} />
-                        </div>
-                    </DetailSection>
-                    <DetailSection title="Schedule">
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
-                            <DetailField label="Status" value={s.enabled ? 'On' : 'Off'} />
-                            <DetailField label="Update Interval" value={<CronText expression={s.updateInterval} at={s.nextUpdateUtc} hour12 />} />
-                            <DetailField label="Next Run" value={s.enabled ? listDate(s.nextUpdateUtc) : '-'} />
-                            <DetailField label="Delta Interval" value={s.deltaInterval ? <CronText expression={s.deltaInterval} hour12 /> : '-'} />
-                            <DetailField label="Overlap" value={overlapText(s.overlapPeriod ? String(s.overlapPeriod) : null)} />
-                            <DetailField label="Description" value={s.description || '-'} />
-                        </div>
-                    </DetailSection>
-                </>) : (
-                    <DetailSection title="Edit CRL Schedule">
-                        <div className="space-y-4 lg:w-1/2">
-                            <CrlIntervalField value={form.updateInterval} onChange={(updateInterval) => setForm({ ...form, updateInterval })} />
-                            <CrlIntervalField label="Delta interval" allowNone value={form.deltaInterval} onChange={(deltaInterval) => setForm({ ...form, deltaInterval })} />
-                            <CrlOverlapField value={form.overlapPeriod} onChange={(overlapPeriod) => setForm({ ...form, overlapPeriod })} />
-                            <div>
-                                <label className={labelCls}>Description</label>
-                                <input type="text" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className={inputCls} />
+            {(mode) => ({
+                cards: detailCards(crlScheduleCards({ mode }), {
+                    current: (
+                        <DetailSection title="Current CRL">
+                            <div className="grid grid-cols-1 @[48rem]:grid-cols-2 gap-x-8">
+                                <DetailField label="CA" value={caName} />
+                                <DetailField label="CRL Number" value={current?.crlNumber != null ? String(current.crlNumber) : '-'} />
+                                <DetailField label="Entries" value={current?.entryCount != null ? current.entryCount.toLocaleString('en-US') : '-'} />
+                                <DetailField label="Published" value={listDate(current?.thisUpdate)} />
+                                <DetailField label="Valid Until" value={listDate(current?.nextUpdate)} />
                             </div>
-                        </div>
-                    </DetailSection>
-                )}
-
-                <ConfirmModal
-                    isOpen={confirmOff}
-                    title="Turn Off CRL Schedule"
-                    tone="warn"
-                    message={disableMessage(caName, current?.nextUpdate)}
-                    confirmLabel="Turn Off"
-                    loading={toggling}
-                    onConfirm={() => setEnabled(false)}
-                    onCancel={() => setConfirmOff(false)}
-                />
-            </>)}
+                        </DetailSection>
+                    ),
+                    schedule: (
+                        <DetailSection title="Schedule">
+                            <div className="grid grid-cols-1 @[48rem]:grid-cols-2 gap-x-8">
+                                <DetailField label="Status" value={s.enabled ? 'On' : 'Off'} />
+                                <DetailField label="Update Interval" value={<CronText expression={s.updateInterval} at={s.nextUpdateUtc} hour12 />} />
+                                <DetailField label="Next Run" value={s.enabled ? listDate(s.nextUpdateUtc) : '-'} />
+                                <DetailField label="Delta Interval" value={s.deltaInterval ? <CronText expression={s.deltaInterval} hour12 /> : '-'} />
+                                <DetailField label="Overlap" value={overlapText(s.overlapPeriod ? String(s.overlapPeriod) : null)} />
+                                <DetailField label="Description" value={s.description || '-'} />
+                            </div>
+                        </DetailSection>
+                    ),
+                    form: (
+                        <DetailSection title="Edit CRL Schedule">
+                            <div className="space-y-4">
+                                <CrlIntervalField value={form.updateInterval} onChange={(updateInterval) => setForm({ ...form, updateInterval })} />
+                                <CrlIntervalField label="Delta interval" allowNone value={form.deltaInterval} onChange={(deltaInterval) => setForm({ ...form, deltaInterval })} />
+                                <CrlOverlapField value={form.overlapPeriod} onChange={(overlapPeriod) => setForm({ ...form, overlapPeriod })} />
+                                <div>
+                                    <label className={labelCls}>Description</label>
+                                    <input type="text" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className={inputCls} />
+                                </div>
+                            </div>
+                        </DetailSection>
+                    ),
+                }),
+                dialogs: (
+                    <ConfirmModal
+                        isOpen={confirmOff}
+                        title="Turn Off CRL Schedule"
+                        tone="warn"
+                        message={disableMessage(caName, current?.nextUpdate)}
+                        confirmLabel="Turn Off"
+                        loading={toggling}
+                        onConfirm={() => setEnabled(false)}
+                        onCancel={() => setConfirmOff(false)}
+                    />
+                ),
+            })}
         </DetailPage>
     );
 };

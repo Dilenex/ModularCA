@@ -146,7 +146,6 @@ the state when this was drawn (2026-10-05); the readers made live since are list
 | `Health.LoopbackPort` (or `MODULARCA__HEALTH__LOOPBACKPORT`, never written to the file) | c | Kestrel listener setup and the pipeline's first step (`HealthListener`), the ingress branch, `NodeReadinessCheck` (`--check-ready`) | restart | restart |
 | `Http.Hsts.MaxAgeSeconds`, `IncludeSubDomains`, `Preload` | d | `AddHsts` at startup; `SecurityHeadersMiddleware` per request | split | live (one reader, the middleware) |
 | `JWT.Secret` | e | `AddJwtBearer` signing key (startup); `JwtTokenService` (live) | split: signing live, validation restart | live, through an issuer-key resolver that also accepts the previous key for one token lifetime |
-| `JWT.ExpirationMinutes` | d | `JwtTokenService`, `AuthController` | live | live |
 | `JWT.Issuer`, `Audience` | d | bearer validation (startup), `JwtTokenService` | split | live (the scheme's options cache is cleared on change) |
 | `Security.BindJwtToIp` | d | `JwtTokenService` (live), `JwtIpBindingMiddleware` (captured) | split | live |
 | `Security.BindRefreshTokenToIp`, `BindRefreshTokenToFingerprint`, `AllowRefreshTokenMismatch`, `EnforceRefreshTokenPoP` | d | `AuthController` refresh | live | live |

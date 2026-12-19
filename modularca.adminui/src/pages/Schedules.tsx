@@ -42,6 +42,8 @@ import {
     schedulerStatusText,
     schedulesTab,
 } from './schedulesModel';
+import { schedulesJobsCards, schedulesSettingsCards, schedulesBlockSets } from './schedulesLayout';
+import { CardLayout } from '@shared/components/CardLayout';
 
 const MISSED_RUN_HINT = 'SkipMissed forgets runs missed while the service was down. RunOnce catches up with a single run. RunAll replays every missed occurrence, one each poll; after a week-long outage a five-minute job runs back to back for about 17 hours.';
 const LEASE_TTL_HINT = 'How long one instance holds the right to run jobs before another may take over. Shorter means faster failover and a higher risk of two instances running the same job.';
@@ -269,6 +271,7 @@ const SystemJobsSection: React.FC<SystemJobsSectionProps> = ({ jobs, health, loa
     return (
         <section>
             <DataTable<SchedulerJob>
+                width="full"
                 tableId="scheduler-jobs"
                 title="System Jobs"
                 rows={jobs}
@@ -355,13 +358,16 @@ const LdapDrawer: React.FC<{ entry: LdapPublisherEntry; now: number }> = ({ entr
 );
 
 interface SchedulesSectionProps {
+    /** The table this card shows: CRL Schedules or LDAP Publishers. */
+    table: 'crl' | 'ldap';
     schedules: SchedulerSchedules | null;
     loading: boolean;
     now: number;
     onChanged: () => void;
 }
 
-const SchedulesSection: React.FC<SchedulesSectionProps> = ({ schedules, loading, now, onChanged }) => {
+/** One of the two flat schedule tables, as its own card. */
+const SchedulesSection: React.FC<SchedulesSectionProps> = ({ table, schedules, loading, now, onChanged }) => {
     const { requireStepUp } = useStepUp();
     const { showToast } = useToast();
     const navigate = useNavigate();
@@ -422,9 +428,10 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({ schedules, loading,
         { label: 'Edit on Distribution →', single: true, onClick: (rows) => navigate(`/distribution?tab=ldap${rows[0].certificateAuthorityId ? `&caId=${rows[0].certificateAuthorityId}` : ''}`) },
     ];
 
-    return (
-        <section className="space-y-4">
+    return table === 'crl' ? (
+        <section>
             <DataTable<CrlScheduleEntry>
+                width="full"
                 tableId="crl-schedules"
                 title="CRL Schedules"
                 rows={crl}
@@ -438,7 +445,11 @@ const SchedulesSection: React.FC<SchedulesSectionProps> = ({ schedules, loading,
                 renderDrawer={(c) => <CrlDrawer entry={c} now={now} />}
                 drawerTitle={(c) => c.name}
             />
+        </section>
+    ) : (
+        <section>
             <DataTable<LdapPublisherEntry>
+                width="full"
                 tableId="ldap-publishers"
                 title="LDAP Publishers"
                 rows={ldap}
@@ -635,41 +646,53 @@ const Schedules: React.FC = () => {
     useVisibleInterval(() => { reload(true); }, SCHEDULES_REFRESH_MS);
     useVisibleInterval(() => setNow(Date.now()), 1000);
 
-    return (
-        <div className="p-3 sm:p-6 space-y-6">
-            <div className="flex items-center justify-between">
-                <h1 className="text-xl font-semibold text-ink">Schedules</h1>
-                <button onClick={() => reload()} disabled={loading || refreshing}
-                    title="The page also reloads every 30 seconds while it is open"
-                    className="px-3 py-1.5 text-xs bg-sunken text-ink rounded hover:bg-hover transition-colors disabled:opacity-50">
-                    {loading || refreshing ? 'Loading...' : 'Refresh'}
+    const header = (extra?: React.ReactNode) => (<>
+        <div className="flex items-center justify-between">
+            <h1 className="text-xl font-semibold text-ink">Schedules</h1>
+            <button onClick={() => reload()} disabled={loading || refreshing}
+                title="The page also reloads every 30 seconds while it is open"
+                className="px-3 py-1.5 text-xs bg-sunken text-ink rounded hover:bg-hover transition-colors disabled:opacity-50">
+                {loading || refreshing ? 'Loading...' : 'Refresh'}
+            </button>
+        </div>
+
+        {error && <InlineNotice severity="error" notice={error} />}
+
+        <div className="tab-strip">
+            {TABS.map((t) => (
+                <button key={t.key} onClick={() => selectTab(t.key)}
+                    className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 ${tab === t.key
+                        ? 'text-accent-ink border-accent'
+                        : 'text-ink-muted border-transparent hover:text-ink'}`}>
+                    {t.label}
                 </button>
-            </div>
+            ))}
+        </div>
+        {extra}
+    </>);
 
-            {error && <InlineNotice severity="error" notice={error} />}
+    const jobsNodes: Record<string, React.ReactNode> = {
+        jobs: <SystemJobsSection jobs={jobs} health={health} loading={loading} now={now} onChanged={() => reload()} />,
+        crl: <SchedulesSection table="crl" schedules={schedules} loading={loading} now={now} onChanged={() => reload()} />,
+        ldap: <SchedulesSection table="ldap" schedules={schedules} loading={loading} now={now} onChanged={() => reload()} />,
+    };
 
-            <div className="tab-strip">
-                {TABS.map((t) => (
-                    <button key={t.key} onClick={() => selectTab(t.key)}
-                        className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 ${tab === t.key
-                            ? 'text-accent-ink border-accent'
-                            : 'text-ink-muted border-transparent hover:text-ink'}`}>
-                        {t.label}
-                    </button>
-                ))}
-            </div>
-
-            {/* Both tabs stay mounted so switching keeps table state and unsaved settings. */}
+    return (
+        <div className="p-3 sm:p-6">
+            {/* Both tabs stay mounted so switching keeps table state and unsaved settings: each is
+                its own card layout (schedulesLayout.ts) with the heading and tabs, and the hidden
+                one keeps its place until it is shown. */}
             <div hidden={tab !== 'jobs'} className="space-y-6">
-                <div className="space-y-2">
-                    <SchedulerStatusLine health={health} now={now} />
-                    <Coordination health={health} now={now} />
-                </div>
-                <SystemJobsSection jobs={jobs} health={health} loading={loading} now={now} onChanged={() => reload()} />
-                <SchedulesSection schedules={schedules} loading={loading} now={now} onChanged={() => reload()} />
+                <CardLayout headerClassName="space-y-6" header={header(
+                    <div className="space-y-2">
+                        <SchedulerStatusLine health={health} now={now} />
+                        <Coordination health={health} now={now} />
+                    </div>,
+                )} blockSets={schedulesBlockSets()} cards={schedulesJobsCards().map((c) => ({ ...c, content: jobsNodes[c.id] }))} />
             </div>
-            <div hidden={tab !== 'settings'}>
-                <SchedulerConfigSection health={health} onChanged={() => reload()} />
+            <div hidden={tab !== 'settings'} className="space-y-6">
+                <CardLayout headerClassName="space-y-6" header={header()} blockSets={schedulesBlockSets()}
+                    cards={schedulesSettingsCards().map((c) => ({ ...c, content: <SchedulerConfigSection health={health} onChanged={() => reload()} /> }))} />
             </div>
         </div>
     );

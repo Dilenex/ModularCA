@@ -5,6 +5,8 @@ import {
     DISTRIBUTION_BAR, caCertificatesSentence, distribution, expiryWindowCaption, keyAlgorithmInfo, notGradedSentence,
 } from '@adminui/pages/certReports';
 import { referenceHeader } from '@adminui/pages/postQuantumReadinessModel';
+import { ISSUED_COLUMN_SIZES, PER_CA_COLUMN_SIZES, REVOKED_COLUMN_SIZES } from '@adminui/pages/certInventoryLayout';
+import { FINDING_COLUMN_SIZES } from '@adminui/pages/complianceLayout';
 
 const source = (file: string) => readFileSync(fileURLToPath(new URL(`../../../../modularca.adminui/src/${file}`, import.meta.url)), 'utf8');
 
@@ -51,7 +53,8 @@ describe('a distribution', () => {
 
     it('leaves the key size card out when no key has a size, and says no size is estimated', () => {
         const page = source('pages/CertInventory.tsx');
-        expect(page).toContain('{keySizeDist.length > 0 && (');
+        expect(page).toContain('keySizes: keySizeDist.length > 0');
+        expect(page).toContain("'key-sizes': (");
         expect(page).not.toMatch(/estimated from available certificate metadata/);
     });
 });
@@ -122,10 +125,17 @@ function headerWidth(header: string, sortable: boolean): number {
     return (header.length - spaces) * 8.6 + spaces * 4 + 24 + (sortable ? 14 : 0);
 }
 
-/** Every column of a page declared on one line with a literal header and a default width. */
+/** The column widths a page spreads from its layout module (`...PER_CA_COLUMN_SIZES.ca`), by the name it uses. */
+const SPREAD_SIZES: Record<string, Record<string, { defaultWidth: number }>> = { PER_CA_COLUMN_SIZES, ISSUED_COLUMN_SIZES, REVOKED_COLUMN_SIZES, FINDING_COLUMN_SIZES };
+
+/** Every column of a page declared on one line with a literal header and a default width, written there or spread from its layout module. */
 function columnsOf(page: string): { header: string; width: number; sortable: boolean }[] {
+    const spread = (line: string) => {
+        const m = line.match(/\.\.\.(\w+_COLUMN_SIZES)\.(\w+)/);
+        return m ? SPREAD_SIZES[m[1]]?.[m[2]]?.defaultWidth : undefined;
+    };
     return source(page).split(/\r?\n/)
-        .map((line) => ({ line, header: line.match(/header: '([^']+)'/)?.[1], width: line.match(/defaultWidth: (\d+)/)?.[1] }))
+        .map((line) => ({ line, header: line.match(/header: '([^']+)'/)?.[1], width: line.match(/defaultWidth: (\d+)/)?.[1] ?? spread(line) }))
         .filter((c) => c.header && c.width)
         .map((c) => ({ header: c.header!, width: Number(c.width), sortable: /sortable: true/.test(c.line) }));
 }

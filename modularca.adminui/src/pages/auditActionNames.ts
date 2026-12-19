@@ -51,6 +51,7 @@ export const ACTION_PLAIN_NAMES: Readonly<Record<string, string>> = {
     'UserCertLogin': 'Signed in with a certificate',
     'UserLogout': 'Signed out',
     'UserSessionsEnded': 'Account\'s sessions ended',
+    'RefreshTokenReuse': 'Session ended: refresh token reuse',
     'MfaTokenInvalid': 'MFA token refused',
     'MfaTotpFailed': 'Authenticator code refused',
     'MfaTotpVerified': 'Authenticator code accepted',

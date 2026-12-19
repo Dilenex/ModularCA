@@ -1,17 +1,6 @@
 // Content unit "api-authentication": one part of the API reference; its audiences are in ../docs/catalog.ts.
-import type { ApiEndpoint } from '../data/endpoints/types';
-import { authentication } from '../data/endpoints/auth/authentication';
-import { stepUp } from '../data/endpoints/auth/step-up';
-import { totpMfa } from '../data/endpoints/auth/totp-mfa';
-import { webauthnMfa } from '../data/endpoints/auth/webauthn-mfa';
-import { mtls } from '../data/endpoints/auth/mtls';
-import { account } from '../data/endpoints/user/account';
+// Generated from the API's OpenAPI document by scripts/generate-api-reference.mjs; do not edit the JSON.
+import type { ApiReferenceUnit } from '../components/apiReference';
+import unit from '../data/api-reference/api-authentication.json';
 
-export const endpoints: ApiEndpoint[] = [
-    ...authentication,
-    ...stepUp,
-    ...totpMfa,
-    ...webauthnMfa,
-    ...mtls,
-    ...account,
-];
+export const reference = unit as unknown as ApiReferenceUnit;

@@ -20,7 +20,11 @@ import {
     type DeliveryState, type EventDelivery, type NotificationPreference, DAILY_SCAN_EVENTS, NOTIFICATION_EVENTS, channelsText, deliveryBanner, eventNote,
     eventDelivery, eventTitle, resolveRecipients,
 } from './notificationEvents';
-import { DeliveryTab, SecurityAlertsTab } from './NotificationDelivery';
+import { READ_ONLY_DELIVERY_NOTICE, SecurityAlertsTab, deliveryCardNodes } from './NotificationDelivery';
+import { CardLayout, type CardLayoutCard } from '@shared/components/CardLayout';
+import { TablePage } from '@shared/components/TablePage';
+import { tableAskWidth } from '@shared/tableTracks';
+import { NOTIFICATION_EVENTS_CARD_ID, notificationAlertCards, notificationDeliveryCards, notificationBlockSets } from './notificationsLayout';
 
 type Tab = 'events' | 'delivery' | 'alerts';
 
@@ -236,54 +240,83 @@ const NotificationManagement: React.FC = () => {
 
     const banner = delivery ? deliveryBanner(delivery) : null;
 
+    // Each tab is its own set of cards (notificationsLayout.ts): the Events table as a list page's
+    // one table (TablePage), the Delivery and Security alerts forms as medium cards. The heading,
+    // the banner and the tabs move with the cards.
+    const heading = (<>
+        <h1 className="text-xl font-semibold text-ink">Notifications</h1>
+
+        {banner && <InlineNotice notice={banner.text} severity={banner.tone} />}
+
+        <div className="tab-strip">
+            {tabs.map((t) => (
+                <button key={t.key} type="button" onClick={() => selectTab(t.key)}
+                    className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 whitespace-nowrap ${tab === t.key
+                        ? 'text-accent-ink border-accent'
+                        : 'text-ink-muted border-transparent hover:text-ink'}`}>
+                    {t.label}
+                </button>
+            ))}
+        </div>
+    </>);
+
+    const loadingLine = <div className="p-4 text-sm text-ink-muted">Loading...</div>;
+    let header: React.ReactNode = heading;
+    let cards: CardLayoutCard[] = [];
+    if (tab === 'events') {
+        header = (<>
+            {heading}
+            <div className="space-y-2">
+                <p className="text-xs text-ink-muted max-w-4xl">
+                    Which events are delivered, by which channel, and to whom. Each event&apos;s switch turns its email on or off; webhooks
+                    receive an event while they are on and an endpoint takes it. Select rows to edit them.
+                </p>
+                {bulkNote && <InlineNotice notice={bulkNote} severity="info" variant="line" />}
+            </div>
+        </>);
+    } else if (tab === 'delivery') {
+        const nodes = deliveryCardNodes({ config, delivery, settingsMeta, onSaved: loadDelivery });
+        header = (<>
+            {heading}
+            {!isAdmin && <InlineNotice severity="info" notice={READ_ONLY_DELIVERY_NOTICE} />}
+            {isAdmin && !config && loadingLine}
+        </>);
+        cards = notificationDeliveryCards({ admin: isAdmin, loaded: !!config }).map((c) => ({ ...c, content: nodes[c.id] }));
+    } else if (tab === 'alerts' && isAdmin) {
+        header = (<>
+            {heading}
+            {!config && loadingLine}
+        </>);
+        cards = notificationAlertCards({ loaded: !!config }).map((c) => ({ ...c, content: <SecurityAlertsTab config={config} onSaved={loadDelivery} /> }));
+    }
+
+    // One block for the three tabs, so the heading, the banner and the tabs keep their place.
+    const blockSets = notificationBlockSets({ tableAsk: tableAskWidth(columns, { open: true, tick: true }), admin: isAdmin });
+    const eventsTable = (
+        <TablePage id={NOTIFICATION_EVENTS_CARD_ID} ask={tableAskWidth(columns, { open: true, tick: true })} header={header} blockSets={blockSets}>
+            <DataTable<NotificationPreference>
+                width="full"
+                tableId="notification-prefs"
+                title="Events"
+                rows={prefs}
+                rowKey={(p) => p.eventType}
+                loading={loading}
+                error={error}
+                empty="No notification preferences found"
+                columns={columns}
+                selectable
+                bulkActions={bulkActions}
+                exportFileName="notification-preferences"
+                renderDrawer={renderDrawer}
+                drawerTitle={(p) => eventTitle(p.eventType)}
+            />
+        </TablePage>
+    );
+
     return (
         <SettingsMetaContext.Provider value={settingsMeta}>
             <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-                <h1 className="text-xl font-semibold text-ink">Notifications</h1>
-
-                {banner && <InlineNotice notice={banner.text} severity={banner.tone} />}
-
-                <div className="tab-strip">
-                    {tabs.map((t) => (
-                        <button key={t.key} type="button" onClick={() => selectTab(t.key)}
-                            className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 whitespace-nowrap ${tab === t.key
-                                ? 'text-accent-ink border-accent'
-                                : 'text-ink-muted border-transparent hover:text-ink'}`}>
-                            {t.label}
-                        </button>
-                    ))}
-                </div>
-
-                {tab === 'events' && (
-                    <div className="space-y-2">
-                        <p className="text-xs text-ink-muted max-w-4xl">
-                            Which events are delivered, by which channel, and to whom. Each event&apos;s switch turns its email on or off; webhooks
-                            receive an event while they are on and an endpoint takes it. Select rows to edit them.
-                        </p>
-                        {bulkNote && <InlineNotice notice={bulkNote} severity="info" variant="line" />}
-                        <DataTable<NotificationPreference>
-                            tableId="notification-prefs"
-                            title="Events"
-                            rows={prefs}
-                            rowKey={(p) => p.eventType}
-                            loading={loading}
-                            error={error}
-                            empty="No notification preferences found"
-                            columns={columns}
-                            selectable
-                            bulkActions={bulkActions}
-                            exportFileName="notification-preferences"
-                            renderDrawer={renderDrawer}
-                            drawerTitle={(p) => eventTitle(p.eventType)}
-                        />
-                    </div>
-                )}
-
-                {tab === 'delivery' && (
-                    <DeliveryTab isAdmin={isAdmin} config={config} delivery={delivery} settingsMeta={settingsMeta} onSaved={loadDelivery} />
-                )}
-
-                {tab === 'alerts' && isAdmin && <SecurityAlertsTab config={config} onSaved={loadDelivery} />}
+                {tab === 'events' ? eventsTable : <CardLayout header={header} cards={cards} mediumOrder="listed" blockSets={blockSets} />}
 
                 {editTarget && (
                     <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4" onClick={() => setEditTarget(null)}>

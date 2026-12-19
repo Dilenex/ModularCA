@@ -356,16 +356,16 @@ const BulkReissuePanel: React.FC<{ ca: any; allCas: any[] }> = ({ ca, allCas }) 
                                 {outcomeRows(current.runTotals).map((row) => <span key={row.outcome}>{row.label}: {countCell(row.count)}</span>)}
                             </div>
                             {runReasons.length > 0 && (
-                                <DataTable<ReasonRow> tableId="bulk-reissue-run-reasons" rows={runReasons} rowKey={(r) => r.reason} empty="Nothing" disableExport columns={reasonColumns} />
+                                <DataTable<ReasonRow> tableId="bulk-reissue-run-reasons" width="full" rows={runReasons} rowKey={(r) => r.reason} empty="Nothing" disableExport columns={reasonColumns} />
                             )}
                         </>
                     )}
 
                     {profiles.length > 0 && (
-                        <DataTable<BulkReissueProfileTotals> tableId="bulk-reissue-profiles" rows={profiles} rowKey={(r) => r.certProfileId ?? 'none'} empty="No certificate" disableExport columns={profileColumns} />
+                        <DataTable<BulkReissueProfileTotals> tableId="bulk-reissue-profiles" width="full" rows={profiles} rowKey={(r) => r.certProfileId ?? 'none'} empty="No certificate" disableExport columns={profileColumns} />
                     )}
                     {planReasons.length > 0 && (
-                        <DataTable<ReasonRow> tableId="bulk-reissue-plan-reasons" rows={planReasons} rowKey={(r) => r.reason} empty="Nothing" disableExport columns={reasonColumns} />
+                        <DataTable<ReasonRow> tableId="bulk-reissue-plan-reasons" width="full" rows={planReasons} rowKey={(r) => r.reason} empty="Nothing" disableExport columns={reasonColumns} />
                     )}
 
                     {canRun(current) && current.revokeSuperseded && <InlineNotice severity="warning" notice={TEXT.revokeWarning} />}
@@ -392,7 +392,7 @@ const BulkReissuePanel: React.FC<{ ca: any; allCas: any[] }> = ({ ca, allCas }) 
             {runs && runs.length > 0 && (
                 <div className="space-y-1">
                     <div className="text-xs font-semibold text-ink">{TEXT.listTitle}</div>
-                    <DataTable<BulkReissueView> tableId="bulk-reissue-runs" rows={runs} rowKey={(r) => r.id} empty={TEXT.listEmpty} disableExport columns={listColumns} />
+                    <DataTable<BulkReissueView> tableId="bulk-reissue-runs" width="full" rows={runs} rowKey={(r) => r.id} empty={TEXT.listEmpty} disableExport columns={listColumns} />
                 </div>
             )}
 

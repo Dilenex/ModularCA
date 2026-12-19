@@ -1,4 +1,4 @@
-import { WalkthroughButton } from '../../components/tour/WalkthroughButton';
+import { TourHeading } from '../../components/tour/WalkthroughButton';
 import React, { useState, useEffect } from 'react';
 import { displaySerial } from '@shared/serial';
 import type { NoticeInput } from '@shared/notifications/notice';
@@ -368,25 +368,25 @@ const MyX509Certificates: React.FC = () => {
 
     return (
         <div className="space-y-4 sm:space-y-6">
-            {/* Filter */}
-            <div data-tour="my-certificates-filters" className="flex flex-wrap items-center gap-2">
-                <select value={ownership} onChange={(e) => setOwnership(e.target.value as 'mine' | 'viewable')} className={inputClass}
-                    aria-label="Which certificates to list">
-                    <option value="mine">My certificates</option>
-                    <option value="viewable">Every certificate I can view</option>
-                </select>
-                <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as any)} className={inputClass}
-                    aria-label="Status">
-                    <option value="all">Any status</option>
-                    <option value="active">Active</option>
-                    <option value="expired">Expired</option>
-                    <option value="revoked">Revoked</option>
-                </select>
-            </div>
-
             {/* A plain wrapper for the tours to point at; the table inside is laid out as before. */}
             <div data-tour="my-certificates-table">
             <DataTable<any>
+                above={(
+                    <div data-tour="my-certificates-filters" className="flex flex-wrap items-center gap-2">
+                        <select value={ownership} onChange={(e) => setOwnership(e.target.value as 'mine' | 'viewable')} className={inputClass}
+                            aria-label="Which certificates to list">
+                            <option value="mine">My certificates</option>
+                            <option value="viewable">Every certificate I can view</option>
+                        </select>
+                        <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as any)} className={inputClass}
+                            aria-label="Status">
+                            <option value="all">Any status</option>
+                            <option value="active">Active</option>
+                            <option value="expired">Expired</option>
+                            <option value="revoked">Revoked</option>
+                        </select>
+                    </div>
+                )}
                 tableId="my-certificates"
                 title="Certificates"
                 rows={filtered}
@@ -502,15 +502,11 @@ const MyCertificates: React.FC = () => {
     const { tabs, active, setActive } = useKindTabs({ x509: true, ssh: canUseSshTab(capabilities, 'selfCertificates') });
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <div className="flex items-center justify-between">
-                <h1 className="text-xl font-semibold text-ink">My Certificates</h1>
-                <span className="flex items-center gap-2 flex-wrap">
-                    {active === 'X.509' && <WalkthroughButton tourId="self-certificates" />}
-                    <Link data-tour="my-certificates-request-new" to={active === 'SSH' ? SELF_SSH_REQUEST_PATH : SELF_REQUEST_PATH} className="px-4 py-2 text-sm font-medium bg-accent text-on-accent rounded hover:bg-accent-hover transition-colors">
-                        Request New
-                    </Link>
-                </span>
-            </div>
+            <TourHeading title="My Certificates" tourId={active === 'X.509' ? 'self-certificates' : null}>
+                <Link data-tour="my-certificates-request-new" to={active === 'SSH' ? SELF_SSH_REQUEST_PATH : SELF_REQUEST_PATH} className="px-4 py-2 text-sm font-medium bg-accent text-on-accent rounded hover:bg-accent-hover transition-colors">
+                    Request New
+                </Link>
+            </TourHeading>
             <KindTabStrip tabs={tabs} active={active} onChange={setActive} />
             {active === 'X.509' && <MyX509Certificates />}
             {active === 'SSH' && <MySshCertificatesTab />}

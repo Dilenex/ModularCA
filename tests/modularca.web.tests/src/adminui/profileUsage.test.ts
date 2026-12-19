@@ -178,8 +178,11 @@ describe('the list columns', () => {
 
     it('lets Usages and Keys wrap at a wide default, and keeps the profile tabs under the kind tabs', () => {
         const page = source('pages/ProfileManagement.tsx');
-        expect(page).toContain("key: 'usages', header: 'Usages', defaultWidth: 360, minWidth: 200, truncate: false");
-        expect(page).toContain("key: 'keys', header: 'Keys', defaultWidth: 240, minWidth: 140, truncate: false");
+        expect(page).toContain("key: 'usages', header: 'Usages', ...CERT_PROFILE_COLUMN_SIZES.usages, truncate: false");
+        expect(page).toContain("key: 'keys', header: 'Keys', ...CERT_PROFILE_COLUMN_SIZES.keys, truncate: false");
+        const layout = source('pages/profilesLayout.ts');
+        expect(layout).toContain('usages: { defaultWidth: 360, minWidth: 200 }');
+        expect(layout).toContain('keys: { defaultWidth: 240, minWidth: 140 }');
         expect(page).toMatch(/data-tour="profiles-tabs" role="tablist"[^>]*className="tab-strip ml-4"/);
         expect(page).toContain('px-3 py-1.5 text-xs font-medium');
     });

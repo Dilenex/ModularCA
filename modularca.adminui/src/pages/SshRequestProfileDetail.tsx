@@ -9,7 +9,8 @@ import { useToast } from '@shared/context/ToastContext';
 import { Tag } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import ConfirmModal from '../components/ConfirmModal';
-import { DetailPage, DetailSection } from '../components/DetailPage';
+import { DetailPage, DetailSection, detailCards } from '../components/DetailPage';
+import { profileCards } from './detailPageLayout';
 import { parseJsonArray, caRowId, SubmitBlockedHint } from './profileHelpers';
 import { StepUpOps } from '@shared/generated';
 import { SshRequestProfileForm } from './profiles/SshRequestProfileForm';
@@ -148,16 +149,21 @@ const SshRequestProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false 
             saveDisabled={blockedReasons.length > 0 || (!isNew && !dirty)}
             actions={isNew ? undefined : <ProfileDeleteButton usage={usage} loading={usageLoading} deleting={deleting} onClick={() => setConfirmDelete(true)} />}
         >
-            {(viewMode) => viewMode === 'edit' ? (
+            {(viewMode) => ({
+                cards: detailCards(profileCards({ kind: 'ssh-request', mode: viewMode }), {
+                form: viewMode === 'edit' && (
                 <DetailSection title={isNew ? 'New SSH Request Profile' : 'Edit SSH Request Profile'}>
                     <SubmitBlockedHint reasons={blockedReasons} />
                     <SshRequestProfileForm value={editForm} onChange={setEditForm} mode={mode}
                         signingProfiles={signingProfiles} certProfiles={certProfiles} authorities={authorities} />
                 </DetailSection>
-            ) : (<>
+                ),
+                usedBy: viewMode === 'view' && (
                 <DetailSection title="Used By">
                     {usage ? <UsedByList usage={usage} /> : <p className="text-xs text-ink-muted">{usageLoading ? 'Loading…' : 'What uses it could not be read.'}</p>}
                 </DetailSection>
+                ),
+                profile: viewMode === 'view' && (
                 <DetailSection title="SSH Request Profile">
                     <DetailField label="ID" value={p.id} mono />
                     <DetailField label="Name" value={p.name} />
@@ -182,7 +188,9 @@ const SshRequestProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false 
                     </div>
                     {p.createdAt && <DetailField label="Created" value={new Date(p.createdAt).toLocaleString()} />}
                 </DetailSection>
-
+                ),
+                }),
+                dialogs: viewMode === 'view' && (
                 <ConfirmModal
                     isOpen={confirmDelete}
                     title="Delete SSH Request Profile"
@@ -193,7 +201,8 @@ const SshRequestProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false 
                     onConfirm={doDelete}
                     onCancel={() => setConfirmDelete(false)}
                 />
-            </>)}
+                ),
+            })}
         </DetailPage>
     );
 };

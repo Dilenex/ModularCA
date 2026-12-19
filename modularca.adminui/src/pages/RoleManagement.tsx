@@ -16,6 +16,9 @@ import { actionButton, actionButtonPrimary } from '@shared/components/actionButt
 import { StepUpOps } from '@shared/generated';
 import { catalogByArea, roleSummary, type CapabilityCatalog } from './accessText';
 import { deleteRolesText, holdersText } from './roleModel';
+import { TablePage } from '@shared/components/TablePage';
+import { tableAskWidth } from '@shared/tableTracks';
+import { ROLE_COLUMN_SIZES } from './listPageLayout';
 
 /** A role as the list returns it. */
 export interface RoleSummary {
@@ -147,14 +150,14 @@ const RoleManagement: React.FC = () => {
     };
 
     const columns: DataTableColumn<RoleSummary>[] = [
-        { key: 'name', header: 'Name', defaultWidth: 200, minWidth: 140, truncate: false, exportValue: (r) => r.name, render: (r) => <span className="text-ink font-medium truncate">{r.name}</span> },
-        { key: 'gives', header: 'Gives', defaultWidth: 420, truncate: false, exportValue: (r) => roleSummary(r.capabilityNames ?? [], catalog?.capabilities ?? []),
+        { key: 'name', header: 'Name', ...ROLE_COLUMN_SIZES.name, truncate: false, exportValue: (r) => r.name, render: (r) => <span className="text-ink font-medium truncate">{r.name}</span> },
+        { key: 'gives', header: 'Gives', ...ROLE_COLUMN_SIZES.gives, truncate: false, exportValue: (r) => roleSummary(r.capabilityNames ?? [], catalog?.capabilities ?? []),
             render: (r) => <span className="text-xs text-ink whitespace-normal">{roleSummary(r.capabilityNames ?? [], catalog?.capabilities ?? [])}</span> },
-        { key: 'held', header: 'Held by', defaultWidth: 170, exportValue: (r) => holdersText(r.groupCount ?? 0, r.userCount ?? 0),
+        { key: 'held', header: 'Held by', ...ROLE_COLUMN_SIZES.held, exportValue: (r) => holdersText(r.groupCount ?? 0, r.userCount ?? 0),
             render: (r) => <Link to={`/roles/${r.id}#held-by`} className="text-xs text-accent-ink hover:underline">{holdersText(r.groupCount ?? 0, r.userCount ?? 0)}</Link> },
-        { key: 'kind', header: 'Kind', defaultWidth: 90, truncate: false, exportValue: (r) => (r.isBuiltIn ? 'Built-in' : 'Custom'),
+        { key: 'kind', header: 'Kind', ...ROLE_COLUMN_SIZES.kind, truncate: false, exportValue: (r) => (r.isBuiltIn ? 'Built-in' : 'Custom'),
             render: (r) => (r.isBuiltIn ? <Tag label="Built-in" /> : <span className="text-xs text-ink-muted">Custom</span>) },
-        { key: 'description', header: 'Description', defaultWidth: 260, defaultHidden: true, exportValue: (r) => r.description || '', render: (r) => <span className="text-xs text-ink-muted truncate">{r.description || '-'}</span> },
+        { key: 'description', header: 'Description', ...ROLE_COLUMN_SIZES.description, exportValue: (r) => r.description || '', render: (r) => <span className="text-xs text-ink-muted truncate">{r.description || '-'}</span> },
     ];
 
     const bulkActions: DataTableBulkAction<RoleSummary>[] = [
@@ -163,8 +166,10 @@ const RoleManagement: React.FC = () => {
 
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
+            {/* One table card, centered with the heading, the notice and the form above it (TablePage). */}
+            <TablePage ask={tableAskWidth(columns, { open: true, tick: true })} header={(<>
             <h1 className="text-xl font-semibold text-ink">Roles</h1>
-            <InlineNotice severity="info" notice={ROLES_EXPLAINED} className="max-w-3xl" />
+            <InlineNotice severity="info" notice={ROLES_EXPLAINED} />
 
             {showCreate && (
                 <form onSubmit={handleCreate} className="bg-raised border border-line rounded-lg p-4 space-y-3 max-w-3xl">
@@ -193,8 +198,9 @@ const RoleManagement: React.FC = () => {
             {deleteProblems.length > 0 && (
                 <InlineNotice severity="warning" onDismiss={() => setDeleteProblems([])} notice={{ title: 'Some roles were not deleted', items: deleteProblems }} />
             )}
-
+            </>)}>
             <DataTable<RoleSummary>
+                width="full"
                 tableId="roles"
                 toolbarAction={<NewButton what="role" open={showCreate} onClick={openCreate} />}
                 title="Roles"
@@ -213,6 +219,7 @@ const RoleManagement: React.FC = () => {
                 drawerTitle={(r) => r.name}
                 detailPath={(r) => `/roles/${r.id}`}
             />
+            </TablePage>
 
             <ConfirmModal
                 isOpen={!!confirmBulk}

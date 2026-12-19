@@ -46,7 +46,7 @@ const MfaCallback: React.FC = () => {
                     return;
                 }
 
-                authClient.storeSession(data.token, data.expiresAt, data.refreshToken);
+                authClient.storeSession(data.token, data.expiresAt, data.refreshToken, data.idleTimeoutMinutes);
                 // Clear the code from the URL
                 window.history.replaceState(null, '', '/mfa-callback');
 

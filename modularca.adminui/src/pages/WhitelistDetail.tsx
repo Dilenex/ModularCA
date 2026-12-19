@@ -8,7 +8,8 @@ import { useStepUp } from '../components/StepUpMfaContext';
 import { useToast } from '@shared/context/ToastContext';
 import { DetailField } from '@shared/components/cards/DetailField';
 import ConfirmModal from '../components/ConfirmModal';
-import { DetailPage, DetailSection } from '../components/DetailPage';
+import { DetailPage, DetailSection, detailCards } from '../components/DetailPage';
+import { whitelistCards } from './detailPageLayout';
 import { StepUpOps } from '@shared/generated';
 import { FieldHint, inputClass as inputCls, labelClass as labelCls } from '@shared/components/forms';
 import { ChipListInput } from '@shared/components/ChipListInput';
@@ -177,9 +178,11 @@ const WhitelistDetail: React.FC = () => {
                 <button onClick={() => setConfirmDelete(true)} className={actionButtonDanger}>Delete</button>
             ) : undefined}
         >
-            {(mode) => (<>{mode === 'view' ? (
+            {(mode) => ({
+                cards: detailCards(whitelistCards({ mode }), {
+                details: (
                 <DetailSection title="Details">
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
+                    <div className="grid grid-cols-1 @[48rem]:grid-cols-2 gap-x-8">
                         <DetailField label="Name" value={wl.name} />
                         <DetailField label="Status" value={status.label} />
                         <DetailField label="Applies to" value={`${appliesTo(wl)} (scope ${wl.scope})`} />
@@ -207,7 +210,8 @@ const WhitelistDetail: React.FC = () => {
                         </div>
                     </div>
                 </DetailSection>
-            ) : (
+                ),
+                form: (
                 <DetailSection title="Edit access list rule">
                     <div className="space-y-4 max-w-2xl">
                         <div className="bg-info-soft border border-info/40 rounded p-2 text-xs text-info">
@@ -241,7 +245,9 @@ const WhitelistDetail: React.FC = () => {
                         {formError && <p className="text-sm text-crit">{formError}</p>}
                     </div>
                 </DetailSection>
-            )}
+                ),
+                }),
+                dialogs: (<>
             <ConfirmModal
                 isOpen={confirmDelete}
                 title="Delete access list rule"
@@ -257,7 +263,8 @@ const WhitelistDetail: React.FC = () => {
                 onCancel={() => setConfirmDelete(false)}
             />
             {lockoutModal}
-            </>)}
+                </>),
+            })}
         </DetailPage>
     );
 };

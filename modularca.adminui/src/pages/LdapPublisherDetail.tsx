@@ -9,7 +9,8 @@ import { useStepUp } from '../components/StepUpMfaContext';
 import { StatusBadge } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import ConfirmModal from '../components/ConfirmModal';
-import { DetailPage, DetailSection } from '../components/DetailPage';
+import { DetailPage, DetailSection, detailCards } from '../components/DetailPage';
+import { ldapPublisherCards } from './detailPageLayout';
 import { StepUpOps } from '@shared/generated';
 import { inputClass as inputCls, labelClass as labelCls } from '@shared/components/forms';
 import { ToggleField } from '@shared/components/forms';
@@ -175,10 +176,11 @@ const LdapPublisherDetail: React.FC = () => {
                 </div>
             }
         >
-            {(mode) => (<>
-                {mode === 'view' ? (
+            {(mode) => ({
+                cards: detailCards(ldapPublisherCards({ mode }), {
+                    publisher: (
                     <DetailSection title="LDAP Publisher">
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
+                        <div className="grid grid-cols-1 @[48rem]:grid-cols-2 gap-x-8">
                             <DetailField label="Name" value={pub.name} />
                             <DetailField label="Host" value={`${pub.host}:${pub.port}`} mono />
                             <DetailField label="Status" value={pub.enabled ? 'Enabled' : 'Disabled'} />
@@ -192,17 +194,18 @@ const LdapPublisherDetail: React.FC = () => {
                             <DetailField label="Next Run" value={listDate(pub.nextUpdateUtc)} />
                         </div>
                     </DetailSection>
-                ) : (
+                    ),
+                    form: (
                     <DetailSection title="Edit LDAP Publisher">
                         <div className="space-y-3 max-w-3xl">
-                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                            <div className="grid grid-cols-1 @[34rem]:grid-cols-2 @[48rem]:grid-cols-3 gap-3">
                                 <div><label className={labelCls}>Name *</label><input type="text" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className={inputCls} /></div>
                                 <div><label className={labelCls}>Host *</label><input type="text" value={form.host} onChange={(e) => setForm({ ...form, host: e.target.value })} className={inputCls} /></div>
                                 <div><label className={labelCls}>Port</label><input type="text" inputMode="numeric" value={form.port} onChange={(e) => setForm({ ...form, port: e.target.value.replace(/\D/g, '') })} placeholder="636 for LDAPS, 389 plain" className={inputCls} /></div>
                                 <div><label className={labelCls}>Bind DN</label><input type="text" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} placeholder="cn=admin,dc=example,dc=com" className={`${inputCls} font-mono`} /></div>
                                 <div><label className={labelCls}>Password</label><input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} placeholder="(unchanged)" className={inputCls} autoComplete="new-password" /></div>
                                 <div><label className={labelCls}>Base DN *</label><input type="text" value={form.baseDn} onChange={(e) => setForm({ ...form, baseDn: e.target.value })} className={inputCls} /></div>
-                                <div className="md:col-span-2"><label className={labelCls}>User DN Template</label><input type="text" value={form.userDnTemplate} onChange={(e) => setForm({ ...form, userDnTemplate: e.target.value })} placeholder="uid={email},ou=People,{baseDn}" className={inputCls} /></div>
+                                <div className="@[34rem]:col-span-2"><label className={labelCls}>User DN Template</label><input type="text" value={form.userDnTemplate} onChange={(e) => setForm({ ...form, userDnTemplate: e.target.value })} placeholder="uid={email},ou=People,{baseDn}" className={inputCls} /></div>
                                 <div><label className={labelCls}>Update Interval (cron)</label><input type="text" value={form.updateInterval} onChange={(e) => setForm({ ...form, updateInterval: e.target.value })} placeholder="0 */6 * * *" className={`${inputCls} font-mono`} /></div>
                             </div>
                             <div className="flex flex-wrap gap-4 pt-1">
@@ -229,19 +232,21 @@ const LdapPublisherDetail: React.FC = () => {
                             </div>
                         </div>
                     </DetailSection>
-                )}
-
-                <ConfirmModal
-                    isOpen={confirmDelete}
-                    title="Delete LDAP Publisher"
-                    message={`Delete "${pub.name}"? This cannot be undone.`}
-                    confirmLabel="Delete"
-                    tone="crit"
-                    loading={deleting}
-                    onConfirm={doDelete}
-                    onCancel={() => setConfirmDelete(false)}
-                />
-            </>)}
+                    ),
+                }),
+                dialogs: (
+                    <ConfirmModal
+                        isOpen={confirmDelete}
+                        title="Delete LDAP Publisher"
+                        message={`Delete "${pub.name}"? This cannot be undone.`}
+                        confirmLabel="Delete"
+                        tone="crit"
+                        loading={deleting}
+                        onConfirm={doDelete}
+                        onCancel={() => setConfirmDelete(false)}
+                    />
+                ),
+            })}
         </DetailPage>
     );
 };

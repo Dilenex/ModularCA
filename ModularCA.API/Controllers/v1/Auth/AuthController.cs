@@ -524,7 +524,8 @@ namespace ModularCA.API.Controllers.v1.Auth
                 ExpiresAt = ExpiresAt,
                 RefreshToken = refreshPlaintext,
                 MfaSetupRequired = mfaSetupRequired ? true : null,
-                MtlsOnlyWarning = mtlsOnlyWarning ? true : null
+                MtlsOnlyWarning = mtlsOnlyWarning ? true : null,
+                IdleTimeoutMinutes = SessionIdle.Effective((await _securityPolicy.GetAsync()).SessionIdleTimeoutMinutes)
             });
         }
 
@@ -561,6 +562,28 @@ namespace ModularCA.API.Controllers.v1.Auth
             await ModularCA.Core.Helpers.UserSessionTermination.InvalidateStampCacheAsync(_cache, [userId]);
         }
 
+        /// <summary>The code of the 401 a refresh gets when its rotated token was presented again and every session of the account ended.</summary>
+        internal const string RefreshTokenReuseCode = "REFRESH_TOKEN_REUSE";
+
+        /// <summary>
+        /// After a rotated refresh token was presented again and the account's sessions were ended
+        /// (<see cref="EndSessionsAfterReuseAsync"/>): audits it as
+        /// <see cref="AuditActionType.RefreshTokenReuse"/> (a failure), raises the Warning security
+        /// alert <c>RefreshTokenReuse</c> when the alert service is registered (it never throws),
+        /// and returns the 401 with <see cref="RefreshTokenReuseCode"/>, which the console keeps to
+        /// say on the sign-in page why the session ended.
+        /// </summary>
+        private async Task<IActionResult> RefusedForReuseAsync(Guid userId, string? username, string? sourceIp, string message)
+        {
+            await _audit.LogAsync(AuditActionType.RefreshTokenReuse, userId, username,
+                sourceIp: sourceIp, success: false, errorMessage: message);
+            if (HttpContext.RequestServices.GetService<ISecurityAlertService>() is { } alerts)
+                await alerts.RaiseAlertAsync("RefreshTokenReuse", AlertSeverity.Warning,
+                    $"A rotated refresh token of {username ?? userId.ToString()} was presented again; every session of the account was ended",
+                    new { UserId = userId, Username = username, SourceIp = sourceIp });
+            return Unauthorized(new { error = "Token family compromised. Please log in again.", code = RefreshTokenReuseCode });
+        }
+
         /// <summary>
         /// Rotates a refresh token. The DPoP proof is validated once, up front. Presenting a token
         /// that is already revoked revokes the whole family and returns 401.
@@ -569,14 +592,27 @@ namespace ModularCA.API.Controllers.v1.Auth
         /// revoked; the successor of any other never expires later than that horizon, and neither
         /// does the access token returned with it.
         /// The presented token is revoked by a conditional update in the same transaction that
-        /// inserts its successor, so a concurrent request that loses the race is treated as reuse.
+        /// inserts its successor, so a concurrent request that loses the race is treated as reuse;
+        /// one that lost to a revocation that was not a rotation (a logout, an idle sign-out) gets
+        /// the plain 401 of a revoked session. The rotation runs to the end even if the client hangs up.
         /// <para>
         /// A token that was rotated and is presented again (a replay, or the lost race) is the one
         /// sign that a refresh token was copied, so it ends every session of the account
         /// (<see cref="EndSessionsAfterReuseAsync"/>): the access token the other holder already
-        /// has stops on its next request instead of running until it expires. A token revoked
+        /// has stops on its next request instead of running until it expires. It is audited as
+        /// <see cref="AuditActionType.RefreshTokenReuse"/>, raised as a security alert, and answered
+        /// with 401 <c>REFRESH_TOKEN_REUSE</c> (<see cref="RefusedForReuseAsync"/>). A token revoked
         /// because its sessions were already ended (a logout, a credential change) was not
         /// rotated; presenting it is a stale device, and ends nothing more.
+        /// </para>
+        /// <para>
+        /// The one exception is the second chance (<see cref="RefreshGrace"/>, <see cref="SecondChanceAsync"/>):
+        /// the same token presented again within 30 seconds of its rotation, with a proof from the
+        /// key it is bound to, while its successor is unused and bound to that key, and the
+        /// rotation's answer is cached (kept only when that rotation was proved with the same key),
+        /// gets that answer again and nothing is written to the database. A request that loses a
+        /// concurrent rotation waits up to half a second for the winner's answer before it is
+        /// treated as reuse.
         /// </para>
         /// <para>
         /// The factors that opened the session ride on the refresh token
@@ -593,7 +629,9 @@ namespace ModularCA.API.Controllers.v1.Auth
         /// (<see cref="SessionIdle.IsOver"/>, where the server last saw it in use is the later of
         /// the token's issue and its stored last activity, which a badge switch sets) is refused
         /// with 401 <c>SESSION_IDLE</c>, carrying the timeout as <c>idleMinutes</c>, and its token
-        /// revoked. This check comes before the proof-of-possession check, as it did before.
+        /// revoked. This check comes before the proof-of-possession check, as it did before. The
+        /// idle timeout in force (<see cref="SessionIdle.Effective"/>) is returned with the tokens
+        /// as <c>idleTimeoutMinutes</c>, for the console's own idle timer.
         /// </para>
         /// </summary>
         [AllowAnonymous]
@@ -623,6 +661,8 @@ namespace ModularCA.API.Controllers.v1.Auth
             // A revoked token being replayed is theft: the whole family is revoked.
             if (stored.IsRevoked)
             {
+                if (await SecondChanceAsync(stored.Id, request.RefreshToken, proofJkt) is { } again)
+                    return Ok(again);
                 if (stored.FamilyId.HasValue)
                 {
                     var familyTokens = await _db.RefreshTokens
@@ -636,14 +676,16 @@ namespace ModularCA.API.Controllers.v1.Auth
                     await _db.SaveChangesAsync();
                     // ReplacedByToken is set only by rotation: this token was exchanged for a
                     // successor and is being presented again.
-                    var rotatedReplay = stored.ReplacedByToken != null;
-                    if (rotatedReplay)
+                    if (stored.ReplacedByToken != null)
+                    {
                         await EndSessionsAfterReuseAsync(stored.UserId);
+                        return await RefusedForReuseAsync(stored.UserId, stored.User?.Username,
+                            HttpContext.Connection.RemoteIpAddress?.ToString(),
+                            $"Refresh token reuse detected in family {stored.FamilyId} — every session of the account ended");
+                    }
                     await _audit.LogAsync(AuditActionType.UserLoginFailed, stored.UserId, stored.User?.Username,
                         sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString(), success: false,
-                        errorMessage: rotatedReplay
-                            ? $"Refresh token reuse detected in family {stored.FamilyId} — every session of the account ended"
-                            : $"Refresh token reuse detected in family {stored.FamilyId} — all tokens revoked");
+                        errorMessage: $"Refresh token reuse detected in family {stored.FamilyId} — all tokens revoked");
                     return Unauthorized(new { error = "Token family compromised. Please log in again." });
                 }
                 return Unauthorized(new { error = "Invalid or expired refresh token" });
@@ -668,7 +710,7 @@ namespace ModularCA.API.Controllers.v1.Auth
             if (user == null)
                 return Unauthorized(new { error = "User associated with refresh token not found" });
 
-            var idleMinutes = (await _securityPolicy.GetAsync()).SessionIdleTimeoutMinutes;
+            var idleMinutes = SessionIdle.Effective((await _securityPolicy.GetAsync()).SessionIdleTimeoutMinutes);
             var lastActivity = SessionIdle.LastActivity(stored.LastActivityAt, request.IdleMs, DateTime.UtcNow);
             var lastSeen = stored.LastActivityAt > stored.CreatedAt ? stored.LastActivityAt : stored.CreatedAt;
             if (SessionIdle.IsOver(DateTime.UtcNow, lastActivity, lastSeen, idleMinutes))
@@ -790,23 +832,92 @@ namespace ModularCA.API.Controllers.v1.Auth
             // the SHA-256 hash of the same plaintext.
             var newRefreshPlaintext = newRefreshToken.PlaintextTokenForClient ?? newRefreshToken.Token;
 
+            // Not the request's token: a client that hangs up must not skip the rotation or the reuse path.
             if (!await ModularCA.Auth.Services.RefreshTokenRotation.RotateAsync(
-                    _db, stored.Id, stored.FamilyId, newRefreshToken, DateTime.UtcNow, HttpContext.RequestAborted))
+                    _db, stored.Id, newRefreshToken, DateTime.UtcNow, CancellationToken.None))
             {
+                // Lost to a revocation that was not a rotation (a logout, an idle sign-out): a revoked session, not reuse.
+                var lostTo = await _db.RefreshTokens.AsNoTracking().FirstOrDefaultAsync(t => t.Id == stored.Id);
+                if (lostTo?.ReplacedByToken == null)
+                    return Unauthorized(new { error = "Invalid or expired refresh token" });
+                if (await SecondChanceAsync(stored.Id, request.RefreshToken, proofJkt) is { } again)
+                    return Ok(again);
+                await ModularCA.Auth.Services.RefreshTokenRotation.RevokeFamilyAsync(_db, stored.FamilyId, DateTime.UtcNow, CancellationToken.None);
                 await EndSessionsAfterReuseAsync(stored.UserId);
-                await _audit.LogAsync(AuditActionType.UserLoginFailed, stored.UserId, user.Username,
-                    sourceIp: currentIpStr, success: false,
-                    errorMessage: $"Refresh token reuse detected in family {stored.FamilyId} (concurrent rotation) — every session of the account ended");
-                return Unauthorized(new { error = "Token family compromised. Please log in again." });
+                return await RefusedForReuseAsync(stored.UserId, user.Username, currentIpStr,
+                    $"Refresh token reuse detected in family {stored.FamilyId} (concurrent rotation) — every session of the account ended");
             }
 
-            return Ok(new LoginResponse
+            var response = new LoginResponse
             {
                 Token = newAccessToken.Token,
                 ExpiresAt = newAccessToken.ExpiresAt,
                 RefreshToken = newRefreshPlaintext,
-                MfaSetupRequired = mfaSetupNeeded ? true : null
-            });
+                MfaSetupRequired = mfaSetupNeeded ? true : null,
+                IdleTimeoutMinutes = idleMinutes
+            };
+            // Kept even when the client has gone: a lost answer is what the second chance is for.
+            // Only for a rotation proved with the presented token's own key (observe mode lets others rotate).
+            if (RefreshGrace.MayRemember(stored.CnfJkt, proofJkt) && HttpContext.RequestServices.GetService<RefreshGrace>() is { } grace)
+            {
+                try
+                {
+                    await grace.RememberAsync(request.RefreshToken, newRefreshToken.Token, response, CancellationToken.None);
+                }
+                catch (Exception ex)
+                {
+                    Serilog.Log.Warning("The answer to a refresh could not be kept for its second chance ({Error})", ex.GetType().Name);
+                }
+            }
+            return Ok(response);
+        }
+
+        /// <summary>
+        /// The second chance on refresh (<see cref="RefreshGrace"/>): the answer the rotation of the
+        /// presented token gave, when every condition holds, or null when any does not or the
+        /// store is not registered. Reads only. Conditions (a) and (b) are checked first, so a
+        /// request that cannot qualify does not wait; then the cached answer (d) is awaited for up
+        /// to <see cref="RefreshGrace.WaitForWinner"/>, any failure to read it counting as no
+        /// answer (logged at Warning, so the reuse path runs); then (a), (b) and the successor (c),
+        /// live and bound to the proof's key, are checked again at that moment. A granted second
+        /// chance writes one Information line to the server log (user, session family, seconds
+        /// since the rotation) and counts it in <see cref="MetricsService.AuthRefreshSecondChancesTotal"/>.
+        /// </summary>
+        /// <param name="presentedId">The presented token's row.</param>
+        /// <param name="presentedPlaintext">The presented refresh token, which opens the cached answer.</param>
+        /// <param name="proofJkt">The thumbprint of the request's validated DPoP proof, or null.</param>
+        private async Task<LoginResponse?> SecondChanceAsync(Guid presentedId, string presentedPlaintext, string? proofJkt)
+        {
+            var grace = HttpContext.RequestServices.GetService<RefreshGrace>();
+            if (grace == null) return null;
+
+            var presented = await _db.RefreshTokens.AsNoTracking().FirstOrDefaultAsync(t => t.Id == presentedId);
+            if (presented?.ReplacedByToken is not { } successorHash || !RefreshGrace.Applies(presented, proofJkt, DateTime.UtcNow))
+                return null;
+
+            LoginResponse? answer;
+            try
+            {
+                // Not the request's token: a client that hangs up must not skip the reuse path that follows a refusal.
+                answer = await grace.AwaitAsync(presentedPlaintext, successorHash, RefreshGrace.WaitForWinner, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                Serilog.Log.Warning("The answer kept for a refresh second chance could not be read ({Error}); the refresh is treated as reuse", ex.GetType().Name);
+                return null;
+            }
+            if (answer == null) return null;
+
+            var successor = await _db.RefreshTokens.AsNoTracking().FirstOrDefaultAsync(t => t.Token == successorHash);
+            var now = DateTime.UtcNow;
+            if (!RefreshGrace.Applies(presented, proofJkt, now) || !RefreshGrace.SuccessorUnused(successor, now)
+                || !RefreshGrace.SuccessorBoundTo(successor, proofJkt))
+                return null;
+
+            Serilog.Log.Information("Refresh second chance granted: user {UserId}, session {FamilyId}, {Seconds:F1} s after the rotation",
+                presented.UserId, presented.FamilyId, (now - presented.RevokedAt!.Value).TotalSeconds);
+            MetricsService.AuthRefreshSecondChancesTotal.Inc();
+            return answer;
         }
 
         /// <summary>
@@ -1135,7 +1246,7 @@ namespace ModularCA.API.Controllers.v1.Auth
             if (string.IsNullOrEmpty(userIdClaim) || !Guid.TryParse(userIdClaim, out var userId))
                 return Unauthorized(new { error = "Invalid token" });
 
-            // Revoke the JWT by caching its jti until expiry
+            // Revoke the JWT by caching its jti until its expiry plus the bearer clock skew
             var jti = User.FindFirst(JwtRegisteredClaimNames.Jti)?.Value
                       ?? User.FindFirst("jti")?.Value;
 
@@ -1148,15 +1259,13 @@ namespace ModularCA.API.Controllers.v1.Auth
                 TimeSpan ttl;
                 if (expClaim != null && long.TryParse(expClaim, out var expUnix))
                 {
-                    var expDate = DateTimeOffset.FromUnixTimeSeconds(expUnix);
-                    ttl = expDate - DateTimeOffset.UtcNow;
-                    if (ttl <= TimeSpan.Zero)
-                        ttl = TimeSpan.FromSeconds(1);
+                    ttl = ModularCA.Shared.Utils.SessionLifetime.RevocationLifetime(DateTimeOffset.FromUnixTimeSeconds(expUnix), DateTimeOffset.UtcNow)
+                        ?? TimeSpan.FromSeconds(1);
                 }
                 else
                 {
-                    // Fallback: use the configured JWT lifetime
-                    ttl = TimeSpan.FromMinutes(_config.JWT.ExpirationMinutes);
+                    ttl = TimeSpan.FromMinutes(ModularCA.Shared.Utils.SessionLifetime.AccessTokenMinutes)
+                        + ModularCA.Shared.Utils.SessionLifetime.AccessTokenClockSkew;
                 }
 
                 await _cache.SetStringAsync($"revoked-jwt:{jti}", "1", new DistributedCacheEntryOptions
@@ -1182,6 +1291,62 @@ namespace ModularCA.API.Controllers.v1.Auth
                 ModularCA.Auth.Docs.DocsTicketProtector.CookieOptions());
 
             return Ok(new { message = "Logged out successfully" });
+        }
+
+        /// <summary>
+        /// Ends this browser's session only, for the console's idle sign-out: revokes the refresh
+        /// token in the body, that row and no other (never its family, never the account's other
+        /// sessions). A session bound to a DPoP key is ended only with a valid proof from that key.
+        /// When a row was revoked, the presented access token's <c>jti</c> is revoked too while
+        /// bearer validation could still accept it (its expiry plus the clock skew), and the
+        /// browser's documentation ticket cookie is cleared. Anonymous, because the access token
+        /// may already have expired. An unknown, expired or already revoked token, or a bound one
+        /// without the right proof, changes nothing, and the answer is 204 either way. Not
+        /// audited: an idle sign-out is not an event the owner wants in the log. Rate limited per
+        /// address. <c>/auth/logout</c> is for a user who signs out, and ends every session of the
+        /// account.
+        /// </summary>
+        [AllowAnonymous]
+        [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
+        [HttpPost("session/end")]
+        public async Task<IActionResult> EndSession([FromBody] SessionEndRequest? request)
+        {
+            if (string.IsNullOrWhiteSpace(request?.RefreshToken))
+                return NoContent();
+
+            var hashed = JwtTokenService.HashRefreshToken(request.RefreshToken);
+            var row = await _db.RefreshTokens.AsNoTracking().FirstOrDefaultAsync(t => t.Token == hashed && !t.IsRevoked);
+            if (row == null)
+                return NoContent();
+            if (!string.IsNullOrEmpty(row.CnfJkt))
+            {
+                var proofJkt = await HttpContext.RequestServices.GetRequiredService<ModularCA.Auth.Services.IDpopProofService>()
+                    .GetValidatedJktAsync(HttpContext, HttpContext.RequestAborted);
+                if (!string.Equals(proofJkt, row.CnfJkt, StringComparison.Ordinal))
+                    return NoContent();
+            }
+
+            var now = DateTime.UtcNow;
+            var revoked = await _db.RefreshTokens
+                .Where(t => t.Id == row.Id && !t.IsRevoked)
+                .ExecuteUpdateAsync(u => u
+                    .SetProperty(t => t.IsRevoked, true)
+                    .SetProperty(t => t.RevokedAt, now));
+            if (revoked == 0)
+                return NoContent();
+
+            if (User.Identity?.IsAuthenticated == true
+                && Guid.TryParse(User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? User.FindFirst(JwtRegisteredClaimNames.Sub)?.Value, out var bearerUserId)
+                && bearerUserId == row.UserId
+                && (User.FindFirst(JwtRegisteredClaimNames.Jti)?.Value ?? User.FindFirst("jti")?.Value) is { Length: > 0 } jti
+                && long.TryParse(User.FindFirst(JwtRegisteredClaimNames.Exp)?.Value ?? User.FindFirst("exp")?.Value, out var expUnix)
+                && ModularCA.Shared.Utils.SessionLifetime.RevocationLifetime(DateTimeOffset.FromUnixTimeSeconds(expUnix), DateTimeOffset.UtcNow) is { } ttl)
+                await _cache.SetStringAsync($"revoked-jwt:{jti}", "1",
+                    new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = ttl });
+
+            Response.Cookies.Delete(ModularCA.Auth.Docs.DocsTicketProtector.CookieName,
+                ModularCA.Auth.Docs.DocsTicketProtector.CookieOptions());
+            return NoContent();
         }
 
         /// <summary>

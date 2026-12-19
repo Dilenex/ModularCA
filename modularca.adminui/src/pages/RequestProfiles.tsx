@@ -19,6 +19,12 @@ import { useScope } from '../context/ScopeContext';
 import { useLatestRequest } from '@shared/hooks/useLatestRequest';
 import { parentsOutside, rowsInScope } from './scopedRows';
 import { scopeKey } from '../scope';
+import { TablePage } from '@shared/components/TablePage';
+import { tableAskWidth } from '@shared/tableTracks';
+import { REQUEST_PROFILE_COLUMN_SIZES, profilesBlockSets } from './profilesLayout';
+
+/** The Profiles page's block, kept on this tab as on the others. */
+const REQUEST_PROFILES_BLOCK_SETS = profilesBlockSets();
 
 /* read-only drawer for a request profile row */
 const RequestProfileDrawer: React.FC<{ profile: any; parentName: (id?: string | null) => string | undefined; certProfiles: string }> = ({ profile: p, parentName, certProfiles }) => (
@@ -39,9 +45,10 @@ const RequestProfileDrawer: React.FC<{ profile: any; parentName: (id?: string | 
 /// <summary>
 /// Request Profiles tab: a DataTable of enrollment request profiles, narrowed to the console's scope
 /// (the scope's CAs' profiles and the system-wide ones). Creating one and row detail and editing
-/// live on /profiles/request/new and /profiles/request/:id.
+/// live on /profiles/request/new and /profiles/request/:id. `header` is the Profiles page's heading
+/// and tabs, laid out with the table card so they move with it.
 /// </summary>
-const RequestProfiles: React.FC = () => {
+const RequestProfiles: React.FC<{ header?: React.ReactNode }> = ({ header }) => {
     const { requireStepUp } = useStepUp();
     const { showToast } = useToast();
     const { can } = useAuth();
@@ -126,7 +133,7 @@ const RequestProfiles: React.FC = () => {
 
     const columns: DataTableColumn<any>[] = [
         {
-            key: 'name', header: 'Name', defaultWidth: 240, minWidth: 160, truncate: false, exportValue: (p) => p.name,
+            key: 'name', header: 'Name', ...REQUEST_PROFILE_COLUMN_SIZES.name, truncate: false, exportValue: (p) => p.name,
             render: (p) => (
                 <span className="flex items-center gap-2 min-w-0">
                     <span className="text-ink font-medium truncate">{p.name}</span>
@@ -137,10 +144,10 @@ const RequestProfiles: React.FC = () => {
                 </span>
             ),
         },
-        { key: 'approval', header: 'Approval', defaultWidth: 110, truncate: false, exportValue: (p) => (p.requireApproval ? 'Required' : 'Auto'), render: (p) => <Tag label={p.requireApproval ? 'Required' : 'Auto'} /> },
-        { key: 'dnRules', header: 'DN Rules', defaultWidth: 100, exportValue: (p) => (p.subjectDnRules?.length || 0), render: (p) => { const n = p.subjectDnRules?.length || 0; return <span className="text-xs text-ink">{n} {n === 1 ? 'rule' : 'rules'}</span>; } },
-        { key: 'san', header: 'SAN', defaultWidth: 110, truncate: false, exportValue: (p) => sanRequirementLabel(p.sanRules), render: (p) => <Tag label={sanRequirementLabel(p.sanRules)} /> },
-        { key: 'certProfile', header: 'Certificate Profile', defaultWidth: 200, exportValue: certProfileText, render: (p) => { const t = certProfileText(p); return <span className="text-xs text-ink-muted truncate" title={t}>{t}</span>; } },
+        { key: 'approval', header: 'Approval', ...REQUEST_PROFILE_COLUMN_SIZES.approval, truncate: false, exportValue: (p) => (p.requireApproval ? 'Required' : 'Auto'), render: (p) => <Tag label={p.requireApproval ? 'Required' : 'Auto'} /> },
+        { key: 'dnRules', header: 'DN Rules', ...REQUEST_PROFILE_COLUMN_SIZES.dnRules, exportValue: (p) => (p.subjectDnRules?.length || 0), render: (p) => { const n = p.subjectDnRules?.length || 0; return <span className="text-xs text-ink">{n} {n === 1 ? 'rule' : 'rules'}</span>; } },
+        { key: 'san', header: 'SAN', ...REQUEST_PROFILE_COLUMN_SIZES.san, truncate: false, exportValue: (p) => sanRequirementLabel(p.sanRules), render: (p) => <Tag label={sanRequirementLabel(p.sanRules)} /> },
+        { key: 'certProfile', header: 'Certificate Profile', ...REQUEST_PROFILE_COLUMN_SIZES.certProfile, exportValue: certProfileText, render: (p) => { const t = certProfileText(p); return <span className="text-xs text-ink-muted truncate" title={t}>{t}</span>; } },
     ];
 
     const bulkActions: DataTableBulkAction<any>[] = [
@@ -148,8 +155,10 @@ const RequestProfiles: React.FC = () => {
     ];
 
     return (
-        <div className="space-y-4">
+        <div className="space-y-4 sm:space-y-6">
+            <TablePage header={header} blockSets={REQUEST_PROFILES_BLOCK_SETS} ask={tableAskWidth(columns, { open: true, tick: true })}>
             <DataTable<any>
+                width="full"
                 toolbarAction={<NewProfileButton type="request" />}
                 tableId="request-profiles"
                 title="Request Profiles"
@@ -167,6 +176,7 @@ const RequestProfiles: React.FC = () => {
                 drawerTitle={(p) => p.name}
                 detailPath={(p) => `/profiles/request/${p.id}`}
             />
+            </TablePage>
 
             <ProfileDeleteModal
                 type="request"

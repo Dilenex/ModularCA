@@ -33,6 +33,9 @@ public sealed class RequireStepUpAttribute : ActionFilterAttribute
     private readonly string _operation;
     private readonly string? _targetRouteParam;
 
+    /// <summary>The <c>StepUpOps</c> operation this attribute demands a step-up token for.</summary>
+    public string Operation => _operation;
+
     /// <summary>
     /// Creates an attribute that enforces step-up MFA for the given operation
     /// without a target id.

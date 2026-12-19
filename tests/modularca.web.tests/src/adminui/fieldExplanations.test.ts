@@ -172,7 +172,7 @@ describe('the forms that show these texts', () => {
         expect(requestForm).toContain('<FieldHint>{REQUEST_FIELD_EXPLANATIONS.ca.text}</FieldHint>');
         // A single CA is shown, not chosen: there is no control for the label to point at.
         expect(requestForm).toContain(': <label htmlFor="request-ca" className={labelClass}>Certificate Authority</label>}');
-        expect(requestForm).toContain('<select\n                                        id="request-ca"');
+        expect(requestForm).toContain('<select\n                                    id="request-ca"');
         // One help per field: the request form carries no (i) at all.
         expect(requestForm).not.toMatch(/<Info(Field|Button|Panel)\b/);
     });

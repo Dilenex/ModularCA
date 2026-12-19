@@ -24,6 +24,8 @@ import {
 } from './webTlsStatus';
 import { usePqcOnlyState } from '../hooks/usePqcOnlyState';
 import { isInPqcOnly, spacesInPqcOnly } from './pqcOnly';
+import { webTlsCards } from './webTlsLayout';
+import { CardLayout } from '@shared/components/CardLayout';
 
 interface WebTlsCertStatusResponse {
     serialNumber: string;
@@ -114,9 +116,8 @@ function formFromStatus(status: WebTlsCertStatusResponse | null): ReissueFormSta
     };
 }
 
-/* Both cards hold short fields and a form, not tables: capped to one width so their edges line up
-   and the background fits the content; full width below the cap. */
-const cardClass = 'bg-raised border border-line rounded-lg max-w-4xl';
+/* Both cards fill their place on the card layout (webTlsLayout.ts) and lay their fields out by their own width. */
+const cardClass = '@container bg-raised border border-line rounded-lg';
 
 function downloadBlob(data: BlobPart, filename: string, mimeType: string) {
     const blob = new Blob([data], { type: mimeType });
@@ -127,7 +128,7 @@ function downloadBlob(data: BlobPart, filename: string, mimeType: string) {
 }
 
 const Field: React.FC<{ label: string; wide?: boolean; children: React.ReactNode }> = ({ label, wide, children }) => (
-    <div className={wide ? 'md:col-span-2' : undefined}>
+    <div className={wide ? '@xl:col-span-2' : undefined}>
         <dt className="text-xs text-ink-muted">{label}</dt>
         <dd className="text-ink">{children}</dd>
     </div>
@@ -188,7 +189,7 @@ const CurrentCertCard: React.FC<{
             {!loading && !error && status && (
                 <>
                     <div className="bg-ground border border-line rounded p-4">
-                        <dl className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-3 text-sm">
+                        <dl className="grid grid-cols-1 @xl:grid-cols-2 gap-x-6 gap-y-3 text-sm">
                             {subjectFields(status).map((f) => (
                                 <Field key={f.label} label={f.label}>{f.value}</Field>
                             ))}
@@ -373,7 +374,7 @@ const ReissueCard: React.FC<{
                         <InlineNotice notice={error} />
                     )}
 
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="grid grid-cols-1 @lg:grid-cols-2 gap-4">
                         <div>
                             <label className={labelCls}>Common Name (CN)</label>
                             <input
@@ -450,7 +451,7 @@ const ReissueCard: React.FC<{
                         </FieldHint>
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div className="grid grid-cols-1 @2xl:grid-cols-3 gap-4">
                         <div>
                             <label className={labelCls}>Validity (days)</label>
                             <input
@@ -602,26 +603,20 @@ const WebTlsManagement: React.FC = () => {
         loadStatus();
     }, []);
 
+    const nodes: Record<string, React.ReactNode> = {
+        current: <CurrentCertCard status={status} loading={loading} error={loadError} onRefresh={loadStatus} />,
+        reissue: <ReissueCard status={status} loading={loading} onReissued={loadStatus} />,
+    };
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <h1 className="text-xl font-semibold text-ink">Web TLS Certificate</h1>
-            <p className="text-sm text-ink-muted">
-                View and reissue the TLS certificate that protects the ModularCA admin and public
-                HTTPS endpoints.
-            </p>
-
-            <CurrentCertCard
-                status={status}
-                loading={loading}
-                error={loadError}
-                onRefresh={loadStatus}
-            />
-
-            <ReissueCard
-                status={status}
-                loading={loading}
-                onReissued={loadStatus}
-            />
+            {/* The current certificate, with the reissue card beside it on a wide page (webTlsLayout.ts). */}
+            <CardLayout header={(<>
+                <h1 className="text-xl font-semibold text-ink">Web TLS Certificate</h1>
+                <p className="text-sm text-ink-muted">
+                    View and reissue the TLS certificate that protects the ModularCA admin and public
+                    HTTPS endpoints.
+                </p>
+            </>)} cards={webTlsCards().map((c) => ({ ...c, content: nodes[c.id] }))} />
         </div>
     );
 };

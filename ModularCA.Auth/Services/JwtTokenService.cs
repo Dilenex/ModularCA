@@ -36,8 +36,8 @@ namespace ModularCA.Auth.Services
         /// Generates a signed JWT for the given user and their group memberships.
         /// When <paramref name="mfaSetupRequired"/> is true, an <c>mfa_setup_required</c> claim
         /// is embedded so the MFA enrollment middleware can restrict access until setup is complete.
-        /// Group names are embedded as <c>groups</c> claims. The token expires after the configured
-        /// access-token lifetime, or at <paramref name="notAfter"/> (the session's horizon,
+        /// Group names are embedded as <c>groups</c> claims. The token expires after
+        /// <see cref="ModularCA.Shared.Utils.SessionLifetime.AccessTokenMinutes"/>, or at <paramref name="notAfter"/> (the session's horizon,
         /// <see cref="ModularCA.Shared.Utils.SessionLifetime.Horizon"/>) when that comes first.
         /// <paramref name="factors"/>, the factors that opened the session, is recorded in the
         /// <see cref="ModularCA.Auth.Utils.SignInFactors.ClaimType"/> claim when given.
@@ -50,7 +50,7 @@ namespace ModularCA.Auth.Services
 
             var handler = new JwtSecurityTokenHandler();
             var key = Encoding.UTF8.GetBytes(_config.JWT.Secret);
-            var expires = DateTime.UtcNow.AddMinutes(_config.JWT.ExpirationMinutes);
+            var expires = DateTime.UtcNow.AddMinutes(ModularCA.Shared.Utils.SessionLifetime.AccessTokenMinutes);
             if (notAfter is { } horizon && horizon < expires)
                 expires = horizon;
 

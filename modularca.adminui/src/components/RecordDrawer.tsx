@@ -103,7 +103,7 @@ function RelatedList<T>({ related, row }: { related: NonNullable<RecordDescripto
                 {listPath && <Link to={listPath} className="text-xs text-accent-ink hover:underline">Open list</Link>}
             </div>
             <DataTable<any>
-                tableId={`related-${d.kind}`}
+                tableId={`related-${d.kind}`} width="full"
                 rows={rows}
                 rowKey={d.key}
                 loading={loading}

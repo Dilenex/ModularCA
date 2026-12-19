@@ -182,8 +182,8 @@ describe('the reissue form', () => {
         expect(source).toContain('{!open ? (');
         expect(source).toContain('Reissue…');
         expect(source).toContain('onClick={cancel}');
-        // The card is capped, so the form inside it takes the card's width.
-        expect(source).toContain("const cardClass = 'bg-raised border border-line rounded-lg max-w-4xl';");
+        // The card fills its place on the card layout, and the form inside it lays out by the card's width.
+        expect(source).toContain("const cardClass = '@container bg-raised border border-line rounded-lg';");
         expect(source).toContain('className={`${cardClass} p-6 space-y-4`}');
     });
 });

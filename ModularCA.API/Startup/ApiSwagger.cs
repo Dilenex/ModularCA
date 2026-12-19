@@ -1,5 +1,11 @@
+using System.Reflection;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.OpenApi;
+using ModularCA.API.Filters;
+using ModularCA.Auth.Authorization;
 using Swashbuckle.AspNetCore.SwaggerGen;
 
 namespace ModularCA.API.Startup;
@@ -8,15 +14,16 @@ namespace ModularCA.API.Startup;
 public static class ApiSwagger
 {
     /// <summary>
-    /// Configures the <c>v1</c> document: its description, the bearer scheme, the XML comments,
-    /// and <see cref="UnboundPathParameterFilter"/>.
+    /// Configures the <c>v1</c> document: its description and version (the product's own), the
+    /// bearer scheme, the XML comments, <see cref="UnboundPathParameterFilter"/> and
+    /// <see cref="AccessRecordFilter"/>.
     /// </summary>
     public static void Configure(SwaggerGenOptions c)
     {
         c.SwaggerDoc("v1", new OpenApiInfo
         {
             Title = "ModularCA API",
-            Version = "0.1.0-rc1",
+            Version = ProductVersion(),
             Description = "Enterprise Certificate Authority — REST API for certificate lifecycle management, PKI protocols, and administration.",
             Contact = new OpenApiContact { Name = "ModularCA" }
         });
@@ -39,7 +46,21 @@ public static class ApiSwagger
             c.IncludeXmlComments(xmlPath);
 
         c.OperationFilter<UnboundPathParameterFilter>();
+        c.OperationFilter<AccessRecordFilter>();
         c.CustomSchemaIds(SchemaId);
+    }
+
+    /// <summary>
+    /// The product's version, as every assembly carries it from the repo-root VERSION file
+    /// (Directory.Build.props), without the commit the SDK appends after a <c>+</c>.
+    /// </summary>
+    internal static string ProductVersion()
+    {
+        var informational = typeof(ApiSwagger).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "";
+        var plus = informational.IndexOf('+');
+        var version = plus >= 0 ? informational[..plus] : informational;
+        return version.Length > 0 ? version : typeof(ApiSwagger).Assembly.GetName().Version?.ToString() ?? "unknown";
     }
 
     /// <summary>ModularCA type names declared more than once (in different namespaces), over the API and the ModularCA assemblies it references.</summary>
@@ -112,4 +133,100 @@ public sealed partial class UnboundPathParameterFilter : IOperationFilter
 
     [GeneratedRegex(@"\{\**([^}:=?]+)")]
     private static partial Regex RouteValue();
+}
+
+/// <summary>
+/// Records on each operation who may call it, read from the authorization attributes of the
+/// controller and the action, as the vendor extension <see cref="Extension"/>. The documentation's
+/// API reference shows it; nothing enforces it. The record has <c>access</c>: <c>anonymous</c> when
+/// <see cref="IAllowAnonymous"/> is on either (it overrides every policy), <c>signed-in</c> when the
+/// attributes name no policy, role or capability (the fallback policy, or a plain
+/// <c>[Authorize]</c>), and <c>restricted</c> otherwise, with <c>policies</c> (each with the
+/// capability it demands and its scope), <c>roles</c> and <c>capabilities</c>
+/// (<see cref="RequireCaCapabilityAttribute"/>, checked after binding). Every one of them must be
+/// met: a class-level policy stacks with an action-level one. <c>stepUp</c> names the
+/// <see cref="RequireStepUpAttribute"/> operation when the action requires a step-up token.
+/// </summary>
+public sealed class AccessRecordFilter : IOperationFilter
+{
+    /// <summary>The name of the vendor extension the record is written to.</summary>
+    public const string Extension = "x-modularca-access";
+
+    /// <summary>Writes the access record of the operation's action to <paramref name="operation"/>.</summary>
+    public void Apply(OpenApiOperation operation, OperationFilterContext context)
+    {
+        var controller = (context.ApiDescription.ActionDescriptor as ControllerActionDescriptor)?.ControllerTypeInfo
+            ?? context.MethodInfo.ReflectedType;
+        operation.Extensions ??= new Dictionary<string, IOpenApiExtension>();
+        operation.Extensions[Extension] = new JsonNodeExtension(Describe(controller, context.MethodInfo));
+    }
+
+    /// <summary>
+    /// The access record of <paramref name="action"/> on <paramref name="controller"/>: the
+    /// controller's attributes first, then the action's, each policy, role and capability once.
+    /// </summary>
+    internal static JsonObject Describe(Type? controller, MethodInfo action)
+    {
+        var attributes = (controller?.GetCustomAttributes(inherit: true) ?? [])
+            .Concat(action.GetCustomAttributes(inherit: true))
+            .ToList();
+
+        var record = new JsonObject();
+        if (attributes.OfType<IAllowAnonymous>().Any())
+        {
+            record["access"] = "anonymous";
+            return record;
+        }
+
+        var policies = new JsonArray();
+        var roles = new JsonArray();
+        var seenPolicies = new HashSet<string>(StringComparer.Ordinal);
+        var seenRoles = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var data in attributes.OfType<IAuthorizeData>())
+        {
+            if (!string.IsNullOrWhiteSpace(data.Policy) && seenPolicies.Add(data.Policy))
+                policies.Add(Policy(data.Policy));
+            foreach (var role in (data.Roles ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                if (seenRoles.Add(role))
+                    roles.Add(role);
+        }
+
+        var capabilities = new JsonArray();
+        var seenCapabilities = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var required in attributes.OfType<RequireCaCapabilityAttribute>())
+        {
+            if (seenCapabilities.Add(required.Capability + "|" + required.Target))
+                capabilities.Add(new JsonObject { ["capability"] = required.Capability, ["on"] = required.Target.ToString() });
+        }
+
+        record["access"] = policies.Count + roles.Count + capabilities.Count == 0 ? "signed-in" : "restricted";
+        if (policies.Count > 0) record["policies"] = policies;
+        if (roles.Count > 0) record["roles"] = roles;
+        if (capabilities.Count > 0) record["capabilities"] = capabilities;
+        if (attributes.OfType<RequireStepUpAttribute>().FirstOrDefault() is { } stepUp)
+            record["stepUp"] = stepUp.Operation;
+        return record;
+    }
+
+    /// <summary>
+    /// A named policy with the capability it demands and where: <c>system</c> (system scope only),
+    /// <c>ca</c> (system, a space, or the CA the request names) or <c>some</c> (any scope; the
+    /// action decides against its target). A name <see cref="PolicyDefinitions"/> does not know is
+    /// recorded by name alone.
+    /// </summary>
+    private static JsonObject Policy(string name)
+    {
+        var policy = new JsonObject { ["name"] = name };
+        if (PolicyDefinitions.All.TryGetValue(name, out var defined))
+        {
+            policy["capability"] = defined.Capability;
+            policy["scope"] = defined.SystemOnly ? "system" : "ca";
+        }
+        else if (PolicyDefinitions.HeldAtSomeScope.TryGetValue(name, out var capability))
+        {
+            policy["capability"] = capability;
+            policy["scope"] = "some";
+        }
+        return policy;
+    }
 }

@@ -8,7 +8,8 @@ import { useToast } from '@shared/context/ToastContext';
 import { StatusBadge } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import ConfirmModal from '../components/ConfirmModal';
-import { DetailPage, DetailSection } from '../components/DetailPage';
+import { DetailPage, DetailSection, detailCards } from '../components/DetailPage';
+import { schedulerJobCards } from './detailPageLayout';
 import {
     type SchedulerJob,
     type SchedulerJobUpdate,
@@ -193,11 +194,11 @@ const SchedulerJobDetail: React.FC = () => {
                 </div>
             }
         >
-            {(mode) => (<>
-                {mode === 'view' && <RefreshWhileViewing onRefresh={() => { load(true); }} />}
-                {mode === 'view' ? (
+            {(mode) => ({
+                cards: detailCards(schedulerJobCards({ mode }), {
+                    job: (
                     <DetailSection title="Job">
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
+                        <div className="grid grid-cols-1 @[48rem]:grid-cols-2 gap-x-8">
                             <DetailField label="Internal Name" value={job.name} mono />
                             <DetailField label="Status" value={job.enabled ? 'Enabled' : 'Disabled'} />
                             <DetailField label="Schedule" value={<CronText expression={job.cronExpression} at={job.nextRunUtc} suffix={followsNote(job.name, allJobs)} />} />
@@ -223,7 +224,8 @@ const SchedulerJobDetail: React.FC = () => {
                             A change is saved to config.yaml and takes effect on the scheduler&apos;s next poll.
                         </FieldHint>
                     </DetailSection>
-                ) : (
+                    ),
+                    form: (
                     <DetailSection title="Edit Job">
                         <div className="space-y-4 max-w-lg">
                             <div>
@@ -247,8 +249,10 @@ const SchedulerJobDetail: React.FC = () => {
                             </div>
                         </div>
                     </DetailSection>
-                )}
-
+                    ),
+                }),
+                dialogs: (<>
+                {mode === 'view' && <RefreshWhileViewing onRefresh={() => { load(true); }} />}
                 <ConfirmModal
                     isOpen={confirmRun}
                     title="Run Job Now?"
@@ -275,7 +279,8 @@ const SchedulerJobDetail: React.FC = () => {
                     onConfirm={toggle}
                     onCancel={() => setConfirmDisable(false)}
                 />
-            </>)}
+                </>),
+            })}
         </DetailPage>
     );
 };

@@ -31,7 +31,7 @@ public sealed record SettingsImportReport(bool Ran, long Revision, IReadOnlyList
 /// <param name="Load">What applying the stored settings found.</param>
 /// <param name="FileBackup">Where the configuration file was copied before it was rewritten without the stored settings; null when it was not rewritten.</param>
 /// <param name="FileProblem">Why the configuration file could not be rewritten, when it should have been; null otherwise.</param>
-/// <param name="SupersededCleared">Stored settings this start cleared because their value was only a default an earlier build shipped.</param>
+/// <param name="SupersededCleared">Stored settings this start cleared because their value was only a default an earlier build shipped, or because this build no longer has them (<see cref="RetiredSettingKeys"/>).</param>
 /// <param name="SecretsMoved">Secrets this start moved out of the configuration file, by key.</param>
 /// <param name="SecretProblems">What went wrong with a secret: one that could not be moved or could not be read back. No secret is in any of them.</param>
 public sealed record SettingsStartReport(SettingsSnapshot Snapshot, SettingsImportReport? Import, SettingsLoadReport Load, string? FileBackup,
@@ -131,6 +131,16 @@ public static class SettingsRuntime
     }
 
     /// <summary>
+    /// The stored settings this build no longer has (<see cref="RetiredSettingKeys"/>) that still
+    /// hold a value, by key: what a start clears from the store.
+    /// </summary>
+    public static IReadOnlyList<string> RetiredStored(SettingsSnapshot snapshot) =>
+        RetiredSettingKeys.All
+            .Where(key => snapshot.Settings.GetValueOrDefault(key)?.ValueJson != null)
+            .OrderBy(key => key, StringComparer.Ordinal)
+            .ToList();
+
+    /// <summary>
     /// What has to be written to make the store give what <paramref name="config"/> holds: each
     /// covered setting whose value differs from the stored one, or from the default where
     /// nothing is stored.
@@ -160,7 +170,8 @@ public static class SettingsRuntime
     /// back to its default before the stored values are applied, and one the file still sets
     /// differently is reported. Before the move, the file's values stand and stored ones are
     /// applied over them. A row under a reserved key (<see cref="ReservedSettingKeys"/>) is not
-    /// a setting: it is neither applied nor reported.
+    /// a setting, and one under a retired key (<see cref="RetiredSettingKeys"/>) no longer is: it
+    /// is neither applied nor reported.
     /// </summary>
     public static SettingsLoadReport Apply(SystemConfig config, SettingsSnapshot snapshot, IReadOnlySet<string> environmentPaths)
     {
@@ -209,7 +220,7 @@ public static class SettingsRuntime
 
         // A reserved key (the instance's identifier) is a row of the store that is not a setting.
         foreach (var key in snapshot.Settings.Keys.OrderBy(k => k, StringComparer.Ordinal))
-            if (SettingsCatalog.Find(key) == null && !ReservedSettingKeys.IsReserved(key))
+            if (SettingsCatalog.Find(key) == null && !ReservedSettingKeys.IsReserved(key) && !RetiredSettingKeys.IsRetired(key))
                 problems.Add($"{key} is not a setting this build knows.");
 
         return new SettingsLoadReport(snapshot.Revision, applied, ignored, problems);
@@ -240,7 +251,9 @@ public static class SettingsRuntime
     /// <paramref name="config"/>. The moving process also rewrites its configuration file to
     /// what belongs to the host, keeping a copy of the file as it was, whenever the file still
     /// sets an instance-wide setting: at the move, after a move that was interrupted before the
-    /// rewrite, and after someone has typed such a setting back in.
+    /// rewrite, and after someone has typed such a setting back in. The moving process also clears
+    /// stored values that are only an earlier build's default, and those of settings this build no
+    /// longer has.
     /// </summary>
     /// <param name="mayMove">Whether this process moves the settings and rewrites its file: the control role.</param>
     /// <param name="withSecrets">
@@ -259,14 +272,24 @@ public static class SettingsRuntime
         var snapshot = await store.LoadAsync(cancellationToken);
 
         // A move made by a build that did not know better stored such a value as if it had been chosen.
-        IReadOnlyList<string> supersededCleared = [];
+        var supersededCleared = new List<string>();
         if (mayMove && snapshot.ImportedAt != null && SupersededStored(snapshot) is { Count: > 0 } superseded)
         {
-            supersededCleared = superseded;
+            supersededCleared.AddRange(superseded);
             await store.WriteAsync(new SettingsChange
             {
                 Clear = superseded, Actor = new SettingsActor(null, ImportActor), Source = SettingsSource.Upgrade,
                 Reason = "A default of an earlier build, written into config.yaml by that build and never chosen.",
+            }, cancellationToken);
+            snapshot = await store.LoadAsync(cancellationToken);
+        }
+        if (mayMove && snapshot.ImportedAt != null && RetiredStored(snapshot) is { Count: > 0 } retired)
+        {
+            supersededCleared.AddRange(retired);
+            await store.WriteAsync(new SettingsChange
+            {
+                Clear = retired, Actor = new SettingsActor(null, ImportActor), Source = SettingsSource.Upgrade,
+                Reason = "A setting this build no longer has.",
             }, cancellationToken);
             snapshot = await store.LoadAsync(cancellationToken);
         }

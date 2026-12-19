@@ -9,7 +9,8 @@ import { useToast } from '@shared/context/ToastContext';
 import { Tag } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import ConfirmModal from '../components/ConfirmModal';
-import { DetailPage, DetailSection } from '../components/DetailPage';
+import { DetailPage, DetailSection, detailCards } from '../components/DetailPage';
+import { profileCards } from './detailPageLayout';
 import { Capabilities, StepUpOps } from '@shared/generated';
 import { useAuth } from '../context/AuthContext';
 import { isUnboundSigningProfile, mayChangeProfile, INSTANCE_WIDE_READ_ONLY } from './profiles/instanceWide';
@@ -177,17 +178,22 @@ const SigningProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
             saveDisabled={blockedReasons.length > 0 || (!isNew && !dirty)}
             actions={isNew || readOnly ? undefined : <ProfileDeleteButton usage={usage} loading={usageLoading} deleting={deleting} onClick={() => setConfirmDelete(true)} />}
         >
-            {(viewMode) => viewMode === 'edit' ? (
+            {(viewMode) => ({
+                cards: detailCards(profileCards({ kind: 'signing', mode: viewMode }), {
+                form: viewMode === 'edit' && (
                 <DetailSection title={isNew ? 'New Signing Profile' : 'Edit Signing Profile'}>
                     <SubmitBlockedHint reasons={blockedReasons} />
                     <SigningProfileForm value={editForm} onChange={setEditForm} mode={mode}
                         profileId={isNew ? undefined : id} parentProfiles={profiles} authorities={authorities}
                         certProfiles={certProfiles} ekuCatalog={ekuCatalog} pqc={pqcView} />
                 </DetailSection>
-            ) : (<>
+                ),
+                usedBy: viewMode === 'view' && (
                 <DetailSection title="Used By">
                     {usage ? <UsedByList usage={usage} /> : <p className="text-xs text-ink-muted">{usageLoading ? 'Loading…' : 'What uses it could not be read.'}</p>}
                 </DetailSection>
+                ),
+                profile: viewMode === 'view' && (
                 <DetailSection title="Signing Profile">
                     {pqcViewStored?.inScope && <InlineNotice notice={PQC_ONLY_N8} severity="info" className="mb-2" />}
                     <DetailField label="Name" value={p.name} />
@@ -216,7 +222,9 @@ const SigningProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
                         ) : <span className="text-xs text-ink-muted ml-2">None</span>}
                     </div>
                 </DetailSection>
-
+                ),
+                }),
+                dialogs: viewMode === 'view' && (
                 <ConfirmModal
                     isOpen={confirmDelete}
                     title="Delete Signing Profile"
@@ -227,7 +235,8 @@ const SigningProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) 
                     onConfirm={doDelete}
                     onCancel={() => setConfirmDelete(false)}
                 />
-            </>)}
+                ),
+            })}
         </DetailPage>
     );
 };

@@ -1,13 +1,14 @@
 // Content unit "reader": the layout, the navigation and the routes. Its audiences are in
 // ../docs/catalog.ts (every signed-in account). It is a gated content file like the pages it
 // loads, because the navigation labels are in it; it holds no page text.
-import { useEffect, useState, type ComponentType, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react';
 import { BrowserRouter, Routes, Route, Link, Navigate, useLocation } from 'react-router-dom';
 import { ScrollToTop } from '@shared/components/ScrollToTop';
 import { useTheme } from '@shared/context/ThemeContext';
 import { ToastProvider } from '../context/ToastContext';
-import ApiCategoryView from '../components/ApiCategoryView';
-import type { Endpoint } from '../components/EndpointCard';
+import ApiCategoryView, { GeneratedNotice } from '../components/ApiCategoryView';
+import { OperationResults, SearchBar } from '../components/ApiOperationList';
+import { categoriesOf, mergeUnits, type ApiReferenceUnit } from '../components/apiReference';
 import {
     PAGES, navigationFor, pageAt, readableContent,
     type ContentId, type DocPage, type NavSection,
@@ -126,8 +127,8 @@ function PageRoute({ page, audiences, ensureTicket }: { page: DocPage; audiences
     }
 
     if (page.kind === 'api') {
-        const endpoints = state.modules.flatMap((m) => (m as { endpoints: Endpoint[] }).endpoints);
-        return <ApiCategoryView title={page.label} endpoints={endpoints} />;
+        const reference = mergeUnits(state.modules.map((m) => (m as { reference: ApiReferenceUnit }).reference));
+        return <ApiCategoryView title={page.label} reference={reference} />;
     }
 
     const Page = (state.modules[0] as { default: ComponentType }).default;
@@ -182,14 +183,63 @@ function NavSectionGroup({ section, collapsed, onToggle, onNavigate }: {
     );
 }
 
-/** The API reference's own index: the API pages the account may read. */
-function ApiIndex({ navigation }: { navigation: NavSection[] }) {
+/**
+ * The API reference's own index: the API pages the account may read, and a search over every
+ * endpoint of those pages. The pages' content units are loaded only once the reader searches or
+ * picks a category, and only the ones the account's ticket opens.
+ */
+function ApiIndex({ navigation, audiences, ensureTicket }: { navigation: NavSection[]; audiences: string[]; ensureTicket: ReaderProps['ensureTicket'] }) {
     const section = navigation.find((s) => s.title === 'API Reference');
+    const ids = useMemo(() => [...new Set(PAGES
+        .filter((p) => p.kind === 'api')
+        .flatMap((p) => readableContent(p, audiences)))], [audiences]);
+    const [query, setQuery] = useState('');
+    const [category, setCategory] = useState<string | null>(null);
+    const [attempt, setAttempt] = useState(0);
+    const [loaded, setLoaded] = useState<{ key: string; reference: ApiReferenceUnit | null; failed: boolean }>({ key: '', reference: null, failed: false });
+    const key = ids.join('+');
+    const searching = query.trim() !== '' || category !== null;
+    // Loads once the reader first searches, and again for other audiences or a retry.
+    const wanted = searching || loaded.key === key;
+
+    useEffect(() => {
+        if (!wanted || ids.length === 0) return;
+        let cancelled = false;
+        setLoaded({ key, reference: null, failed: false });
+        Promise.all(ids.map((id) => load(id, ensureTicket, attempt > 0)))
+            .then((modules) => {
+                if (!cancelled) setLoaded({ key, reference: mergeUnits(modules.map((m) => (m as { reference: ApiReferenceUnit }).reference)), failed: false });
+            })
+            .catch(() => { if (!cancelled) setLoaded({ key, reference: null, failed: true }); });
+        return () => { cancelled = true; };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [wanted, key, attempt]);
+
     if (!section) return <NotAvailable />;
+    const reference = loaded.key === key ? loaded.reference : null;
+    const categories = reference ? categoriesOf(reference.operations) : [];
     return (
         <div className="max-w-4xl mx-auto">
             <h1 className="text-2xl font-semibold text-ink mb-6">API Reference</h1>
-            <ul className="grid gap-2 sm:grid-cols-2">
+            <div className="mb-6">
+                <GeneratedNotice />
+            </div>
+            <SearchBar query={query} onQuery={setQuery} categories={categories} category={category} onCategory={setCategory} />
+            {searching && (
+                reference ? <OperationResults reference={reference} query={query} category={category} />
+                    : loaded.key === key && loaded.failed ? (
+                        <Message>
+                            <p className="mb-3">The endpoints could not be loaded.</p>
+                            <button
+                                onClick={() => setAttempt((n) => n + 1)}
+                                className="px-3 py-1.5 rounded-md bg-accent text-on-accent hover:bg-accent-hover"
+                            >
+                                Retry
+                            </button>
+                        </Message>
+                    ) : <Message>Loading...</Message>
+            )}
+            {!searching && <ul className="grid gap-2 sm:grid-cols-2">
                 {section.items.map((item) => (
                     <li key={item.to}>
                         <Link
@@ -200,7 +250,7 @@ function ApiIndex({ navigation }: { navigation: NavSection[] }) {
                         </Link>
                     </li>
                 ))}
-            </ul>
+            </ul>}
         </div>
     );
 }
@@ -316,7 +366,7 @@ function ReaderLayout({ audiences, ensureTicket, onNavigate, footer }: ReaderPro
                             />
                         ))}
 
-                        <Route path="/api" element={<ApiIndex navigation={navigation} />} />
+                        <Route path="/api" element={<ApiIndex navigation={navigation} audiences={audiences} ensureTicket={ensureTicket} />} />
 
                         {/* The Setup Guide was retired in 0.4.6; old links land on the Quick Start. */}
                         <Route path="/setup-guide" element={<Navigate to="/quick-start" replace />} />

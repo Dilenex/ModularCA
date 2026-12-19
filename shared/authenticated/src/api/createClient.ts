@@ -25,7 +25,8 @@ import { rateLimitMessage } from './rateLimit';
 import { problemNotice } from './notices';
 import { ApiError, parseProblem, type ApiProblem } from './problem';
 import { restoreGateToasts } from './restoreGate';
-import { browserStorage, clearSignedOut, createActivityRecorder, isIdleSignOutEvent, markSignedOutIdle } from './activity';
+import { LAST_ACTIVITY_KEY, browserStorage, clearSignedOut, createActivityRecorder, isIdleSignOutEvent, markSignedOutIdle, markSignedOutReuse } from './activity';
+import { IDLE_TIMEOUT_KEY, createIdleTimer, readIdleTimeoutMinutes, writeIdleTimeoutMinutes, type IdleState } from './idleTimer';
 import type { NoticeInput, NoticeSeverity } from '@shared/notifications/notice';
 import { noteReported } from '@shared/notifications/reported';
 import { readCsrfCookie as readSharedCsrfCookie } from '@shared/csrf';
@@ -87,13 +88,30 @@ export interface LoginResponse {
   mfaToken?: string;
   method?: string;
   availableMethods?: string[];
+  /** The idle timeout in force, in minutes (0 = none), sent with every sign-in and refresh. */
+  idleTimeoutMinutes?: number;
 }
+
+/** The code of the refresh refusal that says a rotated token was presented again and every session of the account ended. */
+export const REFRESH_TOKEN_REUSE_CODE = 'REFRESH_TOKEN_REUSE';
 
 /** Web Locks name shared by every SPA on the origin that rotates the refresh token. */
 export const REFRESH_LOCK_NAME = 'modularca-token-refresh';
 
 /** A refresh still pending after this long is abandoned so the cross-tab lock is released. */
 export const REFRESH_TIMEOUT_MS = 15_000;
+
+/**
+ * The access token is renewed once it has less than this left: an access token lasts 7 minutes
+ * (SessionLifetime.AccessTokenMinutes on the server) and is renewed from minute 5.
+ */
+export const RENEW_BEFORE_EXPIRY_MS = 120_000;
+
+/** After a renewal by the timer fails transiently, it is tried again after these delays, then left to the next request. */
+export const RENEW_RETRY_DELAYS_MS: readonly number[] = [2_000, 15_000];
+
+/** Without Web Locks, each tab's renewal timer is moved by up to this much, so tabs do not renew at the same moment. */
+export const RENEW_JITTER_MS = 10_000;
 
 /** A refresh that failed transiently (network, timeout, 429, 5xx); the stored session is left intact. */
 export class SessionRefreshError extends Error {
@@ -116,11 +134,16 @@ export class SessionRequestTimeoutError extends Error {
 }
 
 /**
- * Builds an authenticated API client bound to one SPA's basename. It also records the user's
- * input for the idle timeout (./activity) and reports it with each refresh; input while the access
+ * Builds an authenticated API client bound to one SPA's basename. Outside the sign-in pages it
+ * also records the user's input for the idle timeout (./activity), never for a session already
+ * past its idle deadline, and reports it with each refresh; input while the access
  * token is due for renewal refreshes at once, so a page that never polls reports it too. When the
- * server ends the session for idleness, every tab of the origin outside the sign-in pages goes to
- * sign-in.
+ * session ends for idleness, every tab of the origin outside the sign-in pages goes to sign-in.
+ * <p>
+ * In a browser, outside the sign-in pages, it also runs one timer that renews the access token
+ * from minute 5 ({@link RENEW_BEFORE_EXPIRY_MS}), and the idle timer (./idleTimer): a warning a
+ * minute before the deadline, then the sign-out, which ends only this browser's session
+ * (`POST /auth/session/end`). The warning is shown by components/IdleWarning through `idle`.
  */
 export function createAuthClient(config: AuthClientConfig) {
     const basename = config.basename;
@@ -129,16 +152,30 @@ export function createAuthClient(config: AuthClientConfig) {
     const mfaSetupPath = config.mfaSetupPath ?? `${basename}/mfa-setup`;
     const globalToast: ToastFn = config.toast ?? (() => { /* no notifier configured */ });
 
+    const browser = typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+    // The sign-in pages (basename '') run no idle timer and stay where they are.
+    const idleEnabled = browser && basename !== '';
+
     const activity = createActivityRecorder(browserStorage, Date.now, () => {
+      if (idleEnabled) idle.recompute();
       if (inRefreshWindow()) refreshIfNeeded().catch(() => undefined);
+    }, (at) => {
+      // Whatever the page: input never revives a session already past its idle deadline.
+      if (idle.check(at).phase !== 'expired') return true;
+      if (idleEnabled) void endSession('idle');
+      return false;
     });
-    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-      activity.attach(window);
-      // The sign-in pages (basename '') stay where they are.
-      window.addEventListener('storage', (e) => {
-        if (basename !== '' && isIdleSignOutEvent(e.key, e.newValue)) window.location.href = loginPath();
-      });
-    }
+
+    const idle = createIdleTimer({
+      now: Date.now,
+      timeoutMinutes: () => readIdleTimeoutMinutes(browserStorage()),
+      lastActivity: () => activity.lastActivity(),
+      hasSession: () => !!getToken() && !!getRefreshToken(),
+      onExpired: () => { void endSession('idle'); },
+    });
+
+    /** Storage keys whose change in another tab can move the idle deadline or end the session. */
+    const IDLE_KEYS: readonly (string | null)[] = [LAST_ACTIVITY_KEY, IDLE_TIMEOUT_KEY, 'authToken', 'refreshToken', null];
 
     // When served from the same origin (Staging/Release), use empty base (relative paths).
     // In dev mode, use the VITE_API_URL env variable. There is no longer a hardcoded
@@ -175,12 +212,30 @@ export function createAuthClient(config: AuthClientConfig) {
       return exp ? new Date(exp).getTime() : 0;
     }
 
-    /** Stores a session's tokens, from a sign-in or a refresh, and clears the idle sign-out marker. */
-    function setTokens(token: string, expiresAt: string, refreshToken: string) {
+    /**
+     * Stores a session's tokens, from a sign-in or a refresh, clears the idle sign-out marker and
+     * re-arms the renewal and idle timers. `idleTimeoutMinutes` is stored when given (null removes
+     * it); `signIn` counts the sign-in as the user's last input, so an earlier session's input
+     * does not count against this one.
+     */
+    function setTokens(token: string, expiresAt: string, refreshToken: string,
+        extra: { idleTimeoutMinutes?: number | null; signIn?: boolean } = {}) {
       localStorage.setItem('authToken', token);
       localStorage.setItem('expiresAt', expiresAt);
       localStorage.setItem('refreshToken', refreshToken);
+      if (extra.idleTimeoutMinutes !== undefined) writeIdleTimeoutMinutes(browserStorage(), extra.idleTimeoutMinutes);
+      if (extra.signIn) activity.reset();
       clearSignedOut(browserStorage());
+      armRenewal();
+      if (idleEnabled) idle.recompute();
+    }
+
+    /**
+     * Stores the tokens of a sign-in that finished outside {@link apiLogin} (MFA, a certificate
+     * redirect), with the idle timeout the server sent.
+     */
+    function storeSession(token: string, expiresAt: string, refreshToken: string, idleTimeoutMinutes?: number | null) {
+      setTokens(token, expiresAt, refreshToken, { idleTimeoutMinutes: typeof idleTimeoutMinutes === 'number' ? idleTimeoutMinutes : null, signIn: true });
     }
 
     /**
@@ -192,6 +247,9 @@ export function createAuthClient(config: AuthClientConfig) {
       localStorage.removeItem('expiresAt');
       localStorage.removeItem('refreshToken');
       localStorage.removeItem('mfaSetupRequired');
+      writeIdleTimeoutMinutes(browserStorage(), null);
+      armRenewal();
+      if (idleEnabled) idle.recompute();
     }
 
     /**
@@ -214,7 +272,11 @@ export function createAuthClient(config: AuthClientConfig) {
 
     function inRefreshWindow(): boolean {
       const expiry = getExpiry();
-      return !!getToken() && expiry > 0 && expiry - Date.now() < 5 * 60 * 1000;
+      return !!getToken() && expiry > 0 && expiry - Date.now() <= RENEW_BEFORE_EXPIRY_MS;
+    }
+
+    function hasWebLocks(): boolean {
+      return typeof navigator !== 'undefined' && !!navigator.locks?.request;
     }
 
     /**
@@ -223,15 +285,49 @@ export function createAuthClient(config: AuthClientConfig) {
      * would log out every tab. Without the Web Locks API this degrades to the in-tab guard only.
      */
     function withRefreshLock<T>(fn: () => Promise<T>): Promise<T> {
-      const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
-      return locks?.request ? locks.request(REFRESH_LOCK_NAME, fn) : fn();
+      return hasWebLocks() ? navigator.locks.request(REFRESH_LOCK_NAME, fn) : fn();
+    }
+
+    let renewTimer: ReturnType<typeof setTimeout> | null = null;
+    /** The expiry the renewal timer last fired for, so a renewal that cannot move it is not repeated at once. */
+    let renewedFor = 0;
+
+    /**
+     * Arms the one renewal timer of this tab for when the stored access token enters the renewal
+     * window (plus up to {@link RENEW_JITTER_MS} without Web Locks), or for `retryInMs`. A request
+     * made after a timer that did not fire still renews first ({@link refreshIfNeeded}).
+     */
+    function armRenewal(retryInMs?: number, attempt = 0) {
+      if (renewTimer !== null) clearTimeout(renewTimer);
+      renewTimer = null;
+      if (!idleEnabled) return;
+      const expiry = getExpiry();
+      if (!getToken() || !getRefreshToken() || expiry <= 0 || (retryInMs === undefined && expiry === renewedFor)) return;
+      const delay = retryInMs ?? Math.max(0, expiry - RENEW_BEFORE_EXPIRY_MS - Date.now())
+        + (hasWebLocks() ? 0 : Math.random() * RENEW_JITTER_MS);
+      renewTimer = setTimeout(() => { renewTimer = null; void renewOnTimer(expiry, attempt); }, delay);
+    }
+
+    async function renewOnTimer(expiry: number, attempt: number) {
+      if (getExpiry() !== expiry || !inRefreshWindow()) { armRenewal(); return; }
+      renewedFor = expiry;
+      try {
+        await rotateDue();
+      } catch (e) {
+        if (e instanceof SessionRefreshError && attempt < RENEW_RETRY_DELAYS_MS.length) {
+          armRenewal(RENEW_RETRY_DELAYS_MS[attempt], attempt + 1);
+        }
+        return;
+      }
+      armRenewal();
     }
 
     /**
      * Rotates `intended` unless another tab already did (stored token changed or the access
      * token is fresh again; `force` skips the freshness check), reporting how long ago the user's
      * last input was as `idleMs`. Only 400/401/403 end the session; a 401 `SESSION_IDLE` first leaves the
-     * idle sign-out marker for the sign-in page and the other tabs. Anything else throws
+     * idle sign-out marker for the sign-in page and the other tabs, and a 401 `REFRESH_TOKEN_REUSE`
+     * (every session of the account ended) the reuse marker. Anything else throws
      * {@link SessionRefreshError} and leaves the shared tokens alone.
      */
     async function rotate(intended: string, force = false): Promise<string | null> {
@@ -267,7 +363,8 @@ export function createAuthClient(config: AuthClientConfig) {
         if (resp.ok) {
           const data = await bounded(resp.json()).catch(() => null);
           if (!data?.token || !data.expiresAt || !data.refreshToken) throw new SessionRefreshError(resp.status);
-          setTokens(data.token, data.expiresAt, data.refreshToken);
+          setTokens(data.token, data.expiresAt, data.refreshToken,
+            { idleTimeoutMinutes: typeof data.idleTimeoutMinutes === 'number' ? data.idleTimeoutMinutes : undefined });
           return data.token as string;
         }
 
@@ -276,6 +373,8 @@ export function createAuthClient(config: AuthClientConfig) {
             const refusal = await bounded(resp.json()).catch(() => null);
             if (refusal?.code === 'SESSION_IDLE') {
               markSignedOutIdle(browserStorage(), typeof refusal.idleMinutes === 'number' ? refusal.idleMinutes : null);
+            } else if (refusal?.code === REFRESH_TOKEN_REUSE_CODE) {
+              markSignedOutReuse(browserStorage());
             }
           }
           clearTokens();
@@ -288,19 +387,23 @@ export function createAuthClient(config: AuthClientConfig) {
       }
     }
 
+    /** Rotates the refresh token under the lock, joining a rotation already under way; throws as {@link rotate} does. */
+    function rotateDue(): Promise<string | null> {
+      if (!inflightRefresh) {
+        const intended = getRefreshToken();
+        if (!intended) return Promise.resolve(getToken());
+        inflightRefresh = withRefreshLock(() => rotateOnce(intended))
+          .finally(() => { inflightRefresh = null; });
+      }
+      return inflightRefresh;
+    }
+
     async function refreshIfNeeded(): Promise<string | null> {
       const token = getToken();
       if (!inRefreshWindow()) return token;
 
-      if (!inflightRefresh) {
-        const intended = getRefreshToken();
-        if (!intended) return token;
-        inflightRefresh = withRefreshLock(() => rotateOnce(intended))
-          .finally(() => { inflightRefresh = null; });
-      }
-
       try {
-        return await inflightRefresh;
+        return await rotateDue();
       } catch (e) {
         const current = getToken();
         if (current && getExpiry() > Date.now()) return current;
@@ -360,7 +463,7 @@ export function createAuthClient(config: AuthClientConfig) {
           expired.signal.addEventListener('abort', cancel);
           outer?.addEventListener('abort', cancel);
           if (outer?.aborted) ctl.abort();
-          return send<R>(path, { ...options, signal: ctl.signal }, getToken()).finally(() => {
+          return send<R>(path, { ...options, signal: ctl.signal }, getToken(), false).finally(() => {
             expired.signal.removeEventListener('abort', cancel);
             outer?.removeEventListener('abort', cancel);
           });
@@ -409,11 +512,44 @@ export function createAuthClient(config: AuthClientConfig) {
       else if (decision.kind === 'notice') globalToast('info', decision.notice);
     }
 
-    async function api<T = any>(path: string, options: ApiRequestOptions = {}): Promise<T> {
-      return send<T>(path, options, await refreshIfNeeded());
+    /** A step-up verification: the step-up token it returns is bound to the access token's jti. */
+    function isStepUpVerification(path: string): boolean {
+      return /\/verify-stepup\/(totp|webauthn|mtls)(\?|$)/.test(path);
     }
 
-    async function send<T>(path: string, options: ApiRequestOptions, token: string | null): Promise<T> {
+    /**
+     * The access token to send. Before a step-up verification the access token is renewed first,
+     * so the step-up token (at most 5 minutes) cannot outlive it: a renewal in the middle of a
+     * batch would make the rest of the batch fail.
+     */
+    async function tokenFor(path: string): Promise<string | null> {
+      if (!isStepUpVerification(path)) return refreshIfNeeded();
+      const token = await forceRefresh();
+      if (!token) throw new Error('No session refresh token; sign in again.');
+      return token;
+    }
+
+    /**
+     * The access token to retry with after the server refused `sent` with 401: the stored one when
+     * another tab has replaced it meanwhile, otherwise a forced renewal. Null when the session has
+     * ended; throws {@link SessionRefreshError} on a transient failure, the tokens kept.
+     */
+    async function tokenAfter401(sent: string | null): Promise<string | null> {
+      const current = getToken();
+      if (current && current !== sent) return current;
+      return forceRefresh();
+    }
+
+    async function api<T = any>(path: string, options: ApiRequestOptions = {}): Promise<T> {
+      return send<T>(path, options, await tokenFor(path), true);
+    }
+
+    /**
+     * Sends one request. A 401 (outside step-up verification) is tried once more after renewing the
+     * access token when `retry401` is set, since an access token can expire in flight; a second
+     * 401, or one that cannot be retried, ends the session here.
+     */
+    async function send<T>(path: string, options: ApiRequestOptions, token: string | null, retry401: boolean): Promise<T> {
       const headers: Record<string, string> = {
         ...(options.headers as Record<string, string> || {}),
       };
@@ -443,6 +579,10 @@ export function createAuthClient(config: AuthClientConfig) {
         // Don't redirect to login for step-up MFA verification failures — the modal
         // handles retries. The user's session is still valid; only the step-up code was wrong.
         const isStepUp = path.includes('/verify-stepup');
+        if (!isStepUp && retry401) {
+          const fresh = await tokenAfter401(token);
+          if (fresh) return send<T>(path, options, fresh, false);
+        }
         if (!isStepUp) {
           clearTokens();
           window.location.href = loginPath();
@@ -555,17 +695,22 @@ export function createAuthClient(config: AuthClientConfig) {
     ): Promise<Response> {
       await refreshIfNeeded();
 
-      const headers = buildAuthHeaders(options.headers as Record<string, string> | undefined);
-      // A FormData body sets its own multipart Content-Type, boundary included.
-      if (options.body && !headers['Content-Type'] && !(options.body instanceof FormData)) {
-        headers['Content-Type'] = 'application/json';
-      }
+      const fetchOnce = () => {
+        const headers = buildAuthHeaders(options.headers as Record<string, string> | undefined);
+        // A FormData body sets its own multipart Content-Type, boundary included.
+        if (options.body && !headers['Content-Type'] && !(options.body instanceof FormData)) {
+          headers['Content-Type'] = 'application/json';
+        }
+        return fetch(`${API_BASE}${path}`, {
+          ...options,
+          credentials: 'same-origin',
+          headers,
+        });
+      };
 
-      const resp = await fetch(`${API_BASE}${path}`, {
-        ...options,
-        credentials: 'same-origin',
-        headers,
-      });
+      const sent = getToken();
+      let resp = await fetchOnce();
+      if (resp.status === 401 && await tokenAfter401(sent)) resp = await fetchOnce();
 
       if (resp.status === 401) {
         clearTokens();
@@ -662,7 +807,8 @@ export function createAuthClient(config: AuthClientConfig) {
 
       // Only store tokens when a JWT is present
       if (data.token && data.expiresAt && data.refreshToken) {
-        setTokens(data.token, data.expiresAt, data.refreshToken);
+        setTokens(data.token, data.expiresAt, data.refreshToken,
+          { idleTimeoutMinutes: typeof data.idleTimeoutMinutes === 'number' ? data.idleTimeoutMinutes : null, signIn: true });
       }
 
       // Sync the MFA setup flag with the backend response
@@ -767,6 +913,120 @@ export function createAuthClient(config: AuthClientConfig) {
       window.location.href = loginPath();
     }
 
+    /**
+     * Ends this browser's session on the server (`POST /auth/session/end`, with a DPoP proof as
+     * the refresh sends): that refresh token only, and the access token while it is valid.
+     * Bounded by {@link REFRESH_TIMEOUT_MS}; a
+     * failure is ignored, since the session is cleared here either way and the server's own idle
+     * check ends it.
+     */
+    async function postSessionEnd(refreshToken: string): Promise<void> {
+      const abort = new AbortController();
+      const timer = setTimeout(() => abort.abort(), REFRESH_TIMEOUT_MS);
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        const token = getToken();
+        if (token && getExpiry() > Date.now()) headers['Authorization'] = `Bearer ${token}`;
+        // A session bound to this browser's key is ended only with a proof from it.
+        const proof = await createDpopProof('POST', `${API_BASE}/auth/session/end`);
+        if (proof) headers['DPoP'] = proof;
+        await fetch(`${API_BASE}/auth/session/end`, {
+          method: 'POST',
+          headers,
+          credentials: 'same-origin',
+          body: JSON.stringify({ refreshToken }),
+          signal: abort.signal,
+        });
+      } catch {
+        // Offline or refused: the tokens are cleared below regardless.
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    let ending: Promise<void> | null = null;
+
+    /**
+     * Ends this browser's session, once at a time: under the refresh lock, so no tab rotates the
+     * token meanwhile, and (for `idle`) only if the deadline has still passed when the lock is
+     * held, since input in another tab may have moved it. Then the server is told, the idle
+     * marker is left for the sign-in page and the other tabs (`idle` only), the tokens are cleared
+     * and the browser goes to sign-in. Never the account's other sessions, and not audited.
+     */
+    function endSession(reason: 'idle' | 'user'): Promise<void> {
+      ending ??= (async () => {
+        let ended = false;
+        try {
+          ended = await withRefreshLock(async () => {
+            if (reason === 'idle' && idle.check().phase !== 'expired') return false;
+            const refreshToken = getRefreshToken();
+            if (!refreshToken) return reason === 'user';
+            const minutes = readIdleTimeoutMinutes(browserStorage());
+            await postSessionEnd(refreshToken);
+            if (reason === 'idle') markSignedOutIdle(browserStorage(), minutes);
+            clearTokens();
+            return true;
+          });
+        } finally {
+          ending = null;
+        }
+        if (ended) window.location.href = loginPath();
+        else if (idleEnabled) idle.recompute();
+      })();
+      return ending;
+    }
+
+    /**
+     * "Stay signed in" on the idle warning, or any trusted input while it shows. Accepted only from
+     * a trusted event (script cannot keep a session alive) and only before the deadline: it
+     * records the input and renews the access token. Returns whether it was accepted.
+     */
+    function staySignedIn(event: { isTrusted?: boolean } | null | undefined): boolean {
+      if (event?.isTrusted !== true) return false;
+      if (idle.check().phase === 'expired' || !getRefreshToken()) return false;
+      activity.reset();
+      idle.recompute();
+      forceRefresh().catch(() => undefined);
+      return true;
+    }
+
+    const detach: (() => void)[] = [];
+    if (browser) {
+      // The sign-in pages record no input: it would count toward a session nobody is using.
+      if (basename !== '') detach.push(activity.attach(window));
+      const onStorage = (e: StorageEvent) => {
+        if (!idleEnabled) return;
+        if (isIdleSignOutEvent(e.key, e.newValue)) {
+          window.location.href = loginPath();
+          return;
+        }
+        if (IDLE_KEYS.includes(e.key)) idle.recompute();
+        if (e.key === 'expiresAt') armRenewal();
+      };
+      window.addEventListener('storage', onStorage);
+      detach.push(() => window.removeEventListener('storage', onStorage));
+    }
+    if (idleEnabled) {
+      const onShown = () => { idle.recompute(); };
+      window.addEventListener('pageshow', onShown);
+      detach.push(() => window.removeEventListener('pageshow', onShown));
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', onShown);
+        detach.push(() => document.removeEventListener('visibilitychange', onShown));
+      }
+      // Woken or reopened past the deadline: the session ends now.
+      idle.recompute();
+      armRenewal();
+    }
+
+    /** Stops this client's timers and listeners (tests, hot reload). */
+    function dispose() {
+      if (renewTimer !== null) clearTimeout(renewTimer);
+      renewTimer = null;
+      idle.dispose();
+      for (const undo of detach.splice(0)) undo();
+    }
+
     /// Checks whether an error indicates that step-up MFA is required.
     function isStepUpRequired(err: any): boolean {
       return err?.requiresStepUp === true;
@@ -852,7 +1112,7 @@ export function createAuthClient(config: AuthClientConfig) {
         forceRefresh,
         withSessionRefreshToken,
         storeAccessToken,
-        storeSession: setTokens,
+        storeSession,
         readCsrfCookie,
         api,
         apiGet,
@@ -870,5 +1130,13 @@ export function createAuthClient(config: AuthClientConfig) {
         apiPostWithMfa,
         apiPutWithMfa,
         apiDeleteWithMfa,
+        dispose,
+        /** The idle timer, for the warning dialog (components/IdleWarning). */
+        idle: {
+            state: (): IdleState => idle.state(),
+            subscribe: (listener: (state: IdleState) => void) => idle.subscribe(listener),
+            staySignedIn,
+            signOutNow: () => endSession('user'),
+        },
     };
 }

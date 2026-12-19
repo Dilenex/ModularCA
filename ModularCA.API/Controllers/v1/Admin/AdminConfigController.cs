@@ -137,7 +137,6 @@ public class AdminConfigController(
             },
             JWT = new
             {
-                _config.JWT.ExpirationMinutes,
                 _config.JWT.Issuer,
                 _config.JWT.Audience,
                 Secret = RedactSecret("JWT.Secret")

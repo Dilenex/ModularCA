@@ -16,12 +16,16 @@ import { FieldHint, inputClass, labelClass } from '@shared/components/forms';
 import { Drawer } from '@shared/components/Drawer';
 import { Capabilities, StepUpOps } from '@shared/generated';
 import AuditTable from './AuditTable';
+import { SERVICE_IDENTITY_COLUMN_SIZES, USERS_BLOCK_SETS } from '../pages/listPageLayout';
+import { TablePage } from '@shared/components/TablePage';
+import { tableAskWidth } from '@shared/tableTracks';
 
 /**
  * Service identities: accounts that hold permissions for a non-person caller, such as the
  * enrollment identity a Kerberos realm acts as, and that can never sign in. Each is confined to
  * the system, one space or one CA; the caller sees and manages only the scopes they administer,
- * and the groups offered are the ones inside that scope.
+ * and the groups offered are the ones inside that scope. `header` is the page's heading and tabs,
+ * laid out with the table card so they move with it.
  */
 export interface ServiceIdentity {
     id: string; username: string; displayName?: string | null; description?: string | null; isActive: boolean; createdAt: string;
@@ -46,7 +50,7 @@ const groupFits = (g: GroupOption, spaceId: string | null, caId: string | null) 
     return !caId && spaceId === g.spaceId;
 };
 
-const ServiceIdentitiesPanel: React.FC = () => {
+const ServiceIdentitiesPanel: React.FC<{ header?: React.ReactNode }> = ({ header }) => {
     const { requireStepUp } = useStepUp();
     const { showToast } = useToast();
     const { capabilities } = useAuth();
@@ -117,23 +121,26 @@ const ServiceIdentitiesPanel: React.FC = () => {
     const current = openId ? rows.find((r) => r.id === openId) ?? null : null;
 
     const columns: DataTableColumn<ServiceIdentity>[] = [
-        { key: 'username', header: 'Identity', defaultWidth: 200, minWidth: 140, exportValue: (r) => r.username, render: (r) => (
+        { key: 'username', header: 'Identity', ...SERVICE_IDENTITY_COLUMN_SIZES.username, exportValue: (r) => r.username, render: (r) => (
             <button type="button" onClick={() => setOpenId(r.id)} title="Open" className="data-mono text-ink hover:underline text-left">{r.username}</button>
         ) },
-        { key: 'displayName', header: 'Display name', defaultWidth: 180, exportValue: (r) => r.displayName || '', render: (r) => <span className="text-xs text-ink">{r.displayName || '-'}</span> },
-        { key: 'scope', header: 'Scope', defaultWidth: 200, exportValue: scopeLabel, render: (r) => <span className="text-xs text-ink-muted">{scopeLabel(r)}</span> },
-        { key: 'groups', header: 'Groups', defaultWidth: 260, truncate: false, exportValue: (r) => r.groups.map((g) => g.displayName || g.name).join(', '), render: (r) => (
+        { key: 'displayName', header: 'Display name', ...SERVICE_IDENTITY_COLUMN_SIZES.displayName, exportValue: (r) => r.displayName || '', render: (r) => <span className="text-xs text-ink">{r.displayName || '-'}</span> },
+        { key: 'scope', header: 'Scope', ...SERVICE_IDENTITY_COLUMN_SIZES.scope, exportValue: scopeLabel, render: (r) => <span className="text-xs text-ink-muted">{scopeLabel(r)}</span> },
+        { key: 'groups', header: 'Groups', ...SERVICE_IDENTITY_COLUMN_SIZES.groups, truncate: false, exportValue: (r) => r.groups.map((g) => g.displayName || g.name).join(', '), render: (r) => (
             <span className="flex flex-wrap gap-1">
                 {r.groups.length === 0 && <span className="text-xs text-warn">no groups: holds nothing</span>}
                 {r.groups.map((g) => <span key={g.groupId} className="px-1.5 py-0.5 text-[10px] rounded border border-line-strong text-ink">{g.displayName || g.name}</span>)}
             </span>
         ) },
-        { key: 'status', header: 'Status', defaultWidth: 100, truncate: false, exportValue: (r) => (r.isActive ? 'Active' : 'Disabled'), render: (r) => <StatusBadge status={r.isActive ? 'enabled' : 'disabled'} label={r.isActive ? 'Active' : 'Disabled'} /> },
-        { key: 'created', header: 'Created', dateTime: true, defaultWidth: 160, exportValue: (r) => r.createdAt, render: (r) => <span className="text-xs text-ink-muted">{fmt(r.createdAt)}</span> },
+        { key: 'status', header: 'Status', ...SERVICE_IDENTITY_COLUMN_SIZES.status, truncate: false, exportValue: (r) => (r.isActive ? 'Active' : 'Disabled'), render: (r) => <StatusBadge status={r.isActive ? 'enabled' : 'disabled'} label={r.isActive ? 'Active' : 'Disabled'} /> },
+        { key: 'created', header: 'Created', ...SERVICE_IDENTITY_COLUMN_SIZES.created, exportValue: (r) => r.createdAt, render: (r) => <span className="text-xs text-ink-muted">{fmt(r.createdAt)}</span> },
     ];
 
     return (
         <div className="space-y-3">
+            <TablePage blockSets={USERS_BLOCK_SETS} ask={tableAskWidth(columns, { open: true })} header={(<>
+            {header}
+            <div className="space-y-3">
             <p className="text-xs text-ink-muted max-w-3xl">
                 Accounts that hold permissions for something that is not a person: the identity a Kerberos realm acts as, an integration, a protocol credential. They have no password and can never sign in. Each is confined to the system, one space or one CA, and can only hold groups inside that scope. System groups are never available to them.
             </p>
@@ -182,8 +189,10 @@ const ServiceIdentitiesPanel: React.FC = () => {
                     </div>
                 </div>
             )}
-
+            </div>
+            </>)}>
             <DataTable<ServiceIdentity>
+                width="full"
                 onRowClick={(r) => setOpenId(r.id)}
                 tableId="service-identities"
                 toolbarAction={<NewButton what="service identity" open={creating} disabled={scopes.length === 0} onClick={() => setCreating((v) => !v)} />}
@@ -196,6 +205,7 @@ const ServiceIdentitiesPanel: React.FC = () => {
                 columns={columns}
                 exportFileName="service-identities"
             />
+            </TablePage>
             {current && <IdentityDrawer identity={current} groups={groups} groupsError={groupsError} onChanged={load} onClose={() => setOpenId(null)} />}
         </div>
     );

@@ -1,8 +1,10 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { DATE_TIME_WIDTH, SPACER_TRACK, columnGrows, columnTrack, defaultColumnWidth, growLimit, tableColumnTracks, type TrackColumn } from '@shared/tableTracks';
+import { DATE_TIME_WIDTH, FLEX_MIN_WIDTH, SPACER_TRACK, columnGrows, columnTrack, defaultColumnWidth, growLimit, tableAskWidth, tableColumnTracks, tableFitWidth, type TrackColumn } from '@shared/tableTracks';
 import { gridFloor, resolveGrid } from './gridArithmetic';
+import { X509_COLUMN_SIZES } from '@adminui/pages/certificatesLayout';
+import { ISSUED_COLUMN_SIZES, REVOKED_COLUMN_SIZES } from '@adminui/pages/certInventoryLayout';
 
 /**
  * Table columns pack left at their defaults so nothing scrolls on a 1920-wide screen. An unsized
@@ -178,19 +180,27 @@ describe('no table in the consoles has a flexible column', () => {
 describe('the recent-certificate tables are laid out as the certificates page is', () => {
     const source = (file: string) => readFileSync(fileURLToPath(new URL(`../../../../modularca.adminui/src/${file}`, import.meta.url)), 'utf8');
     const SUBJECT = "{ key: 'subject', header: 'Subject', defaultWidth: 280, minWidth: 160, sortable: true,";
-    // The serial shows its first 8 and last 4 digits (shortSerial), the whole value on hover: about 13 characters.
-    const SERIAL = "{ key: 'serial', header: 'Serial', defaultWidth: 130, grow: false,";
 
     it('the certificates page sets the subject at 280 with a floor of 160', () => {
+        // The widths are declared once, in certificatesLayout.ts, so the table card's ask follows them.
+        expect(X509_COLUMN_SIZES.subject).toEqual({ defaultWidth: 280, minWidth: 160 });
+        expect(X509_COLUMN_SIZES.serial).toEqual({ defaultWidth: 170 });
         const page = source('pages/Certificates.tsx');
-        expect(page).toContain(SUBJECT);
-        expect(page).toContain("{ key: 'serial', header: 'Serial', defaultWidth: 170, sortable: true,");
+        expect(page).toContain("{ key: 'subject', header: 'Subject', ...X509_COLUMN_SIZES.subject, sortable: true,");
+        expect(page).toContain("{ key: 'serial', header: 'Serial', ...X509_COLUMN_SIZES.serial, sortable: true,");
     });
 
     it('Certificate Inventory declares both of its tables the same way', () => {
         const page = source('pages/CertInventory.tsx');
-        expect(page.split(SUBJECT).length - 1).toBe(2);
-        expect(page.split(SERIAL).length - 1).toBe(2);
+        for (const sizes of ['ISSUED', 'REVOKED']) {
+            expect(page).toContain(`{ key: 'subject', header: 'Subject', ...${sizes}_COLUMN_SIZES.subject, sortable: true,`);
+            expect(page).toContain(`{ key: 'serial', header: 'Serial', ...${sizes}_COLUMN_SIZES.serial, exportValue:`);
+        }
+        for (const sizes of [ISSUED_COLUMN_SIZES, REVOKED_COLUMN_SIZES]) {
+            expect(sizes.subject).toEqual({ defaultWidth: 280, minWidth: 160 });
+            // The serial shows its first 8 and last 4 digits (shortSerial), the whole value on hover: about 13 characters.
+            expect(sizes.serial).toEqual({ defaultWidth: 130, grow: false });
+        }
         expect(page).not.toMatch(/key: 'subject'[^}]*flex: true/);
     });
 
@@ -210,5 +220,33 @@ describe('the recent-certificate tables are laid out as the certificates page is
         const tracks = tableColumnTracks(columns);
         expect(tracks[0]).toBe('minmax(280px, 448px)');
         expect(resolveGrid(['32px', ...tracks, SPACER_TRACK], 1000)[1]).toBeGreaterThanOrEqual(280);
+    });
+});
+
+describe('a table\'s ask as a Synergy card', () => {
+    const columns: (TrackColumn & { defaultHidden?: boolean })[] = [
+        { defaultWidth: 100 }, { defaultWidth: 280 }, { defaultWidth: 170 }, { defaultWidth: 110 }, { defaultWidth: 140, dateTime: true },
+    ];
+
+    it('takes every column at its default width, a growing one too, not its growth limit', () => {
+        // 100 + 280 + 170 + 110 + 190 (date and time) and the border.
+        expect(tableAskWidth(columns)).toBe(850 + 2);
+        expect(tableAskWidth(columns)).toBeLessThan(tableFitWidth(columns) + 2);
+    });
+
+    it('adds the open and tick columns', () => {
+        expect(tableAskWidth(columns, { open: true })).toBe(852 + 32);
+        expect(tableAskWidth(columns, { tick: true })).toBe(852 + 36);
+        expect(tableAskWidth(columns, { open: true, tick: true })).toBe(852 + 68);
+    });
+
+    it('counts a flexible column at its minimum, an unsized one at 120, and leaves out a column that starts hidden', () => {
+        expect(tableAskWidth([{ flex: true }, { flex: true, minWidth: 200 }, {}])).toBe(FLEX_MIN_WIDTH + 200 + 120 + 2);
+        expect(tableAskWidth([...columns, { defaultWidth: 400, defaultHidden: true }])).toBe(852);
+    });
+
+    it('is the Leaf Certificates table\'s 1,170 px', () => {
+        const certificates = [{ defaultWidth: 100 }, { defaultWidth: 280 }, { defaultWidth: 170 }, { defaultWidth: 200 }, { defaultWidth: 110 }, { defaultWidth: 240, dateTime: true }];
+        expect(tableAskWidth(certificates, { open: true, tick: true })).toBe(1170);
     });
 });

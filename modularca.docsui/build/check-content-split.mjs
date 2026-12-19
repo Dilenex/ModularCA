@@ -7,7 +7,8 @@
 //     styles, their source maps) holds documentation text.
 //
 // The last point is checked with sentences taken from the sources themselves: prose lines of the
-// pages and summaries of the API reference data, plus the navigation labels. They must be found
+// pages and summaries of the API reference data (generated JSON and any .ts data), plus the
+// navigation labels. They must be found
 // under content/ (which proves the check can see them in minified output) and nowhere else.
 //
 // The docs build runs this after every production build (see contentSplit.ts) and fails with it.
@@ -24,7 +25,8 @@ const AUDIENCES = ['administrator', 'operator', 'auditor', 'requester'];
 const KNOWN_STRINGS = [
     'For an administrator whose instance has just finished setup.',
     'For a person who requests and uses certificates and has no administrative role.',
-    'Describe every setting: where it is kept and when a change to it takes effect.',
+    // The API reference (generated JSON), by its hand-kept part, which does not change with the API.
+    'Readiness report: the overall status with the data of every health check.',
     'Quick Start: self-service',
     'Config Lifecycle',
     'Groups & Permissions',
@@ -66,6 +68,23 @@ function dataSentinels(source) {
     return found;
 }
 
+/** Summaries and descriptions of the generated API reference (JSON), at any depth. */
+function jsonSentinels(source) {
+    const found = [];
+    const visit = (value) => {
+        if (Array.isArray(value)) { for (const v of value) visit(v); return; }
+        if (!value || typeof value !== 'object') return;
+        for (const [key, v] of Object.entries(value)) {
+            if ((key === 'summary' || key === 'description') && typeof v === 'string') {
+                // A paragraph at most: the bundle keeps the text, but the check compares on one line.
+                for (const line of v.split('\n')) if (line.length >= MIN_SENTINEL) found.push(line);
+            } else visit(v);
+        }
+    };
+    visit(JSON.parse(source));
+    return found;
+}
+
 /** The navigation labels of the catalog that are more than one common word. */
 function catalogSentinels(source) {
     const found = [];
@@ -79,7 +98,7 @@ export function collectSentinels(project = PROJECT) {
     const sentinels = new Map(); // text -> source file
     const add = (file, texts) => { for (const t of texts) if (!sentinels.has(t)) sentinels.set(t, relative(project, file)); };
     for (const file of walk(join(project, 'src', 'pages'))) add(file, pageSentinels(read(file)));
-    for (const file of walk(join(project, 'src', 'data'))) add(file, dataSentinels(read(file)));
+    for (const file of walk(join(project, 'src', 'data'))) add(file, file.endsWith('.json') ? jsonSentinels(read(file)) : dataSentinels(read(file)));
     add(join(project, 'src', 'docs', 'catalog.ts'), catalogSentinels(read(join(project, 'src', 'docs', 'catalog.ts'))));
     return sentinels;
 }
@@ -150,8 +169,10 @@ export function checkContentSplit(dist, project = PROJECT) {
 
     let foundInContent = 0;
     for (const [text, source] of sentinels) {
-        // JSX escapes and JSON escapes: compare on the form a bundle holds.
-        const needles = [text, JSON.stringify(text).slice(1, -1)];
+        // JSX escapes and JSON escapes, and JSON held in a string (JSON.parse("...")): compare on
+        // the forms a bundle holds.
+        const escaped = JSON.stringify(text).slice(1, -1);
+        const needles = [text, escaped, JSON.stringify(escaped).slice(1, -1)];
         if (needles.some((n) => content.includes(n))) foundInContent++;
         for (const file of shell) {
             if (needles.some((n) => file.text.includes(n))) {

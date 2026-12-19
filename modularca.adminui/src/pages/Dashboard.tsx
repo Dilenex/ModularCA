@@ -41,17 +41,19 @@ import { HEADLINE_DOT, attentionItems, healthHeadline } from './systemHealthMode
 import { ATTENTION_DOT, ATTENTION_TEXT, dashboardHealthItems, emptyAttention } from './dashboardAttention';
 import { groupTileParts } from './groupScope';
 import {
-    MULTIPLE_ADMINISTRATORS_DISMISSAL_KEY, balanceColumns, collapseSystemRuns, countsLine, dashboardCards, databaseLine, multipleAdministratorsDismissal,
+    MULTIPLE_ADMINISTRATORS_DISMISSAL_KEY, collapseRepeatedRuns, countsLine, databaseLine, multipleAdministratorsDismissal,
     multipleAdministratorsNotice, overviewCas, readMultipleAdministratorsDismissal, showMultipleAdministratorsNotice, startHere,
     TILE_GATES, withoutServiceCertificates, type AdministratorsState, type MultipleAdministratorsDismissal,
 } from './dashboardModel';
 import { CEREMONIES_PATH } from './ceremonyLinks';
 import { actionPlainName } from './auditActionNames';
 import { dnDisplayName } from './listDisplay';
+import { RESERVED_ROWS, dashboardCards, reservedBodyPx, type DashboardTopId, type TileId } from './dashboardLayout';
+import { CardLayout, type CardLayoutCard } from '@shared/components/CardLayout';
+import { consoleDateTime } from '@shared/consoleDate';
 
 function formatDate(d: string | null) {
-    if (!d) return '-';
-    return new Date(d).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    return consoleDateTime(d) || '-';
 }
 
 function certStatus(cert: any): 'active' | 'revoked' | 'expired' {
@@ -59,9 +61,6 @@ function certStatus(cert: any): 'active' | 'revoked' | 'expired' {
     if (new Date(cert.notAfter) < new Date()) return 'expired';
     return 'active';
 }
-
-/** CAs listed on the dashboard card; the rest are one link away. */
-const CAS_SHOWN = 8;
 
 /// Parses a SAN list from either an array, JSON string, or null.
 function parseSansForReissue(raw: any): string[] | undefined {
@@ -87,7 +86,7 @@ const Dashboard: React.FC = () => {
     // (two spaces, a space and "all"); the CA id alone is null for all of those.
     const { scope, caId: scopeCaId, spaceId: scopeSpaceId, inScope, caQuery, allows } = useScope();
     const { loading: authLoading } = useAuth();
-    const { offerOf } = useTour();
+    const { offerOf, loadRecords } = useTour();
     // System Health is for system administrators; whoever may open it sees its lines here too.
     const canSeeHealth = !authLoading && allows(SYSTEM_ADMIN);
     // Links go only to pages the reader may open: an operator sees the CAs here but not Authorities.
@@ -416,63 +415,336 @@ const Dashboard: React.FC = () => {
 
     // The walkthrough button waits while the crash course is offered, so the page offers one tour at a time.
     const crashCourseOffered = offerOf(ADMIN_CRASH_COURSE) === 'offer';
+    // The offer is a card only while it is made; the tour records that decide it are read either way.
+    useEffect(() => { loadRecords(); }, [loadRecords]);
     const visibleCas = caLoading || caError ? null : overviewCas(caList);
     const firstSteps = startHere(
         { cas: visibleCas ? visibleCas.length : null, certificates: certStatsLoading || certStatsError || !summary ? null : summary.total },
         { createCa: allows(CA_MANAGE_SPACE), requestCertificate: allows(CERT_REQUEST), manageProtocols: allows(CA_MANAGE), manageUsers: allows(USER_MANAGE) },
     );
 
-    // The cards of the two columns, placed once the counts their heights are estimated from are in.
-    const cardNodes: Record<string, React.ReactNode> = {
-        cas: (
-                    <div data-tour="dashboard-cas" className="bg-raised border border-line rounded-lg overflow-hidden">
-                        <div className="flex items-center justify-between px-4 py-3 border-b border-line">
-                            <h3 className="text-sm font-semibold text-ink">CA Overview</h3>
-                            {canOpenAuthorities && (
-                                <button
-                                    onClick={() => navigate('/authorities/manage')}
-                                    className="text-xs text-accent-ink hover:underline transition-colors"
-                                >
-                                    View All
-                                </button>
-                            )}
-                        </div>
-                        <div>
-                            {caLoading && <div className="p-4 text-sm text-ink-muted text-center">Loading...</div>}
-                            {caError && <InlineNotice notice={caError} />}
-                            {visibleCas && visibleCas.length === 0 && (
-                                <div className="p-4 text-sm text-ink-muted text-center">No CAs configured</div>
-                            )}
-                            {visibleCas && visibleCas.slice(0, CAS_SHOWN).map((ca) => {
-                                const caKey = ca.id || ca.serialNumber || ca.certificateId;
-                                const isEnabled = ca.isEnabled !== false;
-                                const count = certsByCa[ca.id || ca.caId] ?? 0;
+    // More than one administrator: privileged-account changes by a non-super now need another's approval.
+    const multipleAdmins = showMultipleAdministratorsNotice(administrators, adminDismissal) ? multipleAdministratorsNotice(administrators) : null;
 
-                                return (
-                                    <div
-                                        key={caKey}
-                                        className="flex items-center justify-between px-4 py-3 border-b border-line last:border-b-0 hover:bg-hover bg-sunken transition-colors"
-                                    >
-                                        <div className="flex items-center gap-2 min-w-0">
-                                            <Tag label={ca.isRoot ? 'Root' : 'Sub'} />
-                                            <span className="text-sm text-ink truncate">{ca.name || ca.subjectDN}</span>
-                                        </div>
-                                        <div className="flex items-center gap-3 flex-shrink-0">
-                                            <span className="text-xs text-ink-muted">{count} cert{count !== 1 ? 's' : ''}</span>
-                                            <StatusBadge status={isEnabled ? 'enabled' : 'disabled'} label={isEnabled ? 'Enabled' : 'Disabled'} />
-                                        </div>
-                                    </div>
-                                );
-                            })}
-                            {visibleCas && visibleCas.length > CAS_SHOWN && (
-                                <div className="px-4 py-2 text-xs border-t border-line">
-                                    {canOpenAuthorities
-                                        ? <Link to="/authorities/manage" className="text-accent-ink hover:underline">{visibleCas.length - CAS_SHOWN} more</Link>
-                                        : <span className="text-ink-muted">{visibleCas.length - CAS_SHOWN} more</span>}
-                                </div>
-                            )}
+    const statLabelClass = 'text-xs font-semibold text-ink-muted uppercase tracking-wide';
+    const statValueClass = 'text-2xl font-bold text-ink mt-1';
+    // Every tile is one height (TILE_PX), whatever line it has under its number.
+    const statLinkClass = 'bg-raised border border-line rounded-lg p-4 block h-full min-h-[6.5rem] hover:bg-hover transition-colors';
+    const stat = (n: number | undefined) => (certStatsLoading ? '...' : certStatsError ? '-' : n ?? 0);
+    const loudText = (t: string) => (t === 'crit' || t === 'warn' ? toneTextClass(t) : 'text-ink');
+    const expiredTone = health.find((h) => h.key === 'expired')?.tone ?? 'neutral';
+    const expiringTone = summary && summary.inExpiryWarningNotReplaced > 0
+        ? (summary.inExpiryAlertNotReplaced > 0 ? 'crit' : 'warn')
+        : 'neutral';
+    const otherCounts = countsLine({
+        total: certStatsLoading || certStatsError ? null : summary?.total,
+        active: certStatsLoading || certStatsError ? null : summary?.active,
+        revoked: certStatsLoading || certStatsError ? null : summary?.revoked,
+        groups: groupsLoading || groupsError || !groupStats ? null : groupStats.total,
+    }).filter((c) => allows(c.gate));
+
+    // Every count as a tile of its own, each only for a viewer who may open the page it leads to:
+    // the three that lead somewhere to act first, then the others.
+    const tiles: { id: TileId; node: React.ReactNode }[] = [];
+    if (canSeeCertCounts) tiles.push(
+        {
+            id: 'tile-expiring', node: (
+                <Link to={expiringLink(false, !summary || summary.inExpiryWarningNotReplaced > 0)} className={statLinkClass}
+                    title="Certificates in their expiry warning, which each certificate's profile sets (by default when 30 % of its lifetime is left).">
+                    <div className={statLabelClass}>Expiring</div>
+                    <div className={`${statValueClass} ${loudText(expiringTone)}`}>{stat(summary?.inExpiryWarning)}</div>
+                    {summary && summary.inExpiryWarning > 0 && (
+                        <div className="text-xs text-ink-muted mt-0.5">
+                            {summary.inExpiryWarningNotReplaced} not replaced{summary.inExpiryAlert > 0 ? `, ${summary.inExpiryAlert} in alert` : ''}
                         </div>
+                    )}
+                </Link>
+            ),
+        },
+        {
+            id: 'tile-expired', node: (
+                <Link to="/certificates?status=expired" className={statLinkClass}
+                    title={summary ? `Replacement is checked for certificates that expired in the last ${summary.replacementWindowDays} days.` : undefined}>
+                    <div className={statLabelClass}>Expired</div>
+                    <div className={`${statValueClass} ${loudText(expiredTone)}`}>{stat(summary?.expired)}</div>
+                    {summary && summary.expired > 0 && (
+                        <div className="text-xs text-ink-muted mt-0.5">{summary.expiredNotReplaced} not replaced</div>
+                    )}
+                </Link>
+            ),
+        },
+    );
+    if (canSeeRequests) tiles.push({
+        id: 'tile-pending', node: (
+            <Link to="/certificates/requests" className={statLinkClass}>
+                <div className={statLabelClass}>Pending Requests</div>
+                <div className={statValueClass}>{pendingLoading ? '...' : pendingError ? '-' : pendingCount}</div>
+            </Link>
+        ),
+    });
+    for (const c of otherCounts) tiles.push({
+        id: `tile-${c.key}` as TileId, node: (
+            <Link to={c.to} className={statLinkClass}>
+                <div className={statLabelClass}>{c.label}</div>
+                <div className={statValueClass}>{(c.key === 'groups' ? groupsLoading : certStatsLoading) ? '...' : c.value ?? '-'}</div>
+            </Link>
+        ),
+    });
+
+    // Needs attention: what System Health lists (less what is listed here), the signer's journal,
+    // the CAs, then the certificates expired or expiring with no replacement. It holds four; the
+    // rest are a link away.
+    const entryClass = 'flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 min-h-[57px]';
+    const entries: { key: string; kind: 'system' | 'certificate'; node: React.ReactNode }[] = [
+        ...healthLines.map((item) => ({
+            key: `health-${item.key}`, kind: 'system' as const, node: (
+                <>
+                    <span className={`inline-block w-2 h-2 rounded-full flex-shrink-0 ${ATTENTION_DOT[item.tone]}`} aria-hidden="true" />
+                    <div className="min-w-0 flex-1">
+                        <div className={`text-sm font-medium ${ATTENTION_TEXT[item.tone]}`}>{item.text}</div>
+                        {item.detail && <div className="text-xs text-ink-muted">{item.detail}</div>}
                     </div>
+                    <Link to={item.to} className={actionButton}>{item.linkText}</Link>
+                </>
+            ),
+        })),
+        ...(journalItem ? [{
+            key: 'journal', kind: 'system' as const, node: (
+                <>
+                    <span className={`inline-block w-2 h-2 rounded-full flex-shrink-0 ${toneDotClass(journalItem.tone)}`} aria-hidden="true" />
+                    <div className="min-w-0 flex-1">
+                        <div className={`text-sm font-medium ${toneTextClass(journalItem.tone)}`}>{journalItem.title}</div>
+                        <div className="text-xs text-ink-muted">{journalItem.message}</div>
+                        {journalItem.details && (
+                            <ul className="mt-1 text-xs text-ink">
+                                {journalItem.details.map((line) => <li key={line}>{line}</li>)}
+                            </ul>
+                        )}
+                        {journalItem.links && (
+                            <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs">
+                                {journalItem.links.map((link) => canOpenCa
+                                    ? <Link key={link.to} to={link.to} className="text-accent-ink underline">{link.label}</Link>
+                                    : <span key={link.to} className="text-ink-muted">{link.label}</span>)}
+                            </div>
+                        )}
+                    </div>
+                    {canSeeHealth && <Link to="/health" className={actionButton}>System health</Link>}
+                </>
+            ),
+        }] : []),
+        ...caItems.map((item) => ({
+            key: `ca-${item.caId}`, kind: 'system' as const, node: (
+                <>
+                    <span className={`inline-block w-2 h-2 rounded-full flex-shrink-0 ${toneDotClass(item.tone)}`} aria-hidden="true" />
+                    <div className="min-w-0 flex-1">
+                        <div className={`text-sm font-medium ${toneTextClass(item.tone)}`}>{item.title}</div>
+                        <div className="text-xs text-ink-muted">{item.message}</div>
+                    </div>
+                    {canOpenCa && <Link to={item.to} className={actionButton}>Open CA</Link>}
+                </>
+            ),
+        })),
+        ...(certStatsLoading ? [] : attention).map((item) => {
+            const tone = attentionTone(item, now);
+            const channel = channelLabel(item.issuanceChannel);
+            return {
+                key: `certificate-${item.certificateId}`, kind: 'certificate' as const, node: (
+                    <>
+                        <span className={`inline-block w-2 h-2 rounded-full flex-shrink-0 ${toneDotClass(tone)}`} aria-hidden="true" />
+                        <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-baseline gap-x-2">
+                                <Link to={`/certificates/${item.serialNumber}`} className="text-sm text-ink font-medium truncate hover:underline">{item.commonName}</Link>
+                                <span className={`text-xs font-medium ${toneTextClass(tone)}`} title={consoleDateTime(item.notAfter)}>
+                                    {capitalize(expiryPhrase(item.notAfter, now))}
+                                </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-2 text-xs text-ink-muted">
+                                <span>{item.caLabel || item.caName || 'Unknown CA'}</span>
+                                {channel && <span className="px-1.5 py-px rounded-sm border border-line bg-sunken text-ink-muted">{channel}</span>}
+                                {item.renewalPending && <span>Renewal request pending</span>}
+                                {item.autoRenewal === true && !item.renewalPending && <span>Auto-renewal on</span>}
+                            </div>
+                        </div>
+                        <div className="flex items-center gap-2 flex-shrink-0">
+                            <Link to={`/certificates/${item.serialNumber}`} className={actionButton} title="Retire it from its page">View</Link>
+                            <button onClick={() => dismissWarning(item.serialNumber)} disabled={dismissingSerial === item.serialNumber}
+                                title="Silence this warning; the certificate can still be renewed" className={actionButton}>
+                                {dismissingSerial === item.serialNumber ? 'Dismissing…' : 'Dismiss'}
+                            </button>
+                            <button onClick={() => openReissueForSerial(item.serialNumber)} disabled={reissueLoadingId === item.serialNumber}
+                                className={actionButton}>
+                                {reissueLoadingId === item.serialNumber ? 'Loading...' : 'Reissue'}
+                            </button>
+                        </div>
+                    </>
+                ),
+            };
+        }),
+    ];
+    const shownEntries = entries.slice(0, RESERVED_ROWS.attention);
+    const hiddenEntries = entries.slice(RESERVED_ROWS.attention);
+    const hiddenSystem = hiddenEntries.filter((e) => e.kind === 'system').length;
+    const hiddenCertificates = hiddenEntries.filter((e) => e.kind === 'certificate').length + (summary ? Math.max(0, summary.attentionTotal - attention.length) : 0);
+    const hiddenCount = hiddenSystem + hiddenCertificates;
+    const checkingHealth = canSeeHealth && !healthReady;
+
+    const nodes: Record<string, React.ReactNode> = {
+        offer: <CrashCourseOffer tourId={ADMIN_CRASH_COURSE} />,
+        start: (
+            <section aria-label="Start here" className="bg-raised border border-line rounded-lg px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+                <div className="min-w-0">
+                    <h3 className="text-sm font-semibold text-ink">Start here</h3>
+                    <p className="text-xs text-ink-muted">{(visibleCas?.length ?? 0) === 0 ? 'There is no CA in this scope yet.' : 'No certificate has been issued in this scope yet.'}</p>
+                </div>
+                <span className="flex flex-wrap gap-2">
+                    {firstSteps.map((step, i) => (
+                        <Link key={step.key} to={step.to} className={i === 0 ? actionButtonPrimary : actionButton}>{step.label}</Link>
+                    ))}
+                </span>
+            </section>
+        ),
+        outgrown: administrators?.outgrown && (
+            <div className="bg-warn-soft border border-warn/40 rounded px-3 py-2 text-xs text-warn">
+                There are now {administrators.systemSuperCount} system super-administrators, but the instance is still set up for one:
+                {administrators.selfApprovalAllowed ? ' requesters in system-super may approve their own certificate requests' : ''}
+                {administrators.selfApprovalAllowed && !administrators.keyCeremonyRequired ? ', and' : ''}
+                {!administrators.keyCeremonyRequired ? ' key ceremonies are off' : ''}.
+                {administrators.selfApprovalAllowed && (
+                    <>{' '}<button type="button" onClick={() => navigate('/settings?tab=Security')} className="underline font-semibold hover:text-ink">Review in Settings</button></>
+                )}
+                {!administrators.keyCeremonyRequired && (
+                    <>{' '}<button type="button" onClick={() => navigate(INSTANCE_CEREMONY_SETTINGS_PATH)} className="underline font-semibold hover:text-ink">Review on Spaces Policy</button></>
+                )}
+            </div>
+        ),
+        administrators: multipleAdmins && (
+            <section aria-label={multipleAdmins.title} className="bg-info-soft border border-info/40 rounded px-3 py-2 flex items-center justify-between gap-3 flex-wrap">
+                <p className="text-sm text-ink max-w-3xl">
+                    <span className="font-semibold text-info">{multipleAdmins.title}.</span>{' '}{multipleAdmins.detail}
+                </p>
+                <span className="flex items-center gap-2 flex-shrink-0">
+                    <Link to={CEREMONIES_PATH} className={actionButton}>Ceremonies</Link>
+                    <button type="button" onClick={dismissMultipleAdmins} className={actionButton}>Dismiss</button>
+                </span>
+            </section>
+        ),
+        // System Health Indicators: the overall state and the database. Expiring and expired
+        // certificates are the tiles, so they are not repeated here.
+        health: (
+            <div data-tour="dashboard-health" className="bg-raised border border-line rounded-lg overflow-hidden">
+                <div className="px-4 py-3 border-b border-line">
+                    <h3 className="text-sm font-semibold text-ink">System Health</h3>
+                </div>
+                <div className="p-4 flex flex-wrap gap-4">
+                    {canSeeHealth && (
+                        <Link to="/health" className="flex items-center gap-2 rounded px-1 -mx-1 hover:bg-hover transition-colors" title="Open System Health">
+                            <span className={`inline-block w-2.5 h-2.5 rounded-full ${HEADLINE_DOT[systemHeadline.tone]}`} aria-hidden="true" />
+                            <span className="text-sm text-ink font-medium">Overall</span>
+                            <span className={`text-xs ${systemHeadline.tone === 'crit' || systemHeadline.tone === 'warn' ? toneTextClass(systemHeadline.tone) : 'text-ink-muted'}`}>{systemHeadline.text}</span>
+                        </Link>
+                    )}
+                    {certStatsError && (
+                        <div className="flex items-center gap-2">
+                            <span className="inline-block w-2.5 h-2.5 rounded-full bg-ink-faint" aria-hidden="true" />
+                            <span className="text-sm text-ink font-medium">Certificates</span>
+                            <span className="text-xs text-ink-muted">Not known: {certStatsError}</span>
+                        </div>
+                    )}
+                    {(database ? [database] : []).map((h) => {
+                        const body = (<>
+                            <span className={`inline-block w-2.5 h-2.5 rounded-full ${toneDotClass(h.tone)}`} aria-hidden="true" />
+                            <span className="text-sm text-ink font-medium">{h.label}</span>
+                            <span className={`text-xs ${h.tone === 'ok' || h.tone === 'neutral' ? 'text-ink-muted' : toneTextClass(h.tone)}`}>{h.detail}</span>
+                        </>);
+                        return h.to ? (
+                            <Link key={h.key} to={h.to} className="flex items-center gap-2 rounded px-1 -mx-1 hover:bg-hover transition-colors">{body}</Link>
+                        ) : (
+                            <div key={h.key} className="flex items-center gap-2">{body}</div>
+                        );
+                    })}
+                </div>
+            </div>
+        ),
+        attention: (
+            <div data-tour="dashboard-attention" className="bg-raised border border-line rounded-lg overflow-hidden flex flex-col">
+                <div className="flex items-center justify-between px-4 py-3 border-b border-line">
+                    <h3 className="text-sm font-semibold text-ink">Needs attention</h3>
+                    {hiddenCount > 0 && <span className="text-xs text-ink-muted">Showing {shownEntries.length} of {shownEntries.length + hiddenCount}</span>}
+                </div>
+                <div className="flex-1 flex flex-col" style={{ minHeight: reservedBodyPx('attention') }}>
+                    {checkingHealth && (
+                        <div className="px-4 py-2.5 border-b border-line text-xs text-ink-muted" role="status">Checking System Health...</div>
+                    )}
+                    {shownEntries.length > 0 && (
+                        <ul className="divide-y divide-line border-b border-line">
+                            {shownEntries.map((e) => <li key={e.key} className={entryClass}>{e.node}</li>)}
+                        </ul>
+                    )}
+                    {certStatsLoading && shownEntries.length < RESERVED_ROWS.attention && <div className="p-4 text-sm text-ink-muted text-center">Loading...</div>}
+                    {!certStatsLoading && summary && entries.length === 0 && (
+                        <div className="px-4 py-6 text-center">
+                            <div className="text-sm text-ink font-medium">{empty.title}</div>
+                            <div className="text-xs text-ink-muted mt-1">{empty.detail}</div>
+                        </div>
+                    )}
+                    {hiddenCount > 0 && (
+                        <div className="mt-auto px-4 py-2 border-t border-line text-xs flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                            <span className="text-ink-muted">{hiddenCount} more:</span>
+                            {canSeeHealth && hiddenSystem > 0 && <Link to="/health" className="text-accent-ink hover:underline">System Health</Link>}
+                            {hiddenCertificates > 0 && (<>
+                                <Link to="/certificates?status=expired&replaced=no" className="text-accent-ink hover:underline">Expired, not replaced</Link>
+                                <Link to={expiringLink()} className="text-accent-ink hover:underline">In expiry warning, not replaced</Link>
+                            </>)}
+                        </div>
+                    )}
+                </div>
+            </div>
+        ),
+        cas: (
+            <div data-tour="dashboard-cas" className="bg-raised border border-line rounded-lg overflow-hidden">
+                <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-line">
+                    <h3 className="text-sm font-semibold text-ink">CA Overview</h3>
+                    <span className="flex items-center gap-3">
+                        {visibleCas && visibleCas.length > RESERVED_ROWS.cas && <span className="text-xs text-ink-muted">Showing {RESERVED_ROWS.cas} of {visibleCas.length}</span>}
+                        {canOpenAuthorities && (
+                            <button
+                                onClick={() => navigate('/authorities/manage')}
+                                className="text-xs text-accent-ink hover:underline transition-colors"
+                            >
+                                View All
+                            </button>
+                        )}
+                    </span>
+                </div>
+                <div style={{ minHeight: reservedBodyPx('cas') }}>
+                    {caLoading && <div className="p-4 text-sm text-ink-muted text-center">Loading...</div>}
+                    {caError && <InlineNotice notice={caError} />}
+                    {visibleCas && visibleCas.length === 0 && (
+                        <div className="p-4 text-sm text-ink-muted text-center">No CAs configured</div>
+                    )}
+                    {visibleCas && visibleCas.slice(0, RESERVED_ROWS.cas).map((ca) => {
+                        const caKey = ca.id || ca.serialNumber || ca.certificateId;
+                        const isEnabled = ca.isEnabled !== false;
+                        const count = certsByCa[ca.id || ca.caId] ?? 0;
+
+                        return (
+                            <div
+                                key={caKey}
+                                className="flex items-center justify-between gap-3 px-4 h-11 border-b border-line hover:bg-hover transition-colors"
+                            >
+                                <div className="flex items-center gap-2 min-w-0">
+                                    <Tag label={ca.isRoot ? 'Root' : 'Sub'} />
+                                    <span className="text-sm text-ink truncate">{ca.name || ca.subjectDN}</span>
+                                </div>
+                                <div className="flex items-center gap-3 flex-shrink-0">
+                                    <span className="text-xs text-ink-muted">{count} cert{count !== 1 ? 's' : ''}</span>
+                                    <StatusBadge status={isEnabled ? 'enabled' : 'disabled'} label={isEnabled ? 'Enabled' : 'Disabled'} />
+                                </div>
+                            </div>
+                        );
+                    })}
+                </div>
+            </div>
         ),
         certificates: (
                     <DataCard
@@ -485,7 +757,8 @@ const Dashboard: React.FC = () => {
                         }}
                         keyExtractor={(c: any) => c.serialNumber || c.certificateId}
                         onViewAll={canOpenCertificates ? () => navigate('/certificates?status=all') : undefined}
-                        maxItems={5}
+                        maxItems={RESERVED_ROWS.certificates}
+                        reserveRows={RESERVED_ROWS.certificates}
                         emptyMessage="No certificates issued yet"
                         detailMode="modal"
                         modalTitle={(cert: any) => dnDisplayName(cert.subjectDN) || 'Certificate Details'}
@@ -542,19 +815,20 @@ const Dashboard: React.FC = () => {
         ),
         // The wrapper is what the dashboard walkthrough points at.
         activity: (
-                    <div data-tour="dashboard-activity">
+                    <div data-tour="dashboard-activity" className="grid">
                     <DataCard
                         key={`activity-${currentScope}`}
                         title="Recent Activity"
                         fetchData={async () => {
                             // Routine rows (successful scheduler, hub, backup-list and session-refresh rows) are left out, as Audit Logs does by default.
-                            // A run of identical system rows, such as those written at each start, shows as one row with a count.
+                            // A run of rows by one actor with one action, such as the "Keystore loaded" rows written at each start, shows as one row with a count.
                             const data = await apiGet<any>(`/api/v1/admin/audit?pageSize=25&excludeRoutine=true${caQuery(true)}`);
-                            return collapseSystemRuns<any>(data.items || []);
+                            return collapseRepeatedRuns<any>(data.items || []);
                         }}
                         keyExtractor={(log: any) => log.id}
                         onViewAll={canOpenAudit ? () => navigate('/audit') : undefined}
-                        maxItems={8}
+                        maxItems={RESERVED_ROWS.activity}
+                        reserveRows={RESERVED_ROWS.activity}
                         emptyMessage="No audit entries"
                         detailMode="modal"
                         modalTitle={(log: any) => (log.actionType ? actionPlainName(log.actionType) : 'Audit Entry')}
@@ -565,7 +839,7 @@ const Dashboard: React.FC = () => {
                                 <StatusBadge status={log.success ? 'active' : 'revoked'} label={log.success ? 'OK' : 'Failed'} />
                                 <span className="text-accent-ink">{log.actorUsername || 'system'}</span>
                                 <span className="text-ink-muted" title={log.actionType || undefined}>{log.actionType ? actionPlainName(log.actionType) : ''}</span>
-                                {log.repeatCount > 1 && <span className="text-ink-muted" title={`${log.repeatCount} identical rows in a row; the audit log keeps each`}>×{log.repeatCount}</span>}
+                                {log.repeatCount > 1 && <span className="text-ink-muted" title={`${log.repeatCount} rows in a row by this actor with this action; the audit log keeps each`}>×{log.repeatCount}</span>}
                             </div>
                         )}
                         renderDetail={(log: any) => (
@@ -606,7 +880,8 @@ const Dashboard: React.FC = () => {
                             });
                         }}
                         keyExtractor={(csr: any) => csr.requestId || csr.id}
-                        maxItems={5}
+                        maxItems={RESERVED_ROWS.requests}
+                        reserveRows={RESERVED_ROWS.requests}
                         emptyMessage="No pending requests"
                         detailMode="modal"
                         modalTitle={(csr: any) => csr.subjectName || 'CSR Details'}
@@ -631,280 +906,32 @@ const Dashboard: React.FC = () => {
                     />
         ),
     };
-    const bottomCards = caLoading || certStatsLoading || pendingLoading ? null : balanceColumns(dashboardCards({
-        cas: visibleCas?.length ?? 0,
-        casShown: CAS_SHOWN,
-        certificates: summary?.total ?? 0,
-        pendingRequests: pendingError ? 0 : pendingCount,
+
+    const tops: DashboardTopId[] = [];
+    if (crashCourseOffered) tops.push('offer');
+    if (firstSteps.length > 0) tops.push('start');
+    if (administrators?.outgrown) tops.push('outgrown');
+    if (multipleAdmins) tops.push('administrators');
+    if (canSeeHealth || database || certStatsError) tops.push('health');
+    for (const [i, t] of tiles.entries()) {
+        // The walkthrough's stop on the counters points at the first one.
+        nodes[t.id] = i === 0 ? <div data-tour="dashboard-stats" className="grid">{t.node}</div> : t.node;
+    }
+    const layoutCards: CardLayoutCard[] = dashboardCards({
+        tops,
+        tiles: tiles.map((t) => t.id),
         activity: canOpenAudit,
-    }));
-
-    // More than one administrator: privileged-account changes by a non-super now need another's approval.
-    const multipleAdmins = showMultipleAdministratorsNotice(administrators, adminDismissal) ? multipleAdministratorsNotice(administrators) : null;
-
-    const statCardClass = 'bg-raised border border-line rounded-lg p-4';
-    const statLabelClass = 'text-xs font-semibold text-ink-muted uppercase tracking-wide';
-    const statValueClass = 'text-2xl font-bold text-ink mt-1';
-    const statLinkClass = `${statCardClass} block hover:bg-hover transition-colors`;
-    const stat = (n: number | undefined) => (certStatsLoading ? '...' : certStatsError ? '-' : n ?? 0);
-    const loudText = (t: string) => (t === 'crit' || t === 'warn' ? toneTextClass(t) : 'text-ink');
-    const expiredTone = health.find((h) => h.key === 'expired')?.tone ?? 'neutral';
-    const expiringTone = summary && summary.inExpiryWarningNotReplaced > 0
-        ? (summary.inExpiryAlertNotReplaced > 0 ? 'crit' : 'warn')
-        : 'neutral';
-    const otherCounts = countsLine({
-        total: certStatsLoading || certStatsError ? null : summary?.total,
-        active: certStatsLoading || certStatsError ? null : summary?.active,
-        revoked: certStatsLoading || certStatsError ? null : summary?.revoked,
-        groups: groupsLoading || groupsError || !groupStats ? null : groupStats.total,
-    }).filter((c) => allows(c.gate));
+        requests: !pendingLoading && !pendingError && pendingCount > 0,
+    }).map((c) => ({ id: c.id, ask: c.ask, static: c.static, content: nodes[c.id] }));
 
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <TourHeading title="Dashboard" tourId={crashCourseOffered ? null : 'admin-dashboard'}>
-                <CrashCourseButton tourId={ADMIN_CRASH_COURSE} />
-            </TourHeading>
-
-            <CrashCourseOffer tourId={ADMIN_CRASH_COURSE} />
-
-            {firstSteps.length > 0 && (
-                <section aria-label="Start here" className="bg-raised border border-line rounded-lg px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-2">
-                    <div className="min-w-0">
-                        <h3 className="text-sm font-semibold text-ink">Start here</h3>
-                        <p className="text-xs text-ink-muted">{(visibleCas?.length ?? 0) === 0 ? 'There is no CA in this scope yet.' : 'No certificate has been issued in this scope yet.'}</p>
-                    </div>
-                    <span className="flex flex-wrap gap-2">
-                        {firstSteps.map((step, i) => (
-                            <Link key={step.key} to={step.to} className={i === 0 ? actionButtonPrimary : actionButton}>{step.label}</Link>
-                        ))}
-                    </span>
-                </section>
-            )}
-
-            {administrators?.outgrown && (
-                <div className="bg-warn-soft border border-warn/40 rounded px-3 py-2 text-xs text-warn">
-                    There are now {administrators.systemSuperCount} system super-administrators, but the instance is still set up for one:
-                    {administrators.selfApprovalAllowed ? ' requesters in system-super may approve their own certificate requests' : ''}
-                    {administrators.selfApprovalAllowed && !administrators.keyCeremonyRequired ? ', and' : ''}
-                    {!administrators.keyCeremonyRequired ? ' key ceremonies are off' : ''}.
-                    {administrators.selfApprovalAllowed && (
-                        <>{' '}<button type="button" onClick={() => navigate('/settings?tab=Security')} className="underline font-semibold hover:text-ink">Review in Settings</button></>
-                    )}
-                    {!administrators.keyCeremonyRequired && (
-                        <>{' '}<button type="button" onClick={() => navigate(INSTANCE_CEREMONY_SETTINGS_PATH)} className="underline font-semibold hover:text-ink">Review on Spaces Policy</button></>
-                    )}
-                </div>
-            )}
-
-            {multipleAdmins && (
-                <section aria-label={multipleAdmins.title} className="bg-info-soft border border-info/40 rounded px-3 py-2 flex items-center justify-between gap-3 flex-wrap">
-                    <p className="text-sm text-ink max-w-3xl">
-                        <span className="font-semibold text-info">{multipleAdmins.title}.</span>{' '}{multipleAdmins.detail}
-                    </p>
-                    <span className="flex items-center gap-2 flex-shrink-0">
-                        <Link to={CEREMONIES_PATH} className={actionButton}>Ceremonies</Link>
-                        <button type="button" onClick={dismissMultipleAdmins} className={actionButton}>Dismiss</button>
-                    </span>
-                </section>
-            )}
-
-            {/* System Health Indicators: the overall state and the database. Expiring and expired
-                certificates are the tiles below, so they are not repeated here. */}
-            {(canSeeHealth || database || certStatsError) && (
-            <div data-tour="dashboard-health" className="bg-raised border border-line rounded-lg overflow-hidden">
-                <div className="px-4 py-3 border-b border-line">
-                    <h3 className="text-sm font-semibold text-ink">System Health</h3>
-                </div>
-                <div className="p-4 flex flex-wrap gap-4">
-                    {canSeeHealth && (
-                        <Link to="/health" className="flex items-center gap-2 rounded px-1 -mx-1 hover:bg-hover transition-colors" title="Open System Health">
-                            <span className={`inline-block w-2.5 h-2.5 rounded-full ${HEADLINE_DOT[systemHeadline.tone]}`} aria-hidden="true" />
-                            <span className="text-sm text-ink font-medium">Overall</span>
-                            <span className={`text-xs ${systemHeadline.tone === 'crit' || systemHeadline.tone === 'warn' ? toneTextClass(systemHeadline.tone) : 'text-ink-muted'}`}>{systemHeadline.text}</span>
-                        </Link>
-                    )}
-                    {certStatsError && (
-                        <div className="flex items-center gap-2">
-                            <span className="inline-block w-2.5 h-2.5 rounded-full bg-ink-faint" aria-hidden="true" />
-                            <span className="text-sm text-ink font-medium">Certificates</span>
-                            <span className="text-xs text-ink-muted">Not known: {certStatsError}</span>
-                        </div>
-                    )}
-                    {(database ? [database] : []).map((h) => {
-                        const body = (<>
-                            <span className={`inline-block w-2.5 h-2.5 rounded-full ${toneDotClass(h.tone)}`} aria-hidden="true" />
-                            <span className="text-sm text-ink font-medium">{h.label}</span>
-                            <span className={`text-xs ${h.tone === 'ok' || h.tone === 'neutral' ? 'text-ink-muted' : toneTextClass(h.tone)}`}>{h.detail}</span>
-                        </>);
-                        return h.to ? (
-                            <Link key={h.key} to={h.to} className="flex items-center gap-2 rounded px-1 -mx-1 hover:bg-hover transition-colors">{body}</Link>
-                        ) : (
-                            <div key={h.key} className="flex items-center gap-2">{body}</div>
-                        );
-                    })}
-                </div>
-            </div>
-            )}
-
-            {/* Every count as a tile, each only for a viewer who may open the page it leads to: the
-                three that lead somewhere to act first, then the others. */}
-            {(canSeeCertCounts || canSeeRequests || otherCounts.length > 0) && (
-            <div data-tour="dashboard-stats">
-                <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-3">
-                    {canSeeCertCounts && (<>
-                    <Link to={expiringLink(false, !summary || summary.inExpiryWarningNotReplaced > 0)} className={statLinkClass}
-                        title="Certificates in their expiry warning, which each certificate's profile sets (by default when 30 % of its lifetime is left).">
-                        <div className={statLabelClass}>Expiring</div>
-                        <div className={`${statValueClass} ${loudText(expiringTone)}`}>{stat(summary?.inExpiryWarning)}</div>
-                        {summary && summary.inExpiryWarning > 0 && (
-                            <div className="text-xs text-ink-muted mt-0.5">
-                                {summary.inExpiryWarningNotReplaced} not replaced{summary.inExpiryAlert > 0 ? `, ${summary.inExpiryAlert} in alert` : ''}
-                            </div>
-                        )}
-                    </Link>
-                    <Link to="/certificates?status=expired" className={statLinkClass}
-                        title={summary ? `Replacement is checked for certificates that expired in the last ${summary.replacementWindowDays} days.` : undefined}>
-                        <div className={statLabelClass}>Expired</div>
-                        <div className={`${statValueClass} ${loudText(expiredTone)}`}>{stat(summary?.expired)}</div>
-                        {summary && summary.expired > 0 && (
-                            <div className="text-xs text-ink-muted mt-0.5">{summary.expiredNotReplaced} not replaced</div>
-                        )}
-                    </Link>
-                    </>)}
-                    {canSeeRequests && (
-                    <Link to="/certificates/requests" className={statLinkClass}>
-                        <div className={statLabelClass}>Pending Requests</div>
-                        <div className={statValueClass}>{pendingLoading ? '...' : pendingError ? '-' : pendingCount}</div>
-                    </Link>
-                    )}
-                    {otherCounts.map((c) => (
-                        <Link key={c.key} to={c.to} className={statLinkClass}>
-                            <div className={statLabelClass}>{c.label}</div>
-                            <div className={statValueClass}>{(c.key === 'groups' ? groupsLoading : certStatsLoading) ? '...' : c.value ?? '-'}</div>
-                        </Link>
-                    ))}
-                </div>
-            </div>
-            )}
-
-            {/* Needs attention: recently expired or soon expiring, with no replacement */}
-            <div data-tour="dashboard-attention" className="bg-raised border border-line rounded-lg overflow-hidden">
-                <div className="flex items-center justify-between px-4 py-3 border-b border-line">
-                    <h3 className="text-sm font-semibold text-ink">Needs attention</h3>
-                    {summary && summary.attentionTotal > attention.length && (
-                        <span className="text-xs text-ink-muted">Showing {attention.length} of {summary.attentionTotal}</span>
-                    )}
-                </div>
-                {healthLines.map((item) => (
-                    <div key={item.key} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 border-b border-line">
-                        <span className={`inline-block w-2 h-2 rounded-full flex-shrink-0 ${ATTENTION_DOT[item.tone]}`} aria-hidden="true" />
-                        <div className="min-w-0 flex-1">
-                            <div className={`text-sm font-medium ${ATTENTION_TEXT[item.tone]}`}>{item.text}</div>
-                            {item.detail && <div className="text-xs text-ink-muted">{item.detail}</div>}
-                        </div>
-                        <Link to={item.to} className={actionButton}>{item.linkText}</Link>
-                    </div>
-                ))}
-                {canSeeHealth && !healthReady && (
-                    <div className="px-4 py-2.5 border-b border-line text-xs text-ink-muted" role="status">Checking System Health...</div>
-                )}
-                {journalItem && (
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 border-b border-line">
-                        <span className={`inline-block w-2 h-2 rounded-full flex-shrink-0 ${toneDotClass(journalItem.tone)}`} aria-hidden="true" />
-                        <div className="min-w-0 flex-1">
-                            <div className={`text-sm font-medium ${toneTextClass(journalItem.tone)}`}>{journalItem.title}</div>
-                            <div className="text-xs text-ink-muted">{journalItem.message}</div>
-                            {journalItem.details && (
-                                <ul className="mt-1 text-xs text-ink">
-                                    {journalItem.details.map((line) => <li key={line}>{line}</li>)}
-                                </ul>
-                            )}
-                            {journalItem.links && (
-                                <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs">
-                                    {journalItem.links.map((link) => canOpenCa
-                                        ? <Link key={link.to} to={link.to} className="text-accent-ink underline">{link.label}</Link>
-                                        : <span key={link.to} className="text-ink-muted">{link.label}</span>)}
-                                </div>
-                            )}
-                        </div>
-                        {canSeeHealth && <Link to="/health" className={actionButton}>System health</Link>}
-                    </div>
-                )}
-                {caItems.map((item) => (
-                    <div key={item.caId} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 border-b border-line">
-                        <span className={`inline-block w-2 h-2 rounded-full flex-shrink-0 ${toneDotClass(item.tone)}`} aria-hidden="true" />
-                        <div className="min-w-0 flex-1">
-                            <div className={`text-sm font-medium ${toneTextClass(item.tone)}`}>{item.title}</div>
-                            <div className="text-xs text-ink-muted">{item.message}</div>
-                        </div>
-                        {canOpenCa && <Link to={item.to} className={actionButton}>Open CA</Link>}
-                    </div>
-                ))}
-                {certStatsLoading && <div className="p-4 text-sm text-ink-muted text-center">Loading...</div>}
-                {!certStatsLoading && summary && attention.length === 0 && !journalItem && caItems.length === 0 && healthLines.length === 0 && (
-                    <div className="px-4 py-6 text-center">
-                        <div className="text-sm text-ink font-medium">{empty.title}</div>
-                        <div className="text-xs text-ink-muted mt-1">{empty.detail}</div>
-                    </div>
-                )}
-                {!certStatsLoading && attention.length > 0 && (
-                    <ul className="divide-y divide-line max-h-96 overflow-y-auto">
-                        {attention.map((item) => {
-                            const tone = attentionTone(item, now);
-                            const channel = channelLabel(item.issuanceChannel);
-                            return (
-                                <li key={item.certificateId} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5">
-                                    <span className={`inline-block w-2 h-2 rounded-full flex-shrink-0 ${toneDotClass(tone)}`} aria-hidden="true" />
-                                    <div className="min-w-0 flex-1">
-                                        <div className="flex flex-wrap items-baseline gap-x-2">
-                                            <Link to={`/certificates/${item.serialNumber}`} className="text-sm text-ink font-medium truncate hover:underline">{item.commonName}</Link>
-                                            <span className={`text-xs font-medium ${toneTextClass(tone)}`} title={new Date(item.notAfter).toLocaleString()}>
-                                                {capitalize(expiryPhrase(item.notAfter, now))}
-                                            </span>
-                                        </div>
-                                        <div className="flex flex-wrap items-center gap-x-2 text-xs text-ink-muted">
-                                            <span>{item.caLabel || item.caName || 'Unknown CA'}</span>
-                                            {channel && <span className="px-1.5 py-px rounded-sm border border-line bg-sunken text-ink-muted">{channel}</span>}
-                                            {item.renewalPending && <span>Renewal request pending</span>}
-                                            {item.autoRenewal === true && !item.renewalPending && <span>Auto-renewal on</span>}
-                                        </div>
-                                    </div>
-                                    <div className="flex items-center gap-2 flex-shrink-0">
-                                        <Link to={`/certificates/${item.serialNumber}`} className={actionButton} title="Retire it from its page">View</Link>
-                                        <button onClick={() => dismissWarning(item.serialNumber)} disabled={dismissingSerial === item.serialNumber}
-                                            title="Silence this warning; the certificate can still be renewed" className={actionButton}>
-                                            {dismissingSerial === item.serialNumber ? 'Dismissing…' : 'Dismiss'}
-                                        </button>
-                                        <button onClick={() => openReissueForSerial(item.serialNumber)} disabled={reissueLoadingId === item.serialNumber}
-                                            className={actionButton}>
-                                            {reissueLoadingId === item.serialNumber ? 'Loading...' : 'Reissue'}
-                                        </button>
-                                    </div>
-                                </li>
-                            );
-                        })}
-                    </ul>
-                )}
-                {summary && summary.attentionTotal > attention.length && (
-                    <div className="px-4 py-2 border-t border-line text-xs">
-                        <Link to="/certificates?status=expired&replaced=no" className="text-accent-ink hover:underline">Expired, not replaced</Link>
-                        <span className="text-ink-muted"> · </span>
-                        <Link to={expiringLink()} className="text-accent-ink hover:underline">In expiry warning, not replaced</Link>
-                    </div>
-                )}
-            </div>
-
-            {/* Two columns of cards that end near each other: each card is as tall as its content,
-                and the columns are balanced on how many rows each lists. */}
-            {bottomCards && (
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-                    {bottomCards.map((column, i) => (
-                        <div key={i} className="space-y-6">
-                            {column.map((key) => <React.Fragment key={key}>{cardNodes[key]}</React.Fragment>)}
-                        </div>
-                    ))}
-                </div>
-            )}
+            {/* Every card states the width it asks for (dashboardLayout.ts) and the Synergy layout places it; the heading moves with the cards. */}
+            <CardLayout header={(
+                <TourHeading title="Dashboard" tourId={crashCourseOffered ? null : 'admin-dashboard'}>
+                    <CrashCourseButton tourId={ADMIN_CRASH_COURSE} />
+                </TourHeading>
+            )} cards={layoutCards} />
 
             {/* Shared Reissue Modal */}
             <CertificateReissueModal

@@ -1,15 +1,6 @@
 // Content unit "api-certificates-admin": one part of the API reference; its audiences are in ../docs/catalog.ts.
-import type { ApiEndpoint } from '../data/endpoints/types';
-import { adminCertificates } from '../data/endpoints/admin/ca-and-certs/certificates';
-import { adminIssuance } from '../data/endpoints/admin/ca-and-certs/issuance';
-import { adminRevocation } from '../data/endpoints/admin/ca-and-certs/revocation';
-import { adminBulkReissue } from '../data/endpoints/admin/ca-and-certs/bulk-reissue';
-import { adminCertPermissions } from '../data/endpoints/admin/identity/cert-permissions';
+// Generated from the API's OpenAPI document by scripts/generate-api-reference.mjs; do not edit the JSON.
+import type { ApiReferenceUnit } from '../components/apiReference';
+import unit from '../data/api-reference/api-certificates-admin.json';
 
-export const endpoints: ApiEndpoint[] = [
-    ...adminCertificates,
-    ...adminIssuance,
-    ...adminRevocation,
-    ...adminBulkReissue,
-    ...adminCertPermissions,
-];
+export const reference = unit as unknown as ApiReferenceUnit;

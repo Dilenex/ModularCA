@@ -21,6 +21,8 @@ import type { ValidityCeilingPreflight } from '@shared/generated';
 import { describeValidUntilLimit, toDateInputValue, validityCeilingUrl, validUntilLimit, validUntilNotAfter } from './validUntil';
 import { dnDisplayName } from './listDisplay';
 import { awaitsApproval, issuedCertificatePath, issuedCertificateStatus, mayDecide, mayIssueOrCancel } from './requestQueue';
+import { TablePage } from '@shared/components/TablePage';
+import { tableAskWidth } from '@shared/tableTracks';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -295,22 +297,22 @@ const CertificateRequests: React.FC = () => {
 
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <h1 className="text-xl font-semibold text-ink">Certificate Requests</h1>
-
-            {/* One tab per status, directly above the table; the strip scrolls within itself on a phone. */}
-            <div>
-            <div className="tab-strip mb-4" role="tablist" aria-label="Request status">
-                {STATUS_FILTERS.map((f) => (
-                    <button key={f} type="button" role="tab" aria-selected={statusFilter === f} onClick={() => setStatusFilter(f)}
-                        className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 ${statusFilter === f
-                            ? 'text-accent-ink border-accent'
-                            : 'text-ink-muted border-transparent hover:text-ink'}`}>
-                        {filterLabel(f)}
-                    </button>
-                ))}
-            </div>
-
+            {/* One table card, centered with the heading (TablePage). One tab per status, directly above the table; the strip scrolls within itself on a phone. */}
+            <TablePage header={<h1 className="text-xl font-semibold text-ink">Certificate Requests</h1>} ask={tableAskWidth(record.columns, { open: true, tick: true })}>
             <DataTable<any>
+                width="full"
+                above={(
+                    <div className="tab-strip" role="tablist" aria-label="Request status">
+                        {STATUS_FILTERS.map((f) => (
+                            <button key={f} type="button" role="tab" aria-selected={statusFilter === f} onClick={() => setStatusFilter(f)}
+                                className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 ${statusFilter === f
+                                    ? 'text-accent-ink border-accent'
+                                    : 'text-ink-muted border-transparent hover:text-ink'}`}>
+                                {filterLabel(f)}
+                            </button>
+                        ))}
+                    </div>
+                )}
                 tableId="certificate-requests"
                 title={`${filterLabel(statusFilter)} requests`}
                 rows={filtered}
@@ -330,7 +332,7 @@ const CertificateRequests: React.FC = () => {
                 ]}
                 exportFileName="certificate-requests"
             />
-            </div>
+            </TablePage>
 
             {/* Bulk approve / deny — one message for the whole batch */}
             {bulk && (

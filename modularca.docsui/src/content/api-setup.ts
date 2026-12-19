@@ -1,7 +1,6 @@
 // Content unit "api-setup": one part of the API reference; its audiences are in ../docs/catalog.ts.
-import type { ApiEndpoint } from '../data/endpoints/types';
-import { setup } from '../data/endpoints/setup';
+// Generated from the API's OpenAPI document by scripts/generate-api-reference.mjs; do not edit the JSON.
+import type { ApiReferenceUnit } from '../components/apiReference';
+import unit from '../data/api-reference/api-setup.json';
 
-export const endpoints: ApiEndpoint[] = [
-    ...setup,
-];
+export const reference = unit as unknown as ApiReferenceUnit;

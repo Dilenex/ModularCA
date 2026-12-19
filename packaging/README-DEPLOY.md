@@ -489,6 +489,18 @@ an empty application database:
    TLS Server and Client. A certificate profile's new default validity is empty after the
    upgrade, so no certificate is issued for longer than before; a new install sets 365 days on
    each built-in end-entity profile that allows it.
+11. **Access tokens last 7 minutes; the idle timeout is the one session setting.** The access
+   token's lifetime (`JWT.ExpirationMinutes`) is no longer a setting: a stored value is cleared at
+   the control role's first start, which logs "JWT.ExpirationMinutes is no longer a setting;
+   access tokens last 7 minutes.", and a leftover key in `config.yaml` is ignored. The console
+   renews the access token from minute 5 and signs out at the idle timeout itself, after a
+   one-minute warning, ending only that browser's session. The idle timeout's minimum is 5
+   minutes; a stored 1 to 4 is in force as 5 until it is saved again. A script that signs in with
+   a password gets 7-minute access tokens too: it refreshes before `expiresAt`, signs in again,
+   or uses an API key. Allow `POST /api/v1/auth/session/end` through any proxy rule that lists
+   the sign-in paths; it ends a session bound to a DPoP key only with a proof from that key. A
+   refresh answered again inside its 30-second second chance is logged at Information level
+   ("Refresh second chance granted").
 
 The changelog lists the rest.
 

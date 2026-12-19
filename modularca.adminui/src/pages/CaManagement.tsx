@@ -43,6 +43,10 @@ import { usePqcOnlyState } from '../hooks/usePqcOnlyState';
 import { publicBaseUrlProblem, publicBaseUrlWarning } from './serviceUrlRules';
 import { isInPqcOnly, pqcChainClassical, pqcOnlyN5, pqcOnlyW6 } from './pqcOnly';
 import { isPqcOnlyCaKey } from '@shared/pqcOnly';
+import { TablePage } from '@shared/components/TablePage';
+import { tableAskWidth } from '@shared/tableTracks';
+import type { CardSpec } from '@shared/cardLayout';
+import { CA_COLUMN_SIZES, authoritiesBlockSets } from './listPageLayout';
 
 /** The CA list's space column was keyed 'tenant' before 0.4.0; a stored layout carries over. Remove in 0.5. */
 const RENAMED_CA_COLUMNS = { tenant: 'space' };
@@ -114,8 +118,11 @@ const CaDrawer: React.FC<{ ca: any }> = ({ ca }) => {
     );
 };
 
-/** The X.509 tab of Authorities: the certificate authorities and the form for a new one. */
-const X509Authorities: React.FC = () => {
+/**
+ * The X.509 tab of Authorities: the certificate authorities and the form for a new one. `header`
+ * is the page's heading and tabs, laid out with the table card so they move with it.
+ */
+const X509Authorities: React.FC<{ header: React.ReactNode; blockSets: readonly CardSpec[][] }> = ({ header, blockSets }) => {
     const { requireStepUp } = useStepUp();
     const { showToast } = useToast();
 
@@ -410,18 +417,18 @@ const X509Authorities: React.FC = () => {
 
 
     const caColumns: DataTableColumn<any>[] = [
-        { key: 'type', header: 'Type', card: 'fact', defaultWidth: 130, truncate: false, exportValue: (ca) => caTypeBadge(ca).label, render: (ca) => { const b = caTypeBadge(ca); return <Tag label={b.label} />; } },
-        { key: 'name', header: 'Name', card: 'title', defaultWidth: 240, minWidth: 160, truncate: false, exportValue: (ca) => ca.name || ca.subjectDN, render: (ca) => <span className="text-ink truncate">{ca.name || ca.subjectDN}</span> },
-        { key: 'space', header: 'Space', defaultWidth: 140, exportValue: (ca) => (ca.spaceId ? ca.spaceName || '' : INSTANCE_CA_LABEL),
+        { key: 'type', header: 'Type', ...CA_COLUMN_SIZES.type, card: 'fact', truncate: false, exportValue: (ca) => caTypeBadge(ca).label, render: (ca) => { const b = caTypeBadge(ca); return <Tag label={b.label} />; } },
+        { key: 'name', header: 'Name', ...CA_COLUMN_SIZES.name, card: 'title', truncate: false, exportValue: (ca) => ca.name || ca.subjectDN, render: (ca) => <span className="text-ink truncate">{ca.name || ca.subjectDN}</span> },
+        { key: 'space', header: 'Space', ...CA_COLUMN_SIZES.space, exportValue: (ca) => (ca.spaceId ? ca.spaceName || '' : INSTANCE_CA_LABEL),
             render: (ca) => (ca.spaceId
                 ? <span className="text-xs text-ink-muted truncate">{ca.spaceName || '-'}</span>
                 : <span className="text-xs text-ink-faint truncate" title={INSTANCE_CA_TITLE}>{INSTANCE_CA_LABEL}</span>) },
-        { key: 'key', header: 'Key', defaultWidth: 170, exportValue: (ca) => algorithmDisplay(ca.keyAlgorithm) || '',
+        { key: 'key', header: 'Key', ...CA_COLUMN_SIZES.key, exportValue: (ca) => algorithmDisplay(ca.keyAlgorithm) || '',
             render: (ca) => <span className="text-xs text-ink-muted truncate" title={algorithmDisplay(ca.keyAlgorithm) || undefined}>{algorithmDisplay(ca.keyAlgorithm) || '-'}</span> },
         // Wire name is `isEnabled` (AdminCaController projects ca.IsEnabled). Reading `ca.enabled`
         // meant `undefined !== false` — every CA, including disabled ones, rendered as Enabled.
-        { key: 'status', header: 'Status', card: 'status', defaultWidth: 110, truncate: false, exportValue: (ca) => (ca.isEnabled ? 'Enabled' : 'Disabled'), render: (ca) => <StatusBadge status={ca.isEnabled ? 'enabled' : 'disabled'} label={ca.isEnabled ? 'Enabled' : 'Disabled'} /> },
-        { key: 'ocsp', header: 'OCSP', defaultWidth: 110, truncate: false,
+        { key: 'status', header: 'Status', ...CA_COLUMN_SIZES.status, card: 'status', truncate: false, exportValue: (ca) => (ca.isEnabled ? 'Enabled' : 'Disabled'), render: (ca) => <StatusBadge status={ca.isEnabled ? 'enabled' : 'disabled'} label={ca.isEnabled ? 'Enabled' : 'Disabled'} /> },
+        { key: 'ocsp', header: 'OCSP', ...CA_COLUMN_SIZES.ocsp, truncate: false,
             exportValue: (ca) => ocspStatus(ca.ocspResponder)?.label ?? '',
             render: (ca) => {
                 const s = ocspStatus(ca.ocspResponder);
@@ -429,13 +436,16 @@ const X509Authorities: React.FC = () => {
                     ? <span title={ocspBadgeTitle(ca) ?? undefined}><StatusBadge status={s.status} label={s.label} /></span>
                     : <span className="text-xs text-ink-muted">-</span>;
             } },
-        { key: 'children', header: 'Children', defaultWidth: 90, exportValue: (ca) => (ca.children?.length || 0), render: (ca) => <span className="text-xs text-ink-muted">{ca.children?.length || 0}</span> },
-        { key: 'expires', header: 'Expires', dateTime: true, card: 'fact', defaultWidth: 160, exportValue: (ca) => formatDate(ca.certificate?.notAfter || ca.notAfter),
+        { key: 'children', header: 'Children', ...CA_COLUMN_SIZES.children, exportValue: (ca) => (ca.children?.length || 0), render: (ca) => <span className="text-xs text-ink-muted">{ca.children?.length || 0}</span> },
+        { key: 'expires', header: 'Expires', ...CA_COLUMN_SIZES.expires, card: 'fact', exportValue: (ca) => formatDate(ca.certificate?.notAfter || ca.notAfter),
             render: (ca) => <span className="text-xs text-ink-muted" title={formatDate(ca.certificate?.notAfter || ca.notAfter)}>{listDate(ca.certificate?.notAfter || ca.notAfter)}</span> },
     ];
 
     return (
         <div className="space-y-4 sm:space-y-6">
+            {/* One table card, centered with the heading, the tabs and the form above it (TablePage). */}
+            <TablePage ask={tableAskWidth(caColumns, { open: true, tick: true })} blockSets={blockSets} header={(<>
+            {header}
             {canCreateCa && createExpanded && (
             <div className="bg-raised border border-line rounded-lg overflow-hidden">
                 <div className="px-4 py-3 flex items-center justify-between gap-2 bg-sunken">
@@ -648,10 +658,11 @@ const X509Authorities: React.FC = () => {
                     </div>
             </div>
             )}
-
-            {/* A plain wrapper for the crash course to point at; the table inside is laid out as before. */}
+            </>)}>
+            {/* A plain wrapper for the crash course to point at. */}
             <div data-tour="authorities-table">
             <DataTable<any>
+                width="full"
                 tableId="ca-list"
                 renamedColumns={RENAMED_CA_COLUMNS}
                 title="Certificate Authorities"
@@ -672,7 +683,7 @@ const X509Authorities: React.FC = () => {
                 detailPath={(ca) => `/authorities/manage/${encodeURIComponent(caKey(ca))}`}
             />
             </div>
-
+            </TablePage>
         </div>
     );
 };
@@ -686,12 +697,20 @@ const CaManagement: React.FC = () => {
     const { scope, allows } = useScope();
     const { capabilities } = useAuth();
     const { tabs, active, setActive } = useKindTabs({ x509: allows(CA_MANAGE_SPACE), ssh: canUseSshTab(capabilities, 'keys') });
-    return (
-        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
+    // Each tab lays the heading and tabs out with its table card, in one block for both tabs, so
+    // they keep their place when the tab changes.
+    const blockSets = authoritiesBlockSets({ x509: tabs.includes('X.509'), ssh: tabs.includes('SSH') });
+    const header = (
+        <>
             <h1 className="text-xl font-semibold text-ink">Authorities</h1>
             <KindTabStrip tabs={tabs} active={active} onChange={setActive} />
-            {active === 'X.509' && <X509Authorities />}
-            {active === 'SSH' && <SshCaKeysTab scope={scope} />}
+        </>
+    );
+    return (
+        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
+            {active === 'X.509' && <X509Authorities header={header} blockSets={blockSets} />}
+            {active === 'SSH' && <SshCaKeysTab scope={scope} header={header} blockSets={blockSets} />}
+            {active === null && header}
         </div>
     );
 };

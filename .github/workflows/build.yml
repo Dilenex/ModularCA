@@ -307,3 +307,11 @@ jobs:
         run: |
           dotnet restore ModularCA.API/ModularCA.API.csproj
           node scripts/generate-third-party-notices.mjs --check
+
+      # The documentation's API reference is generated from the OpenAPI document of the compiled
+      # API (tools/ModularCA.OpenApiExport builds it with no server and no database). This fails
+      # when the checked-in reference no longer matches the controllers, and when an operation is
+      # in no API reference unit or in two (modularca.docsui/build/api-reference-units.json).
+      - name: API reference is current
+        if: ${{ !cancelled() }}
+        run: node scripts/generate-api-reference.mjs --check

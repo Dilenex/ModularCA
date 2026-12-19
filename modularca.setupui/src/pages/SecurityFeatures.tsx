@@ -14,7 +14,6 @@ export interface SecurityData {
     enableMsae: boolean;
     maxFailedLoginAttempts: number;
     lockoutMinutes: number;
-    jwtExpirationMinutes: number;
     swaggerEnabled: boolean;
     webAuthnEnabled: boolean;
     backupEnabled: boolean;
@@ -218,20 +217,6 @@ const SecurityFeatures: React.FC<SecurityFeaturesProps> = ({ data, pqcOnly = fal
                             value={data.lockoutMinutes}
                             onChange={e => { const v = e.target.value.replace(/\D/g, ''); onChange({ ...data, lockoutMinutes: v === '' ? ('' as any) : parseInt(v) }); }}
                             onBlur={() => { if (!data.lockoutMinutes) onChange({ ...data, lockoutMinutes: 15 }); }}
-                            className="w-full px-3 py-2 bg-raised border border-line-strong rounded text-ink focus:outline-none focus:ring-2 focus:ring-accent focus:border-transparent"
-                        />
-                    </div>
-                    <div>
-                        <label htmlFor="jwtExpiration" className="block text-sm font-medium text-ink mb-1">
-                            JWT Lifetime (minutes)
-                        </label>
-                        <input
-                            id="jwtExpiration"
-                            type="text"
-                            inputMode="numeric"
-                            value={data.jwtExpirationMinutes}
-                            onChange={e => { const v = e.target.value.replace(/\D/g, ''); onChange({ ...data, jwtExpirationMinutes: v === '' ? ('' as any) : parseInt(v) }); }}
-                            onBlur={() => { if (!data.jwtExpirationMinutes) onChange({ ...data, jwtExpirationMinutes: 15 }); }}
                             className="w-full px-3 py-2 bg-raised border border-line-strong rounded text-ink focus:outline-none focus:ring-2 focus:ring-accent focus:border-transparent"
                         />
                     </div>

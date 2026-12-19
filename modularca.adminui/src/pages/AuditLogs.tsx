@@ -27,6 +27,10 @@ import { explainMsaeFailure, type MsaeAuditRow } from './msaeRefusals';
 import { actionPlainName, currentActionName } from './auditActionNames';
 import { useAuth } from '../context/AuthContext';
 import { Capabilities } from '@shared/generated';
+import { TablePage } from '@shared/components/TablePage';
+import { tableAskWidth } from '@shared/tableTracks';
+import { AUDIT_GENERAL_COLUMN_SIZES, AUDIT_NETWORK_COLUMN_SIZES, AUDIT_PROTOCOL_COLUMN_SIZES, AUDIT_TABS, auditTabAsk } from './listPageLayout';
+import { tablePageCards } from '@shared/cardLayout';
 
 /** A timestamp in the browser's time zone to the second, with UTC on hover. */
 export const Timestamp: React.FC<{ value: string | null | undefined; className?: string }> = ({ value, className = '' }) => (
@@ -50,7 +54,9 @@ function formatIdentifiers(raw: any): string {
     return s;
 }
 
-const TABS = ['General', 'EST', 'SCEP', 'CMP', 'ACME', 'MSAE', 'Network'] as const;
+const TABS = AUDIT_TABS;
+/** Every tab's table card, for the one block the page keeps on every tab. */
+const AUDIT_BLOCK_SETS = TABS.map((t) => tablePageCards(auditTabAsk(t)));
 export type Tab = typeof TABS[number];
 
 /** The tab as the page names it; the URL keeps `tab=Network` so older links still open it. */
@@ -91,17 +97,17 @@ const ActorCell: React.FC<{ log: any; canOpenUsers?: boolean }> = ({ log, canOpe
 /// </summary>
 export function buildColumns(tab: Tab, opts: { canOpenUsers?: boolean } = {}): DataTableColumn<any>[] {
     const cat = tabCategory(tab);
-    const timeCol: DataTableColumn<any> = { key: 'timestamp', header: 'Timestamp', dateTime: true, card: 'fact', defaultWidth: 190, minWidth: 160, sortable: tab === 'General', sortValue: (l) => (l.timestamp ? new Date(l.timestamp) : null), exportValue: (l) => (l.timestamp ? new Date(l.timestamp).toISOString() : ''), render: (l) => <Timestamp value={l.timestamp} className="text-xs text-ink-muted" /> };
+    const timeCol: DataTableColumn<any> = { key: 'timestamp', header: 'Timestamp', card: 'fact', ...AUDIT_GENERAL_COLUMN_SIZES.timestamp, sortable: tab === 'General', sortValue: (l) => (l.timestamp ? new Date(l.timestamp) : null), exportValue: (l) => (l.timestamp ? new Date(l.timestamp).toISOString() : ''), render: (l) => <Timestamp value={l.timestamp} className="text-xs text-ink-muted" /> };
 
     if (cat === 'network') {
         return [
             timeCol,
-            { key: 'status', header: 'Status', card: 'status', defaultWidth: 100, truncate: false, exportValue: (l) => (l.blocked ? 'BLOCKED' : String(l.statusCode ?? '')), render: networkBadge },
-            { key: 'sourceIp', header: 'Source IP', card: 'fact', defaultWidth: 130, exportValue: (l) => l.sourceIp || '', render: (l) => <span className={`data-mono ${l.blocked ? 'text-crit' : 'text-ink'}`}>{l.sourceIp}</span> },
-            { key: 'method', header: 'Method', defaultWidth: 90, exportValue: (l) => l.httpMethod || '', render: (l) => <span className="text-xs text-ink-muted font-medium">{l.httpMethod}</span> },
-            { key: 'path', header: 'Request Path', card: 'title', defaultWidth: 220, exportValue: (l) => l.requestPath || '', render: (l) => <span className="text-xs text-ink-muted truncate">{l.requestPath}</span> },
-            { key: 'protocol', header: 'Protocol', defaultWidth: 100, truncate: false, exportValue: (l) => l.protocol || '', render: (l) => l.protocol ? <Tag label={l.protocol} /> : <span className="text-xs text-ink-muted">-</span> },
-            { key: 'caLabel', header: 'CA', defaultWidth: 120, exportValue: (l) => l.caLabel || '', render: (l) => <span className="text-xs text-ink-muted truncate">{l.caLabel || '-'}</span> },
+            { key: 'status', header: 'Status', card: 'status', ...AUDIT_NETWORK_COLUMN_SIZES.status, truncate: false, exportValue: (l) => (l.blocked ? 'BLOCKED' : String(l.statusCode ?? '')), render: networkBadge },
+            { key: 'sourceIp', header: 'Source IP', card: 'fact', ...AUDIT_NETWORK_COLUMN_SIZES.sourceIp, exportValue: (l) => l.sourceIp || '', render: (l) => <span className={`data-mono ${l.blocked ? 'text-crit' : 'text-ink'}`}>{l.sourceIp}</span> },
+            { key: 'method', header: 'Method', ...AUDIT_NETWORK_COLUMN_SIZES.method, exportValue: (l) => l.httpMethod || '', render: (l) => <span className="text-xs text-ink-muted font-medium">{l.httpMethod}</span> },
+            { key: 'path', header: 'Request Path', card: 'title', ...AUDIT_NETWORK_COLUMN_SIZES.path, exportValue: (l) => l.requestPath || '', render: (l) => <span className="text-xs text-ink-muted truncate">{l.requestPath}</span> },
+            { key: 'protocol', header: 'Protocol', ...AUDIT_NETWORK_COLUMN_SIZES.protocol, truncate: false, exportValue: (l) => l.protocol || '', render: (l) => l.protocol ? <Tag label={l.protocol} /> : <span className="text-xs text-ink-muted">-</span> },
+            { key: 'caLabel', header: 'CA', ...AUDIT_NETWORK_COLUMN_SIZES.caLabel, exportValue: (l) => l.caLabel || '', render: (l) => <span className="text-xs text-ink-muted truncate">{l.caLabel || '-'}</span> },
         ];
     }
 
@@ -109,21 +115,21 @@ export function buildColumns(tab: Tab, opts: { canOpenUsers?: boolean } = {}): D
         // ACME identifies subjects by domain (identifiers), not Subject DN — which is empty
         // for everything but issuance. Swap in an Identifiers column so ACME rows are legible.
         const subjectOrIdentifiers: DataTableColumn<any> = tab === 'ACME'
-            ? { key: 'identifiers', header: 'Identifiers', card: 'fact', defaultWidth: 240, exportValue: (l) => formatIdentifiers(l.identifiers) || l.subjectDN || '', render: (l) => { const v = formatIdentifiers(l.identifiers) || l.subjectDN; return <span className="text-xs text-ink-muted truncate">{v || '-'}</span>; } }
-            : { key: 'subjectDN', header: 'Subject DN', card: 'fact', defaultWidth: 220, exportValue: (l) => l.subjectDN || '', render: (l) => <span className="text-xs text-ink-muted truncate">{l.subjectDN || '-'}</span> };
+            ? { key: 'identifiers', header: 'Identifiers', card: 'fact', ...AUDIT_PROTOCOL_COLUMN_SIZES.identifiers, exportValue: (l) => formatIdentifiers(l.identifiers) || l.subjectDN || '', render: (l) => { const v = formatIdentifiers(l.identifiers) || l.subjectDN; return <span className="text-xs text-ink-muted truncate">{v || '-'}</span>; } }
+            : { key: 'subjectDN', header: 'Subject DN', card: 'fact', ...AUDIT_PROTOCOL_COLUMN_SIZES.subjectDN, exportValue: (l) => l.subjectDN || '', render: (l) => <span className="text-xs text-ink-muted truncate">{l.subjectDN || '-'}</span> };
         return [
             timeCol,
-            { key: 'status', header: 'Status', card: 'status', defaultWidth: 90, truncate: false, exportValue: (l) => (l.success ? 'OK' : 'FAIL'), render: okFailBadge },
-            { key: 'operation', header: 'Operation', card: 'title', defaultWidth: 170, exportValue: (l) => l.operation || l.messageType || '', render: (l) => <span className="text-xs text-ink">{l.operation || l.messageType || '-'}</span> },
+            { key: 'status', header: 'Status', card: 'status', ...AUDIT_PROTOCOL_COLUMN_SIZES.status, truncate: false, exportValue: (l) => (l.success ? 'OK' : 'FAIL'), render: okFailBadge },
+            { key: 'operation', header: 'Operation', card: 'title', ...AUDIT_PROTOCOL_COLUMN_SIZES.operation, exportValue: (l) => l.operation || l.messageType || '', render: (l) => <span className="text-xs text-ink">{l.operation || l.messageType || '-'}</span> },
             subjectOrIdentifiers,
-            { key: 'serial', header: 'Serial', defaultWidth: 140, exportValue: (l) => l.certificateSerial || '', render: (l) => <span className="data-mono text-ink-muted truncate">{l.certificateSerial || '-'}</span> },
-            { key: 'caLabel', header: 'CA', defaultWidth: 120, exportValue: (l) => l.caLabel || '', render: (l) => <span className="text-xs text-ink-muted truncate">{l.caLabel || '-'}</span> },
+            { key: 'serial', header: 'Serial', ...AUDIT_PROTOCOL_COLUMN_SIZES.serial, exportValue: (l) => l.certificateSerial || '', render: (l) => <span className="data-mono text-ink-muted truncate">{l.certificateSerial || '-'}</span> },
+            { key: 'caLabel', header: 'CA', ...AUDIT_PROTOCOL_COLUMN_SIZES.caLabel, exportValue: (l) => l.caLabel || '', render: (l) => <span className="text-xs text-ink-muted truncate">{l.caLabel || '-'}</span> },
             ...(tab === 'MSAE' ? [
-                { key: 'callerPrincipal', header: 'Caller', defaultWidth: 220, exportValue: (l: any) => l.callerPrincipal || '', render: (l: any) => <span className="data-mono text-ink-muted truncate">{l.callerPrincipal || '-'}</span> },
-                { key: 'realm', header: 'Realm', defaultWidth: 180, exportValue: (l: any) => l.realm || '', render: (l: any) => <span className="data-mono text-ink-muted truncate">{l.realm || '-'}</span> },
-                { key: 'authMethod', header: 'Auth', defaultWidth: 110, exportValue: (l: any) => l.authMethod || '', render: (l: any) => <span className="text-xs text-ink-muted">{l.authMethod || '-'}</span> },
+                { key: 'callerPrincipal', header: 'Caller', ...AUDIT_PROTOCOL_COLUMN_SIZES.callerPrincipal, exportValue: (l: any) => l.callerPrincipal || '', render: (l: any) => <span className="data-mono text-ink-muted truncate">{l.callerPrincipal || '-'}</span> },
+                { key: 'realm', header: 'Realm', ...AUDIT_PROTOCOL_COLUMN_SIZES.realm, exportValue: (l: any) => l.realm || '', render: (l: any) => <span className="data-mono text-ink-muted truncate">{l.realm || '-'}</span> },
+                { key: 'authMethod', header: 'Auth', ...AUDIT_PROTOCOL_COLUMN_SIZES.authMethod, exportValue: (l: any) => l.authMethod || '', render: (l: any) => <span className="text-xs text-ink-muted">{l.authMethod || '-'}</span> },
                 // The refusal in one phrase; the drawer and the detail page carry the explanation and the fix.
-                { key: 'why', header: 'Why', headerTitle: 'What the refusal means. Open the row for the explanation and the fix.', defaultWidth: 210, exportValue: (l: any) => explainMsaeFailure(l)?.title || '', render: (l: any) => {
+                { key: 'why', header: 'Why', headerTitle: 'What the refusal means. Open the row for the explanation and the fix.', ...AUDIT_PROTOCOL_COLUMN_SIZES.why, exportValue: (l: any) => explainMsaeFailure(l)?.title || '', render: (l: any) => {
                     const why = explainMsaeFailure(l);
                     return why
                         ? <span title={why.explanation} className="text-xs text-warn truncate">{why.title}</span>
@@ -136,16 +142,16 @@ export function buildColumns(tab: Tab, opts: { canOpenUsers?: boolean } = {}): D
     // general (app)
     return [
         timeCol,
-        { key: 'success', header: 'Status', card: 'status', defaultWidth: 90, truncate: false, sortable: true, exportValue: (l) => (l.success ? 'OK' : 'FAIL'), render: okFailBadge },
-        { key: 'actorUsername', header: 'Actor', card: 'fact', defaultWidth: 150, sortable: true, exportValue: (l) => actorView(l).label, render: (l) => <ActorCell log={l} canOpenUsers={opts.canOpenUsers} /> },
-        { key: 'actionType', header: 'Action', card: 'title', defaultWidth: 280, sortable: true, exportValue: (l) => l.actionType || '', render: (l) => (
+        { key: 'success', header: 'Status', card: 'status', ...AUDIT_GENERAL_COLUMN_SIZES.success, truncate: false, sortable: true, exportValue: (l) => (l.success ? 'OK' : 'FAIL'), render: okFailBadge },
+        { key: 'actorUsername', header: 'Actor', card: 'fact', ...AUDIT_GENERAL_COLUMN_SIZES.actorUsername, sortable: true, exportValue: (l) => actorView(l).label, render: (l) => <ActorCell log={l} canOpenUsers={opts.canOpenUsers} /> },
+        { key: 'actionType', header: 'Action', card: 'title', ...AUDIT_GENERAL_COLUMN_SIZES.actionType, sortable: true, exportValue: (l) => l.actionType || '', render: (l) => (
             <span className="text-xs truncate" title={l.actionType}>
                 <span className="text-ink">{actionPlainName(l.actionType || '')}</span>{' '}
                 <span className="data-mono text-[11px] text-ink-muted">{l.actionType}</span>
             </span>
         ) },
-        { key: 'target', header: 'Target', defaultWidth: 240, exportValue: (l) => targetText(l), render: (l) => <span className="text-xs text-ink-muted truncate" title={targetText(l) || undefined}>{targetDisplay(l)}</span> },
-        { key: 'sourceIp', header: 'Source IP', defaultWidth: 130, exportValue: (l) => l.sourceIp || '', render: (l) => <span className="data-mono text-ink-muted">{l.sourceIp || '-'}</span> },
+        { key: 'target', header: 'Target', ...AUDIT_GENERAL_COLUMN_SIZES.target, exportValue: (l) => targetText(l), render: (l) => <span className="text-xs text-ink-muted truncate" title={targetText(l) || undefined}>{targetDisplay(l)}</span> },
+        { key: 'sourceIp', header: 'Source IP', ...AUDIT_GENERAL_COLUMN_SIZES.sourceIp, exportValue: (l) => l.sourceIp || '', render: (l) => <span className="data-mono text-ink-muted">{l.sourceIp || '-'}</span> },
     ];
 }
 
@@ -417,6 +423,9 @@ const AuditLogs: React.FC = () => {
 
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
+            {/* One table card, centered with the heading, the integrity line and the tabs above it (TablePage),
+                in one block for every tab, so none of them moves when the tab changes. */}
+            <TablePage ask={tableAskWidth(columns, { open: true, tick: true })} blockSets={AUDIT_BLOCK_SETS} header={(<>
             <h1 className="text-xl font-semibold text-ink">Audit Logs</h1>
 
             <IntegrityLine />
@@ -436,130 +445,134 @@ const AuditLogs: React.FC = () => {
                     </button>
                 ))}
             </div>
-
-            {/* Filters. Range, Action and User are in the bar; the rest under More filters. The CA is
-                offered only while the scope does not already name one; the action, outcome, user and
-                target filters exist on the General log only. */}
-            <FilterBar>
-                <FilterField label="Range">
-                    <div className="flex items-center gap-1" role="group" aria-label="Quick ranges">
-                        {QUICK_RANGES.map((r) => (
-                            <button key={r.key} type="button" aria-pressed={quick === r.key}
-                                onClick={() => setQ({ from: quickRangeFrom(r.key, new Date()), to: '' })}
-                                className={`px-2 py-1.5 text-xs rounded border transition-colors ${quick === r.key ? 'border-accent text-accent-ink bg-raised' : 'border-line-strong text-ink-muted bg-raised hover:bg-hover hover:text-ink'}`}>
-                                {r.label}
-                            </button>
-                        ))}
-                    </div>
-                </FilterField>
-                {general && (
-                    <>
-                        <FilterField label="Action">
-                            <ActionPicker value={filterActionType} names={knownActionTypes} onChange={(name) => setQ({ actionType: name })} />
-                        </FilterField>
-                        <FilterField label="User">
-                            <input type="text" value={filterUser} maxLength={255} onChange={(e) => setFilterUser(e.target.value)} placeholder="Part of a username"
-                                title="Matches part of the actor's username, in any case." className={`${filterControlClass} w-40`} />
-                        </FilterField>
-                    </>
-                )}
-                <button type="button" onClick={() => setMoreOpen((v) => !v)} aria-expanded={moreOpen}
-                    className="px-3 py-2 text-sm rounded border transition-colors bg-raised text-ink border-line-strong hover:bg-hover">
-                    {moreFiltersLabel(moreOpen, moreCount)}
-                </button>
-                {anyFilter && (
-                    <button
-                        onClick={() => { setFilterUser(''); setFilterSerial(''); setFilterTarget(''); setQ({ from: '', to: '', caId: scopeCaId ?? '', actionType: '', user: '', outcome: '', serial: '', target: '' }); }}
-                        className="px-3 py-2 text-sm text-ink-muted hover:text-ink transition-colors"
-                    >
-                        Clear filters
-                    </button>
-                )}
-            </FilterBar>
-
-            {moreOpen && (
-                <div className="bg-raised border border-line rounded-lg p-4">
-                    <FilterBar>
-                        {!scopeLocked && (
-                            <FilterField label="CA">
-                                <select value={filterCaId} onChange={(e) => setQ({ caId: e.target.value })} className={filterControlClass}>
-                                    <option value="">All CAs</option>
-                                    {authorities.map((ca) => (
-                                        <option key={ca.id} value={ca.id}>{ca.label || ca.commonName || ca.id}</option>
+            </>)}>
+            <DataTable<any>
+                width="full"
+                above={(
+                    <div className="space-y-4 sm:space-y-6">
+                        {/* Filters. Range, Action and User are in the bar; the rest under More filters. The CA is
+                            offered only while the scope does not already name one; the action, outcome, user and
+                            target filters exist on the General log only. */}
+                        <FilterBar>
+                            <FilterField label="Range">
+                                <div className="flex items-center gap-1" role="group" aria-label="Quick ranges">
+                                    {QUICK_RANGES.map((r) => (
+                                        <button key={r.key} type="button" aria-pressed={quick === r.key}
+                                            onClick={() => setQ({ from: quickRangeFrom(r.key, new Date()), to: '' })}
+                                            className={`px-2 py-1.5 text-xs rounded border transition-colors ${quick === r.key ? 'border-accent text-accent-ink bg-raised' : 'border-line-strong text-ink-muted bg-raised hover:bg-hover hover:text-ink'}`}>
+                                            {r.label}
+                                        </button>
                                     ))}
-                                </select>
+                                </div>
                             </FilterField>
-                        )}
-                        <FilterField label="From">
-                            <input type="datetime-local" value={toInputValue(dateFrom, 'from')} onChange={(e) => setQ({ from: e.target.value })} className={filterControlClass}
-                                title="Your browser's time zone. A time to the minute includes that whole minute." />
-                        </FilterField>
-                        <FilterField label="To">
-                            <input type="datetime-local" value={toInputValue(dateTo, 'to')} onChange={(e) => setQ({ to: e.target.value })} className={filterControlClass}
-                                title="Your browser's time zone. The minute shown is included; leave empty for up to now." />
-                        </FilterField>
-                        {general && (
-                            <>
-                                <FilterField label="Outcome">
-                                    <select value={q.outcome} onChange={(e) => setQ({ outcome: e.target.value })} className={filterControlClass}>
-                                        <option value="">Any</option>
-                                        <option value="ok">OK</option>
-                                        <option value="failed">Failed</option>
-                                    </select>
-                                </FilterField>
-                                <FilterField label="Target contains">
-                                    <input type="text" value={filterTarget} maxLength={255} onChange={(e) => setFilterTarget(e.target.value)} placeholder="Id, serial or type"
-                                        title="Matches part of the target's id or type, in any case. A serial is found with or without separators."
-                                        className={`${filterControlClass} w-44 data-mono`} />
-                                </FilterField>
-                                <FilterField label="Revoked serial">
-                                    <input type="text" value={filterSerial} onChange={(e) => setFilterSerial(e.target.value)} placeholder="Hex serial"
-                                        title="Finds the records that restored a revocation from the signer's journal or recorded a serial without its certificate, also where one record carries many serials."
-                                        className={`${filterControlClass} w-44 data-mono`} />
-                                </FilterField>
-                                <FilterField label="View">
-                                    <label className="inline-flex items-center gap-2 py-1.5 text-sm text-ink cursor-pointer select-none"
-                                        title="Leaves out successful scheduler, hub, backup-list and session-refresh rows. A failure is never hidden, and nothing is removed from the log.">
-                                        <input type="checkbox" checked={viewPrefs.hideRoutine} onChange={(e) => setViewPrefs({ ...viewPrefs, hideRoutine: e.target.checked })}
-                                            className="h-3.5 w-3.5 rounded border-line-strong accent-accent" />
-                                        Hide routine
-                                    </label>
-                                </FilterField>
-                            </>
-                        )}
-                    </FilterBar>
-                </div>
-            )}
-
-            {general && (leaveOutRoutine || askedForRoutineAction || anyFilter) && (
-                <div className="space-y-1">
-                    {leaveOutRoutine && (
-                        <FieldHint tone="info">
-                            {routineHidden != null && routineHidden > 0
-                                ? `${routineHidden.toLocaleString('en-US')} routine row${routineHidden === 1 ? '' : 's'} hidden: successful scheduler, hub, backup-list and session-refresh rows. They stay recorded; Export everything includes them.`
-                                : 'Hide routine is on: successful scheduler, hub, backup-list and session-refresh rows are left out. None match these filters now.'}
-                            {' '}
-                            <button type="button" onClick={() => setViewPrefs({ ...viewPrefs, hideRoutine: false })} className="underline hover:text-ink">Show them</button>.
-                            {can(Capabilities.SystemManage) && (
+                            {general && (
                                 <>
-                                    {' '}View only; request recording is set in{' '}
-                                    <Link to="/settings?tab=Logging" className="underline hover:text-ink">Settings, Logging, Request audit</Link>.
+                                    <FilterField label="Action">
+                                        <ActionPicker value={filterActionType} names={knownActionTypes} onChange={(name) => setQ({ actionType: name })} />
+                                    </FilterField>
+                                    <FilterField label="User">
+                                        <input type="text" value={filterUser} maxLength={255} onChange={(e) => setFilterUser(e.target.value)} placeholder="Part of a username"
+                                            title="Matches part of the actor's username, in any case." className={`${filterControlClass} w-40`} />
+                                    </FilterField>
                                 </>
                             )}
-                        </FieldHint>
-                    )}
-                    {askedForRoutineAction && (
-                        <FieldHint tone="info">Routine rows are shown because the Action filter asks for {filterActionType}, which is one of the routine actions.</FieldHint>
-                    )}
-                    {anyFilter && (
-                        <FieldHint>Filters narrow this view and Export CSV. Export everything ignores them and takes every General row this scope can see.</FieldHint>
-                    )}
-                </div>
-            )}
+                            <button type="button" onClick={() => setMoreOpen((v) => !v)} aria-expanded={moreOpen}
+                                className="px-3 py-2 text-sm rounded border transition-colors bg-raised text-ink border-line-strong hover:bg-hover">
+                                {moreFiltersLabel(moreOpen, moreCount)}
+                            </button>
+                            {anyFilter && (
+                                <button
+                                    onClick={() => { setFilterUser(''); setFilterSerial(''); setFilterTarget(''); setQ({ from: '', to: '', caId: scopeCaId ?? '', actionType: '', user: '', outcome: '', serial: '', target: '' }); }}
+                                    className="px-3 py-2 text-sm text-ink-muted hover:text-ink transition-colors"
+                                >
+                                    Clear filters
+                                </button>
+                            )}
+                        </FilterBar>
 
-            <SavedViews tableId="audit" current={currentView} onApply={applyView} />
+                        {moreOpen && (
+                            <div className="bg-raised border border-line rounded-lg p-4">
+                                <FilterBar>
+                                    {!scopeLocked && (
+                                        <FilterField label="CA">
+                                            <select value={filterCaId} onChange={(e) => setQ({ caId: e.target.value })} className={filterControlClass}>
+                                                <option value="">All CAs</option>
+                                                {authorities.map((ca) => (
+                                                    <option key={ca.id} value={ca.id}>{ca.label || ca.commonName || ca.id}</option>
+                                                ))}
+                                            </select>
+                                        </FilterField>
+                                    )}
+                                    <FilterField label="From">
+                                        <input type="datetime-local" value={toInputValue(dateFrom, 'from')} onChange={(e) => setQ({ from: e.target.value })} className={filterControlClass}
+                                            title="Your browser's time zone. A time to the minute includes that whole minute." />
+                                    </FilterField>
+                                    <FilterField label="To">
+                                        <input type="datetime-local" value={toInputValue(dateTo, 'to')} onChange={(e) => setQ({ to: e.target.value })} className={filterControlClass}
+                                            title="Your browser's time zone. The minute shown is included; leave empty for up to now." />
+                                    </FilterField>
+                                    {general && (
+                                        <>
+                                            <FilterField label="Outcome">
+                                                <select value={q.outcome} onChange={(e) => setQ({ outcome: e.target.value })} className={filterControlClass}>
+                                                    <option value="">Any</option>
+                                                    <option value="ok">OK</option>
+                                                    <option value="failed">Failed</option>
+                                                </select>
+                                            </FilterField>
+                                            <FilterField label="Target contains">
+                                                <input type="text" value={filterTarget} maxLength={255} onChange={(e) => setFilterTarget(e.target.value)} placeholder="Id, serial or type"
+                                                    title="Matches part of the target's id or type, in any case. A serial is found with or without separators."
+                                                    className={`${filterControlClass} w-44 data-mono`} />
+                                            </FilterField>
+                                            <FilterField label="Revoked serial">
+                                                <input type="text" value={filterSerial} onChange={(e) => setFilterSerial(e.target.value)} placeholder="Hex serial"
+                                                    title="Finds the records that restored a revocation from the signer's journal or recorded a serial without its certificate, also where one record carries many serials."
+                                                    className={`${filterControlClass} w-44 data-mono`} />
+                                            </FilterField>
+                                            <FilterField label="View">
+                                                <label className="inline-flex items-center gap-2 py-1.5 text-sm text-ink cursor-pointer select-none"
+                                                    title="Leaves out successful scheduler, hub, backup-list and session-refresh rows. A failure is never hidden, and nothing is removed from the log.">
+                                                    <input type="checkbox" checked={viewPrefs.hideRoutine} onChange={(e) => setViewPrefs({ ...viewPrefs, hideRoutine: e.target.checked })}
+                                                        className="h-3.5 w-3.5 rounded border-line-strong accent-accent" />
+                                                    Hide routine
+                                                </label>
+                                            </FilterField>
+                                        </>
+                                    )}
+                                </FilterBar>
+                            </div>
+                        )}
 
-            <DataTable<any>
+                        {general && (leaveOutRoutine || askedForRoutineAction || anyFilter) && (
+                            <div className="space-y-1">
+                                {leaveOutRoutine && (
+                                    <FieldHint tone="info">
+                                        {routineHidden != null && routineHidden > 0
+                                            ? `${routineHidden.toLocaleString('en-US')} routine row${routineHidden === 1 ? '' : 's'} hidden: successful scheduler, hub, backup-list and session-refresh rows. They stay recorded; Export everything includes them.`
+                                            : 'Hide routine is on: successful scheduler, hub, backup-list and session-refresh rows are left out. None match these filters now.'}
+                                        {' '}
+                                        <button type="button" onClick={() => setViewPrefs({ ...viewPrefs, hideRoutine: false })} className="underline hover:text-ink">Show them</button>.
+                                        {can(Capabilities.SystemManage) && (
+                                            <>
+                                                {' '}View only; request recording is set in{' '}
+                                                <Link to="/settings?tab=Logging" className="underline hover:text-ink">Settings, Logging, Request audit</Link>.
+                                            </>
+                                        )}
+                                    </FieldHint>
+                                )}
+                                {askedForRoutineAction && (
+                                    <FieldHint tone="info">Routine rows are shown because the Action filter asks for {filterActionType}, which is one of the routine actions.</FieldHint>
+                                )}
+                                {anyFilter && (
+                                    <FieldHint>Filters narrow this view and Export CSV. Export everything ignores them and takes every General row this scope can see.</FieldHint>
+                                )}
+                            </div>
+                        )}
+
+                        <SavedViews tableId="audit" current={currentView} onApply={applyView} />
+                    </div>
+                )}
                 key={activeTab}
                 tableId={`audit-${activeTab.toLowerCase()}`}
                 title={`${tabLabel(activeTab)} Audit Logs`}
@@ -599,7 +612,7 @@ const AuditLogs: React.FC = () => {
                 pageSizeOptions={PAGE_SIZES}
                 onPageSizeChange={(n) => setQ({ pageSize: String(n), page: '1' })}
             />
-
+            </TablePage>
         </div>
     );
 };

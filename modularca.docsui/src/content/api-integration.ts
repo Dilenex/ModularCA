@@ -1,15 +1,6 @@
 // Content unit "api-integration": one part of the API reference; its audiences are in ../docs/catalog.ts.
-import type { ApiEndpoint } from '../data/endpoints/types';
-import { adminLdapPublisherPolicy } from '../data/endpoints/admin/policy/ldap-publisher';
-import { adminNotifications } from '../data/endpoints/admin/policy/notifications';
-import { adminLdap } from '../data/endpoints/admin/config/ldap';
-import { adminLdapPublishers } from '../data/endpoints/admin/config/ldap-publishers';
-import { integration } from '../data/endpoints/integration';
+// Generated from the API's OpenAPI document by scripts/generate-api-reference.mjs; do not edit the JSON.
+import type { ApiReferenceUnit } from '../components/apiReference';
+import unit from '../data/api-reference/api-integration.json';
 
-export const endpoints: ApiEndpoint[] = [
-    ...adminLdapPublisherPolicy,
-    ...adminNotifications,
-    ...adminLdap,
-    ...adminLdapPublishers,
-    ...integration,
-];
+export const reference = unit as unknown as ApiReferenceUnit;

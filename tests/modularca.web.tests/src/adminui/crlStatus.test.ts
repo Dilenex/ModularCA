@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { crlDeltaText, crlFindings, crlLastRun, crlNextRunText, crlRowName, crlSchedulePath, crlTableDate, disableMessage, intervalPreset, overlapText, toTimeSpan } from '@adminui/pages/crlStatus';
 import { listDate } from '@adminui/pages/listDisplay';
 import { publicBaseUrlProblem, publicBaseUrlWarning } from '@adminui/pages/serviceUrlRules';
+import { CRL_COLUMN_SIZES } from '@adminui/pages/distributionLayout';
 
 const now = new Date('2026-12-16T12:00:00Z');
 const row = (over: Record<string, unknown> = {}): any => ({
@@ -154,7 +155,8 @@ describe('the CRL tab of CA Distribution', () => {
         // The table's frame fits its columns itself; the tab carries no width of its own.
         expect(page).not.toContain('max-w-[80rem]');
         const columns = page.slice(page.indexOf('const columns: DataTableColumn<CaCrlRow>[]'), page.indexOf('const bulkActions'));
-        expect(columns.match(/grow: false/g)).toHaveLength(9);
+        expect(columns.match(/\.\.\.CRL_COLUMN_SIZES\./g)).toHaveLength(9);
+        expect(Object.values(CRL_COLUMN_SIZES).every((c) => c.grow === false)).toBe(true);
         expect(page).toContain("{ label: 'Turn On',");
         expect(page).toContain("{ label: 'Turn Off',");
         expect(page).toContain('if (!on) { setConfirmDisable([row]); return; }');

@@ -14,6 +14,10 @@ import { StepUpOps } from '@shared/generated';
 import { FieldHint, ToggleField, inputClass, labelClass } from '@shared/components/forms';
 import { actionButton } from '@shared/components/actionButtons';
 import { listDate } from './listDisplay';
+import { TablePage } from '@shared/components/TablePage';
+import { tableAskWidth } from '@shared/tableTracks';
+import type { CardSpec } from '@shared/cardLayout';
+import { LDAP_COLUMN_SIZES } from './distributionLayout';
 
 interface LdapPublisher {
     id: string;
@@ -90,9 +94,10 @@ const LdapPublisherDrawer: React.FC<{ publisher: LdapPublisher }> = ({ publisher
 /// <summary>
 /// The LDAP publishers of every CA in scope, in one table with a CA column. `initialCaId` (a
 /// deep link from a CA's page) narrows the table to that CA until the reader picks All CAs. New
-/// asks for the CA; delete, test and the detail page go to each publisher's own CA.
+/// asks for the CA; delete, test and the detail page go to each publisher's own CA. `header` is
+/// the CA Distribution page's heading and tabs, laid out with the table card so they move with it.
 /// </summary>
-export const LdapPublisherManager: React.FC<{ initialCaId?: string }> = ({ initialCaId }) => {
+export const LdapPublisherManager: React.FC<{ initialCaId?: string; header?: React.ReactNode; blockSets?: readonly CardSpec[][] }> = ({ initialCaId, header, blockSets }) => {
     const { showToast } = useToast();
     const { requireStepUp } = useStepUp();
     const { inScope } = useScope();
@@ -320,13 +325,13 @@ export const LdapPublisherManager: React.FC<{ initialCaId?: string }> = ({ initi
     );
 
     const columns: DataTableColumn<LdapPublisher>[] = [
-        { key: 'name', header: 'Name', defaultWidth: 170, minWidth: 130, truncate: false, card: 'title', exportValue: (p) => p.name, render: (p) => <span className="text-ink truncate">{p.name}</span> },
-        { key: 'ca', header: 'CA', defaultWidth: 180, card: 'fact', exportValue: (p) => p.caName, sortable: true, render: (p) => <span className="text-ink truncate">{p.caName}</span> },
-        { key: 'status', header: 'Status', defaultWidth: 100, truncate: false, exportValue: (p) => (p.enabled ? 'enabled' : 'disabled'), render: (p) => <StatusBadge status={p.enabled ? 'enabled' : 'disabled'} /> },
-        { key: 'host', header: 'Host', defaultWidth: 180, exportValue: (p) => `${p.host}:${p.port}`, render: (p) => <span className="data-mono text-ink truncate">{p.host}:{p.port}</span> },
-        { key: 'publishes', header: 'Publishes', defaultWidth: 180, exportValue: (p) => publishFlags(p), render: (p) => <span className="text-xs text-ink truncate">{publishFlags(p)}</span> },
-        { key: 'update', header: 'Update', defaultWidth: 110, exportValue: (p) => p.updateInterval || '', render: (p) => <span className="data-mono text-ink">{p.updateInterval || '-'}</span> },
-        { key: 'lastUpdated', header: 'Last Published', dateTime: true, defaultWidth: 160, exportValue: (p) => p.lastUpdatedUtc ?? '', render: (p) => <span className="text-xs text-ink">{listDate(p.lastUpdatedUtc)}</span> },
+        { key: 'name', header: 'Name', ...LDAP_COLUMN_SIZES.name, truncate: false, card: 'title', exportValue: (p) => p.name, render: (p) => <span className="text-ink truncate">{p.name}</span> },
+        { key: 'ca', header: 'CA', ...LDAP_COLUMN_SIZES.ca, card: 'fact', exportValue: (p) => p.caName, sortable: true, render: (p) => <span className="text-ink truncate">{p.caName}</span> },
+        { key: 'status', header: 'Status', ...LDAP_COLUMN_SIZES.status, truncate: false, exportValue: (p) => (p.enabled ? 'enabled' : 'disabled'), render: (p) => <StatusBadge status={p.enabled ? 'enabled' : 'disabled'} /> },
+        { key: 'host', header: 'Host', ...LDAP_COLUMN_SIZES.host, exportValue: (p) => `${p.host}:${p.port}`, render: (p) => <span className="data-mono text-ink truncate">{p.host}:{p.port}</span> },
+        { key: 'publishes', header: 'Publishes', ...LDAP_COLUMN_SIZES.publishes, exportValue: (p) => publishFlags(p), render: (p) => <span className="text-xs text-ink truncate">{publishFlags(p)}</span> },
+        { key: 'update', header: 'Update', ...LDAP_COLUMN_SIZES.update, exportValue: (p) => p.updateInterval || '', render: (p) => <span className="data-mono text-ink">{p.updateInterval || '-'}</span> },
+        { key: 'lastUpdated', header: 'Last Published', ...LDAP_COLUMN_SIZES.lastUpdated, exportValue: (p) => p.lastUpdatedUtc ?? '', render: (p) => <span className="text-xs text-ink">{listDate(p.lastUpdatedUtc)}</span> },
     ];
 
     const bulkActions: DataTableBulkAction<LdapPublisher>[] = [
@@ -336,6 +341,9 @@ export const LdapPublisherManager: React.FC<{ initialCaId?: string }> = ({ initi
 
     return (
         <div className="space-y-4">
+            {/* One table card, centered with the heading, the tabs and the form above it (TablePage). */}
+            <TablePage headerClassName="space-y-6" ask={tableAskWidth(columns, { open: true, tick: true })} blockSets={blockSets} header={(<>
+            {header}
             {showCreate && (
                 <div className="bg-raised border border-line rounded-lg p-4 space-y-3">
                     <h4 className="text-sm font-semibold text-ink">New LDAP Publisher</h4>
@@ -349,19 +357,19 @@ export const LdapPublisherManager: React.FC<{ initialCaId?: string }> = ({ initi
                     </div>
                 </div>
             )}
-
-            {cas.length > 1 && (
-                <div className="flex items-center gap-3 flex-wrap">
-                    <label className="text-sm text-ink" htmlFor="ldap-ca-filter">CA</label>
-                    <select id="ldap-ca-filter" value={caFilter} onChange={(e) => setCaFilter(e.target.value)}
-                        className="px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink focus:outline-none focus:border-accent min-w-[240px]">
-                        <option value="">All CAs</option>
-                        {cas.map((ca) => <option key={ca.id} value={ca.id}>{ca.name}</option>)}
-                    </select>
-                </div>
-            )}
-
+            </>)}>
             <DataTable<LdapPublisher>
+                width="full"
+                above={cas.length > 1 ? (
+                    <div className="flex items-center gap-3 flex-wrap">
+                        <label className="text-sm text-ink" htmlFor="ldap-ca-filter">CA</label>
+                        <select id="ldap-ca-filter" value={caFilter} onChange={(e) => setCaFilter(e.target.value)}
+                            className="px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink focus:outline-none focus:border-accent min-w-[240px]">
+                            <option value="">All CAs</option>
+                            {cas.map((ca) => <option key={ca.id} value={ca.id}>{ca.name}</option>)}
+                        </select>
+                    </div>
+                ) : undefined}
                 tableId="distribution-ldap-publishers"
                 toolbarAction={<NewButton what="LDAP publisher" open={showCreate} onClick={openCreate} />}
                 title="Publishers"
@@ -379,6 +387,7 @@ export const LdapPublisherManager: React.FC<{ initialCaId?: string }> = ({ initi
                 drawerTitle={(p) => p.name}
                 detailPath={(p) => `/distribution/ldap/${p.id}?caId=${p.caId}`}
             />
+            </TablePage>
 
             <ConfirmModal
                 isOpen={!!confirmBulk}

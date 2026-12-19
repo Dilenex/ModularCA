@@ -1676,7 +1676,7 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             IssuerSigningKeyResolver = (_, _, _, _) => jwtSigningKey.Keys(),
             ValidateLifetime = true,
             ValidAlgorithms = new[] { SecurityAlgorithms.HmacSha256 },
-            ClockSkew = TimeSpan.FromMinutes(1),
+            ClockSkew = ModularCA.Shared.Utils.SessionLifetime.AccessTokenClockSkew,
             // JwtTokenService emits the username under the custom claim name "username", not
             // "name" or "unique_name". Without this, ClaimsIdentity.Name is always null, and any
             // code reading User.Identity.Name silently sees an unauthenticated-looking caller —
@@ -1857,6 +1857,9 @@ builder.Services.AddScoped<IJwtTokenService, JwtTokenService>();
 // only by DocsContentGateMiddleware and authorizes nothing but GETs of documentation files.
 builder.Services.AddSingleton(sp => new ModularCA.Auth.Docs.DocsTicketProtector(
     sp.GetRequiredService<IDataProtectionProvider>()));
+// The refresh second chance: a lost answer to a rotation, kept 30 seconds under its own purpose.
+builder.Services.AddSingleton(sp => new ModularCA.Auth.Services.RefreshGrace(
+    sp.GetRequiredService<Microsoft.Extensions.Caching.Distributed.IDistributedCache>(), sp.GetRequiredService<IDataProtectionProvider>()));
 // DPoP proof-of-possession validation for refresh-token binding (theft defense without IP pinning).
 builder.Services.AddScoped<ModularCA.Auth.Services.IDpopProofService, ModularCA.Auth.Services.DpopProofService>();
 builder.Services.AddScoped<IPasswordPolicyService, PasswordPolicyService>();

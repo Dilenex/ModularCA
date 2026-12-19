@@ -18,7 +18,7 @@ public class MfaEnrollmentMiddleware
     /// <summary>
     /// Paths that are allowed even when the <c>mfa_setup_required</c> claim is present.
     /// These cover MFA enrollment (TOTP, WebAuthn, mTLS), step-up verification, logout,
-    /// and token refresh so the user can complete setup.
+    /// token refresh so the user can complete setup, and the idle sign-out's session end.
     /// </summary>
     private static readonly string[] AllowedPaths =
     {
@@ -28,12 +28,14 @@ public class MfaEnrollmentMiddleware
         "/api/v1/auth/mfa/",
         "/api/v1/auth/logout",
         "/api/v1/auth/refresh",
+        "/api/v1/auth/session/end",
         "/auth/totp/",
         "/auth/webauthn/",
         "/auth/mtls/",
         "/auth/mfa/",
         "/auth/logout",
         "/auth/refresh",
+        "/auth/session/end",
     };
 
     /// <summary>

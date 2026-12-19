@@ -1359,7 +1359,6 @@ export interface IssueWithKeyRequest {
 /** From `ModularCA.Shared/Models/Config/SystemConfig.cs`. */
 export interface JwtConfig {
     secret: string;
-    expirationMinutes: number;
     issuer: string;
     audience: string;
 }
@@ -2179,7 +2178,6 @@ export interface SetupRootCa {
 export interface SetupSecurity {
     maxFailedLoginAttempts: number;
     lockoutMinutes: number;
-    jwtExpirationMinutes: number;
     swaggerEnabled: boolean;
     webAuthnEnabled: boolean;
     backupEnabled: boolean;

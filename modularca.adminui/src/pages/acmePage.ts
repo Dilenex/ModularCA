@@ -10,6 +10,8 @@
  * out for itself. `GET /api/v1/admin/acme/accounts` gives the accounts of
  * those CAs and `GET /api/v1/admin/acme/eab-keys` the keys, which carry no key material.
  */
+import type { CardSpec } from '@shared/cardLayout';
+import { tableAskWidth, type TrackColumn } from '@shared/tableTracks';
 import { PROTOCOL_CANNOT_RUN } from './protocolAdvisories';
 
 /** Whether a CA's directory answers, and if not, why. */
@@ -361,4 +363,55 @@ export type AcmeTab = typeof ACME_TABS[number]['key'];
 /** The tab a link asks for, or the first. */
 export function tabFromQuery(value: string | null): AcmeTab {
     return ACME_TABS.find((t) => t.key === value)?.key ?? 'accounts';
+}
+
+/*
+ * The cards of each tab as the Synergy layout (shared/common/src/cardLayout.ts) sees them. The
+ * heading, the client address and the tab strip are the header of every tab and move with its
+ * cards; the account keys' form and the one-time HMAC key belong to that table and join the
+ * header on its tab. AcmeManagement.tsx spreads the column widths into its columns.
+ */
+
+/** The width settings of the accounts table's columns, by column key. */
+export const ACCOUNT_COLUMN_SIZES = {
+    ca: { defaultWidth: 180, minWidth: 120 },
+    status: { defaultWidth: 200 },
+    contact: { defaultWidth: 200 },
+    eab: { defaultWidth: 160 },
+    orders: { defaultWidth: 80 },
+    lastOrder: { dateTime: true, defaultWidth: 140 },
+    created: { dateTime: true, defaultWidth: 140 },
+} as const satisfies Record<string, TrackColumn>;
+
+/** The width settings of the account keys table's columns, by column key. */
+export const KEY_COLUMN_SIZES = {
+    keyId: { defaultWidth: 220, minWidth: 140 },
+    ca: { defaultWidth: 160 },
+    status: { defaultWidth: 100 },
+    expires: { dateTime: true, defaultWidth: 130 },
+    description: { defaultWidth: 200 },
+    created: { dateTime: true, defaultWidth: 130 },
+} as const satisfies Record<string, TrackColumn>;
+
+/** The accounts table's ask: rows open a drawer and can be ticked. 1,270 px. */
+export const ACCOUNTS_TABLE_ASK = tableAskWidth(Object.values(ACCOUNT_COLUMN_SIZES), { open: true, tick: true });
+
+/** The account keys table's ask: rows open a drawer, and can be ticked by who manages keys. 1,130 px, 1,094 without ticks. */
+export function keysTableAsk(canManage: boolean): number {
+    return tableAskWidth(Object.values(KEY_COLUMN_SIZES), { open: true, tick: canManage });
+}
+
+/** The Settings tab's card ask: the ACME policies' two switches side by side with their hints, half of a 1,296 px page. */
+export const ACME_SETTINGS_ASK = 620;
+
+/** A tab's cards: one table card on Accounts and Account keys (the page is empty, so it takes the smallest step that holds it), the policies card on Settings. */
+export function acmeTabCards(tab: AcmeTab, canManageKeys: boolean): CardSpec[] {
+    if (tab === 'accounts') return [{ id: 'accounts', ask: ACCOUNTS_TABLE_ASK, table: true }];
+    if (tab === 'keys') return [{ id: 'keys', ask: keysTableAsk(canManageKeys), table: true }];
+    return [{ id: 'settings', ask: ACME_SETTINGS_ASK }];
+}
+
+/** Every tab's cards, for the one block the page keeps on every tab. */
+export function acmeBlockSets(canManageKeys: boolean): CardSpec[][] {
+    return ACME_TABS.map((t) => acmeTabCards(t.key, canManageKeys));
 }

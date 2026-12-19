@@ -8,6 +8,7 @@ import { TourProvider } from './components/tour/TourProvider';
 import { ThemeProvider } from '@shared/context/ThemeContext';
 import { TablePrefsProvider } from '@shared/context/TablePrefsContext';
 import { AuthClientProvider } from '@shared-auth/api/AuthClientContext';
+import IdleWarning from '@shared-auth/components/IdleWarning';
 import { apiGet, apiPut, authClient } from './api/client';
 import { ToastProvider } from '@shared/context/ToastContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
@@ -27,6 +28,7 @@ import ClaimPage from './pages/Claim';
 import MfaSetupPage from './pages/MfaSetup';
 import MfaVerifyPage from './pages/MfaVerify';
 import MfaCallbackPage from './pages/MfaCallback';
+import { ACCOUNT_SECURITY_PATH } from '@shared-auth/pages/accountTab';
 
 // All other pages — lazily loaded per route
 const Dashboard = React.lazy(() => import('./pages/Dashboard'));
@@ -187,7 +189,7 @@ const UserRoutes: React.FC = () => (
         <Route path="/acme" element={<SelfAcmeDirectory />} />
         <Route path="/account" element={<AccountDetail />} />
         {/* Security is a tab inside the account page; keep the old path working. */}
-        <Route path="/security" element={<Navigate to="/account" replace />} />
+        <Route path="/security" element={<Navigate to={ACCOUNT_SECURITY_PATH} replace />} />
         <Route path="*" element={<NotFound />} />
     </Routes>
 );
@@ -199,6 +201,7 @@ const App: React.FC = () => {
                 {/* Supplies this app's API client to the shared table preference store. */}
                 {/* Hands this app's API client to shared pages — see AuthClientContext. */}
                 <AuthClientProvider client={authClient}>
+                <IdleWarning client={authClient} />
                 <TablePrefsProvider transport={{ apiGet, apiPut }}>
                 <ToastProvider>
                     <AuthProvider>
@@ -315,7 +318,7 @@ const App: React.FC = () => {
                                                             {/* My Account */}
                                                             <Route path="/account" element={<AccountDetail />} />
                                                             {/* Old self-service security route → consolidated into the account page. */}
-                                                            <Route path="/security" element={<Navigate to="/account" replace />} />
+                                                            <Route path="/security" element={<Navigate to={ACCOUNT_SECURITY_PATH} replace />} />
 
                                                             {/* Administration */}
                                                             <Route path="/spaces" element={<ProtectedRoute {...SYSTEM_ADMIN}><SpacesAndQuotas /></ProtectedRoute>} />

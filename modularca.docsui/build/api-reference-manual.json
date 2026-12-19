@@ -1,0 +1,58 @@
+{
+    "$comment": [
+        "Operations the OpenAPI document does not have, because the host maps them outside a controller (StartModularCA.cs), kept by hand in the shape of a generated one.",
+        "scripts/generate-api-reference.mjs adds each to its unit and fails when one appears in the document; tests/ModularCA.Tests/Docs/ApiReferenceTests.cs checks that the host still maps each path."
+    ],
+    "operations": [
+        {
+            "unit": "api-system",
+            "method": "GET",
+            "path": "/health",
+            "category": "Monitoring",
+            "summary": "Compatibility form of the liveness probe. It runs no health check, and names the roles this process runs.",
+            "description": "Answers as long as the process serves requests, whatever the state of its database or signer. Use /health/ready to learn whether the node is ready.",
+            "access": { "access": "anonymous" },
+            "responses": [
+                { "status": "200", "description": "{ status (\"healthy\"), roles, detail }. detail points to /health/live and /health/ready.", "contentTypes": ["application/json"] }
+            ]
+        },
+        {
+            "unit": "api-system",
+            "method": "GET",
+            "path": "/health/live",
+            "category": "Monitoring",
+            "summary": "Liveness probe for a load balancer: the overall health status and nothing else.",
+            "description": "Names no check, no error text, and no host. The response is not cached.",
+            "access": { "access": "anonymous" },
+            "responses": [
+                { "status": "200", "description": "{ status }, where status is \"healthy\", \"degraded\", or \"unhealthy\".", "contentTypes": ["application/json"] }
+            ]
+        },
+        {
+            "unit": "api-system",
+            "method": "GET",
+            "path": "/health/ready",
+            "category": "Monitoring",
+            "summary": "Readiness report: the overall status with the data of every health check.",
+            "description": "Answers 200 when healthy and 503 when degraded or unhealthy, so a load balancer stops sending traffic to a node that is not ready. The response is not cached.",
+            "access": { "access": "restricted", "policies": [{ "name": "SystemAuditor", "capability": "audit.view", "scope": "system" }] },
+            "responses": [
+                { "status": "200", "description": "Healthy. { status, checks, totalDurationMs, uptimeSeconds, timestamp }; checks holds the values each health check reports.", "contentTypes": ["application/json"] },
+                { "status": "503", "description": "Degraded or unhealthy, with the same body.", "contentTypes": ["application/json"] }
+            ]
+        },
+        {
+            "unit": "api-system",
+            "method": "GET",
+            "path": "/metrics",
+            "category": "Monitoring",
+            "summary": "Prometheus metrics in the text exposition format.",
+            "description": "The path is the Metrics.Path setting, /metrics by default; a change takes effect after a restart. When the Metrics.Enabled feature flag is off the endpoint stays registered and answers 503 with Retry-After: 60, so a scraper sees that metrics are switched off and not a missing page.",
+            "access": { "access": "restricted", "policies": [{ "name": "SystemAuditor", "capability": "audit.view", "scope": "system" }] },
+            "responses": [
+                { "status": "200", "description": "Metrics as text/plain (version 0.0.4).", "contentTypes": ["text/plain"] },
+                { "status": "503", "description": "Metrics are switched off (Metrics.Enabled); Retry-After: 60." }
+            ]
+        }
+    ]
+}

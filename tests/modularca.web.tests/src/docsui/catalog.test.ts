@@ -6,8 +6,7 @@ import {
     mayRead, navigationFor, pageAt, readableContent,
     type ContentId,
 } from '@docsui/docs/catalog';
-import { endpoints as allEndpoints } from '@docsui/data/endpoints';
-import type { ApiEndpoint } from '@docsui/data/endpoints/types';
+import type { ApiReferenceUnit } from '@docsui/components/apiReference';
 
 /**
  * The docs catalog: which content unit is for which audience, and the navigation built from it.
@@ -31,23 +30,29 @@ const OPERATOR = ['operator', 'requester'];
 const ADMINISTRATOR = ['administrator', 'operator', 'auditor', 'requester'];
 
 /**
- * The API reference parts, by content id; each is a plain data module. Listed by hand because
+ * The API reference parts, by content id; each exports its generated JSON. Listed by hand because
  * this project has no bundler types for a glob import; a part missing here fails the first test
  * of the API section.
  */
-const partModules: Record<string, () => Promise<{ endpoints: ApiEndpoint[] }>> = {
+const partModules: Record<string, () => Promise<{ reference: ApiReferenceUnit }>> = {
     'api-authentication': () => import('@docsui/content/api-authentication'),
     'api-certificates-self': () => import('@docsui/content/api-certificates-self'),
     'api-certificates-admin': () => import('@docsui/content/api-certificates-admin'),
+    'api-certificates-admin-administrators': () => import('@docsui/content/api-certificates-admin-administrators'),
     'api-certificate-requests-self': () => import('@docsui/content/api-certificate-requests-self'),
     'api-certificate-requests-admin': () => import('@docsui/content/api-certificate-requests-admin'),
+    'api-certificate-requests-admin-administrators': () => import('@docsui/content/api-certificate-requests-admin-administrators'),
     'api-ca-management': () => import('@docsui/content/api-ca-management'),
+    'api-ca-management-administrators': () => import('@docsui/content/api-ca-management-administrators'),
     'api-ssh-ca': () => import('@docsui/content/api-ssh-ca'),
     'api-profiles': () => import('@docsui/content/api-profiles'),
+    'api-profiles-administrators': () => import('@docsui/content/api-profiles-administrators'),
     'api-groups-permissions': () => import('@docsui/content/api-groups-permissions'),
     'api-users-accounts': () => import('@docsui/content/api-users-accounts'),
     'api-audit-compliance': () => import('@docsui/content/api-audit-compliance'),
+    'api-audit-compliance-administrators': () => import('@docsui/content/api-audit-compliance-administrators'),
     'api-protocols': () => import('@docsui/content/api-protocols'),
+    'api-protocols-administrators': () => import('@docsui/content/api-protocols-administrators'),
     'api-integration': () => import('@docsui/content/api-integration'),
     'api-system': () => import('@docsui/content/api-system'),
     'api-setup': () => import('@docsui/content/api-setup'),
@@ -101,20 +106,44 @@ describe('docs catalog: every content unit has an audience', () => {
 });
 
 describe('docs catalog: the API reference is split into parts without losing an endpoint', () => {
-    it('puts every endpoint of the reference in exactly one part', async () => {
+    const generated = resolve(DOCS, 'src/data/api-reference');
+
+    it('gives every part its own generated file, and no other', () => {
         expect(Object.keys(partModules).sort()).toEqual(catalogIds.filter((i) => i.startsWith('api-')));
-        const seen = new Map<ApiEndpoint, string>();
+        const files = readdirSync(generated).filter((f) => f.endsWith('.json')).map((f) => f.replace(/\.json$/, '')).sort();
+        expect(files).toEqual(catalogIds.filter((i) => i.startsWith('api-')));
+        for (const id of files) {
+            expect(read('src/content', `${id}.ts`)).toContain(`import unit from '../data/api-reference/${id}.json';`);
+        }
+    });
+
+    it('puts every endpoint of the reference in exactly one part', async () => {
+        const seen = new Map<string, string>();
+        let total = 0;
         for (const id of catalogIds.filter((i) => i.startsWith('api-'))) {
             const part = await loadPart(id);
-            expect(part.endpoints.length, id).toBeGreaterThan(0);
-            for (const endpoint of part.endpoints) {
-                expect(seen.get(endpoint), `${endpoint.method} ${endpoint.path} is in two parts`).toBeUndefined();
-                seen.set(endpoint, id);
+            expect(part.reference.operations.length, id).toBeGreaterThan(0);
+            for (const op of part.reference.operations) {
+                const key = `${op.method} ${op.path}`;
+                expect(seen.get(key), `${key} is in ${seen.get(key)} and ${id}`).toBeUndefined();
+                seen.set(key, id);
+                total++;
             }
         }
-        const missing = allEndpoints.filter((e) => !seen.has(e)).map((e) => `${e.category}: ${e.method} ${e.path}`);
-        expect(missing).toEqual([]);
-        expect(seen.size).toBe(allEndpoints.length);
+        expect(seen.size).toBe(total);
+        expect(total).toBeGreaterThan(600);
+    });
+
+    it('gives each part the schemas its operations use, and no other part\'s', async () => {
+        for (const id of catalogIds.filter((i) => i.startsWith('api-'))) {
+            const { reference } = await loadPart(id);
+            const text = JSON.stringify(reference.operations);
+            for (const name of Object.keys(reference.schemas)) {
+                const used = text.includes(`"ref":${JSON.stringify(name)}`)
+                    || Object.values(reference.schemas).some((s) => JSON.stringify(s).includes(`"ref":${JSON.stringify(name)}`));
+                expect(used, `${id} carries the schema ${name}, which nothing of it uses`).toBe(true);
+            }
+        }
     });
 
     it('keeps what an account does for itself apart from what an operator does for others', async () => {
@@ -124,12 +153,57 @@ describe('docs catalog: the API reference is split into parts without losing an 
         ] as const) {
             const own = await loadPart(self);
             const others = await loadPart(admin);
-            expect(own.endpoints.every((e) => e.category.startsWith('User '))).toBe(true);
-            expect(others.endpoints.every((e) => e.category.startsWith('Admin '))).toBe(true);
+            expect(own.reference.operations.every((e) => e.category === 'User')).toBe(true);
+            expect(others.reference.operations.every((e) => e.category === 'Admin')).toBe(true);
             expect(mayRead(self, REQUESTER)).toBe(true);
             expect(mayRead(admin, REQUESTER)).toBe(false);
             expect(mayRead(admin, AUDITOR)).toBe(false);
             expect(mayRead(admin, OPERATOR)).toBe(true);
+        }
+    });
+});
+
+describe('docs catalog: an administrator\'s part beside a page\'s other parts', () => {
+    /** Each page with an administrator's part: its route, and the parts each audience is shown. */
+    const PAGES_WITH_ADMIN_PART: [string, string[], string[], string[]][] = [
+        // route, operator's parts, auditor's parts, administrator's extra part
+        ['/api/certificates', ['api-certificates-self', 'api-certificates-admin'], ['api-certificates-self'], ['api-certificates-admin-administrators']],
+        ['/api/certificate-requests', ['api-certificate-requests-self', 'api-certificate-requests-admin'], ['api-certificate-requests-self'], ['api-certificate-requests-admin-administrators']],
+        ['/api/ca-management', ['api-ca-management'], [], ['api-ca-management-administrators']],
+        ['/api/profiles', ['api-profiles'], [], ['api-profiles-administrators']],
+        ['/api/audit-compliance', [], ['api-audit-compliance'], ['api-audit-compliance-administrators']],
+        ['/api/protocols', ['api-protocols'], [], ['api-protocols-administrators']],
+    ];
+
+    it('gives every "-administrators" part to administrators alone, on the page of the part it sits beside', () => {
+        const parts = catalogIds.filter((id) => id.endsWith('-administrators'));
+        expect(parts.sort()).toEqual(PAGES_WITH_ADMIN_PART.map(([, , , extra]) => extra[0]).sort());
+        for (const id of parts) {
+            expect([...CONTENT_AUDIENCES[id as ContentId]], id).toEqual(['administrator']);
+            for (const audiences of [REQUESTER, AUDITOR, OPERATOR]) expect(mayRead(id as ContentId, audiences), id).toBe(false);
+            const page = PAGES.find((p) => p.content.includes(id as ContentId))!;
+            expect(page.content.indexOf(id as ContentId), id).toBe(page.content.length - 1);
+            expect(page.content).toContain(id.replace(/-administrators$/, ''));
+        }
+    });
+
+    it('shows an operator and an auditor the page without it, and an administrator the page with it', () => {
+        for (const [route, operator, auditor, extra] of PAGES_WITH_ADMIN_PART) {
+            const page = pageAt(route)!;
+            expect(readableContent(page, OPERATOR), route).toEqual(operator);
+            expect(readableContent(page, AUDITOR), route).toEqual(auditor);
+            expect(readableContent(page, ADMINISTRATOR), route).toEqual([...page.content.filter((id) => !extra.includes(id)), ...extra]);
+        }
+    });
+
+    it('lists nothing an administrator\'s part holds in a part an operator or auditor reads', async () => {
+        for (const [, operator, auditor, extra] of PAGES_WITH_ADMIN_PART) {
+            const wider = new Set<string>();
+            for (const id of [...operator, ...auditor]) for (const op of (await loadPart(id)).reference.operations) wider.add(`${op.method} ${op.path}`);
+            const admin = (await loadPart(extra[0])).reference;
+            expect(admin.operations.length, extra[0]).toBeGreaterThan(0);
+            for (const op of admin.operations) expect(wider.has(`${op.method} ${op.path}`), `${op.method} ${op.path}`).toBe(false);
+            expect(admin.operations.every((op) => op.category === 'Admin'), extra[0]).toBe(true);
         }
     });
 });

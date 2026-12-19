@@ -22,6 +22,8 @@ import {
     type MsaeAuditItem, type RecentEnrollment, type StepAction,
 } from './windowsAutoenrollment';
 import WindowsTemplates from './WindowsTemplates';
+import { msaeSetupCards, msaeBlockSets } from './windowsAutoenrollmentLayout';
+import { CardLayout } from '@shared/components/CardLayout';
 
 /**
  * Windows autoenrollment for one CA, in two tabs.
@@ -32,7 +34,9 @@ import WindowsTemplates from './WindowsTemplates';
  * and carries the page's one bright button. Turning Windows autoenrollment on for the CA and
  * allowing Kerberos are done in place, through the protocol settings API with step-up, sending
  * only the field that changes. Below: what clients are given, collapsed until the CA is ready,
- * the setup kit, and the CA's recent enrollments for a viewer who may read the audit log.
+ * the setup kit, and the CA's recent enrollments for a viewer who may read the audit log. These
+ * are cards of the card layout (windowsAutoenrollmentLayout.ts): on a wide page what clients are
+ * given sits beside the checklist.
  *
  * Templates lists the CA's templates; each has its own page.
  *
@@ -278,149 +282,165 @@ const MsaeSetup: React.FC<{ tab?: MsaeTab }> = ({ tab = 'setup' }) => {
         </Link>
     );
 
-    return (
-        <div className="p-6 max-w-4xl space-y-5">
-            <div>
-                <h1 className="text-xl font-semibold text-ink">Windows Autoenrollment</h1>
-                <p className="mt-1 text-sm text-ink-muted">
-                    What a domain-joined Windows machine needs before it can enroll from this CA on its own, and the templates it is offered.
-                </p>
+    // The heading, the CA picker, the tabs and the readiness line move with the cards of the tab shown
+    // (windowsAutoenrollmentLayout.ts).
+    const header = (<>
+        <div>
+            <h1 className="text-xl font-semibold text-ink">Windows Autoenrollment</h1>
+            <p className="mt-1 text-sm text-ink-muted">
+                What a domain-joined Windows machine needs before it can enroll from this CA on its own, and the templates it is offered.
+            </p>
+        </div>
+
+        <InlineNotice notice={loadError} />
+
+        <div className="flex items-end gap-3 flex-wrap">
+            <div className="min-w-[16rem]">
+                <label className={labelClass} htmlFor="msae-setup-ca">Certificate authority</label>
+                <select id="msae-setup-ca" className={inputClass} value={selectedId} onChange={(e) => goToCa(e.target.value, false)}>
+                    {authorities.map((ca) => <option key={ca.id} value={ca.id}>{ca.name}</option>)}
+                </select>
             </div>
-
-            <InlineNotice notice={loadError} />
-
-            <div className="flex items-end gap-3 flex-wrap">
-                <div className="min-w-[16rem]">
-                    <label className={labelClass} htmlFor="msae-setup-ca">Certificate authority</label>
-                    <select id="msae-setup-ca" className={inputClass} value={selectedId} onChange={(e) => goToCa(e.target.value, false)}>
-                        {authorities.map((ca) => <option key={ca.id} value={ca.id}>{ca.name}</option>)}
-                    </select>
-                </div>
-                {tab === 'setup' && (
-                    <>
-                        <button type="button" onClick={() => { check(); loadRecent(); }} disabled={checking || !selectedId} className={`${actionButton} disabled:opacity-50`}>
-                            {checking ? 'Checking…' : 'Check again'}
-                        </button>
-                        {readiness && <span className="text-xs text-ink-muted pb-2" title={utcTitle(readiness.evaluatedAt)}>Checked {consoleDateTime(readiness.evaluatedAt)}</span>}
-                    </>
-                )}
-            </div>
-
-            <nav className="tab-strip" aria-label="Windows autoenrollment">
-                {tabLink('setup', 'Setup')}
-                {tabLink('templates', 'Templates')}
-            </nav>
-
-            {tab === 'templates' && selectedId && <WindowsTemplates caId={selectedId} caName={selectedName} />}
-
-            {tab === 'setup' && <InlineNotice notice={checkError} />}
-
-            {tab === 'setup' && readiness && (
+            {tab === 'setup' && (
                 <>
-                    <div className={`rounded-lg border px-4 py-3 ${readiness.ready ? 'border-ok/40 bg-ok-soft' : 'border-warn/40 bg-warn-soft'}`}>
-                        <p className="text-sm font-semibold text-ink">{readinessSummary(readiness)}</p>
-                    </div>
-
-                    {blocked.length > 0 && (
-                        <ul className="space-y-2" aria-label="Blocked by">
-                            {blocked.map((step) => <BlockedCondition key={step.key} step={step} fixReachable={!step.fix || fixReachable(step.fix.path, isSystemAdmin)} />)}
-                        </ul>
-                    )}
-
-                    <ol className="space-y-2">
-                        {steps.map((step, i) => isDone(step) && step.key !== next
-                            ? <DoneStep key={step.key} step={step} index={i} tag={stepTag(step, steps)} />
-                            : <OpenStep key={step.key} step={step} index={i} next={step.key === next}
-                                action={stepAction(step, readiness)} acting={acting !== null && acting === stepAction(step, readiness)} onAction={runAction}
-                                fixReachable={!step.fix || fixReachable(step.fix.path, isSystemAdmin)} />)}
-                    </ol>
-
-                    <section className="rounded-lg border border-line bg-raised p-4 space-y-3" aria-labelledby="msae-client-details">
-                        <h2 id="msae-client-details" className="text-sm font-semibold text-ink">
-                            <button type="button" aria-expanded={detailsOpen} aria-controls="msae-client-details-body" onClick={() => setDetailsOpenByHand(!detailsOpen)}
-                                className="flex items-center gap-2 text-left hover:text-accent-ink">
-                                <Chevron open={detailsOpen} className="w-3 h-3 text-ink-muted" />
-                                {clientStep?.title ?? 'Clients point at this policy service'}
-                            </button>
-                        </h2>
-                        {detailsOpen ? (
-                            <div id="msae-client-details-body" className="space-y-3">
-                                {clientStep && <p className="text-xs text-ink-muted">{clientStep.detail}</p>}
-                                <dl className="grid gap-x-3 gap-y-1 text-xs text-ink sm:grid-cols-[auto_1fr_auto] items-center">
-                                    {details.map((d, i) => (
-                                        <React.Fragment key={i}>
-                                            <dt className="font-medium">{d.label}</dt>
-                                            <dd className={d.copy ? 'font-mono break-all' : 'break-words'}>{d.value}</dd>
-                                            <span>{d.copy ? <Copy value={d.value} label={d.label} /> : null}</span>
-                                        </React.Fragment>
-                                    ))}
-                                </dl>
-                            </div>
-                        ) : (
-                            <p className="text-xs text-ink-muted">The policy server address and id to give clients, for once the steps above are done.</p>
-                        )}
-                        {readiness.realms.length > 0 && (
-                            <div className="border-t border-line pt-3">
-                                <h3 className="text-xs font-semibold text-ink">Setup kit for the domain administrator</h3>
-                                <p className="mt-1 text-xs text-ink-muted">
-                                    A zip with the service-account script, the Group Policy push for this policy server, the root certificate of this CA&apos;s chain, a client self-check and a readme. It holds no secret.
-                                </p>
-                                <ul className="mt-2 space-y-2">
-                                    {readiness.realms.map((r) => (
-                                        <li key={r.id} className="flex items-center justify-between gap-3 flex-wrap text-sm">
-                                            <span><span className="font-mono">{r.realm}</span> <span className="text-xs text-ink-muted">({r.dnsDomain}, {r.servicePrincipal})</span></span>
-                                            <button type="button" disabled={kitBusy !== null} onClick={() => downloadKit(r.id, r.realm)} className={`${actionButton} disabled:opacity-50`}>
-                                                {kitBusy === r.id ? 'Building…' : 'Download setup kit'}
-                                            </button>
-                                        </li>
-                                    ))}
-                                </ul>
-                            </div>
-                        )}
-                    </section>
-
-                    {mayReadAudit && (
-                        <section className="space-y-2" aria-labelledby="msae-recent">
-                            <div className="flex items-baseline justify-between gap-3 flex-wrap">
-                                <h2 id="msae-recent" className="text-sm font-semibold text-ink">Recent enrollments</h2>
-                                <Link to={`/audit?tab=MSAE&ca=${encodeURIComponent(readiness.caLabel)}`} className="text-xs text-accent-ink hover:underline">Open the audit log</Link>
-                            </div>
-                            <InlineNotice notice={recentError} />
-                            {recent && recent.length === 0 && (
-                                <p className="text-sm text-ink-muted">No Windows client has asked this CA for a certificate yet. Run a policy refresh on a domain member to try it.</p>
-                            )}
-                            {recent && recent.length > 0 && (
-                                <div className="overflow-x-auto rounded-lg border border-line">
-                                    <table className="w-full text-sm">
-                                        <thead className="bg-sunken text-left">
-                                            <tr>
-                                                <th className="px-3 py-2 label-caps">When</th>
-                                                <th className="px-3 py-2 label-caps">Outcome</th>
-                                                <th className="px-3 py-2 label-caps">Template</th>
-                                                <th className="px-3 py-2 label-caps">Requester</th>
-                                                <th className="px-3 py-2 label-caps">Reason</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody>
-                                            {recent.map((r) => (
-                                                <tr key={r.id} className="border-t border-line">
-                                                    <td className="px-3 py-1.5 whitespace-nowrap text-xs" title={utcTitle(r.when)}>{consoleDateTime(r.when)}</td>
-                                                    <td className="px-3 py-1.5">
-                                                        <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${r.accepted ? 'bg-ok-soft text-ok' : 'bg-crit-soft text-crit'}`}>{r.accepted ? 'Accepted' : 'Refused'}</span>
-                                                    </td>
-                                                    <td className="px-3 py-1.5 text-xs">{r.template}</td>
-                                                    <td className="px-3 py-1.5 text-xs break-all">{r.requester}</td>
-                                                    <td className="px-3 py-1.5 text-xs">{r.reason || '-'}</td>
-                                                </tr>
-                                            ))}
-                                        </tbody>
-                                    </table>
-                                </div>
-                            )}
-                        </section>
-                    )}
+                    <button type="button" onClick={() => { check(); loadRecent(); }} disabled={checking || !selectedId} className={`${actionButton} disabled:opacity-50`}>
+                        {checking ? 'Checking…' : 'Check again'}
+                    </button>
+                    {readiness && <span className="text-xs text-ink-muted pb-2" title={utcTitle(readiness.evaluatedAt)}>Checked {consoleDateTime(readiness.evaluatedAt)}</span>}
                 </>
             )}
+        </div>
+
+        <nav className="tab-strip" aria-label="Windows autoenrollment">
+            {tabLink('setup', 'Setup')}
+            {tabLink('templates', 'Templates')}
+        </nav>
+
+        {tab === 'setup' && <InlineNotice notice={checkError} />}
+        {tab === 'setup' && readiness && (
+            <div className={`rounded-lg border px-4 py-3 ${readiness.ready ? 'border-ok/40 bg-ok-soft' : 'border-warn/40 bg-warn-soft'}`}>
+                <p className="text-sm font-semibold text-ink">{readinessSummary(readiness)}</p>
+            </div>
+        )}
+    </>);
+
+    if (tab === 'templates') {
+        return (
+            <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
+                {selectedId ? <WindowsTemplates caId={selectedId} caName={selectedName} header={header} blockSets={msaeBlockSets({ recent: mayReadAudit })} /> : header}
+            </div>
+        );
+    }
+
+    const nodes: Record<string, React.ReactNode> = readiness ? {
+        checklist: (
+            <div className="space-y-2 min-w-0">
+                {blocked.length > 0 && (
+                    <ul className="space-y-2" aria-label="Blocked by">
+                        {blocked.map((step) => <BlockedCondition key={step.key} step={step} fixReachable={!step.fix || fixReachable(step.fix.path, isSystemAdmin)} />)}
+                    </ul>
+                )}
+
+                <ol className="space-y-2">
+                    {steps.map((step, i) => isDone(step) && step.key !== next
+                        ? <DoneStep key={step.key} step={step} index={i} tag={stepTag(step, steps)} />
+                        : <OpenStep key={step.key} step={step} index={i} next={step.key === next}
+                            action={stepAction(step, readiness)} acting={acting !== null && acting === stepAction(step, readiness)} onAction={runAction}
+                            fixReachable={!step.fix || fixReachable(step.fix.path, isSystemAdmin)} />)}
+                </ol>
+            </div>
+        ),
+        client: (
+            <section className="rounded-lg border border-line bg-raised p-4 space-y-3" aria-labelledby="msae-client-details">
+                <h2 id="msae-client-details" className="text-sm font-semibold text-ink">
+                    <button type="button" aria-expanded={detailsOpen} aria-controls="msae-client-details-body" onClick={() => setDetailsOpenByHand(!detailsOpen)}
+                        className="flex items-center gap-2 text-left hover:text-accent-ink">
+                        <Chevron open={detailsOpen} className="w-3 h-3 text-ink-muted" />
+                        {clientStep?.title ?? 'Clients point at this policy service'}
+                    </button>
+                </h2>
+                {detailsOpen ? (
+                    <div id="msae-client-details-body" className="space-y-3">
+                        {clientStep && <p className="text-xs text-ink-muted">{clientStep.detail}</p>}
+                        <dl className="grid gap-x-3 gap-y-1 text-xs text-ink sm:grid-cols-[auto_1fr_auto] items-center">
+                            {details.map((d, i) => (
+                                <React.Fragment key={i}>
+                                    <dt className="font-medium">{d.label}</dt>
+                                    <dd className={d.copy ? 'font-mono break-all' : 'break-words'}>{d.value}</dd>
+                                    <span>{d.copy ? <Copy value={d.value} label={d.label} /> : null}</span>
+                                </React.Fragment>
+                            ))}
+                        </dl>
+                    </div>
+                ) : (
+                    <p className="text-xs text-ink-muted">The policy server address and id to give clients, for once the steps above are done.</p>
+                )}
+                {readiness.realms.length > 0 && (
+                    <div className="border-t border-line pt-3">
+                        <h3 className="text-xs font-semibold text-ink">Setup kit for the domain administrator</h3>
+                        <p className="mt-1 text-xs text-ink-muted">
+                            A zip with the service-account script, the Group Policy push for this policy server, the root certificate of this CA&apos;s chain, a client self-check and a readme. It holds no secret.
+                        </p>
+                        <ul className="mt-2 space-y-2">
+                            {readiness.realms.map((r) => (
+                                <li key={r.id} className="flex items-center justify-between gap-3 flex-wrap text-sm">
+                                    <span><span className="font-mono">{r.realm}</span> <span className="text-xs text-ink-muted">({r.dnsDomain}, {r.servicePrincipal})</span></span>
+                                    <button type="button" disabled={kitBusy !== null} onClick={() => downloadKit(r.id, r.realm)} className={`${actionButton} disabled:opacity-50`}>
+                                        {kitBusy === r.id ? 'Building…' : 'Download setup kit'}
+                                    </button>
+                                </li>
+                            ))}
+                        </ul>
+                    </div>
+                )}
+            </section>
+        ),
+        recent: (
+            <section className="space-y-2" aria-labelledby="msae-recent">
+                <div className="flex items-baseline justify-between gap-3 flex-wrap">
+                    <h2 id="msae-recent" className="text-sm font-semibold text-ink">Recent enrollments</h2>
+                    <Link to={`/audit?tab=MSAE&ca=${encodeURIComponent(readiness.caLabel)}`} className="text-xs text-accent-ink hover:underline">Open the audit log</Link>
+                </div>
+                <InlineNotice notice={recentError} />
+                {recent && recent.length === 0 && (
+                    <p className="text-sm text-ink-muted">No Windows client has asked this CA for a certificate yet. Run a policy refresh on a domain member to try it.</p>
+                )}
+                {recent && recent.length > 0 && (
+                    <div className="overflow-x-auto rounded-lg border border-line">
+                        <table className="w-full text-sm">
+                            <thead className="bg-sunken text-left">
+                                <tr>
+                                    <th className="px-3 py-2 label-caps">When</th>
+                                    <th className="px-3 py-2 label-caps">Outcome</th>
+                                    <th className="px-3 py-2 label-caps">Template</th>
+                                    <th className="px-3 py-2 label-caps">Requester</th>
+                                    <th className="px-3 py-2 label-caps">Reason</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {recent.map((r) => (
+                                    <tr key={r.id} className="border-t border-line">
+                                        <td className="px-3 py-1.5 whitespace-nowrap text-xs" title={utcTitle(r.when)}>{consoleDateTime(r.when)}</td>
+                                        <td className="px-3 py-1.5">
+                                            <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${r.accepted ? 'bg-ok-soft text-ok' : 'bg-crit-soft text-crit'}`}>{r.accepted ? 'Accepted' : 'Refused'}</span>
+                                        </td>
+                                        <td className="px-3 py-1.5 text-xs">{r.template}</td>
+                                        <td className="px-3 py-1.5 text-xs break-all">{r.requester}</td>
+                                        <td className="px-3 py-1.5 text-xs">{r.reason || '-'}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </section>
+        ),
+    } : {};
+
+    return (
+        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
+            <CardLayout header={header} blockSets={msaeBlockSets({ recent: mayReadAudit })} cards={msaeSetupCards({ readiness: !!readiness, recent: mayReadAudit })
+                .map((c) => ({ ...c, content: nodes[c.id] }))} />
         </div>
     );
 };

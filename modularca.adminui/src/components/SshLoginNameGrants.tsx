@@ -521,7 +521,7 @@ export const SshKeyLoginNames: React.FC<{ caKey: { id: string; name: string; cer
                 )}
 
                 <DataTable<SshLoginNameGrant>
-                    tableId="ssh-login-name-grants"
+                    tableId="ssh-login-name-grants" width="full"
                     title="Grants"
                     findable
                     rows={list?.grants ?? []}
@@ -801,7 +801,8 @@ export const SshGroupLoginNames: React.FC<{ group: { id: string; name: string; d
     );
 
     return (
-        <section className="space-y-2">
+        <DetailSection title="SSH login names">
+        <div className="space-y-2">
             {isInstance === false && (
                 <FieldHint>
                     Login names cannot be granted to this group. An SSH CA belongs to the instance, and only an instance group can be granted one of its login names; this group belongs to {belongsTo}.
@@ -816,7 +817,6 @@ export const SshGroupLoginNames: React.FC<{ group: { id: string; name: string; d
             )}
             <DataTable<SshLoginNameGrant>
                 tableId="group-ssh-login-names"
-                title="SSH login names"
                 rows={grants}
                 rowKey={(g) => g.id}
                 loading={loading}
@@ -834,6 +834,7 @@ export const SshGroupLoginNames: React.FC<{ group: { id: string; name: string; d
             </FieldHint>
             <FieldHint>{LIVE_FOOTNOTE}</FieldHint>
             {changes.modal}
-        </section>
+        </div>
+        </DetailSection>
     );
 };

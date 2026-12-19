@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { InlineNotice } from '@shared/components/InlineNotice';
 import { errorNotice } from '@shared-auth/api/notices';
-import { clearSignedOut, readSignedOut, signedOutMessage } from '@shared-auth/api/activity';
+import { clearSignedOut, readSignedOut, signedOutMessage, signedOutSeverity } from '@shared-auth/api/activity';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { apiLogin, apiChangePassword, apiGet } from '../api/client';
 import type { ClaimedState } from './Claim';
@@ -30,10 +30,11 @@ const Login: React.FC = () => {
     const [changeSuccess, setChangeSuccess] = useState<string | null>(
         claimed ? 'Account claimed. Sign in with your new password.' : null);
     const [mtlsInfo, setMtlsInfo] = useState<{ enabled: boolean; subdomain?: string } | null>(null);
-    // Why the last session ended, left by the client when the server refused it for idleness.
-    const [signedOut, setSignedOut] = useState<string | null>(() => {
+    // Why the last session ended, left by the client when the server refused it for idleness or
+    // ended every session of the account for refresh-token reuse.
+    const [signedOut, setSignedOut] = useState<{ text: string; severity: 'info' | 'warning' } | null>(() => {
         const notice = readSignedOut();
-        return notice ? signedOutMessage(notice) : null;
+        return notice ? { text: signedOutMessage(notice), severity: signedOutSeverity(notice) } : null;
     });
     const leaveSignedOut = () => {
         clearSignedOut();
@@ -181,7 +182,7 @@ const Login: React.FC = () => {
                 >
                     <h2 className="text-2xl font-semibold text-center text-ink">ModularCA</h2>
 
-                    {signedOut && !error && <InlineNotice severity="info" notice={signedOut} />}
+                    {signedOut && !error && <InlineNotice severity={signedOut.severity} notice={signedOut.text} />}
                     {error && <InlineNotice notice={error} />}
                     {changeSuccess && <div className="bg-ok-soft border border-ok/40 text-ok text-sm text-center p-2 rounded">{changeSuccess}</div>}
 

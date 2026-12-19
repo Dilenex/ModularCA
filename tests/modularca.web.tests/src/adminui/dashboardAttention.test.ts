@@ -88,7 +88,7 @@ describe('the rest of the Dashboard', () => {
     it('shows plain action names and leaves routine rows out of Recent Activity, and common names in Recent Certificates', () => {
         const dashboard = source('pages/Dashboard.tsx');
         expect(dashboard).toContain('/api/v1/admin/audit?pageSize=25&excludeRoutine=true');
-        expect(dashboard).toContain('collapseSystemRuns<any>(data.items || [])');
+        expect(dashboard).toContain('collapseRepeatedRuns<any>(data.items || [])');
         expect(dashboard).toContain('actionPlainName(log.actionType)');
         expect(dashboard).not.toContain('<span className="text-ink-muted">{log.actionType}</span>');
         expect(dashboard).toContain('{dnDisplayName(cert.subjectDN)}');

@@ -20,6 +20,9 @@ import { PROTOCOL_ACTIVITY_HOURS, PROTOCOL_LABELS, protocolActivityTiles } from 
 import { listDate } from './listDisplay';
 import { modeName } from './instanceMode';
 import { useHealthInputs } from '../hooks/useHealthInputs';
+import { CardLayout } from '@shared/components/CardLayout';
+import { consoleDateTime } from '@shared/consoleDate';
+import { findingCardId, systemHealthCards } from './systemHealthLayout';
 import type { CaCrlRow } from './crlStatus';
 import {
     NEEDS_ATTENTION_ANCHOR, PROTOCOL_ACTIVITY_ANCHOR, SYSTEM_STATUS_ANCHOR, attentionItems, backupView, cardOfHash, cardStates, certificateLine,
@@ -203,7 +206,7 @@ const HealthCheckCard: React.FC<{ health: Fetched<any> | null; checkedAt: number
                     )}
 
                     <div className="text-xs text-ink-muted mt-2">
-                        Last checked: {new Date(checkedAt).toLocaleTimeString()}
+                        Last checked: {consoleDateTime(new Date(checkedAt))}
                     </div>
                 </div>
             )}
@@ -231,7 +234,7 @@ const SystemStatusCard: React.FC<{ health: Fetched<any> | null; fetchedAt: numbe
             <h2 className="text-sm font-semibold text-ink mb-3">System Status</h2>
             <DetailField label="Application" value={server ? `ModularCA v${server.version}${server.commit !== 'unknown' ? ` (${server.commit})` : ''}` : 'ModularCA'} />
             <DetailField label="Server Uptime" value={uptime != null ? formatUptime(uptime) : uptimeError ? `Unavailable: could not load /health/ready (${uptimeError})` : '—'} />
-            <DetailField label="Current Time" value={new Date(now).toLocaleString()} />
+            <DetailField label="Current Time" value={consoleDateTime(new Date(now))} />
         </div>
     );
 };
@@ -352,10 +355,20 @@ const protocolCardAddsSomething = (hierarchy: Fetched<any[]> | null): boolean =>
     !hierarchy?.ok || systemProfileFindings(hierarchy.value).length > 0 || protocolFindings(hierarchy.value).length === 0;
 
 /* ─── Protocol Activity Card ─── */
+/* While it loads it shows the five tiles with no count, so it is as tall loading as loaded. */
 const ProtocolActivityCard: React.FC<{ activity: Fetched<ProtocolActivityModel> | null }> = ({ activity }) => (
     <div className="bg-raised border border-line rounded-lg p-4">
         <h2 className="text-sm font-semibold text-ink mb-3">Protocol Activity, last {PROTOCOL_ACTIVITY_HOURS} hours</h2>
-        {!activity && <Loading />}
+        {!activity && (
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3" role="status" aria-label="Loading">
+                {PROTOCOL_LABELS.map((label) => (
+                    <div key={label} className={`rounded border p-3 text-center ${countTone(false)}`}>
+                        <div className="text-2xl font-bold text-ink-faint">...</div>
+                        <div className="text-xs mt-1">{label}</div>
+                    </div>
+                ))}
+            </div>
+        )}
         {activity?.ok && (
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                 {protocolActivityTiles(activity.value).map((p) => (
@@ -555,35 +568,38 @@ const SystemHealth: React.FC = () => {
     };
     const backupLine = backups?.ok ? backupView(backups.value).badge.label.toLowerCase() : null;
 
-    return (
-        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <TourHeading title="System Health" tourId="admin-health" />
+    const findings = (Object.keys(states) as HealthCardId[])
+        .filter((id) => states[id] !== 'healthy' && (id !== 'protocols' || hashCard === 'protocols' || protocolCardAddsSomething(hierarchy)));
+    const nodes: Record<string, React.ReactNode> = {
+        attention: (
             <div id={NEEDS_ATTENTION_ANCHOR} className="scroll-mt-4" data-tour="health-attention">
                 <NeedsAttention headline={headline} items={items} ready={ready} />
             </div>
-            {modeTop && modeCard}
-
-            {(Object.keys(states) as HealthCardId[]).filter((id) => states[id] !== 'healthy' && (id !== 'protocols' || hashCard === 'protocols' || protocolCardAddsSomething(hierarchy))).map(card)}
-
-            {healthy.length > 0 && (
-                <div className="bg-raised border border-line rounded-lg overflow-hidden">
-                    <button type="button" onClick={() => setHealthyOpen(!healthyShown)} aria-expanded={healthyShown}
-                        className="w-full px-4 py-2.5 flex items-center gap-2 text-left hover:bg-hover transition-colors">
-                        <span className="text-ink-muted text-xs"><Chevron open={healthyShown} className="w-3 h-3" /></span>
-                        <StatusBadge status="active" label="Healthy" />
-                        <span className="text-xs text-ink">
-                            {healthy.map((c) => (c.id === 'backups' && backupLine ? `${c.label} (${backupLine}, kept on this host only)` : c.label)).join(', ')}
-                        </span>
-                    </button>
-                    {healthyShown && <div className="p-4 border-t border-line space-y-4">{healthy.map((c) => card(c.id))}</div>}
-                </div>
-            )}
-
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <div id={SYSTEM_STATUS_ANCHOR} className="scroll-mt-4"><SystemStatusCard health={health} fetchedAt={healthAt} /></div>
-                <div id={PROTOCOL_ACTIVITY_ANCHOR} className="scroll-mt-4"><ProtocolActivityCard activity={activity} /></div>
+        ),
+        mode: modeCard,
+        healthy: healthy.length > 0 && (
+            <div className="bg-raised border border-line rounded-lg overflow-hidden">
+                <button type="button" onClick={() => setHealthyOpen(!healthyShown)} aria-expanded={healthyShown}
+                    className="w-full px-4 py-2.5 flex items-center gap-2 text-left hover:bg-hover transition-colors">
+                    <span className="text-ink-muted text-xs"><Chevron open={healthyShown} className="w-3 h-3" /></span>
+                    <StatusBadge status="active" label="Healthy" />
+                    <span className="text-xs text-ink">
+                        {healthy.map((c) => (c.id === 'backups' && backupLine ? `${c.label} (${backupLine}, kept on this host only)` : c.label)).join(', ')}
+                    </span>
+                </button>
+                {healthyShown && <div className="p-4 border-t border-line space-y-4">{healthy.map((c) => card(c.id))}</div>}
             </div>
-            {!modeTop && modeCard}
+        ),
+        status: <div id={SYSTEM_STATUS_ANCHOR} className="scroll-mt-4 grid"><SystemStatusCard health={health} fetchedAt={healthAt} /></div>,
+        activity: <div id={PROTOCOL_ACTIVITY_ANCHOR} className="scroll-mt-4 grid"><ProtocolActivityCard activity={activity} /></div>,
+    };
+    for (const id of findings) nodes[findingCardId(id)] = card(id);
+
+    return (
+        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
+            {/* Every card states the width it asks for (systemHealthLayout.ts) and the Synergy layout places it; the heading moves with the cards. */}
+            <CardLayout header={<TourHeading title="System Health" tourId="admin-health" />}
+                cards={systemHealthCards({ modeTop, findings, healthy: healthy.length > 0 }).map((c) => ({ ...c, content: nodes[c.id] }))} />
         </div>
     );
 };

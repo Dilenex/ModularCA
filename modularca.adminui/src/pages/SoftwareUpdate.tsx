@@ -16,6 +16,8 @@ import {
     outcomeBadge, refusalNotice, requestersFromAudit, resultWords, runByWords, runsFromAudit, shouldPollUpdate, signatureWords, startApplyFollow,
     type ApplyFollowState, type BackupArchive, type StagedUpdate, type UpdateRun, type UpdateStatus,
 } from './softwareUpdateModel';
+import { softwareUpdateCards } from './softwareUpdateLayout';
+import { CardLayout } from '@shared/components/CardLayout';
 
 const STATUS_PATH = '/api/v1/admin/update';
 /** The follow survives a reload of the page while the service restarts. */
@@ -277,14 +279,10 @@ const SoftwareUpdate: React.FC = () => {
     const runBy = (run: Pick<UpdateRun, 'requestId'>) => (runRecords ? runByWords({ requestId: run.requestId || null }, requesters) : null);
     const applyBackup = backupNotice(backups ?? null, Date.now());
 
-    return (
-        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <h1 className="text-xl font-semibold text-ink">Software Update</h1>
-
-            {loadError && <InlineNotice notice={loadError} />}
-
-            {/* Current version */}
-            <div className="bg-raised border border-line rounded-lg p-6 space-y-3 lg:w-1/2">
+    const nodes: Record<string, React.ReactNode> = {
+        // Current version
+        instance: (
+            <div className="bg-raised border border-line rounded-lg p-6 space-y-3">
                 <h3 className="text-ink font-semibold">This Instance</h3>
                 {status ? (
                     <>
@@ -311,65 +309,62 @@ const SoftwareUpdate: React.FC = () => {
                     </div>
                 )}
             </div>
-
-            {/* An update under way, or just finished */}
-            {follow && (
-                <div className="bg-raised border border-line rounded-lg p-6 space-y-3 lg:w-1/2" aria-live="polite">
-                    <h3 className="text-ink font-semibold">Update to {follow.toVersion}</h3>
-                    <InlineNotice notice={applyFollowNotice(follow, now)} />
-                    {following && (
-                        <p className="text-xs text-ink-muted">Running for {Math.max(0, Math.round((now - follow.startedAt) / 1000))} s.</p>
-                    )}
-                    {follow.phase === 'finished' && (
-                        <div className="flex gap-2">
-                            {follow.runningVersion === follow.toVersion && (
-                                <button type="button" onClick={() => window.location.reload()} className={actionButtonPrimary}>
-                                    Reload Console
-                                </button>
-                            )}
-                            <button type="button" onClick={() => setFollow(null)} className={actionButton}>
-                                Dismiss
+        ),
+        // An update under way, or just finished
+        follow: follow && (
+            <div className="bg-raised border border-line rounded-lg p-6 space-y-3" aria-live="polite">
+                <h3 className="text-ink font-semibold">Update to {follow.toVersion}</h3>
+                <InlineNotice notice={applyFollowNotice(follow, now)} />
+                {following && (
+                    <p className="text-xs text-ink-muted">Running for {Math.max(0, Math.round((now - follow.startedAt) / 1000))} s.</p>
+                )}
+                {follow.phase === 'finished' && (
+                    <div className="flex gap-2">
+                        {follow.runningVersion === follow.toVersion && (
+                            <button type="button" onClick={() => window.location.reload()} className={actionButtonPrimary}>
+                                Reload Console
                             </button>
-                        </div>
-                    )}
-                </div>
-            )}
-
-            {/* Staged package */}
-            {status?.staged && (
-                <div className="bg-raised border border-line rounded-lg p-6 space-y-4 lg:w-1/2">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <h3 className="text-ink font-semibold">Staged Package</h3>
-                        <div className="flex gap-2">
-                            <button
-                                type="button"
-                                onClick={() => setConfirmApply(true)}
-                                disabled={!status.canApply || !!status.pendingRequest || busy !== null || following}
-                                className={actionButtonPrimary}
-                            >
-                                Apply Update
-                            </button>
-                            <button
-                                type="button"
-                                onClick={handleDiscard}
-                                disabled={!!status.pendingRequest || busy !== null || following}
-                                className={actionButton}
-                            >
-                                {busy === 'discard' ? 'Discarding...' : 'Discard'}
-                            </button>
-                        </div>
+                        )}
+                        <button type="button" onClick={() => setFollow(null)} className={actionButton}>
+                            Dismiss
+                        </button>
                     </div>
-                    <StagedDetails staged={status.staged} />
-                    {status.pendingRequest && !following && (
-                        <p className="text-sm text-ink-muted">
-                            Requested by {status.pendingRequest.requestedBy} at {formatDate(status.pendingRequest.requestedAt)}; waiting for the host helper.
-                        </p>
-                    )}
+                )}
+            </div>
+        ),
+        staged: status?.staged && (
+            <div className="bg-raised border border-line rounded-lg p-6 space-y-4">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <h3 className="text-ink font-semibold">Staged Package</h3>
+                    <div className="flex gap-2">
+                        <button
+                            type="button"
+                            onClick={() => setConfirmApply(true)}
+                            disabled={!status.canApply || !!status.pendingRequest || busy !== null || following}
+                            className={actionButtonPrimary}
+                        >
+                            Apply Update
+                        </button>
+                        <button
+                            type="button"
+                            onClick={handleDiscard}
+                            disabled={!!status.pendingRequest || busy !== null || following}
+                            className={actionButton}
+                        >
+                            {busy === 'discard' ? 'Discarding...' : 'Discard'}
+                        </button>
+                    </div>
                 </div>
-            )}
-
-            {/* Upload */}
-            <div className="bg-raised border border-line rounded-lg p-6 space-y-4 lg:w-1/2">
+                <StagedDetails staged={status.staged} />
+                {status.pendingRequest && !following && (
+                    <p className="text-sm text-ink-muted">
+                        Requested by {status.pendingRequest.requestedBy} at {formatDate(status.pendingRequest.requestedAt)}; waiting for the host helper.
+                    </p>
+                )}
+            </div>
+        ),
+        upload: (
+            <div className="bg-raised border border-line rounded-lg p-6 space-y-4">
                 <h3 className="text-ink font-semibold">Upload a Package</h3>
                 <p className="text-ink-muted text-sm">
                     Choose the release's <span className="data-mono">modularca-&lt;version&gt;-linux-x64.tar.gz</span>. It carries its own
@@ -400,67 +395,82 @@ const SoftwareUpdate: React.FC = () => {
                 )}
                 {notice && <InlineNotice notice={notice} />}
             </div>
-
-            {/* The helper's last run, when it is not the one followed above */}
-            {result && !resultIsFollowed && (
-                <div className="bg-raised border border-line rounded-lg p-6 space-y-3 lg:w-1/2">
-                    <h3 className="text-ink font-semibold">Last Update</h3>
-                    <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm items-center">
-                        <RunRows run={result} runBy={runBy(result)} />
-                    </dl>
-                    {result.log && (
-                        <details className="text-sm">
-                            <summary className="cursor-pointer text-ink-muted hover:text-ink">Installer output</summary>
-                            <pre className="mt-2 bg-sunken p-2 rounded data-mono text-xs text-ink whitespace-pre-wrap break-all max-h-80 overflow-auto">{result.log}</pre>
-                        </details>
-                    )}
+        ),
+        // The helper's last run, when it is not the one followed above
+        last: result && !resultIsFollowed && (
+            <div className="bg-raised border border-line rounded-lg p-6 space-y-3">
+                <h3 className="text-ink font-semibold">Last Update</h3>
+                <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm items-center">
+                    <RunRows run={result} runBy={runBy(result)} />
+                </dl>
+                {result.log && (
+                    <details className="text-sm">
+                        <summary className="cursor-pointer text-ink-muted hover:text-ink">Installer output</summary>
+                        <pre className="mt-2 bg-sunken p-2 rounded data-mono text-xs text-ink whitespace-pre-wrap break-all max-h-80 overflow-auto">{result.log}</pre>
+                    </details>
+                )}
+            </div>
+        ),
+        log: resultIsFollowed && result?.log && (
+            <details className="bg-raised border border-line rounded-lg p-6 text-sm">
+                <summary className="cursor-pointer text-ink-muted hover:text-ink">Installer output</summary>
+                <pre className="mt-2 bg-sunken p-2 rounded data-mono text-xs text-ink whitespace-pre-wrap break-all max-h-80 overflow-auto">{result.log}</pre>
+            </details>
+        ),
+        earlier: earlierRuns.length > 0 && (
+            <div className="bg-raised border border-line rounded-lg p-6 space-y-3">
+                <h3 className="text-ink font-semibold">Earlier Updates</h3>
+                <p className="text-xs text-ink-muted">The latest {earlierRuns.length === 1 ? 'run' : `${earlierRuns.length} runs`} of the host helper before the last one, from the audit log.</p>
+                <div className="overflow-x-auto">
+                    <table className="text-sm text-left">
+                        <thead>
+                            <tr className="text-xs text-ink-muted border-b border-line">
+                                <th scope="col" className="py-1.5 pr-4 font-semibold">Outcome</th>
+                                <th scope="col" className="py-1.5 pr-4 font-semibold">Versions</th>
+                                <th scope="col" className="py-1.5 pr-4 font-semibold">Finished</th>
+                                <th scope="col" className="py-1.5 pr-4 font-semibold">Signature</th>
+                                <th scope="col" className="py-1.5 pr-4 font-semibold">Run by</th>
+                            </tr>
+                        </thead>
+                        <tbody className="divide-y divide-line">
+                            {earlierRuns.map((run, i) => {
+                                const badge = outcomeBadge(run.outcome);
+                                const signature = signatureWords(run);
+                                const why = resultWords(run);
+                                return (
+                                    <tr key={run.requestId ?? `${run.finishedAt}-${i}`} className="align-top">
+                                        <td className="py-1.5 pr-4">
+                                            <StatusBadge status={badge.tone} label={badge.label} />
+                                            {why && <div className="mt-1 text-xs text-ink-muted max-w-xs">{why}</div>}
+                                        </td>
+                                        <td className="py-1.5 pr-4 whitespace-nowrap text-ink">{run.fromVersion || 'unknown'} to {run.toVersion || 'unknown'}</td>
+                                        <td className="py-1.5 pr-4 whitespace-nowrap text-ink">{formatDate(run.finishedAt)}</td>
+                                        <td className={`py-1.5 pr-4 ${signature.warn ? 'text-warn' : 'text-ink'}`}>{signature.text}</td>
+                                        <td className="py-1.5 pr-4 text-ink">{runBy(run) ?? '-'}</td>
+                                    </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
                 </div>
-            )}
-            {resultIsFollowed && result?.log && (
-                <details className="bg-raised border border-line rounded-lg p-6 text-sm lg:w-1/2">
-                    <summary className="cursor-pointer text-ink-muted hover:text-ink">Installer output</summary>
-                    <pre className="mt-2 bg-sunken p-2 rounded data-mono text-xs text-ink whitespace-pre-wrap break-all max-h-80 overflow-auto">{result.log}</pre>
-                </details>
-            )}
+            </div>
+        ),
+    };
+    const cards = softwareUpdateCards({
+        follow: !!follow,
+        staged: !!status?.staged,
+        lastUpdate: !!result && !resultIsFollowed,
+        followedLog: resultIsFollowed && !!result?.log,
+        earlier: earlierRuns.length > 0,
+    });
 
-            {earlierRuns.length > 0 && (
-                <div className="bg-raised border border-line rounded-lg p-6 space-y-3 lg:w-1/2">
-                    <h3 className="text-ink font-semibold">Earlier Updates</h3>
-                    <p className="text-xs text-ink-muted">The latest {earlierRuns.length === 1 ? 'run' : `${earlierRuns.length} runs`} of the host helper before the last one, from the audit log.</p>
-                    <div className="overflow-x-auto">
-                        <table className="text-sm text-left">
-                            <thead>
-                                <tr className="text-xs text-ink-muted border-b border-line">
-                                    <th scope="col" className="py-1.5 pr-4 font-semibold">Outcome</th>
-                                    <th scope="col" className="py-1.5 pr-4 font-semibold">Versions</th>
-                                    <th scope="col" className="py-1.5 pr-4 font-semibold">Finished</th>
-                                    <th scope="col" className="py-1.5 pr-4 font-semibold">Signature</th>
-                                    <th scope="col" className="py-1.5 pr-4 font-semibold">Run by</th>
-                                </tr>
-                            </thead>
-                            <tbody className="divide-y divide-line">
-                                {earlierRuns.map((run, i) => {
-                                    const badge = outcomeBadge(run.outcome);
-                                    const signature = signatureWords(run);
-                                    const why = resultWords(run);
-                                    return (
-                                        <tr key={run.requestId ?? `${run.finishedAt}-${i}`} className="align-top">
-                                            <td className="py-1.5 pr-4">
-                                                <StatusBadge status={badge.tone} label={badge.label} />
-                                                {why && <div className="mt-1 text-xs text-ink-muted max-w-xs">{why}</div>}
-                                            </td>
-                                            <td className="py-1.5 pr-4 whitespace-nowrap text-ink">{run.fromVersion || 'unknown'} to {run.toVersion || 'unknown'}</td>
-                                            <td className="py-1.5 pr-4 whitespace-nowrap text-ink">{formatDate(run.finishedAt)}</td>
-                                            <td className={`py-1.5 pr-4 ${signature.warn ? 'text-warn' : 'text-ink'}`}>{signature.text}</td>
-                                            <td className="py-1.5 pr-4 text-ink">{runBy(run) ?? '-'}</td>
-                                        </tr>
-                                    );
-                                })}
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-            )}
+    return (
+        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
+            {/* Every card states the width it asks for (softwareUpdateLayout.ts) and the Synergy layout places it; the heading moves with the cards. */}
+            <CardLayout header={(<>
+                <h1 className="text-xl font-semibold text-ink">Software Update</h1>
+                {loadError && <InlineNotice notice={loadError} />}
+            </>)} cards={cards.map((c) => ({ ...c, content: nodes[c.id] }))} mediumOrder="listed" />
 
             <ConfirmModal
                 isOpen={confirmApply}

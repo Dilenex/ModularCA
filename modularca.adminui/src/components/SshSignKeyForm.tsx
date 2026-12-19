@@ -42,6 +42,7 @@ const STEP_UP_CANCELLED = 'Step-up MFA cancelled';
 /// request and certificate profiles of the matching type, or of no type, are then offered. The
 /// CA writes the name hosts log, so the form shows it and asks for none. Signing asks step-up MFA.
 /// While Sign is disabled, a line beside it names the first thing missing (`sshSignBlocker`).
+/// It fills its card and lays its fields out by the card's width.
 /// </summary>
 export const SshSignKeyForm: React.FC<{
     caKey: { id: string; name: string; isUserCa?: boolean; isHostCa?: boolean; maxValidityHours?: number };
@@ -222,7 +223,7 @@ export const SshSignKeyForm: React.FC<{
     const limitText = forUser ? validityLimitText(limit) : null;
 
     return (
-        <form onSubmit={submit} className="max-w-3xl bg-raised border border-line rounded-lg p-4 space-y-4">
+        <form onSubmit={submit} className="@container bg-raised border border-line rounded-lg p-4 space-y-4">
             <h3 className="text-sm font-semibold text-ink">Sign a {certType === 'user' ? 'user' : 'host'} key</h3>
 
             <div className="space-y-2" role="radiogroup" aria-labelledby="ssh-sign-for">
@@ -278,7 +279,7 @@ export const SshSignKeyForm: React.FC<{
                 <FieldHint>Only the request and certificate profiles for a {certType} certificate, and those that serve either type, are offered below.</FieldHint>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 @2xl:grid-cols-3 gap-3 max-w-3xl">
                 <div>
                     <label htmlFor="ssh-sign-request" className={labelClass}>Request profile</label>
                     <select id="ssh-sign-request" required value={requestProfile ? requestProfileId : ''} className={inputClass}
@@ -368,7 +369,7 @@ export const SshSignKeyForm: React.FC<{
                     </div>
                 )}
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-x-5 gap-y-3 max-w-3xl">
+                <div className="grid grid-cols-1 @xl:grid-cols-2 gap-x-5 gap-y-3 max-w-3xl">
                     <div>
                         <label htmlFor="ssh-sign-hours" className={labelClass}>Valid for (hours)</label>
                         <input id="ssh-sign-hours" type="text" inputMode="numeric" value={validityShown}

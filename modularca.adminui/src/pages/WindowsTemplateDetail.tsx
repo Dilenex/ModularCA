@@ -12,7 +12,8 @@ import { actionButtonDanger } from '@shared/components/actionButtons';
 import { copyText } from '@shared/clipboard';
 import { Capabilities, StepUpOps } from '@shared/generated';
 import ConfirmModal from '../components/ConfirmModal';
-import { DetailPage, DetailSection } from '../components/DetailPage';
+import { DetailPage, DetailSection, detailCards } from '../components/DetailPage';
+import { windowsTemplateCards } from './detailPageLayout';
 import { useStepUp } from '../components/StepUpMfaContext';
 import { useAuth } from '../context/AuthContext';
 import { formatTimestamp, utcTitle } from './auditLogModel';
@@ -275,10 +276,13 @@ const WindowsTemplateDetail: React.FC = () => {
                 ? <button type="button" onClick={() => setConfirmDelete(true)} disabled={deleting} className={actionButtonDanger}>Delete</button>
                 : undefined}
         >
-            {(mode) => (<>
-                <InlineNotice notice={loadError} />
-                <InlineNotice notice={saveError} />
-                {mode === 'edit' ? editForm : view}
+            {(mode) => ({
+                notices: (<>
+                    <InlineNotice notice={loadError} />
+                    <InlineNotice notice={saveError} />
+                </>),
+                cards: detailCards(windowsTemplateCards({ mode }), { form: editForm, template: view }),
+                dialogs: (
                 <ConfirmModal
                     isOpen={confirmDelete}
                     title="Delete template"
@@ -289,7 +293,8 @@ const WindowsTemplateDetail: React.FC = () => {
                     onConfirm={doDelete}
                     onCancel={() => setConfirmDelete(false)}
                 />
-            </>)}
+                ),
+            })}
         </DetailPage>
     );
 };

@@ -9,7 +9,8 @@ import { useToast } from '@shared/context/ToastContext';
 import { StatusBadge } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import ConfirmModal from '../components/ConfirmModal';
-import { DetailPage, DetailSection } from '../components/DetailPage';
+import { DetailPage, DetailSection, detailCards } from '../components/DetailPage';
+import { spaceCards } from './detailPageLayout';
 import { SpaceUserQuorumSection, SpaceQ, QuorumData } from '../components/UserQuorumPanel';
 import KerberosRealmsPanel from '../components/KerberosRealmsPanel';
 import { PqcOnlyCard } from '../components/PqcOnlyCard';
@@ -214,11 +215,13 @@ const SpaceDetail: React.FC = () => {
                 </div>
             }
         >
-            {(mode) => (<>
+            {(mode) => ({
+                cards: detailCards(spaceCards({ mode }), {
+                ceilings: (
                 <DetailSection title="Space Ceilings">
                     {mode === 'edit' ? (
                         <div className="space-y-3">
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                            <div className="grid grid-cols-1 @[34rem]:grid-cols-2 gap-3">
                                 <div><label className={labelCls}>Description</label>
                                     <input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className={numInput} /></div>
                                 <div>
@@ -241,7 +244,7 @@ const SpaceDetail: React.FC = () => {
                             </div>
                         </div>
                     ) : (
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
+                        <div className="grid grid-cols-1 @[48rem]:grid-cols-2 gap-x-8">
                             <DetailField label="ID" value={t.id} mono />
                             <DetailField label="Description" value={t.description || '-'} />
                             <DetailField label="Max Cert Validity" value={t.maxValidityDays ? `${t.maxValidityDays} days` : 'Unlimited'} />
@@ -254,10 +257,10 @@ const SpaceDetail: React.FC = () => {
                         </div>
                     )}
                 </DetailSection>
-
-                <PqcOnlyCard spaceId={t.id} />
-
-                <div id={KEY_CEREMONIES_ANCHOR} className="scroll-mt-4">
+                ),
+                pqc: <PqcOnlyCard spaceId={t.id} />,
+                ceremonies: (
+                <div id={KEY_CEREMONIES_ANCHOR} className="scroll-mt-4 grid">
                     <DetailSection title="Key Ceremonies">
                         <div className="space-y-3">
                             <p className="text-xs text-ink-muted">
@@ -266,7 +269,7 @@ const SpaceDetail: React.FC = () => {
                                 The instance&apos;s own CAs have a separate switch on <Link to={INSTANCE_CEREMONY_SETTINGS_PATH} className="underline">Spaces Policy</Link>.
                             </p>
                             {mode === 'edit' ? (
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                <div className="grid grid-cols-1 @[34rem]:grid-cols-2 gap-3">
                                     <div className="flex items-center gap-2 pt-2">
                                         <input type="checkbox" id={`cer-${t.id}`} checked={form.requireKeyCeremony}
                                             onChange={(e) => setForm({ ...form, requireKeyCeremony: e.target.checked })}
@@ -306,7 +309,8 @@ const SpaceDetail: React.FC = () => {
                         </div>
                     </DetailSection>
                 </div>
-
+                ),
+                quotas: (
                 <div className="space-y-3">
                     <div>
                         <h3 className="text-sm font-semibold text-ink">Per-CA Issuance Quotas <span className="text-ink-muted font-normal">({cas.length})</span></h3>
@@ -327,7 +331,8 @@ const SpaceDetail: React.FC = () => {
                         </div>
                     )}
                 </div>
-
+                ),
+                quorum: (
                 <div className="space-y-3">
                     <div>
                         <h3 className="text-sm font-semibold text-ink">User Approval Quorum</h3>
@@ -343,11 +348,14 @@ const SpaceDetail: React.FC = () => {
                         <p className="text-xs text-crit">A CA quorum can't exceed its space's effective quorum ({quorum?.effective}). Fix the highlighted value to enable Save.</p>
                     )}
                 </div>
-
+                ),
+                realms: (
                 <div id={SPACE_REALMS_ANCHOR} className="scroll-mt-4">
                     <KerberosRealmsPanel spaceId={t.id} spaceName={t.name} caLabels={cas.filter((c) => !c.isSshCa && c.label).map((c) => c.label!)} />
                 </div>
-
+                ),
+                }),
+                dialogs: (
                 <ConfirmModal
                     isOpen={!!confirm}
                     title={confirm?.title || ''}
@@ -363,7 +371,8 @@ const SpaceDetail: React.FC = () => {
                     }}
                     onCancel={() => setConfirm(null)}
                 />
-            </>)}
+                ),
+            })}
         </DetailPage>
     );
 };

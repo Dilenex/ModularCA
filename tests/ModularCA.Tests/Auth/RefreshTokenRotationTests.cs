@@ -9,8 +9,9 @@ namespace ModularCA.Tests.Auth;
 
 /// <summary>
 /// Refresh rotation revokes the presented token with a conditional UPDATE, so of two requests that
-/// both read the same live token only one rotates it; the other is treated as reuse and the family
-/// is revoked. SQLite rather than the in-memory provider, which cannot execute ExecuteUpdate.
+/// both read the same live token only one rotates it; the other writes nothing and is told it lost,
+/// so the controller can give it the second chance or revoke the family. SQLite rather than the
+/// in-memory provider, which cannot execute ExecuteUpdate.
 /// </summary>
 public sealed class RefreshTokenRotationTests : IDisposable
 {
@@ -56,7 +57,7 @@ public sealed class RefreshTokenRotationTests : IDisposable
         var successor = Token(userId, family);
 
         await using (var db = Context())
-            Assert.True(await RefreshTokenRotation.RotateAsync(db, presented.Id, family, successor, DateTime.UtcNow));
+            Assert.True(await RefreshTokenRotation.RotateAsync(db, presented.Id, successor, DateTime.UtcNow));
 
         await using var read = Context();
         var old = await read.RefreshTokens.SingleAsync(t => t.Id == presented.Id);
@@ -66,7 +67,7 @@ public sealed class RefreshTokenRotationTests : IDisposable
     }
 
     [Fact]
-    public async Task The_loser_of_a_concurrent_rotation_is_reuse_and_revokes_the_family()
+    public async Task The_loser_of_a_concurrent_rotation_writes_nothing_and_the_family_is_revoked_on_request()
     {
         var (userId, family, presented) = Seed();
 
@@ -78,13 +79,18 @@ public sealed class RefreshTokenRotationTests : IDisposable
 
         var winner = Token(userId, family);
         var loser = Token(userId, family);
-        Assert.True(await RefreshTokenRotation.RotateAsync(first, presented.Id, family, winner, DateTime.UtcNow));
-        Assert.False(await RefreshTokenRotation.RotateAsync(second, presented.Id, family, loser, DateTime.UtcNow));
+        Assert.True(await RefreshTokenRotation.RotateAsync(first, presented.Id, winner, DateTime.UtcNow));
+        Assert.False(await RefreshTokenRotation.RotateAsync(second, presented.Id, loser, DateTime.UtcNow));
 
-        await using var read = Context();
-        Assert.False(await read.RefreshTokens.AnyAsync(t => t.Id == loser.Id));
-        Assert.True((await read.RefreshTokens.SingleAsync(t => t.Id == winner.Id)).IsRevoked);
-        Assert.Equal(winner.Token, (await read.RefreshTokens.SingleAsync(t => t.Id == presented.Id)).ReplacedByToken);
-        Assert.False(await read.RefreshTokens.AnyAsync(t => t.FamilyId == family && !t.IsRevoked));
+        await using (var read = Context())
+        {
+            Assert.False(await read.RefreshTokens.AnyAsync(t => t.Id == loser.Id));
+            Assert.False((await read.RefreshTokens.SingleAsync(t => t.Id == winner.Id)).IsRevoked);
+            Assert.Equal(winner.Token, (await read.RefreshTokens.SingleAsync(t => t.Id == presented.Id)).ReplacedByToken);
+        }
+
+        await RefreshTokenRotation.RevokeFamilyAsync(second, family, DateTime.UtcNow);
+        await using var after = Context();
+        Assert.False(await after.RefreshTokens.AnyAsync(t => t.FamilyId == family && !t.IsRevoked));
     }
 }

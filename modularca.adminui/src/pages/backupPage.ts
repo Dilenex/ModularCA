@@ -166,7 +166,7 @@ export function uploadProblem(name: string, size: number, existing: readonly str
     return null;
 }
 
-/** Amber, near the top of the page: where the archives are, and that nothing else keeps them. */
+/** Amber, near the top of the page, its one warning: where the archives are, and that nothing else keeps them. */
 export function archivesOnHostNotice(directory: string | null | undefined): string {
     const where = directory?.trim() ? `in ${directory.trim()}` : 'in its backup directory';
     return `Archives are kept only on this host, ${where}. Copy them to storage elsewhere, or losing the host loses every backup with it.`;
@@ -181,8 +181,8 @@ export function deleteUploadMessage(fileName: string): string {
     return `${fileName} is deleted from the backup directory on this host. Nothing else changes, and it cannot be brought back from here.`;
 }
 
-/** Amber, near the top of the page: what a restore needs that no archive holds. */
-export const RESTORE_NEEDS_NOTICE =
+/** Plain help text under the Backup Encryption title: what a restore needs that no archive holds. */
+export const RESTORE_NEEDS_HELP =
     'Keep the backup key file or password and the keystore passphrases off this host: every restore needs them, and no archive holds them. '
     + "Archives also leave out the database credentials and the web certificate's key.";
 

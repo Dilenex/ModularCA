@@ -55,7 +55,7 @@ public sealed class SessionLifetimeTests
             Policy = new SecurityPolicyEntity { SessionIdleTimeoutMinutes = 0, MaxSessionLifetimeHours = maxSessionLifetimeHours, LoginResponseDelayMs = 0 };
             Config = new SystemConfig
             {
-                JWT = new JwtConfig { Secret = new string('k', 64), ExpirationMinutes = 30 },
+                JWT = new JwtConfig { Secret = new string('k', 64) },
                 Security = new SecurityConfig { BindRefreshTokenToIp = false, BindRefreshTokenToFingerprint = false },
                 Tokens = new TokenConfig { RefreshTokenDays = refreshTokenDays },
             };
@@ -211,7 +211,7 @@ public sealed class SessionLifetimeTests
     public async Task A_refresh_inside_the_session_keeps_the_sign_in_time_and_neither_token_outlives_the_horizon()
     {
         using var w = new World(maxSessionLifetimeHours: 12);
-        var first = w.SignedIn(TimeSpan.FromHours(11.75));
+        var first = w.SignedIn(TimeSpan.FromHours(11.95));
         var horizon = w.Row(first).FamilyCreatedAt!.Value.AddHours(12);
 
         var (second, accessExpiry) = Refreshed(await w.RefreshAsync(first));
@@ -219,9 +219,9 @@ public sealed class SessionLifetimeTests
         var successor = w.Row(second);
         AssertClose(w.Row(first).FamilyCreatedAt!.Value, successor.FamilyCreatedAt!.Value);
         AssertClose(horizon, successor.ExpiresAt);
-        // 15 minutes of session are left, so the 30-minute access token is cut to them.
+        // 3 minutes of session are left, so the 7-minute access token is cut to them.
         Assert.True(accessExpiry <= horizon.AddSeconds(1), $"access token {accessExpiry:O} outlives the session horizon {horizon:O}");
-        Assert.True(accessExpiry < DateTime.UtcNow.AddMinutes(20));
+        Assert.True(accessExpiry < DateTime.UtcNow.AddMinutes(5));
     }
 
     [Fact]
@@ -269,6 +269,17 @@ public sealed class SessionLifetimeTests
         AssertSessionOver(await w.RefreshAsync(fifteenDays));
     }
 
+    /// <summary>An access token lasts 7 minutes, the console renews it from minute 5, and the idle timeout's floor is 5: fixed, not settings.</summary>
+    [Fact]
+    public void An_access_token_lasts_seven_minutes()
+    {
+        Assert.Equal((7, 5, 5), (SessionLifetime.AccessTokenMinutes, SessionLifetime.RenewAfterMinutes, SessionLifetime.MinimumIdleMinutes));
+        var user = new UserEntity { Id = Guid.NewGuid(), Username = "rita", SecurityStamp = "s" };
+        var (_, expires) = new JwtTokenService(new SystemConfig { JWT = new JwtConfig { Secret = new string('k', 64) } }).GenerateToken(user, []);
+        AssertClose(DateTime.UtcNow.AddMinutes(7), expires);
+        Assert.Null(typeof(JwtConfig).GetProperty("ExpirationMinutes"));
+    }
+
     [Fact]
     public async Task With_no_maximum_the_refresh_token_lifetime_alone_applies()
     {
@@ -278,6 +289,6 @@ public sealed class SessionLifetimeTests
         var (successor, accessExpiry) = Refreshed(await w.RefreshAsync(token));
 
         AssertClose(DateTime.UtcNow.AddDays(7), w.Row(successor).ExpiresAt);
-        AssertClose(DateTime.UtcNow.AddMinutes(30), accessExpiry);
+        AssertClose(DateTime.UtcNow.AddMinutes(SessionLifetime.AccessTokenMinutes), accessExpiry);
     }
 }

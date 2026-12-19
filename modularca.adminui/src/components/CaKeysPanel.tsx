@@ -260,7 +260,7 @@ const CaKeysPanel: React.FC<{ ca: any; onChanged: () => void; pqcOnly?: boolean 
             {loadError && <InlineNotice notice={loadError} />}
             {rows && (
                 <DataTable<CaKeyGenerationRow>
-                    tableId="ca-key-generations"
+                    tableId="ca-key-generations" width="full"
                     rows={rows}
                     rowKey={(r) => String(r.generation)}
                     empty="No key generation recorded yet"
@@ -275,7 +275,7 @@ const CaKeysPanel: React.FC<{ ca: any; onChanged: () => void; pqcOnly?: boolean 
                 <div className="space-y-2">
                     <p className={`rounded border p-3 text-xs max-w-3xl ${advisoryBox('notice').box} ${advisoryBox('notice').text}`}>{ROOT_LINKS_NOTICE}</p>
                     <DataTable<CaLinkRow>
-                        tableId="ca-link-certificates"
+                        tableId="ca-link-certificates" width="full"
                         rows={links}
                         rowKey={(l) => l.certificateId}
                         empty="No link certificate"

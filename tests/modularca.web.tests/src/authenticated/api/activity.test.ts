@@ -5,9 +5,12 @@ import {
     SIGNED_OUT_KEY,
     SIGNED_OUT_NOTICE_MAX_AGE_MS,
     createActivityRecorder,
+    REUSE_SIGNED_OUT_MESSAGE,
     markSignedOutIdle,
+    markSignedOutReuse,
     readSignedOut,
     signedOutMessage,
+    signedOutSeverity,
 } from '@shared-auth/api/activity';
 import { createAuthClient } from '@shared-auth/api/createClient';
 
@@ -153,6 +156,23 @@ describe('the sign-out notice', () => {
         expect(readSignedOut(storage, T0)).toEqual({ reason: 'idle', minutes: null });
     });
 
+    it('says why every session ended after refresh-token reuse, as a warning of 20 to 40 words', () => {
+        const storage = new MemoryStorage();
+        markSignedOutReuse(storage, T0);
+        const notice = readSignedOut(storage, T0);
+
+        expect(notice).toEqual({ reason: 'reuse' });
+        expect(signedOutMessage(notice!)).toBe(REUSE_SIGNED_OUT_MESSAGE);
+        expect(REUSE_SIGNED_OUT_MESSAGE).toBe('Your session was ended on every device because its renewal token was presented twice. '
+            + 'Signing in again is safe. If this keeps happening without reloading pages, change your password.');
+        const words = REUSE_SIGNED_OUT_MESSAGE.split(/\s+/).length;
+        expect(words).toBeGreaterThanOrEqual(20);
+        expect(words).toBeLessThanOrEqual(40);
+        expect(signedOutSeverity(notice!)).toBe('warning');
+        expect(signedOutSeverity({ reason: 'idle', minutes: 5 })).toBe('info');
+        expect(readSignedOut(storage, T0 + SIGNED_OUT_NOTICE_MAX_AGE_MS + 1)).toBeNull();
+    });
+
     it('is not shown once it is more than an hour old', () => {
         const storage = new MemoryStorage();
         markSignedOutIdle(storage, 30, T0);
@@ -206,7 +226,17 @@ describe('refresh and the idle timeout', () => {
         vi.stubGlobal('navigator', {});
     });
 
+    /** Each client built here, disposed after the test so no timer it armed outlives it. */
+    let clients: ReturnType<typeof createAuthClient>[] = [];
+    const newClient = (config: Parameters<typeof createAuthClient>[0]) => {
+        const client = createAuthClient(config);
+        clients.push(client);
+        return client;
+    };
+
     afterEach(() => {
+        for (const client of clients) client.dispose();
+        clients = [];
         vi.unstubAllGlobals();
     });
 
@@ -214,10 +244,10 @@ describe('refresh and the idle timeout', () => {
         fetchMock.mockImplementation(async (url: string) => url.endsWith('/auth/refresh') ? rotated() : json(200, {}));
 
         seedSession();
-        await createAuthClient({ basename: '/admin', loginPath: '/login' }).apiGet('/api/v1/a');
+        await newClient({ basename: '/admin', loginPath: '/login' }).apiGet('/api/v1/a');
         seedSession();
         storage.setItem(LAST_ACTIVITY_KEY, String(Date.now() - 42_000));
-        await createAuthClient({ basename: '/admin', loginPath: '/login' }).apiGet('/api/v1/b');
+        await newClient({ basename: '/admin', loginPath: '/login' }).apiGet('/api/v1/b');
 
         const [first, second] = refreshBodies();
         expect(first).toEqual({ refreshToken: 'rt-1' });
@@ -231,7 +261,7 @@ describe('refresh and the idle timeout', () => {
     it('input while the access token is due refreshes at once, reporting it', async () => {
         fetchMock.mockImplementation(async (url: string) => url.endsWith('/auth/refresh') ? rotated() : json(200, {}));
         seedSession(60_000);
-        createAuthClient({ basename: '/user', loginPath: '/login' });
+        newClient({ basename: '/user', loginPath: '/login' });
 
         inputListeners.get('click')!({ type: 'click', isTrusted: true });
         await vi.waitFor(() => expect(refreshBodies()).toHaveLength(1));
@@ -243,7 +273,7 @@ describe('refresh and the idle timeout', () => {
     it('input while the access token is fresh sends nothing', async () => {
         fetchMock.mockImplementation(async () => json(200, {}));
         seedSession(10 * 60_000);
-        createAuthClient({ basename: '/user', loginPath: '/login' });
+        newClient({ basename: '/user', loginPath: '/login' });
 
         inputListeners.get('keydown')!({ type: 'keydown', isTrusted: true });
         await Promise.resolve();
@@ -257,7 +287,7 @@ describe('refresh and the idle timeout', () => {
         fetchMock.mockImplementation(async (url: string) => url.endsWith('/auth/refresh')
             ? json(401, { error: 'Session expired due to inactivity', code: 'SESSION_IDLE', idleMinutes: 30 })
             : json(401, { error: 'Unauthorized' }));
-        const client = createAuthClient({ basename: '/admin', loginPath: '/login' });
+        const client = newClient({ basename: '/admin', loginPath: '/login' });
 
         await client.apiGet('/api/v1/a').catch(() => undefined);
         await client.apiGet('/api/v1/poll').catch(() => undefined);
@@ -273,7 +303,7 @@ describe('refresh and the idle timeout', () => {
         seedSession();
         fetchMock.mockImplementation(async () => json(401, { error: 'Session lifetime exceeded. Please log in again.' }));
 
-        await createAuthClient({ basename: '/admin', loginPath: '/login' }).apiGet('/api/v1/a').catch(() => undefined);
+        await newClient({ basename: '/admin', loginPath: '/login' }).apiGet('/api/v1/a').catch(() => undefined);
 
         expect(win.location.href).toBe('/login');
         expect(storage.getItem(SIGNED_OUT_KEY)).toBeNull();
@@ -283,18 +313,18 @@ describe('refresh and the idle timeout', () => {
         seedSession();
         markSignedOutIdle(storage, 30);
         fetchMock.mockImplementation(async (url: string) => url.endsWith('/auth/refresh') ? rotated() : json(200, {}));
-        await createAuthClient({ basename: '/admin', loginPath: '/login' }).apiGet('/api/v1/a');
+        await newClient({ basename: '/admin', loginPath: '/login' }).apiGet('/api/v1/a');
         expect(storage.getItem(SIGNED_OUT_KEY)).toBeNull();
 
         markSignedOutIdle(storage, 30);
-        createAuthClient({ basename: '', loginPath: '/login' }).storeSession('at-9', new Date(Date.now() + 900_000).toISOString(), 'rt-9');
+        newClient({ basename: '', loginPath: '/login' }).storeSession('at-9', new Date(Date.now() + 900_000).toISOString(), 'rt-9');
         expect(storage.getItem(SIGNED_OUT_KEY)).toBeNull();
         expect(storage.getItem('refreshToken')).toBe('rt-9');
     });
 
     it('every other console tab goes to sign-in when one is refused for idleness; the sign-in pages stay', () => {
-        createAuthClient({ basename: '/admin', loginPath: '/login' });
-        createAuthClient({ basename: '', loginPath: '/login' });
+        newClient({ basename: '/admin', loginPath: '/login' });
+        newClient({ basename: '', loginPath: '/login' });
         expect(storageListeners).toHaveLength(2);
         const [consoleTab, signInPage] = storageListeners;
 

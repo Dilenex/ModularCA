@@ -4,6 +4,7 @@ import { ThemeProvider } from '@shared/context/ThemeContext';
 import DocsSourceNotice from './components/DocsSourceNotice';
 import { readRunningVersion, setRunningVersion } from './runningVersion';
 import { createAuthClient } from '@shared-auth/api/createClient';
+import IdleWarning from '@shared-auth/components/IdleWarning';
 import { isApiError } from '@shared-auth/api/problem';
 import { createSessionGate, type VerifyResult } from './sessionGate';
 import { createDocsSession } from './docsSession';
@@ -168,6 +169,7 @@ export default function App() {
     return (
         <ErrorBoundary>
             <ThemeProvider>
+                {!DEV_AUDIENCES && <IdleWarning client={authClient} />}
                 <Shell />
             </ThemeProvider>
         </ErrorBoundary>

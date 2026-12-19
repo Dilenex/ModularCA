@@ -10,7 +10,8 @@ import { useToast } from '@shared/context/ToastContext';
 import { StatusBadge } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import ConfirmModal from '../components/ConfirmModal';
-import { DetailPage, DetailSection } from '../components/DetailPage';
+import { DetailPage, DetailSection, detailCards } from '../components/DetailPage';
+import { sshCaKeyCards } from './detailPageLayout';
 import { StepUpOps } from '@shared/generated';
 import { actionButton, actionButtonDanger } from '@shared/components/actionButtons';
 import { signBlockedReason, sshKeyCustody } from './sshKeyCustody';
@@ -234,10 +235,17 @@ const SshCaKeyDetail: React.FC = () => {
                 </div>
             }
         >
-            {() => (<>
-                {sshBlockedByPqcOnly(pqcOnly) && <InlineNotice notice={PQC_ONLY_W12} severity="warning" />}
+            {() => ({
+                notices: (<>
+                    {sshBlockedByPqcOnly(pqcOnly) && <InlineNotice notice={PQC_ONLY_W12} severity="warning" />}
+                    {wasPlaintext && plaintextNotice?.applies && (
+                        <SshPlaintextNoticePanel notice={plaintextNotice} currentKeyId={key.id} />
+                    )}
+                </>),
+                cards: detailCards(sshCaKeyCards({ userCa: !!key.isUserCa, krl: !!key.krlUrl }), {
+                key: (
                 <DetailSection title="SSH CA Key">
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
+                    <div className="grid grid-cols-1 @[48rem]:grid-cols-2 gap-x-8">
                         <DetailField label="ID" value={key.id} mono />
                         <DetailField label="Algorithm" value={algorithm} />
                         <DetailField label="Longest certificate" value={hoursText(key.maxValidityHours)} />
@@ -257,9 +265,9 @@ const SshCaKeyDetail: React.FC = () => {
                         />
                     ))}
                 </DetailSection>
-
-                <SshCaKeyReviewSection caKey={key} onMoved={() => setRefresh((r) => r + 1)} />
-
+                ),
+                review: <SshCaKeyReviewSection caKey={key} onMoved={() => setRefresh((r) => r + 1)} />,
+                storage: (
                 <DetailSection title="Key storage">
                     <div className="max-w-4xl">
                         <DetailField label="Held in" value={custody.heldIn} />
@@ -276,14 +284,9 @@ const SshCaKeyDetail: React.FC = () => {
                         )}
                     </div>
                 </DetailSection>
-
-                {wasPlaintext && plaintextNotice?.applies && (
-                    <SshPlaintextNoticePanel notice={plaintextNotice} currentKeyId={key.id} />
-                )}
-
-                <SshKeyLoginNames caKey={key} />
-
-                {key.krlUrl && (
+                ),
+                loginNames: <SshKeyLoginNames caKey={key} />,
+                krl: key.krlUrl && (
                     <DetailSection title="Revocation list (KRL)">
                         <div className="max-w-4xl">
                             <DetailField label="KRL URL" value={key.krlUrl} mono />
@@ -297,8 +300,8 @@ const SshCaKeyDetail: React.FC = () => {
                             )}
                         </div>
                     </DetailSection>
-                )}
-
+                ),
+                integration: (
                 <DetailSection title="Integration">
                     <div className="text-xs text-ink-muted space-y-1">
                         {key.isUserCa && (
@@ -313,7 +316,9 @@ const SshCaKeyDetail: React.FC = () => {
                         <p><span className="text-ink font-medium">Public URL:</span> <code className="text-accent-ink">/ssh/ca-keys/{key.id}/public-key</code></p>
                     </div>
                 </DetailSection>
-
+                ),
+                }),
+                dialogs: (
                 <ConfirmModal
                     isOpen={confirmOpen}
                     title="Disable SSH CA Key"
@@ -324,7 +329,8 @@ const SshCaKeyDetail: React.FC = () => {
                     onConfirm={doDisable}
                     onCancel={() => setConfirmOpen(false)}
                 />
-            </>)}
+                ),
+            })}
         </DetailPage>
     );
 };

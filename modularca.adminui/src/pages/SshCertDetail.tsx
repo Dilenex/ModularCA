@@ -8,7 +8,8 @@ import { useToast } from '@shared/context/ToastContext';
 import { StatusBadge, Tag } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import ConfirmModal from '../components/ConfirmModal';
-import { DetailPage, DetailSection } from '../components/DetailPage';
+import { DetailPage, DetailSection, detailCards } from '../components/DetailPage';
+import { sshCertificateCards } from './detailPageLayout';
 import { actionButton, actionButtonDanger } from '@shared/components/actionButtons';
 import { StepUpOps } from '@shared/generated';
 import { useStepUp } from '../components/StepUpMfaContext';
@@ -135,8 +136,8 @@ const SshCertDetail: React.FC = () => {
                 </div>
             }
         >
-            {() => (<>
-                {handOver && (
+            {() => ({
+                notices: handOver && (
                     <SignedCertificateHandOver
                         title="Certificate signed"
                         signedCertificate={handOver.signedCertificate}
@@ -147,9 +148,11 @@ const SshCertDetail: React.FC = () => {
                         {handOver.forUser && <>{handOver.forUser} also finds it under My Certificates, on the SSH tab, in their own portal. </>}
                         <Link to={SSH_SIGN_PATH} className="text-accent-ink hover:underline">Sign another key</Link>.
                     </SignedCertificateHandOver>
-                )}
+                ),
+                cards: detailCards(sshCertificateCards({ user: isUser }), {
+                certificate: (
                 <DetailSection title="Certificate">
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
+                    <div className="grid grid-cols-1 @[48rem]:grid-cols-2 gap-x-8">
                         <DetailField label="Issued to" value={subject?.kind === 'user' && subject.userId
                             ? <><Link to={`/users/${subject.userId}`} className="text-accent-ink hover:underline">{subject.username || cert.keyId}</Link>, a user of this console</>
                             : issuedToDetail(cert)} />
@@ -169,16 +172,17 @@ const SshCertDetail: React.FC = () => {
                         The CA writes the name in host logs: a user's username, svc: and the label of a service identity, or a host certificate's first hostname. Every host records it with each login, whichever account is used.
                     </p>
                 </DetailSection>
-
-                {isUser && (
+                ),
+                loginNames: isUser && (
                     <DetailSection title={`Login names, and why ${subject?.kind === 'user' || subject?.kind === 'service' ? issuedToText(cert) : 'the holder'} had each`}>
                         <p className="mb-3 text-xs text-ink-muted max-w-3xl">
                             The accounts this certificate may log in as, with the reason each was allowed when the certificate was issued. A login name is the SSH principal.
                         </p>
                         <LoginNameGrounds cert={cert} usedName={usedName} linkGroups />
                     </DetailSection>
-                )}
-
+                ),
+                }),
+                dialogs: (
                 <ConfirmModal
                     isOpen={confirmOpen}
                     title="Revoke SSH Certificate"
@@ -189,7 +193,8 @@ const SshCertDetail: React.FC = () => {
                     onConfirm={doRevoke}
                     onCancel={() => setConfirmOpen(false)}
                 />
-            </>)}
+                ),
+            })}
         </DetailPage>
     );
 };

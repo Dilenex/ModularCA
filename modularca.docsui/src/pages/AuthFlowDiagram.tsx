@@ -257,7 +257,7 @@ export default function AuthFlowDiagram() {
   "mfa_setup_required": "true",    // Only while the account still has to set up a second factor
   "badge": "badge-uuid",           // Only while an access badge is worn, with "badgen", its name
   "iat": 1712937600,               // Issued at
-  "exp": 1712938500,               // Expires (JWT.ExpirationMinutes, 15 by default)
+  "exp": 1712938020,               // Expires 7 minutes after issue (fixed)
   "iss": "ModularCA",              // Issuer (JWT.Issuer)
   "aud": "ModularCA-API"           // Audience (JWT.Audience)
 }`}</pre>
@@ -275,7 +275,7 @@ export default function AuthFlowDiagram() {
                     <tbody className="text-ink">
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4">Access Token (JWT)</td>
-                            <td className="py-2 pr-4">Configurable (JWT.ExpirationMinutes, 15 by default)</td>
+                            <td className="py-2 pr-4">7 minutes, fixed; the console renews it from minute 5</td>
                             <td className="py-2">The console keeps it in the browser's local storage</td>
                         </tr>
                         <tr className="border-b border-line">
@@ -301,15 +301,15 @@ export default function AuthFlowDiagram() {
             <section className="mb-10">
                 <h2 className="text-2xl font-bold text-ink mb-3">Refresh Token Flow</h2>
                 <p className="text-ink leading-relaxed mb-3">
-                    Shortly before the access token expires, the console uses the refresh token to obtain a
-                    new access token, so the person does not sign in again. A request that is answered 401
-                    is not retried: the console drops its tokens and returns to the sign-in page.
+                    An access token lasts 7 minutes. From minute 5 the console uses the refresh token to obtain a
+                    new access token, so the person does not sign in again. A request that is answered 401 is
+                    retried once after a renewal; a second 401 drops the tokens and returns to the sign-in page.
                 </p>
                 <Sequence
-                    label="The console exchanging its refresh token for a new pair shortly before the access token expires."
+                    label="The console exchanging its refresh token for a new pair from minute 5 of the access token's 7."
                     actors={['Console', 'ModularCA']} colWidth={300}
                     steps={[
-                        { at: 0, note: 'Access token near its expiry', sub: 'under five minutes left' },
+                        { at: 0, note: 'Access token at minute 5', sub: 'two minutes left' },
                         { from: 0, to: 1, text: 'POST /auth/refresh', sub: 'refreshToken, DPoP proof' },
                         { at: 1, note: 'Revoke it, store its successor', sub: 'same family, one transaction' },
                         { from: 1, to: 0, reply: true, text: '200 token, refreshToken', sub: 'expiresAt' },
@@ -317,17 +317,19 @@ export default function AuthFlowDiagram() {
                         { from: 1, to: 0, reply: true, text: '200' },
                     ]}
                     caption={<>
-                        Before a request, the console looks at the expiry of its access token. With less than five
-                        minutes left it first posts the refresh token, with a DPoP proof from the key the session
-                        is bound to. The server revokes that refresh token, stores its successor in the same
-                        family, and returns a new access token and the new refresh token. The request then goes
-                        out with the new access token.
+                        One timer per tab renews when the access token has two minutes left, and a request made
+                        after that renews first. The console posts the refresh token, with a DPoP proof from the
+                        key the session is bound to. The server revokes that refresh token, stores its successor
+                        in the same family, and returns a new access token, the new refresh token and the idle
+                        timeout in force. A request then goes out with the new access token.
                     </>} />
                 <div className="border-l-4 border-warn bg-warn-soft p-4 rounded-r mb-4">
                     <p className="text-ink text-sm">
                         <span className="font-semibold">Security note:</span> Refresh tokens are rotated on
                         each use (rotation strategy). If a refresh token is reused, all tokens in that rotation
-                        family are invalidated to mitigate token theft.
+                        family are invalidated and every session of the account ends. The one exception is a lost
+                        answer: the same token presented again within 30 seconds, with a proof from the key the
+                        session is bound to, while its successor is unused, gets the same answer again.
                     </p>
                 </div>
                 <h3 className="text-lg font-semibold text-ink mb-2">Refresh Token Security</h3>
@@ -338,8 +340,9 @@ export default function AuthFlowDiagram() {
                     <li><strong>Maximum session lifetime:</strong> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SecurityPolicy.MaxSessionLifetimeHours</code> limits
                         how long a rotation chain can extend from the original login (12 hours on a new install). It wins over the refresh
                         token lifetime: every refresh token, and the access token issued with it, expires at that horizon at the latest</li>
-                    <li><strong>Idle timeout:</strong> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SecurityPolicy.SessionIdleTimeoutMinutes</code> revokes
-                        tokens that have been inactive too long</li>
+                    <li><strong>Idle timeout:</strong> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SecurityPolicy.SessionIdleTimeoutMinutes</code> (0 for
+                        none, at least 5): the console warns a minute before and then signs out, ending only that browser&apos;s
+                        session (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">POST /auth/session/end</code>); the refresh refuses a session idle for longer</li>
                     <li><strong>Client address:</strong> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Security.BindRefreshTokenToIp</code> (on
                         by default) records a refresh that comes from another address than the last one in the audit log. It never refuses the refresh</li>
                     <li><strong>Fingerprint binding:</strong> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Security.BindRefreshTokenToFingerprint</code> (on

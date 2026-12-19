@@ -1,52 +1,93 @@
 import { useState } from 'react';
-
-export interface EndpointField {
-    name: string;
-    type: string;
-    required?: boolean;
-    description: string;
-}
-
-export interface EndpointParam {
-    name: string;
-    type: string;
-    description: string;
-}
-
-export interface Endpoint {
-    method: 'GET' | 'POST' | 'PUT' | 'DELETE';
-    path: string;
-    summary: string;
-    category: string;
-    auth?: string;
-    requestBody?: EndpointField[];
-    queryParams?: EndpointParam[];
-    headers?: EndpointParam[];
-    responseDescription?: string;
-    notes?: string;
-}
+import type { ApiAccess, ApiOperation, ApiSchema } from './apiReference';
+import { accessLabel, declaresSuccessShape, firstSentence, typeLabel } from './apiReference';
+import SchemaView from './SchemaView';
 
 const methodColors: Record<string, string> = {
     GET: 'bg-ok-soft text-ok',
+    HEAD: 'bg-ok-soft text-ok',
     POST: 'bg-info-soft text-accent-ink',
     PUT: 'bg-warn-soft text-warn',
+    PATCH: 'bg-warn-soft text-warn',
     DELETE: 'bg-crit-soft text-crit',
 };
 
-export default function EndpointCard({ endpoint }: { endpoint: Endpoint }) {
-    const [expanded, setExpanded] = useState(false);
+const SCOPE_TEXT: Record<string, string> = {
+    system: 'at system scope',
+    ca: 'on the CA the request names, or on any CA when it names none',
+    some: 'at some scope; the action decides for its target',
+};
 
-    const hasDetails =
-        (endpoint.requestBody && endpoint.requestBody.length > 0) ||
-        (endpoint.queryParams && endpoint.queryParams.length > 0) ||
-        (endpoint.headers && endpoint.headers.length > 0) ||
-        endpoint.responseDescription ||
-        endpoint.notes;
+/** Text from the API's XML comments: paragraphs, with `code` spans as the generator leaves them. */
+function Paragraphs({ text }: { text: string }) {
+    return (
+        <>
+            {text.split('\n\n').map((p, i) => (
+                <p key={i} className="text-sm text-ink-muted">
+                    {p.split(/`([^`]+)`/).map((part, j) => j % 2 === 1
+                        ? <code key={j} className="data-mono text-ink">{part}</code>
+                        : part)}
+                </p>
+            ))}
+        </>
+    );
+}
+
+/** Who may call the operation, in full: the policies and capabilities the API's attributes name. */
+function AccessDetail({ access, takesStepUpToken }: { access: ApiAccess | undefined; takesStepUpToken: boolean }) {
+    if (!access) return null;
+    const lines: string[] = [];
+    if (access.access === 'anonymous') {
+        lines.push('No sign-in required. The endpoint may still check credentials of its own, such as a client certificate, an API key or a protocol\'s authentication.');
+    } else if (access.access === 'signed-in') {
+        lines.push('Any signed-in account.');
+    } else {
+        for (const p of access.policies ?? []) {
+            lines.push(p.capability ? `${p.name}: ${p.capability} ${SCOPE_TEXT[p.scope ?? ''] ?? ''}`.trim() + '.' : `${p.name}.`);
+        }
+        for (const r of access.roles ?? []) lines.push(`Role ${r}.`);
+        for (const c of access.capabilities ?? []) lines.push(`${c.capability} on the CA of the ${c.on} the request names, checked once the body is read.`);
+        if ((access.policies?.length ?? 0) + (access.roles?.length ?? 0) + (access.capabilities?.length ?? 0) > 1) {
+            lines.push('Each of these must be met.');
+        }
+    }
+    if (access.stepUp) lines.push(`Requires a step-up token (X-MFA-Token) for the operation ${access.stepUp}.`);
+    else if (takesStepUpToken) lines.push('Takes a step-up token in X-MFA-Token; the action decides when it is required.');
+    return (
+        <div>
+            <h4 className="text-sm font-semibold text-ink mb-1">Who may call it</h4>
+            <ul className="list-disc pl-5 space-y-0.5">
+                {lines.map((line) => <li key={line} className="text-sm text-ink-muted">{line}</li>)}
+            </ul>
+        </div>
+    );
+}
+
+function Shape({ schema, schemas, contentTypes }: { schema?: ApiSchema; schemas: Record<string, ApiSchema>; contentTypes?: string[] }) {
+    return (
+        <div className="space-y-2">
+            {contentTypes && contentTypes.length > 0 && (
+                <p className="text-xs text-ink-faint">{contentTypes.join(', ')}</p>
+            )}
+            {schema && <SchemaView schema={schema} schemas={schemas} />}
+        </div>
+    );
+}
+
+/**
+ * One operation of the API reference, read-only: method, path and summary, and when opened its
+ * description, who may call it, its parameters, its request body and its declared responses.
+ */
+export default function EndpointCard({ operation, schemas }: { operation: ApiOperation; schemas: Record<string, ApiSchema> }) {
+    const [expanded, setExpanded] = useState(false);
+    const parameters = operation.parameters ?? [];
+    const responses = operation.responses ?? [];
+    const takesStepUpToken = parameters.some((p) => p.in === 'header' && p.name.toLowerCase() === 'x-mfa-token');
+    const access = accessLabel(operation.access);
+    const headline = firstSentence(operation.summary);
 
     return (
-        <div
-            className="bg-raised border border-line rounded-lg overflow-hidden transition-colors hover:border-line-strong"
-        >
+        <div className="bg-raised border border-line rounded-lg overflow-hidden transition-colors hover:border-line-strong">
             <button
                 type="button"
                 className="w-full text-left px-4 py-3 flex items-center gap-3 cursor-pointer"
@@ -54,82 +95,89 @@ export default function EndpointCard({ endpoint }: { endpoint: Endpoint }) {
                 aria-expanded={expanded}
             >
                 <span
-                    className={`inline-flex items-center justify-center px-2 py-0.5 text-xs font-bold rounded-full uppercase tracking-wide min-w-[56px] ${methodColors[endpoint.method] ?? 'bg-sunken text-ink'}`}
+                    className={`inline-flex items-center justify-center px-2 py-0.5 text-xs font-bold rounded-full uppercase tracking-wide min-w-[56px] ${methodColors[operation.method] ?? 'bg-sunken text-ink'}`}
                 >
-                    {endpoint.method}
+                    {operation.method}
                 </span>
 
-                <code className="data-mono text-ink truncate">
-                    {endpoint.path}
+                <code className={`data-mono text-ink truncate ${operation.deprecated ? 'line-through' : ''}`}>
+                    {operation.path}
                 </code>
 
                 <span className="hidden sm:inline text-sm text-ink-muted truncate ml-2">
-                    {endpoint.summary}
+                    {headline}
                 </span>
 
-                {endpoint.auth && (
-                    <span className="ml-auto mr-2 shrink-0 inline-flex items-center px-2 py-0.5 text-xs font-medium rounded-full bg-sunken text-ink-muted">
-                        {endpoint.auth}
-                    </span>
-                )}
+                <span className="ml-auto mr-2 shrink-0 flex items-center gap-1.5">
+                    {operation.deprecated && (
+                        <span className="inline-flex items-center px-2 py-0.5 text-xs font-medium rounded-full bg-warn-soft text-warn">
+                            Deprecated
+                        </span>
+                    )}
+                    {access && (
+                        <span className="inline-flex items-center px-2 py-0.5 text-xs font-medium rounded-full bg-sunken text-ink-muted">
+                            {access}
+                        </span>
+                    )}
+                </span>
 
-                {hasDetails && (
-                    <svg
-                        className={`w-4 h-4 shrink-0 text-ink-faint transition-transform ${expanded ? 'rotate-180' : ''}`}
-                        fill="none"
-                        stroke="currentColor"
-                        viewBox="0 0 24 24"
-                    >
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                    </svg>
-                )}
+                <svg
+                    className={`w-4 h-4 shrink-0 text-ink-faint transition-transform ${expanded ? 'rotate-180' : ''}`}
+                    fill="none"
+                    stroke="currentColor"
+                    viewBox="0 0 24 24"
+                >
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                </svg>
             </button>
 
             {/* Summary visible on small screens below the header */}
             <p className="sm:hidden px-4 pb-2 text-sm text-ink-muted">
-                {endpoint.summary}
+                {headline}
             </p>
 
-            {expanded && hasDetails && (
+            {expanded && (
                 <div className="px-4 pb-4 space-y-4 border-t border-line pt-4">
-                    {/* Request Body */}
-                    {endpoint.requestBody && endpoint.requestBody.length > 0 && (
+                    {(operation.summary || operation.description) && (
+                        <div className="space-y-2">
+                            {operation.summary && <Paragraphs text={operation.summary} />}
+                            {operation.description && <Paragraphs text={operation.description} />}
+                        </div>
+                    )}
+
+                    <AccessDetail access={operation.access} takesStepUpToken={takesStepUpToken} />
+
+                    {parameters.length > 0 && (
                         <div>
-                            <h4 className="text-sm font-semibold text-ink mb-2">
-                                Request Body
-                            </h4>
+                            <h4 className="text-sm font-semibold text-ink mb-2">Parameters</h4>
                             <div className="overflow-x-auto">
                                 <table className="stack-table w-full text-sm">
                                     <thead>
                                         <tr className="text-left text-ink-muted border-b border-line">
-                                            <th className="pb-2 pr-4 font-medium">Field</th>
+                                            <th className="pb-2 pr-4 font-medium">Parameter</th>
+                                            <th className="pb-2 pr-4 font-medium">In</th>
                                             <th className="pb-2 pr-4 font-medium">Type</th>
                                             <th className="pb-2 pr-4 font-medium">Required</th>
                                             <th className="pb-2 font-medium">Description</th>
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        {endpoint.requestBody.map((field) => (
-                                            <tr
-                                                key={field.name}
-                                                className="border-b border-line last:border-0"
-                                            >
-                                                <td className="py-2 pr-4 font-mono text-ink">
-                                                    {field.name}
-                                                </td>
+                                        {parameters.map((p) => (
+                                            <tr key={`${p.in}-${p.name}`} className="border-b border-line last:border-0 align-top">
+                                                <td className="py-2 pr-4 font-mono text-ink">{p.name}</td>
+                                                <td data-label="In" className="py-2 pr-4 text-ink-muted">{p.in}</td>
                                                 <td data-label="Type" className="py-2 pr-4 text-ink-muted">
-                                                    {field.type}
-                                                </td>
-                                                <td data-label="Required" className="py-2 pr-4">
-                                                    {field.required ? (
-                                                        <span className="text-crit font-medium">Yes</span>
-                                                    ) : (
-                                                        <span className="text-ink-faint">No</span>
+                                                    {typeLabel(p.schema)}
+                                                    {p.schema?.ref && schemas[p.schema.ref]?.enum && (
+                                                        <>: {schemas[p.schema.ref].enum!.map(String).join(', ')}</>
                                                     )}
                                                 </td>
-                                                <td className="py-2 text-ink-muted">
-                                                    {field.description}
+                                                <td data-label="Required" className="py-2 pr-4">
+                                                    {p.required
+                                                        ? <span className="text-crit font-medium">Yes</span>
+                                                        : <span className="text-ink-faint">No</span>}
                                                 </td>
+                                                <td className="py-2 text-ink-muted">{p.description}</td>
                                             </tr>
                                         ))}
                                     </tbody>
@@ -138,105 +186,37 @@ export default function EndpointCard({ endpoint }: { endpoint: Endpoint }) {
                         </div>
                     )}
 
-                    {/* Query Parameters */}
-                    {endpoint.queryParams && endpoint.queryParams.length > 0 && (
+                    {operation.requestBody && (
                         <div>
                             <h4 className="text-sm font-semibold text-ink mb-2">
-                                Query Parameters
+                                Request body{operation.requestBody.required ? '' : ' (optional)'}
                             </h4>
-                            <div className="overflow-x-auto">
-                                <table className="stack-table w-full text-sm">
-                                    <thead>
-                                        <tr className="text-left text-ink-muted border-b border-line">
-                                            <th className="pb-2 pr-4 font-medium">Parameter</th>
-                                            <th className="pb-2 pr-4 font-medium">Type</th>
-                                            <th className="pb-2 font-medium">Description</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        {endpoint.queryParams.map((param) => (
-                                            <tr
-                                                key={param.name}
-                                                className="border-b border-line last:border-0"
-                                            >
-                                                <td className="py-2 pr-4 font-mono text-ink">
-                                                    {param.name}
-                                                </td>
-                                                <td data-label="Type" className="py-2 pr-4 text-ink-muted">
-                                                    {param.type}
-                                                </td>
-                                                <td className="py-2 text-ink-muted">
-                                                    {param.description}
-                                                </td>
-                                            </tr>
-                                        ))}
-                                    </tbody>
-                                </table>
-                            </div>
+                            {operation.requestBody.description && <Paragraphs text={operation.requestBody.description} />}
+                            <Shape schema={operation.requestBody.schema} schemas={schemas} contentTypes={operation.requestBody.contentTypes} />
                         </div>
                     )}
 
-                    {/* Headers */}
-                    {endpoint.headers && endpoint.headers.length > 0 && (
-                        <div>
-                            <h4 className="text-sm font-semibold text-ink mb-2">
-                                Headers
-                            </h4>
-                            <div className="overflow-x-auto">
-                                <table className="stack-table w-full text-sm">
-                                    <thead>
-                                        <tr className="text-left text-ink-muted border-b border-line">
-                                            <th className="pb-2 pr-4 font-medium">Header</th>
-                                            <th className="pb-2 pr-4 font-medium">Type</th>
-                                            <th className="pb-2 font-medium">Description</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        {endpoint.headers.map((header) => (
-                                            <tr
-                                                key={header.name}
-                                                className="border-b border-line last:border-0"
-                                            >
-                                                <td className="py-2 pr-4 font-mono text-ink">
-                                                    {header.name}
-                                                </td>
-                                                <td data-label="Type" className="py-2 pr-4 text-ink-muted">
-                                                    {header.type}
-                                                </td>
-                                                <td className="py-2 text-ink-muted">
-                                                    {header.description}
-                                                </td>
-                                            </tr>
-                                        ))}
-                                    </tbody>
-                                </table>
-                            </div>
+                    <div>
+                        <h4 className="text-sm font-semibold text-ink mb-2">Responses</h4>
+                        <div className="space-y-3">
+                            {responses.map((r) => (
+                                <div key={r.status}>
+                                    <p className="text-sm text-ink">
+                                        <span className="font-mono font-medium">{r.status}</span>
+                                        {r.description && <span className="text-ink-muted"> {r.description}</span>}
+                                    </p>
+                                    {(r.schema || r.contentTypes) && (
+                                        <div className="mt-1">
+                                            <Shape schema={r.schema} schemas={schemas} contentTypes={r.contentTypes} />
+                                        </div>
+                                    )}
+                                </div>
+                            ))}
                         </div>
-                    )}
-
-                    {/* Response Description */}
-                    {endpoint.responseDescription && (
-                        <div>
-                            <h4 className="text-sm font-semibold text-ink mb-1">
-                                Response
-                            </h4>
-                            <p className="text-sm text-ink-muted">
-                                {endpoint.responseDescription}
-                            </p>
-                        </div>
-                    )}
-
-                    {/* Notes */}
-                    {endpoint.notes && (
-                        <div className="p-3 bg-sunken border border-line rounded-md">
-                            <h4 className="text-sm font-semibold text-ink mb-1">
-                                Notes
-                            </h4>
-                            <p className="text-sm text-ink-muted">
-                                {endpoint.notes}
-                            </p>
-                        </div>
-                    )}
+                        {!declaresSuccessShape(operation) && (
+                            <p className="mt-2 text-sm text-ink-faint">The shape of a successful response is not declared.</p>
+                        )}
+                    </div>
                 </div>
             )}
         </div>

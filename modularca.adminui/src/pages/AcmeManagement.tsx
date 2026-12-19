@@ -26,8 +26,11 @@ import {
     accountCa, accountsQuery, accountStatusBadge, accountStatusWords, auditLink, canDeactivate, certbotCommand, dateInputValue,
     deactivateMessage, eabRequiredCaNames, eabRequirementSummary, hasUnboundKeys, keyScope, keyStatus, newKeyBody,
     newKeyProblem, offersCertbot, pickDirectory, readAccountsPage, readDirectories, readEabKey, servingDirectories, stateSentence, tabFromQuery,
+    ACCOUNT_COLUMN_SIZES, KEY_COLUMN_SIZES, acmeBlockSets, acmeTabCards,
     type AcmeAccount, type AcmeDirectories, type AcmeTab, type EabKey, type NewEabKey,
 } from './acmePage';
+import type { CardSpec } from '@shared/cardLayout';
+import { CardLayout } from '@shared/components/CardLayout';
 
 const cardClass = 'bg-raised border border-line rounded-lg p-4 space-y-3';
 const preClass = 'text-xs text-ink bg-sunken rounded p-3 overflow-x-auto data-mono';
@@ -59,7 +62,7 @@ const ClientAddress: React.FC<{ all: AcmeDirectories | null; loading: boolean; e
     const certbotCa = certbotCas.find((d) => d.caId === selected) ?? certbotCas[0] ?? null;
     const required = all ? eabRequiredCaNames(all) : [];
     return (
-        <section className={`${cardClass} lg:w-1/2`} aria-labelledby="acme-client-address">
+        <section className={cardClass} aria-labelledby="acme-client-address">
             <h2 id="acme-client-address" className="text-sm font-semibold text-ink">Client address</h2>
             {loading && <p className="text-sm text-ink-muted">Loading...</p>}
             {error && <InlineNotice notice={error} />}
@@ -122,7 +125,7 @@ const ClientAddress: React.FC<{ all: AcmeDirectories | null; loading: boolean; e
 };
 
 /* ─── Accounts ─── */
-const AccountsTab: React.FC = () => {
+const AccountsTab: React.FC<{ header: React.ReactNode; blockSets: readonly CardSpec[][] }> = ({ header, blockSets }) => {
     const { showToast } = useToast();
     const { requireStepUp } = useStepUp();
     const { caId: scopeCaId, spaceId: scopeSpaceId } = useScope();
@@ -169,19 +172,19 @@ const AccountsTab: React.FC = () => {
     };
 
     const columns: DataTableColumn<AcmeAccount>[] = [
-        { key: 'ca', header: 'CA', defaultWidth: 180, minWidth: 120, card: 'title', exportValue: accountCa,
+        { key: 'ca', header: 'CA', ...ACCOUNT_COLUMN_SIZES.ca, card: 'title', exportValue: accountCa,
             render: (a) => <span className="text-ink truncate">{accountCa(a)}</span> },
-        { key: 'status', header: 'Status', defaultWidth: 200, truncate: false, exportValue: (a) => accountStatusWords(a.status),
+        { key: 'status', header: 'Status', ...ACCOUNT_COLUMN_SIZES.status, truncate: false, exportValue: (a) => accountStatusWords(a.status),
             render: (a) => <StatusBadge status={accountStatusBadge(a.status)} label={accountStatusWords(a.status)} /> },
-        { key: 'contact', header: 'Contact', defaultWidth: 200, exportValue: (a) => a.contact.join(' '),
+        { key: 'contact', header: 'Contact', ...ACCOUNT_COLUMN_SIZES.contact, exportValue: (a) => a.contact.join(' '),
             render: (a) => <span className="text-xs text-ink truncate">{a.contact.length > 0 ? a.contact.map((c) => c.replace(/^mailto:/i, '')).join(', ') : '-'}</span> },
-        { key: 'eab', header: 'Account key', defaultWidth: 160, exportValue: (a) => a.eabKeyId ?? '',
+        { key: 'eab', header: 'Account key', ...ACCOUNT_COLUMN_SIZES.eab, exportValue: (a) => a.eabKeyId ?? '',
             render: (a) => <span className="data-mono text-xs text-ink-muted truncate">{a.eabKeyId ?? '-'}</span> },
-        { key: 'orders', header: 'Orders', defaultWidth: 80, exportValue: (a) => String(a.orders),
+        { key: 'orders', header: 'Orders', ...ACCOUNT_COLUMN_SIZES.orders, exportValue: (a) => String(a.orders),
             render: (a) => <span className="text-xs text-ink">{a.orders}</span> },
-        { key: 'lastOrder', header: 'Last order', dateTime: true, defaultWidth: 140, exportValue: (a) => a.lastOrderAt ?? '',
+        { key: 'lastOrder', header: 'Last order', ...ACCOUNT_COLUMN_SIZES.lastOrder, exportValue: (a) => a.lastOrderAt ?? '',
             render: (a) => <span className="text-xs text-ink-muted">{a.lastOrderAt ? listDate(a.lastOrderAt, now) : '-'}</span> },
-        { key: 'created', header: 'Registered', dateTime: true, defaultWidth: 140, exportValue: (a) => a.createdAt,
+        { key: 'created', header: 'Registered', ...ACCOUNT_COLUMN_SIZES.created, exportValue: (a) => a.createdAt,
             render: (a) => <span className="text-xs text-ink-muted">{listDate(a.createdAt, now)}</span> },
     ];
 
@@ -205,32 +208,34 @@ const AccountsTab: React.FC = () => {
 
     return (
         <>
-            <DataTable<AcmeAccount>
-                tableId="acme-accounts"
-                title="ACME Accounts"
-                search={typed}
-                onSearchChange={setTyped}
-                searchPlaceholder="Contact, key thumbprint, CA label or account ID"
-                columns={columns}
-                rows={rows}
-                rowKey={(a) => a.id}
-                loading={loading}
-                error={error}
-                onRefresh={load}
-                selectable
-                rowSelectable={canDeactivate}
-                bulkActions={bulkActions}
-                empty={search.trim() ? 'No ACME account matches.' : scopeCaId || scopeSpaceId ? 'No ACME account in this scope.' : 'No ACME accounts. An account is registered by its client.'}
-                page={page}
-                pageSize={pageSize}
-                totalCount={totalCount}
-                onPageChange={setPage}
-                pageSizeOptions={ACCOUNT_PAGE_SIZES}
-                onPageSizeChange={(size) => { setPageSize(size); setPage(1); }}
-                exportFileName="acme-accounts"
-                renderDrawer={drawer}
-                drawerTitle={(a) => `${accountCa(a)} account`}
-            />
+            <CardLayout header={header} blockSets={blockSets} cards={acmeTabCards('accounts', false).map((c) => ({ ...c, content: (
+                <DataTable<AcmeAccount>
+                    tableId="acme-accounts" width="full"
+                    title="ACME Accounts"
+                    search={typed}
+                    onSearchChange={setTyped}
+                    searchPlaceholder="Contact, key thumbprint, CA label or account ID"
+                    columns={columns}
+                    rows={rows}
+                    rowKey={(a) => a.id}
+                    loading={loading}
+                    error={error}
+                    onRefresh={load}
+                    selectable
+                    rowSelectable={canDeactivate}
+                    bulkActions={bulkActions}
+                    empty={search.trim() ? 'No ACME account matches.' : scopeCaId || scopeSpaceId ? 'No ACME account in this scope.' : 'No ACME accounts. An account is registered by its client.'}
+                    page={page}
+                    pageSize={pageSize}
+                    totalCount={totalCount}
+                    onPageChange={setPage}
+                    pageSizeOptions={ACCOUNT_PAGE_SIZES}
+                    onPageSizeChange={(size) => { setPageSize(size); setPage(1); }}
+                    exportFileName="acme-accounts"
+                    renderDrawer={drawer}
+                    drawerTitle={(a) => `${accountCa(a)} account`}
+                />
+            ) }))} />
             <ConfirmModal
                 isOpen={!!confirm}
                 title="Deactivate ACME Account"
@@ -246,7 +251,7 @@ const AccountsTab: React.FC = () => {
 };
 
 /* ─── Account keys (EAB) ─── */
-const KeysTab: React.FC<{ all: AcmeDirectories | null; selected: string | null }> = ({ all, selected }) => {
+const KeysTab: React.FC<{ header: React.ReactNode; blockSets: readonly CardSpec[][]; all: AcmeDirectories | null; selected: string | null }> = ({ header, blockSets, all, selected }) => {
     const { requireStepUp } = useStepUp();
     const { showToast } = useToast();
     // Keys are managed as instance credentials, by a system-scope ca.manage holder.
@@ -311,17 +316,17 @@ const KeysTab: React.FC<{ all: AcmeDirectories | null; selected: string | null }
     };
 
     const columns: DataTableColumn<EabKey>[] = [
-        { key: 'keyId', header: 'Key ID', defaultWidth: 220, minWidth: 140, card: 'title', truncate: false, exportValue: (k) => k.keyId,
+        { key: 'keyId', header: 'Key ID', ...KEY_COLUMN_SIZES.keyId, card: 'title', truncate: false, exportValue: (k) => k.keyId,
             render: (k) => <span className="data-mono text-ink truncate">{k.keyId}</span> },
-        { key: 'ca', header: 'CA', defaultWidth: 160, sortable: true, exportValue: keyScope,
+        { key: 'ca', header: 'CA', ...KEY_COLUMN_SIZES.ca, sortable: true, exportValue: keyScope,
             render: (k) => <span className={`text-xs truncate ${k.certificateAuthorityId ? 'text-ink' : 'text-ink-muted'}`}>{keyScope(k)}</span> },
-        { key: 'status', header: 'Status', defaultWidth: 100, truncate: false, sortable: true, exportValue: (k) => KEY_STATUS_WORDS[keyStatus(k, now)],
+        { key: 'status', header: 'Status', ...KEY_COLUMN_SIZES.status, truncate: false, sortable: true, exportValue: (k) => KEY_STATUS_WORDS[keyStatus(k, now)],
             render: (k) => { const s = keyStatus(k, now); return <StatusBadge status={KEY_STATUS_BADGE[s]} label={KEY_STATUS_WORDS[s]} />; } },
-        { key: 'expires', header: 'Expires', dateTime: true, defaultWidth: 130, sortable: true, sortValue: (k) => k.expiresAt ?? '9999', exportValue: (k) => k.expiresAt ?? '',
+        { key: 'expires', header: 'Expires', ...KEY_COLUMN_SIZES.expires, sortable: true, sortValue: (k) => k.expiresAt ?? '9999', exportValue: (k) => k.expiresAt ?? '',
             render: (k) => <span className="text-xs text-ink-muted">{k.expiresAt ? listDate(k.expiresAt, now) : 'No end'}</span> },
-        { key: 'description', header: 'Description', defaultWidth: 200, exportValue: (k) => k.description ?? '',
+        { key: 'description', header: 'Description', ...KEY_COLUMN_SIZES.description, exportValue: (k) => k.description ?? '',
             render: (k) => <span className="text-xs text-ink truncate">{k.description || '-'}</span> },
-        { key: 'created', header: 'Created', dateTime: true, defaultWidth: 130, sortable: true, sortValue: (k) => k.createdAt, exportValue: (k) => k.createdAt,
+        { key: 'created', header: 'Created', ...KEY_COLUMN_SIZES.created, sortable: true, sortValue: (k) => k.createdAt, exportValue: (k) => k.createdAt,
             render: (k) => <span className="text-xs text-ink-muted">{listDate(k.createdAt, now)}</span> },
     ];
 
@@ -344,71 +349,74 @@ const KeysTab: React.FC<{ all: AcmeDirectories | null; selected: string | null }
     );
 
     return (
-        <div className="space-y-3">
-            {showForm && (
-                <div className={cardClass}>
-                    <h3 className="text-sm font-semibold text-ink">New account key</h3>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                            <label htmlFor="eab-ca" className={labelClass}>CA</label>
-                            <select id="eab-ca" value={form.caId} onChange={(e) => setForm({ ...form, caId: e.target.value })} className={inputClass}>
-                                {cas.length === 0 && <option value="">No CA can serve ACME</option>}
-                                {cas.map((d) => <option key={d.caId} value={d.caId}>{d.caName}</option>)}
-                            </select>
-                            <FieldHint>The key registers an account at this CA only.</FieldHint>
+        <>
+            <CardLayout header={(<>
+                {header}
+                {showForm && (
+                    <div className={cardClass}>
+                        <h3 className="text-sm font-semibold text-ink">New account key</h3>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div>
+                                <label htmlFor="eab-ca" className={labelClass}>CA</label>
+                                <select id="eab-ca" value={form.caId} onChange={(e) => setForm({ ...form, caId: e.target.value })} className={inputClass}>
+                                    {cas.length === 0 && <option value="">No CA can serve ACME</option>}
+                                    {cas.map((d) => <option key={d.caId} value={d.caId}>{d.caName}</option>)}
+                                </select>
+                                <FieldHint>The key registers an account at this CA only.</FieldHint>
+                            </div>
+                            <div>
+                                <label htmlFor="eab-expires" className={labelClass}>Expires</label>
+                                <input id="eab-expires" type="date" value={form.expires} onChange={(e) => setForm({ ...form, expires: e.target.value })} className={inputClass} />
+                                <FieldHint>An unused key stops working at the end of this day. Leave it empty for no end.</FieldHint>
+                            </div>
+                            <div>
+                                <label htmlFor="eab-description" className={labelClass}>Description (optional)</label>
+                                <input id="eab-description" type="text" value={form.description} maxLength={255} placeholder="e.g., Web servers, staging"
+                                    onChange={(e) => setForm({ ...form, description: e.target.value })} className={inputClass} />
+                            </div>
                         </div>
-                        <div>
-                            <label htmlFor="eab-expires" className={labelClass}>Expires</label>
-                            <input id="eab-expires" type="date" value={form.expires} onChange={(e) => setForm({ ...form, expires: e.target.value })} className={inputClass} />
-                            <FieldHint>An unused key stops working at the end of this day. Leave it empty for no end.</FieldHint>
-                        </div>
-                        <div>
-                            <label htmlFor="eab-description" className={labelClass}>Description (optional)</label>
-                            <input id="eab-description" type="text" value={form.description} maxLength={255} placeholder="e.g., Web servers, staging"
-                                onChange={(e) => setForm({ ...form, description: e.target.value })} className={inputClass} />
+                        {problem && <FieldHint tone="warn">{problem}</FieldHint>}
+                        <div className="flex gap-2">
+                            <button type="button" onClick={create} disabled={creating || !!problem} className={actionButtonPrimary}>{creating ? 'Creating...' : 'Create Key'}</button>
+                            <button type="button" onClick={() => setShowForm(false)} className={actionButton}>Cancel</button>
                         </div>
                     </div>
-                    {problem && <FieldHint tone="warn">{problem}</FieldHint>}
-                    <div className="flex gap-2">
-                        <button type="button" onClick={create} disabled={creating || !!problem} className={actionButtonPrimary}>{creating ? 'Creating...' : 'Create Key'}</button>
-                        <button type="button" onClick={() => setShowForm(false)} className={actionButton}>Cancel</button>
+                )}
+
+                {newKey && (
+                    <div className={cardClass}>
+                        <InlineNotice severity="warning" notice={{ title: 'Copy the HMAC key now', detail: 'It is shown only this once. Give the key ID and the HMAC key to the ACME client; the key registers one account.' }} />
+                        <p className="text-xs text-ink-muted">For {keyScope(newKey)}{newKey.expiresAt ? `, until ${listDate(newKey.expiresAt, now)}` : ', with no end'}.</p>
+                        <Copyable label="Key ID" value={newKey.keyId} />
+                        <Copyable label="HMAC key" value={newKey.hmacKey} />
+                        <button type="button" onClick={() => setNewKey(null)} className={actionButton}>Done</button>
                     </div>
-                </div>
-            )}
+                )}
 
-            {newKey && (
-                <div className={cardClass}>
-                    <InlineNotice severity="warning" notice={{ title: 'Copy the HMAC key now', detail: 'It is shown only this once. Give the key ID and the HMAC key to the ACME client; the key registers one account.' }} />
-                    <p className="text-xs text-ink-muted">For {keyScope(newKey)}{newKey.expiresAt ? `, until ${listDate(newKey.expiresAt, now)}` : ', with no end'}.</p>
-                    <Copyable label="Key ID" value={newKey.keyId} />
-                    <Copyable label="HMAC key" value={newKey.hmacKey} />
-                    <button type="button" onClick={() => setNewKey(null)} className={actionButton}>Done</button>
-                </div>
-            )}
-
-            {hasUnboundKeys(keys) && <InlineNotice severity="info" notice={UNBOUND_KEYS_NOTICE} />}
-
-            <DataTable<EabKey>
-                tableId="acme-eab-keys"
-                title="Account Keys (EAB)"
-                toolbarAction={canManage ? <NewButton what="account key" open={showForm} onClick={openForm} /> : undefined}
-                columns={columns}
-                rows={keys}
-                rowKey={(k) => k.id}
-                loading={loading}
-                error={error}
-                onRefresh={load}
-                findable
-                selectable={canManage}
-                bulkActions={bulkActions}
-                empty={canManage
-                    ? 'No account keys. Create one for a client of a CA that requires one.'
-                    : 'Account keys are managed by those who hold certificate revocation instance-wide, so none are shown here.'}
-                sort={{ key: 'created', dir: 'desc' }}
-                exportFileName="acme-account-keys"
-                renderDrawer={drawer}
-                drawerTitle={(k) => k.keyId}
-            />
+                {hasUnboundKeys(keys) && <InlineNotice severity="info" notice={UNBOUND_KEYS_NOTICE} />}
+            </>)} blockSets={blockSets} cards={acmeTabCards('keys', canManage).map((c) => ({ ...c, content: (
+                <DataTable<EabKey>
+                    tableId="acme-eab-keys" width="full"
+                    title="Account Keys (EAB)"
+                    toolbarAction={canManage ? <NewButton what="account key" open={showForm} onClick={openForm} /> : undefined}
+                    columns={columns}
+                    rows={keys}
+                    rowKey={(k) => k.id}
+                    loading={loading}
+                    error={error}
+                    onRefresh={load}
+                    findable
+                    selectable={canManage}
+                    bulkActions={bulkActions}
+                    empty={canManage
+                        ? 'No account keys. Create one for a client of a CA that requires one.'
+                        : 'Account keys are managed by those who hold certificate revocation instance-wide, so none are shown here.'}
+                    sort={{ key: 'created', dir: 'desc' }}
+                    exportFileName="acme-account-keys"
+                    renderDrawer={drawer}
+                    drawerTitle={(k) => k.keyId}
+                />
+            ) }))} />
 
             <ConfirmModal
                 isOpen={!!confirmDelete}
@@ -420,30 +428,34 @@ const KeysTab: React.FC<{ all: AcmeDirectories | null; selected: string | null }
                 onConfirm={() => confirmDelete && remove(confirmDelete)}
                 onCancel={() => setConfirmDelete(null)}
             />
-        </div>
+        </>
     );
 };
 
 /* ─── Settings ─── */
-const SettingsTab: React.FC = () => {
+const SettingsTab: React.FC<{ header: React.ReactNode; blockSets: readonly CardSpec[][] }> = ({ header, blockSets }) => {
     // The ACME policies are the instance's settings, which only a system administrator reads and saves.
     const { allows } = useScope();
     return (
-        <div className="space-y-3">
-            {allows(SYSTEM_ADMIN) && <AcmePoliciesCard />}
-            <p className="text-sm text-ink-muted max-w-3xl">
-                Whether a CA serves ACME, which challenge types it offers and whether it requires an account key are set for each CA
-                under <Link to="/authorities/protocols?protocol=ACME" className="text-accent-ink hover:underline">Protocol Config</Link>.
-                The instance setting above can only add to that: when it is on, every CA requires an account key.
-            </p>
-        </div>
+        <CardLayout header={header} blockSets={blockSets} cards={acmeTabCards('settings', false).map((c) => ({ ...c, content: (
+            <div className="space-y-3 min-w-0">
+                {allows(SYSTEM_ADMIN) && <AcmePoliciesCard />}
+                <p className="text-sm text-ink-muted max-w-3xl">
+                    Whether a CA serves ACME, which challenge types it offers and whether it requires an account key are set for each CA
+                    under <Link to="/authorities/protocols?protocol=ACME" className="text-accent-ink hover:underline">Protocol Config</Link>.
+                    The instance setting above can only add to that: when it is on, every CA requires an account key.
+                </p>
+            </div>
+        ) }))} />
     );
 };
 
 /**
  * ACME: on top, the directory address of each CA in the scope that serves ACME, whether it answers
  * and issues to the common clients, and a certbot command where it would work; below, the accounts, the account keys (EAB) and the settings,
- * as tabs. Every list is of the CAs the caller manages, narrowed by the top-bar scope.
+ * as tabs. Every list is of the CAs the caller manages, narrowed by the top-bar scope. Each tab's
+ * cards are on the card layout (acmeTabCards), with the heading, the client address and the tabs
+ * as their header.
  */
 const AcmeManagement: React.FC = () => {
     const { caId: scopeCaId, spaceId: scopeSpaceId, inScope } = useScope();
@@ -480,25 +492,31 @@ const AcmeManagement: React.FC = () => {
         setSearchParams(next, { replace: true });
     };
 
+    // The heading, the client address and the tabs move with the cards of the tab shown (acmePage.ts's acmeTabCards),
+    // in one block for the three tabs, so they keep their place when the tab changes.
+    const { can } = useAuth();
+    const blockSets = acmeBlockSets(can(Capabilities.CaManage));
+    const header = (<>
+        <h1 className="text-xl font-semibold text-ink">ACME</h1>
+        <ClientAddress all={shown} loading={loading} error={error} selected={selected} onSelect={setSelected} />
+
+        <div className="tab-strip" role="tablist">
+            {ACME_TABS.map((t) => (
+                <button key={t.key} type="button" role="tab" aria-selected={tab === t.key} onClick={() => selectTab(t.key)}
+                    className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 ${tab === t.key
+                        ? 'text-accent-ink border-accent'
+                        : 'text-ink-muted border-transparent hover:text-ink'}`}>
+                    {t.label}
+                </button>
+            ))}
+        </div>
+    </>);
+
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <h1 className="text-xl font-semibold text-ink">ACME</h1>
-            <ClientAddress all={shown} loading={loading} error={error} selected={selected} onSelect={setSelected} />
-
-            <div className="tab-strip" role="tablist">
-                {ACME_TABS.map((t) => (
-                    <button key={t.key} type="button" role="tab" aria-selected={tab === t.key} onClick={() => selectTab(t.key)}
-                        className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 ${tab === t.key
-                            ? 'text-accent-ink border-accent'
-                            : 'text-ink-muted border-transparent hover:text-ink'}`}>
-                        {t.label}
-                    </button>
-                ))}
-            </div>
-
-            {tab === 'accounts' && <AccountsTab />}
-            {tab === 'keys' && <KeysTab all={shown} selected={selected} />}
-            {tab === 'settings' && <SettingsTab />}
+            {tab === 'accounts' && <AccountsTab header={header} blockSets={blockSets} />}
+            {tab === 'keys' && <KeysTab header={header} blockSets={blockSets} all={shown} selected={selected} />}
+            {tab === 'settings' && <SettingsTab header={header} blockSets={blockSets} />}
         </div>
     );
 };
