@@ -227,6 +227,59 @@ public sealed class AuditListFilterTests
         Assert.Equal("%" + escaped.ToLowerInvariant() + "%", AuditTextSearch.ContainsPattern("  " + text.ToUpperInvariant() + " "));
     }
 
+    /// <summary>
+    /// The audit lists hold page and page size as the other lists do: a page below 1 reads as 1,
+    /// a page size outside 1 to 500 as the nearer bound, and a page far past the end is empty
+    /// rather than an overflow. They took any value: a page size of 0 divided by zero for
+    /// <c>totalPages</c>, a huge one read the whole log in one request, and a huge page overflowed.
+    /// </summary>
+    [Theory]
+    [InlineData("GetAuditLogs", "/api/v1/admin/audit")]
+    [InlineData("GetEstAudit", "/api/v1/admin/audit/est")]
+    [InlineData("GetScepAudit", "/api/v1/admin/audit/scep")]
+    [InlineData("GetCmpAudit", "/api/v1/admin/audit/cmp")]
+    [InlineData("GetAcmeAudit", "/api/v1/admin/audit/acme")]
+    [InlineData("GetMsaeAudit", "/api/v1/admin/audit/msae")]
+    [InlineData("GetNetworkAudit", "/api/v1/admin/audit/network")]
+    public async Task An_audit_list_holds_page_and_page_size_in_bounds(string action, string path)
+    {
+        var (w, auditor, _) = Seed(Row(AuditActionType.UserLogin, "alice", minutesAgo: 1), Row(AuditActionType.UserLogin, "bob", minutesAgo: 2),
+            Row(AuditActionType.UserLogin, "carol", minutesAgo: 3));
+        async Task<JsonElement> Page(int page, int pageSize)
+        {
+            var (status, body) = await SendAsync(w, auditor, Get(Audit, action, path, ("page", page), ("pageSize", pageSize)));
+            Assert.Equal(200, status);
+            return JsonDocument.Parse(body).RootElement;
+        }
+
+        var low = await Page(0, 0);
+        Assert.Equal(1, Property(low, "page").GetInt32());
+        Assert.Equal(1, Property(low, "pageSize").GetInt32());
+        Assert.True(Property(low, "totalPages").GetInt32() >= 0);
+
+        var negative = await Page(-5, -5);
+        Assert.Equal(1, Property(negative, "page").GetInt32());
+        Assert.Equal(1, Property(negative, "pageSize").GetInt32());
+
+        var huge = await Page(1, 1_000_000);
+        Assert.Equal(500, Property(huge, "pageSize").GetInt32());
+
+        var far = await Page(int.MaxValue, 500);
+        Assert.Equal(int.MaxValue, Property(far, "page").GetInt32());
+        Assert.Empty(Rows(far));
+    }
+
+    [Fact]
+    public async Task The_general_audit_list_pages_by_the_held_size()
+    {
+        var (w, auditor, _) = Seed(Row(AuditActionType.UserLogin, "alice", minutesAgo: 1), Row(AuditActionType.UserLogin, "bob", minutesAgo: 2),
+            Row(AuditActionType.UserLogin, "carol", minutesAgo: 3));
+
+        using var doc = await ListAsync(w, auditor, ("page", 0), ("pageSize", 0));
+        Assert.Equal(3, Property(doc.RootElement, "totalPages").GetInt32());
+        Assert.Equal("alice", Property(Assert.Single(Rows(doc.RootElement)), "actorUsername").GetString());
+    }
+
     /// <summary>The rows of a list response.</summary>
     private static IEnumerable<JsonElement> Rows(JsonElement root)
         => root.EnumerateObject().Single(p => p.Value.ValueKind == JsonValueKind.Array).Value.EnumerateArray().ToList();

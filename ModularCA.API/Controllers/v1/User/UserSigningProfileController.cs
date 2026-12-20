@@ -27,22 +27,26 @@ public class UserSigningProfileController(
     private readonly ICaGroupAuthorizationService _authService = authService;
 
     /// <summary>
-    /// Returns the signing profiles the caller could submit a certificate request against: those
-    /// of the CAs they hold <c>cert.request</c> on, inside their
-    /// <see cref="ModularCA.Auth.Authorization.SpaceFence"/>. This is the check the submission
-    /// endpoints make (<see cref="SubmittableProfiles"/>), so a requester sees the profiles of
-    /// their CA and no other CA's. A <c>profile.*</c> capability neither adds a row nor is needed
-    /// for one. A profile with no issuer is listed only for a caller who holds
-    /// <c>cert.request</c> at system scope, and one whose issuer is no live CA for nobody: a
-    /// submission naming either is refused for everyone else.
-    /// <para>
-    /// Each row names the CA the profile issues from, as submission reads it: <c>CaId</c>,
-    /// <c>CaName</c> and <c>CaSpaceId</c> (the CA's space, null for an instance CA). All three
-    /// are null for a profile with no issuer. <c>CaIsDefault</c> is true when that CA is the
-    /// default CA for new certificates and enabled. The request form builds its CA picker from
-    /// them, starts on the default CA, and offers the signing profiles of the chosen CA.
-    /// </para>
+    /// Lists the signing profiles the caller could submit a certificate request against.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The profiles of the CAs where the caller holds <c>cert.request</c>: the same check a
+    /// submission makes, so a
+    /// requester sees the profiles of their CA and no other CA's. A <c>profile.*</c> capability
+    /// neither adds a profile nor is needed for one. A profile with no issuing CA is listed only
+    /// for a caller who holds <c>cert.request</c> at system scope, and one whose issuing CA is
+    /// gone for nobody: a submission naming either is refused for everyone else.
+    /// </para>
+    /// <para>
+    /// Each item has <c>id</c>, <c>name</c>, <c>description</c>, <c>isDefault</c>,
+    /// <c>createdAt</c>, and the CA the profile issues from, as submission reads it:
+    /// <c>caId</c>, <c>caName</c> and <c>caSpaceId</c> (the CA's space, null for an instance CA),
+    /// all three null for a profile with no issuing CA, and <c>caIsDefault</c>, true when that CA
+    /// is the default CA for new certificates and enabled. The request form builds its CA picker
+    /// from them, starts on the default CA, and offers the signing profiles of the chosen CA.
+    /// </para>
+    /// </remarks>
     [HttpGet]
     public async Task<IActionResult> GetSigningProfiles()
     {

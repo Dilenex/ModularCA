@@ -4,7 +4,12 @@ namespace ModularCA.Shared.Interfaces;
 
 public interface IAcmeOrderService
 {
-    /// <summary>Creates an order at <paramref name="ca"/>, the CA the account is bound to, recording its label on the order.</summary>
+    /// <summary>
+    /// Creates an order at <paramref name="ca"/>, the CA the account is bound to, recording its
+    /// label on the order. Throws the issuance refusal (a <c>RequestValidationException</c> with a
+    /// validity code) and creates nothing when the order's notBefore or notAfter is one finalize
+    /// would refuse.
+    /// </summary>
     Task<AcmeOrderDto> CreateAsync(Guid accountId, CreateAcmeOrderRequest request, string baseUrl, ModularCA.Shared.Entities.CertificateAuthorityEntity ca);
     Task<AcmeOrderDto?> GetByIdAsync(Guid orderId, string baseUrl);
     Task<List<AcmeOrderDto>> GetByAccountAsync(Guid accountId, string baseUrl);

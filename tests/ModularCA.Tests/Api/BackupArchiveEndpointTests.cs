@@ -352,6 +352,146 @@ public sealed class BackupArchiveEndpointTests : IAsyncLifetime
         Assert.Empty(_audit.Entries);
     }
 
+    // ---- preview and restore -----------------------------------------------------------------
+
+    [Fact]
+    public async Task A_preview_of_an_encrypted_archive_says_why_it_shows_no_manifest()
+    {
+        File.WriteAllBytes(Path.Combine(BackupDir, ArchiveName), Archive(1_000));
+
+        using var response = await Send(HttpMethod.Post, "preview-restore", JsonContent.Create(new { fileName = ArchiveName }), StepUpOps.RestoreBackup);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(ArchiveName, body.RootElement.GetProperty("fileName").GetString());
+        Assert.True(body.RootElement.GetProperty("encrypted").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, body.RootElement.GetProperty("manifest").ValueKind);
+        Assert.Contains("encrypted", body.RootElement.GetProperty("manifestNote").GetString());
+        Assert.False(string.IsNullOrEmpty(body.RootElement.GetProperty("confirmationToken").GetString()));
+    }
+
+    [Fact]
+    public async Task A_preview_of_a_plain_archive_shows_its_manifest_and_no_note()
+    {
+        const string plain = "modularca-backup-20261201-020000-0123456789abcdef0123456789abcdef.zip";
+        using (var zip = new System.IO.Compression.ZipArchive(File.Create(Path.Combine(BackupDir, plain)), System.IO.Compression.ZipArchiveMode.Create))
+        using (var writer = new StreamWriter(zip.CreateEntry("manifest.json").Open()))
+            writer.Write("{\"ProductVersion\":\"0.4.7\"}");
+
+        using var response = await Send(HttpMethod.Post, "preview-restore", JsonContent.Create(new { fileName = plain }), StepUpOps.RestoreBackup);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.False(body.RootElement.GetProperty("encrypted").GetBoolean());
+        Assert.Equal("0.4.7", body.RootElement.GetProperty("manifest").GetProperty("ProductVersion").GetString());
+        Assert.Equal(JsonValueKind.Null, body.RootElement.GetProperty("manifestNote").ValueKind);
+    }
+
+    /// <summary>
+    /// The preview took any file in the backup directory, by its bare name, and cut a name with
+    /// a directory down to that bare name: the verification record, a pre-restore snapshot, an
+    /// upload still arriving. Only an archive the list names is previewed now, named exactly.
+    /// </summary>
+    [Theory]
+    [InlineData("../outside.enc")]
+    [InlineData("..\\outside.enc")]
+    [InlineData("backup-verification.json")]
+    [InlineData("pre-restore-20261201-020000.enc")]
+    [InlineData(".upload-0123456789abcdef.part")]
+    [InlineData("elsewhere/" + ArchiveName)]
+    [InlineData("elsewhere\\" + ArchiveName)]
+    public async Task A_name_that_is_not_a_listed_archive_is_not_previewed(string name)
+    {
+        File.WriteAllBytes(Path.Combine(_root, "outside.enc"), Archive(1_000));
+        File.WriteAllBytes(Path.Combine(BackupDir, ArchiveName), Archive(1_000));
+        File.WriteAllBytes(Path.Combine(BackupDir, "pre-restore-20261201-020000.enc"), Archive(1_000));
+        File.WriteAllBytes(Path.Combine(BackupDir, ".upload-0123456789abcdef.part"), Archive(1_000));
+        File.WriteAllText(Path.Combine(BackupDir, "backup-verification.json"), "{}");
+
+        using var response = await Send(HttpMethod.Post, "preview-restore", JsonContent.Create(new { fileName = name }), StepUpOps.RestoreBackup);
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.DoesNotContain("confirmationToken", await response.Content.ReadAsStringAsync());
+        var row = Assert.Single(_audit.Outcomes, e => e.Action == AuditActionType.BackupRestored);
+        Assert.False(row.Success);
+        Assert.StartsWith("Restore preview refused", row.Error);
+    }
+
+    /// <summary>
+    /// A restore reaches nothing for a name that is not a listed archive, even with a token issued
+    /// for that very name: before, a pre-restore snapshot in the backup directory went on to the
+    /// restore itself.
+    /// </summary>
+    [Theory]
+    [InlineData("pre-restore-20261201-020000.enc")]
+    [InlineData("backup-verification.json")]
+    public async Task A_restore_of_a_name_that_is_not_a_listed_archive_is_refused_before_anything_runs(string name)
+    {
+        File.WriteAllBytes(Path.Combine(BackupDir, "pre-restore-20261201-020000.enc"), Archive(1_000));
+        File.WriteAllText(Path.Combine(BackupDir, "backup-verification.json"), "{}");
+        var token = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+        await _cache.SetStringAsync($"restore-token:{_user}:{token}", JsonSerializer.Serialize(new { fileName = name }),
+            new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(5) });
+
+        using var response = await Send(HttpMethod.Post, "restore",
+            JsonContent.Create(new { fileName = name, confirmationToken = token }), StepUpOps.RestoreBackup);
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        var row = Assert.Single(_audit.Outcomes, e => e.Action == AuditActionType.BackupRestored);
+        Assert.False(row.Success);
+        Assert.Equal(name, row.TargetId);
+        // The refusal leaves the token unspent.
+        Assert.NotNull(await _cache.GetStringAsync($"restore-token:{_user}:{token}"));
+    }
+
+    /// <summary>
+    /// The token is bound to the archive as it was previewed: a file written under the same name
+    /// afterwards, the same size or not, is refused with the expired-token answer and a reason,
+    /// and the restore is never reached.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_restore_of_an_archive_replaced_since_its_preview_is_refused(bool sameSize)
+    {
+        var path = Path.Combine(BackupDir, ArchiveName);
+        File.WriteAllBytes(path, Archive(1_000));
+        File.SetLastWriteTimeUtc(path, new DateTime(2026, 12, 1, 2, 0, 0, DateTimeKind.Utc));
+        using var preview = await Send(HttpMethod.Post, "preview-restore", JsonContent.Create(new { fileName = ArchiveName }), StepUpOps.RestoreBackup);
+        Assert.Equal(HttpStatusCode.OK, preview.StatusCode);
+        var token = JsonDocument.Parse(await preview.Content.ReadAsStringAsync()).RootElement.GetProperty("confirmationToken").GetString();
+
+        File.WriteAllBytes(path, Archive(sameSize ? 1_000 : 2_000));
+        File.SetLastWriteTimeUtc(path, new DateTime(2026, 12, 1, 3, 0, 0, DateTimeKind.Utc));
+
+        using var response = await Send(HttpMethod.Post, "restore",
+            JsonContent.Create(new { fileName = ArchiveName, confirmationToken = token }), StepUpOps.RestoreBackup);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var error = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("error").GetString();
+        Assert.StartsWith("Invalid or expired confirmation token.", error);
+        Assert.Contains("changed since the preview", error);
+        var row = Assert.Single(_audit.Outcomes, e => e.Action == AuditActionType.BackupRestored);
+        Assert.False(row.Success);
+    }
+
+    [Fact]
+    public async Task A_preview_token_is_bound_to_the_archives_size_and_last_write()
+    {
+        var path = Path.Combine(BackupDir, ArchiveName);
+        File.WriteAllBytes(path, Archive(1_000));
+        var written = new DateTime(2026, 12, 1, 2, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(path, written);
+
+        using var preview = await Send(HttpMethod.Post, "preview-restore", JsonContent.Create(new { fileName = ArchiveName }), StepUpOps.RestoreBackup);
+        var token = JsonDocument.Parse(await preview.Content.ReadAsStringAsync()).RootElement.GetProperty("confirmationToken").GetString();
+
+        using var payload = JsonDocument.Parse((await _cache.GetStringAsync($"restore-token:{_user}:{token}"))!);
+        Assert.Equal(ArchiveName, payload.RootElement.GetProperty("fileName").GetString());
+        Assert.Equal(1_000, payload.RootElement.GetProperty("sizeBytes").GetInt64());
+        Assert.Equal(written.Ticks, payload.RootElement.GetProperty("lastWriteTicks").GetInt64());
+    }
+
     // ---- the host ----------------------------------------------------------------------------
 
     /// <summary>A valid encrypted archive header (RandomKey mode) followed by ciphertext-sized filler.</summary>
@@ -434,7 +574,7 @@ public sealed class BackupArchiveEndpointTests : IAsyncLifetime
         builder.Services.AddAuthentication("test").AddScheme<AuthenticationSchemeOptions, TestAuthentication>("test", _ => { });
         builder.Services.AddAuthorization(o => o.AddPolicy("SystemAdmin", p => p.RequireAuthenticatedUser()));
         builder.Services.AddSingleton<IControllerActivator>(new Activator(() => System.Activator.CreateInstance(type,
-            config, _audit, new CurrentUserStub(_user), _cache, new RecordingAlertService(), null, null, null, null, null)!));
+            config, _audit, new CurrentUserStub(_user), _cache, new RecordingAlertService(), null, null, new InProcessReplayGuard(), null, null)!));
         builder.Services.AddControllers().ConfigureApplicationPartManager(parts =>
         {
             parts.ApplicationParts.Clear();

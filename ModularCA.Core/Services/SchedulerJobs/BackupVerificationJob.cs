@@ -455,7 +455,25 @@ public class BackupVerificationJob : SingletonCronJob
         try
         {
             using var zipStream = new FileStream(backupFile.FullName, FileMode.Open, FileAccess.Read, FileShare.Read);
-            using var archive = new ZipArchive(zipStream, ZipArchiveMode.Read);
+            return ReadManifest(zipStream);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// <see cref="ReadManifest(FileInfo)"/> through a stream the caller already holds open, read from
+    /// its start and left open; null when it is not a ZIP with a readable <c>manifest.json</c>.
+    /// </summary>
+    /// <param name="zipStream">The archive, readable and seekable.</param>
+    public static JsonElement? ReadManifest(Stream zipStream)
+    {
+        try
+        {
+            zipStream.Position = 0;
+            using var archive = new ZipArchive(zipStream, ZipArchiveMode.Read, leaveOpen: true);
             var manifestEntry = archive.GetEntry("manifest.json");
             if (manifestEntry == null) return null;
 

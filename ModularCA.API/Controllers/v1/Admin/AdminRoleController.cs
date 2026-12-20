@@ -83,9 +83,18 @@ public class AdminRoleController(
     }
 
     /// <summary>
-    /// The capabilities a role may carry, in plain words and by area
-    /// (<see cref="CapabilityCatalog"/>), with the profile kinds a role may limit one to.
+    /// Lists the capabilities a role may carry, in plain words and by area.
     /// </summary>
+    /// <remarks>
+    /// The answer has <c>areas</c>, the areas in the order the console shows them;
+    /// <c>capabilities</c>, each with <c>capability</c> (the value a role or grant names),
+    /// <c>area</c>, <c>label</c> (what it lets a holder do at system scope), <c>belowInstance</c>
+    /// (what it lets a holder do on one CA or across one space, or null when that is the same thing
+    /// narrowed), <c>unchecked</c> (true when no endpoint asks for it yet) and <c>limitable</c>
+    /// (true when a role may hold it for one profile only); and <c>limitResourceTypes</c>, the
+    /// profile kinds such a limit may name: <c>CertProfile</c>, <c>SigningProfile</c> and
+    /// <c>RequestProfile</c>.
+    /// </remarks>
     [HttpGet("capability-catalog")]
     [ProducesResponseType(200)]
     public IActionResult GetCapabilityCatalog() => Ok(new
@@ -197,14 +206,34 @@ public class AdminRoleController(
     }
 
     /// <summary>
-    /// Updates a role's name and description. Built-in roles cannot be renamed. Requires
-    /// step-up MFA because every assignment that references this role inherits the change.
-    /// Adding or removing a controlled capability on an assigned role is system-super only (403 otherwise).
-    /// An added binding limited to a resource the authorization never reads it on is refused (400,
-    /// <see cref="ModularCA.Shared.Errors.ErrorCodes.RoleCapabilityLimitUnusable"/>); bindings the
-    /// role already holds are kept as they are. When a capability is removed, the SSH
-    /// certificates of users who may no longer request from their SSH CA are revoked.
+    /// Changes a custom role's name and description, and optionally sets its capabilities.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>name</c> and <c>description</c> change only when given; a name another role has is
+    /// 409, a name empty or only spaces 400, and the name is stored trimmed. When <c>capabilities</c> is given, the role's capabilities become exactly that list
+    /// in the same request: missing ones are added and extra ones removed, so the console saves a
+    /// role with one step-up. Each entry names a <c>capability</c>, and for a capability limited
+    /// to one profile a <c>resourceType</c> (<c>CertProfile</c>, <c>SigningProfile</c> or
+    /// <c>RequestProfile</c>) and that profile's <c>resourceId</c>. An unknown capability is 400.
+    /// An added limit the authorization would never read (a capability that cannot be limited, a
+    /// type without an id, or a profile that does not exist) is 400 (<c>MCA-CFG-041</c>); limits
+    /// the role already holds are kept as they are.
+    /// </para>
+    /// <para>
+    /// When the role is assigned, adding or removing a privileged capability (one held across the
+    /// role rather than for one profile) would promote or demote every holder at once: only a
+    /// system super-administrator may do it (403 otherwise), and even they are refused (400) when
+    /// it would remove the last controlled user of a scope. A built-in role is 400; a role that
+    /// does not exist is 404.
+    /// </para>
+    /// <para>
+    /// When a capability is removed, the SSH certificates of users who may no longer request from
+    /// their SSH CA are revoked. Audited as <c>ConfigUpdated</c>.
+    /// </para>
+    /// </remarks>
+    /// <param name="id">The role's id.</param>
+    /// <param name="request">The new values.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id:guid}")]
     [RequireStepUp(StepUpOps.UpdateRole, "id")]
@@ -263,6 +292,8 @@ public class AdminRoleController(
             }
         }
 
+        if (RequestText.BlankError(request.Name, "name") is string blank)
+            return BadRequest(new { error = blank });
         if (request.Name != null)
         {
             var trimmed = request.Name.Trim();
@@ -305,14 +336,27 @@ public class AdminRoleController(
     }
 
     /// <summary>
-    /// Adds a capability binding to a role. The capability must be a recognized value from <see cref="Capabilities.All"/>.
-    /// Requires step-up MFA because adding a capability to a role IS a role update — every existing
-    /// assignment of this role inherits the new capability.
-    /// Built-in roles are refused; adding a controlled capability to an assigned role is system-super only.
-    /// A binding limited to a resource the authorization never reads it on is refused (400,
-    /// <see cref="ModularCA.Shared.Errors.ErrorCodes.RoleCapabilityLimitUnusable"/>).
-    /// The assigned-role check runs under the same row lock on the role that role assignment takes.
+    /// Adds one capability to a custom role.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Every assignment of the role gains the capability at once. <c>capability</c> must be one of
+    /// the values the capability catalog lists (400 otherwise). To limit it to one profile, send
+    /// <c>resourceType</c> (<c>CertProfile</c>, <c>SigningProfile</c> or <c>RequestProfile</c>) and
+    /// that profile's <c>resourceId</c>; a limit the authorization would never read (a capability
+    /// that cannot be limited, a type without an id, or a profile that does not exist) is 400
+    /// (<c>MCA-CFG-041</c>). The same capability with the same limit already on the role is 409.
+    /// </para>
+    /// <para>
+    /// When the role is assigned, adding a privileged capability across the role would promote
+    /// every holder at once: only a system super-administrator may do it (403 otherwise). A
+    /// built-in role is 400; a role that does not exist is 404. The answer is the new binding's
+    /// <c>id</c>, <c>capability</c>, <c>resourceType</c> and <c>resourceId</c>. Audited as
+    /// <c>ConfigUpdated</c>.
+    /// </para>
+    /// </remarks>
+    /// <param name="id">The role's id.</param>
+    /// <param name="request">The capability, and its profile limit if any.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("{id:guid}/capabilities")]
     [RequireStepUp(StepUpOps.UpdateRole, "id")]
@@ -520,8 +564,8 @@ public class AdminRoleController(
 }
 
 /// <summary>
-/// Request body for creating a new role. An unknown member (a pre-0.4.0 <c>tenantId</c>) is
-/// refused with 400, never read as no space.
+/// Request body for creating a role. An unknown field (such as <c>tenantId</c>) is refused with
+/// 400.
 /// </summary>
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
 public class CreateRoleRequest
@@ -548,22 +592,22 @@ public class UpdateRoleRequest
     public string? Description { get; set; }
 
     /// <summary>
-    /// When non-null, the role's capability bindings are reconciled to exactly this set in the same
-    /// step-up-gated update (add missing, remove extra). Null leaves capabilities untouched.
+    /// When given, the role's capabilities become exactly this list in the same request (missing
+    /// ones added, extra ones removed). Left out, they are not changed.
     /// </summary>
     public List<RoleCapabilityInput>? Capabilities { get; set; }
 }
 
-/// <summary>A desired capability binding for the reconcile-on-update path.</summary>
+/// <summary>One capability the role is to hold, with its profile limit if any.</summary>
 public class RoleCapabilityInput
 {
-    /// <summary>The capability string (must be one of <see cref="Capabilities.All"/>).</summary>
+    /// <summary>The capability value, one the capability catalog lists.</summary>
     public string Capability { get; set; } = string.Empty;
 
-    /// <summary>Optional resource type for scoped capabilities.</summary>
+    /// <summary>For a capability limited to one profile: <c>CertProfile</c>, <c>SigningProfile</c> or <c>RequestProfile</c>.</summary>
     public string? ResourceType { get; set; }
 
-    /// <summary>Optional resource ID for scoped capabilities.</summary>
+    /// <summary>For a capability limited to one profile: the profile's id.</summary>
     public Guid? ResourceId { get; set; }
 }
 
@@ -575,9 +619,9 @@ public class AddRoleCapabilityRequest
     /// <summary>The capability string (e.g. "cert.request", "profile.manage").</summary>
     public string Capability { get; set; } = string.Empty;
 
-    /// <summary>Optional resource type for scoped capabilities (e.g. "CertProfile").</summary>
+    /// <summary>For a capability limited to one profile: <c>CertProfile</c>, <c>SigningProfile</c> or <c>RequestProfile</c>.</summary>
     public string? ResourceType { get; set; }
 
-    /// <summary>Optional resource ID for scoped capabilities.</summary>
+    /// <summary>For a capability limited to one profile: the profile's id.</summary>
     public Guid? ResourceId { get; set; }
 }

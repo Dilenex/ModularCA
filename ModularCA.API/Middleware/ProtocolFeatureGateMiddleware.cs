@@ -60,6 +60,17 @@ public class ProtocolFeatureGateMiddleware
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
+    /// <summary>The media type of the 503 answer for a switched-off endpoint.</summary>
+    internal const string UnavailableContentType = "application/json";
+
+    /// <summary>
+    /// The body of the 503 answer for a switched-off endpoint. The public CA certificate downloads
+    /// give the same body for a CA that is disabled or in a disabled space; those addresses have no
+    /// instance-wide switch, so there it means only that.
+    /// </summary>
+    internal static readonly string UnavailableBody = JsonSerializer.Serialize(
+        new { error = "This protocol is currently disabled by the system administrator." }, JsonOptions);
+
     /// <summary>Initializes a new <see cref="ProtocolFeatureGateMiddleware"/>.</summary>
     /// <param name="next">The next delegate in the pipeline.</param>
     public ProtocolFeatureGateMiddleware(RequestDelegate next)
@@ -82,11 +93,8 @@ public class ProtocolFeatureGateMiddleware
                     if (!featureFlagService.IsEnabled(flagName))
                     {
                         context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
-                        context.Response.ContentType = "application/json";
-                        var body = JsonSerializer.Serialize(
-                            new { error = "This protocol is currently disabled by the system administrator." },
-                            JsonOptions);
-                        await context.Response.WriteAsync(body);
+                        context.Response.ContentType = UnavailableContentType;
+                        await context.Response.WriteAsync(UnavailableBody);
                         return;
                     }
                     // Flag is enabled — no need to check further prefixes for this request.

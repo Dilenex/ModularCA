@@ -114,12 +114,13 @@ const count = (n: number | null, warn = false) => (
 
 /**
  * The columns of the certificate table: the key, what signed it, the family the pair counts as, and
- * the expiry buckets. No column grows: the frame is as wide as the columns, and the counts stay close.
+ * the expiry buckets. The key takes the room the card has past the columns, from the width it asks
+ * for; no other column grows, so the counts stay close.
  */
 function certificateColumns(reference: string | null): DataTableColumn<KeySignerCounts>[] {
     const signedBy = (r: KeySignerCounts) => algorithmLabel(r.signedByAlgorithm, { postQuantumHalf: r.signedByPostQuantumHalf, classicalHalf: r.signedByClassicalHalf });
     const columns: DataTableColumn<KeySignerCounts>[] = [
-        { key: 'algorithm', header: 'Key Algorithm', card: 'title', defaultWidth: 220, minWidth: 160, grow: false, sortable: true, exportValue: (r) => algorithmLabel(r.algorithm, r), render: (r) => <span className="text-ink truncate" title={familyLabel(r.family)}>{algorithmLabel(r.algorithm, r)}</span> },
+        { key: 'algorithm', header: 'Key Algorithm', card: 'title', flex: true, minWidth: 220, sortable: true, exportValue: (r) => algorithmLabel(r.algorithm, r), render: (r) => <span className="text-ink truncate" title={familyLabel(r.family)}>{algorithmLabel(r.algorithm, r)}</span> },
         { key: 'signedBy', header: 'Signed With', defaultWidth: 200, grow: false, sortable: true, sortValue: (r) => signedBy(r), exportValue: (r) => signedBy(r), render: (r) => <span className="text-ink truncate" title={familyLabel(r.signedByFamily)}>{signedBy(r)}</span> },
         { key: 'family', header: 'Family', card: 'status', defaultWidth: 120, grow: false, truncate: false, sortable: true, exportValue: (r) => familyLabel(r.exposure), render: (r) => <Tag label={familyLabel(r.exposure)} /> },
         { key: 'total', header: 'Live', card: 'fact', defaultWidth: 80, grow: false, align: 'right', sortable: true, sortValue: (r) => r.total, exportValue: (r) => r.total, render: (r) => count(r.total) },
@@ -199,7 +200,7 @@ const PostQuantumReadiness: React.FC = () => {
                         loading={loading}
                         empty="No scope in view"
                         columns={track([
-                            { key: 'scope', header: 'Scope', card: 'title', defaultWidth: 200, minWidth: 160, grow: false, sortable: true, exportValue: (sc) => pqcOnlyScopeName(sc), render: (sc) => <span className="text-ink truncate">{pqcOnlyScopeName(sc)}</span> },
+                            { key: 'scope', header: 'Scope', card: 'title', flex: true, minWidth: 200, sortable: true, exportValue: (sc) => pqcOnlyScopeName(sc), render: (sc) => <span className="text-ink truncate">{pqcOnlyScopeName(sc)}</span> },
                             { key: 'state', header: 'PQC Only', card: 'status', defaultWidth: 240, grow: false, truncate: false, exportValue: (sc) => pqcOnlyScopeState(sc), render: (sc) => <span className="text-ink-muted whitespace-normal">{pqcOnlyScopeState(sc)}</span> },
                             { key: 'stopped', header: 'Stopped CAs', card: 'fact', defaultWidth: 130, grow: false, align: 'right', sortable: true, sortValue: (sc) => sc.stoppedCaCount, exportValue: (sc) => sc.stoppedCaCount, render: (sc) => count(sc.on ? sc.stoppedCaCount : null) },
                             { key: 'before', header: 'Classical Issued Before', defaultWidth: 260, grow: false, truncate: false, exportValue: (sc) => pqcOnlyBeforeModeText(sc), render: (sc) => <span className="text-ink-muted whitespace-normal">{pqcOnlyBeforeModeText(sc)}</span> },
@@ -216,7 +217,7 @@ const PostQuantumReadiness: React.FC = () => {
                             loading={loading}
                             empty={TEXT.pqcOnly.stoppedEmpty}
                             columns={track([
-                                { key: 'name', header: 'CA', card: 'title', defaultWidth: 240, minWidth: 160, grow: false, sortable: true, exportValue: (ca) => ca.name, render: (ca) => (
+                                { key: 'name', header: 'CA', card: 'title', flex: true, minWidth: 240, sortable: true, exportValue: (ca) => ca.name, render: (ca) => (
                                     <span className="flex items-center gap-2 min-w-0">
                                         <span className="text-ink truncate" title={ca.name}>{ca.name}</span>
                                         {!ca.enabled && <Tag label="Disabled" />}
@@ -240,7 +241,7 @@ const PostQuantumReadiness: React.FC = () => {
                             loading={loading}
                             empty={TEXT.pqcOnly.breachEmpty}
                             columns={track([
-                                { key: 'subject', header: 'Certificate', card: 'title', defaultWidth: 240, minWidth: 160, grow: false, exportValue: (b) => b.subject, render: (b) => <span className="text-ink truncate" title={b.subject}>{b.subject}</span> },
+                                { key: 'subject', header: 'Certificate', card: 'title', flex: true, minWidth: 240, exportValue: (b) => b.subject, render: (b) => <span className="text-ink truncate" title={b.subject}>{b.subject}</span> },
                                 { key: 'serial', header: 'Serial', defaultWidth: 200, grow: false, exportValue: (b) => b.serialNumber, render: (b) => <span className="data-mono text-ink-muted truncate">{b.serialNumber}</span> },
                                 { key: 'scope', header: 'Scope', defaultWidth: 150, grow: false, exportValue: (b) => b.scope, render: (b) => <span className="text-ink-muted truncate">{b.scope}</span> },
                                 { key: 'found', header: 'What Was Found', card: 'fact', defaultWidth: 420, minWidth: 240, grow: false, truncate: false, exportValue: (b) => b.description, render: (b) => <span className="text-ink-muted whitespace-normal">{b.description}</span> },
@@ -263,7 +264,7 @@ const PostQuantumReadiness: React.FC = () => {
                         loading={loading}
                         empty={TEXT.cas.empty}
                         columns={track([
-                            { key: 'name', header: 'CA', card: 'title', defaultWidth: 280, minWidth: 180, grow: false, truncate: false, sortable: true, sortValue: (ca) => ca.name, exportValue: (ca) => ca.name, render: (ca) => (
+                            { key: 'name', header: 'CA', card: 'title', flex: true, minWidth: 280, truncate: false, sortable: true, sortValue: (ca) => ca.name, exportValue: (ca) => ca.name, render: (ca) => (
                                 <span className="flex items-center gap-2 min-w-0">
                                     {canOpenCa
                                         ? <Link to={`/authorities/manage/${encodeURIComponent(ca.id)}`} className="text-ink truncate hover:underline" title={ca.name}>{ca.name}</Link>
@@ -325,7 +326,7 @@ const PostQuantumReadiness: React.FC = () => {
                         empty={TEXT.policy.empty}
                         columns={track([
                             { key: 'rule', header: 'Rule', card: 'fact', defaultWidth: 110, grow: false, truncate: false, sortable: true, exportValue: (r) => policyRuleLabels(r).rule, render: (r) => <Tag label={policyRuleLabels(r).rule} /> },
-                            { key: 'algorithm', header: 'Algorithm', card: 'title', defaultWidth: 240, minWidth: 160, grow: false, sortable: true, exportValue: (r) => r.algorithm, render: (r) => <span className="data-mono text-ink truncate" title={r.algorithm}>{r.algorithm}</span> },
+                            { key: 'algorithm', header: 'Algorithm', card: 'title', flex: true, minWidth: 240, sortable: true, exportValue: (r) => r.algorithm, render: (r) => <span className="data-mono text-ink truncate" title={r.algorithm}>{r.algorithm}</span> },
                             { key: 'family', header: 'Family', card: 'status', defaultWidth: 120, grow: false, truncate: false, sortable: true, exportValue: (r) => familyLabel(r.family), render: (r) => <Tag label={familyLabel(r.family)} /> },
                             { key: 'date', header: 'From', card: 'fact', defaultWidth: 130, grow: false, sortable: true, sortValue: (r) => (r.date ? new Date(r.date) : null), exportValue: (r) => policyRuleLabels(r).date, render: (r) => <span className="text-ink-muted whitespace-nowrap">{policyRuleLabels(r).date}</span> },
                             { key: 'inEffect', header: 'Refused Now', defaultWidth: 140, grow: false, sortable: true, exportValue: (r) => policyRuleLabels(r).inEffect, render: (r) => <span className="text-ink-muted">{policyRuleLabels(r).inEffect}</span> },
@@ -344,7 +345,7 @@ const PostQuantumReadiness: React.FC = () => {
                         loading={loading}
                         empty={TEXT.storedKeys.empty}
                         columns={track([
-                            { key: 'label', header: 'Stored Keys', card: 'title', defaultWidth: 280, minWidth: 180, grow: false, exportValue: (r) => r.label, render: (r) => <span className="text-ink">{r.label}</span> },
+                            { key: 'label', header: 'Stored Keys', card: 'title', flex: true, minWidth: 280, exportValue: (r) => r.label, render: (r) => <span className="text-ink">{r.label}</span> },
                             { key: 'count', header: 'Count', card: 'fact', defaultWidth: 100, grow: false, align: 'right', exportValue: (r) => r.count, render: (r) => count(r.count, r.warn) },
                         ] as DataTableColumn<CountRow>[])}
                     />
@@ -359,7 +360,7 @@ const PostQuantumReadiness: React.FC = () => {
                         loading={loading}
                         empty={TEXT.instanceKeys.empty}
                         columns={track([
-                            { key: 'name', header: 'Key', card: 'title', defaultWidth: 200, minWidth: 160, grow: false, exportValue: (k) => k.name, render: (k) => <span className="text-ink">{k.name}</span> },
+                            { key: 'name', header: 'Key', card: 'title', flex: true, minWidth: 200, exportValue: (k) => k.name, render: (k) => <span className="text-ink">{k.name}</span> },
                             { key: 'algorithm', header: 'Algorithm', card: 'fact', defaultWidth: 170, grow: false, exportValue: (k) => instanceKeyAlgorithm(k), render: (k) => <span className="text-ink truncate">{instanceKeyAlgorithm(k)}</span> },
                             { key: 'family', header: 'Family', card: 'status', defaultWidth: 120, grow: false, truncate: false, exportValue: (k) => familyLabel(k.family), render: (k) => <Tag label={familyLabel(k.family)} /> },
                             { key: 'signedBy', header: 'Signed With', defaultWidth: 170, grow: false, exportValue: (k) => algorithmLabel(k.signedByAlgorithm), render: (k) => <span className="text-ink-muted truncate">{algorithmLabel(k.signedByAlgorithm)}</span> },
@@ -387,7 +388,7 @@ const PostQuantumReadiness: React.FC = () => {
                         loading={loading}
                         empty={TEXT.ssh.empty}
                         columns={track([
-                            { key: 'keyType', header: 'Key Type', card: 'title', defaultWidth: 220, minWidth: 160, grow: false, sortable: true, exportValue: (k) => k.keyType, render: (k) => <span className="data-mono text-ink truncate">{k.keyType}</span> },
+                            { key: 'keyType', header: 'Key Type', card: 'title', flex: true, minWidth: 220, sortable: true, exportValue: (k) => k.keyType, render: (k) => <span className="data-mono text-ink truncate">{k.keyType}</span> },
                             { key: 'algorithm', header: 'Algorithm', card: 'fact', defaultWidth: 160, grow: false, sortable: true, exportValue: (k) => k.algorithm, render: (k) => <span className="text-ink">{k.algorithm}</span> },
                             { key: 'family', header: 'Family', card: 'status', defaultWidth: 120, grow: false, truncate: false, exportValue: (k) => familyLabel(k.family), render: (k) => <Tag label={familyLabel(k.family)} /> },
                             { key: 'count', header: 'Keys', card: 'fact', defaultWidth: 90, grow: false, align: 'right', sortable: true, sortValue: (k) => k.count, exportValue: (k) => k.count, render: (k) => count(k.count) },
@@ -415,7 +416,7 @@ const PostQuantumReadiness: React.FC = () => {
                                 loading={loading}
                                 empty={TEXT.protocols.empty}
                                 columns={[
-                                    { key: 'name', header: 'Protocol or Feature', card: 'title', defaultWidth: 200, minWidth: 160, grow: false, exportValue: (p) => p.name, render: (p) => <span className="text-ink">{p.name}</span> },
+                                    { key: 'name', header: 'Protocol or Feature', card: 'title', flex: true, minWidth: 200, exportValue: (p) => p.name, render: (p) => <span className="text-ink">{p.name}</span> },
                                     { key: 'state', header: 'On This Instance', card: 'fact', defaultWidth: 220, minWidth: 160, grow: false, truncate: false, exportValue: (p) => protocolState(p), render: (p) => <span className="text-ink-muted whitespace-normal">{protocolState(p)}</span> },
                                     { key: 'because', header: 'Why It Is Classical', defaultWidth: 300, minWidth: 200, grow: false, truncate: false, exportValue: (p) => p.classicalBecause, render: (p) => <span className="text-ink-muted whitespace-normal">{p.classicalBecause}</span> },
                                     { key: 'waitsOn', header: 'Waits On', defaultWidth: 240, minWidth: 160, grow: false, truncate: false, exportValue: (p) => p.waitsOn, render: (p) => <span className="text-ink-muted whitespace-normal">{p.waitsOn}</span> },

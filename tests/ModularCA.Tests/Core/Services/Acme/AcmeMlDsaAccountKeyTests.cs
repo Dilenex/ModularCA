@@ -191,6 +191,8 @@ public sealed class AcmeMlDsaAccountKeyTests : IDisposable
         public Task<bool> TryRecordFinalizeAsync(Guid accountId) => Task.FromResult(true);
         public Task<bool> TryRecordFailedValidationAsync(Guid accountId) => Task.FromResult(true);
         public Task<TimeSpan?> FailedValidationRetryAfterAsync(Guid accountId) => Task.FromResult<TimeSpan?>(null);
+        public Task<TimeSpan?> NewOrderRetryAfterAsync(Guid accountId) => Task.FromResult<TimeSpan?>(null);
+        public Task<TimeSpan?> FinalizeRetryAfterAsync(Guid accountId) => Task.FromResult<TimeSpan?>(null);
     }
 
     private static SystemConfig Config()
@@ -218,7 +220,7 @@ public sealed class AcmeMlDsaAccountKeyTests : IDisposable
         var jwsService = new AcmeJwsService(accounts, nonces);
         var filterType = ApiAssembly.TypeNamed("ModularCA.API.Filters.AcmeJwsActionFilter");
         var filter = (IAsyncActionFilter)Activator.CreateInstance(filterType,
-            jwsService, nonces, accounts, new CaResolverService(db), config, allowNewAccount, allowJwk)!;
+            jwsService, nonces, accounts, new CaResolverService(db), db, config, allowNewAccount, allowJwk)!;
 
         var services = new SpaceIsolationMatrixTests.Resolver(db);
         services.Add(typeof(SystemConfig), config);

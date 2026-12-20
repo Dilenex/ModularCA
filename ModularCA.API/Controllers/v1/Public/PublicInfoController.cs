@@ -7,11 +7,9 @@ using ModularCA.API.Startup;
 namespace ModularCA.API.Controllers.v1.Public;
 
 /// <summary>
-/// Public (unauthenticated) endpoint that exposes non-sensitive deployment
-/// identity: the operator-configured public domain, the canonical HTTPS base
-/// URL, and the AGPL source offer every UI renders. It does not say which
-/// protocols the deployment serves; a signed-in caller reads that from the
-/// console's own endpoints.
+/// What anyone may know about the deployment: its public domain, its HTTPS base address and
+/// the source code offer every page shows. It does not say which protocols the deployment
+/// serves.
 /// </summary>
 [ApiController]
 [Route("api/v1/public/info")]
@@ -22,15 +20,22 @@ public class PublicInfoController(SystemConfig config) : ControllerBase
     private readonly SystemConfig _config = config;
 
     /// <summary>
-    /// Returns <c>{ publicDomain, publicHttpsBaseUrl, sourceCodeUrl, license }</c>.
-    /// <c>publicHttpsBaseUrl</c> is always an HTTPS URL. When <c>Https.PublicDomain</c> is unset
-    /// (setup mode) it is the request's host: as requested over HTTPS, and over plain HTTP the
-    /// origin a plain-HTTP request is redirected to (<see cref="HttpsRedirectTarget"/>, the rule
-    /// <c>HttpSchemeEnforcementMiddleware</c> applies), so a page never shows an
-    /// <c>http://</c> URL for a service that is served over HTTPS only.
-    /// The response names no protocol: which ones are switched on is not told to an
-    /// anonymous caller.
+    /// Returns the deployment's public domain, its HTTPS base address and its source code offer.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// No sign-in, over plain HTTP as well as HTTPS. The answer is
+    /// <c>{ publicDomain, publicHttpsBaseUrl, sourceCodeUrl, license }</c>.
+    /// <c>publicHttpsBaseUrl</c> is always an <c>https://</c> address. When no public domain is set
+    /// (as during setup) it is the request's own host: as requested over HTTPS, and over plain
+    /// HTTP the HTTPS address a plain-HTTP request would be redirected to, so a page never shows an
+    /// <c>http://</c> address for a service served over HTTPS only.
+    /// </para>
+    /// <para>
+    /// The answer names no protocol and no version: which protocols are switched on is not told
+    /// to a caller who has not signed in.
+    /// </para>
+    /// </remarks>
     [HttpGet]
     public IActionResult GetInfo()
     {

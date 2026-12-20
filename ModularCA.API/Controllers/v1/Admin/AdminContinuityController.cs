@@ -15,7 +15,7 @@ namespace ModularCA.API.Controllers.v1.Admin;
 /// <summary>
 /// The standing notice that this instance runs from an earlier or copied state
 /// (<c>docs/architecture/rollback-continuity.md</c>, section 2): what a start found, and the
-/// acknowledgement that ends it. Reading needs the system auditor's rights, as
+/// acknowledgment that ends it. Reading needs the system auditor's rights, as
 /// <c>/health/ready</c> does; acknowledging needs a system administrator and step-up.
 /// </summary>
 [ApiController]

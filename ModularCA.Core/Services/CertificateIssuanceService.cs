@@ -34,7 +34,7 @@ namespace ModularCA.Core.Services
     /// validation to <see cref="IssuanceValidationService"/>, certificate construction to
     /// <see cref="CertificateBuilderService"/>, and persists the result to the database.
     /// </summary>
-    public class CertificateIssuanceService : ICertificateIssuanceService, ICertificateReissueService
+    public class CertificateIssuanceService : ICertificateIssuanceService, ICertificateReissueService, IIssuanceValidityCheck
     {
         /// <summary>Why nothing is renewed or reissued from a retired certificate (<see cref="ErrorCodes.CertificateRetired"/>).</summary>
         public const string RetiredMessage = "This certificate was retired, so it is not renewed or reissued. Enroll a new certificate for its subject.";
@@ -267,6 +267,13 @@ namespace ModularCA.Core.Services
                 && await _db.Certificates.AsNoTracking().AnyAsync(c => c.CertificateId == renewedId && c.RetiredAt != null, cancellationToken))
                 throw new ResourceConflictException(RetiredMessage, ErrorCodes.CertificateRetired);
 
+            // A renewal of a certificate revoked or put on hold since the request was made (one an
+            // approver held, say) is not issued.
+            if (csrEntity.RenewalOfCertificateId is Guid revokedId
+                && await _db.Certificates.AsNoTracking().AnyAsync(c => c.CertificateId == revokedId && c.Revoked, cancellationToken))
+                throw new ResourceConflictException(
+                    "The certificate this request renews is revoked or on hold, so the renewal is not issued.", ErrorCodes.RenewedCertificateRevoked);
+
             if (!csrEntity.IsInfrastructureCert)
                 await new RequestProfileEnforcement(_db, _profileResolver).EnsureApprovedAsync(csrEntity);
 
@@ -343,19 +350,7 @@ namespace ModularCA.Core.Services
             if (!csrEntity.IsInfrastructureCert && !allowCaProfile)
                 await InfrastructureCertProfiles.EnsureRequestableAsync(_db, csrEntity.CertProfileId, cancellationToken);
 
-            // Measured from the requested start, not from now: an explicit notBefore is honoured
-            // as given below, so measuring from now let a backdated start stretch the lifetime.
-            if (!_validation.NotBeyondMaximumDate(notBefore, notAfter, effectiveCertProfile))
-            {
-                var maxNotAfter = _validation.MaximumNotAfter(notBefore, effectiveCertProfile);
-                throw new Exception($"NotAfter date exceeds the certificate profile's maximum validity. Max allowed: {effectiveCertProfile.ValidityPeriodMax ?? "P1Y (default)"} from the certificate's start (until {maxNotAfter:yyyy-MM-dd}). Reduce the validity period or update the cert profile.");
-            }
-
-            // For infrastructure certs, skip the pre-clamp minimum check — the caller may have
-            // already clamped notAfter to the parent CA's expiry. The post-clamp check (after CA
-            // NotAfter clamping below) provides a more informative error message.
-            if (!csrEntity.IsInfrastructureCert && !_validation.ValidityDurationMeetsMinimum(notBefore, notAfter, effectiveCertProfile))
-                throw new Exception($"Certificate validity duration is shorter than the profile's minimum ({effectiveCertProfile.ValidityPeriodMin ?? "not set"}). Either extend NotAfter, clear the minimum on the cert profile, or use a different profile.");
+            EnsureWithinProfileWindow(notBefore, notAfter, effectiveCertProfile, csrEntity.IsInfrastructureCert);
 
             EnsureKeyAllowedBySystemPolicy(publicKeyOverride ?? KeyCodec.PublicKeyOf(csr!));
             _validation.ValidateAgainstCertProfile(csrEntity.KeyAlgorithm, csrEntity.KeySize, csrEntity.SignatureAlgorithm, effectiveCertProfile);
@@ -420,76 +415,9 @@ namespace ModularCA.Core.Services
                     profileScope.SpaceId, profileScope.CertificateAuthorityId, scopeCaId, issuingScope.SpaceId);
             }
 
-            var now = DateTime.UtcNow;
-            // The default expiry is measured from the requested start (from now when none was
-            // requested), so a backdated start without an expiry cannot outlive the profile either.
-            var timeDefault = DefaultExpiry(notBefore, effectiveCertProfile,
-                useMaximum: csrEntity.IsInfrastructureCert || allowCaProfile || effectiveCertProfile.IsCaProfile);
-
-            // Backdate an auto-generated start time so the certificate is valid on verifiers whose
-            // clocks trail ours. An explicitly requested notBefore is honoured as given.
-            // AsUtc: a requested window read back from the database arrives as
-            // DateTimeKind.Unspecified, and every comparison, clamp and audit record below should
-            // see the same instant the certificate will carry. See CertificateValidityUtil.AsUtc.
-            var validFrom = CertificateValidityUtil.AsUtc(notBefore) ?? CertificateValidityUtil.DefaultNotBefore();
-            var validTo = CertificateValidityUtil.AsUtc(notAfter) ?? timeDefault;
-
-            // The space ceiling is applied before the issuing CA's own expiry so that a
-            // certificate limited by both reports both reasons rather than only the tighter one.
-            validTo = ApplySpaceValidityCeiling(
-                validTo, validFrom, caSpace,
-                csrEntity.IsInfrastructureCert,
-                isCaCertificate: allowCaProfile || effectiveCertProfile.IsCaProfile,
-                ceilingEnforcement,
-                issuanceDiagnostics);
-
-            // Clamp certificate validity to the issuing CA's NotAfter with a 5-minute margin
-            // for clock skew. Both auto-generated and explicitly requested dates are clamped
-            // rather than rejected — the caller receives a warning in the IssuanceResult so
-            // they know the date was adjusted.
-            var caNotAfterMargin = caMatch.NotAfter - TimeSpan.FromMinutes(5);
-            if (validTo > caNotAfterMargin)
-            {
-                var originalValidTo = validTo;
-                validTo = caNotAfterMargin;
-                var msg = $"Certificate validity clamped from {originalValidTo:yyyy-MM-dd} to {validTo:yyyy-MM-dd} because the issuing CA expires on {caMatch.NotAfter:yyyy-MM-dd}.";
-                _logger.LogWarning(msg);
-                issuanceDiagnostics.Add(Diagnostic.Warning(
-                    ErrorCodes.ValidityClampedToIssuer,
-                    "Validity shortened",
-                    msg,
-                    remediation: "Renew or replace the issuing CA to issue for the full requested period.",
-                    field: "validTo"));
-
-                // After clamping, verify the shortened validity still meets the profile's minimum.
-                if (!_validation.ValidityDurationMeetsMinimum(validFrom, validTo, effectiveCertProfile))
-                {
-                    var minDuration = effectiveCertProfile.ValidityPeriodMin ?? "P0D";
-                    throw new ConfigurationValidationException(
-                        $"Cannot issue certificate: the issuing CA expires on {caMatch.NotAfter:yyyy-MM-dd}, " +
-                        $"which would produce a validity shorter than the profile's minimum ({minDuration}). " +
-                        $"Either reduce the profile's minimum validity, extend the CA's lifetime, or use a different CA.", ErrorCodes.IssuingCaExpiresTooSoon);
-                }
-            }
-
-            // Raise to the issuer's start rather than refusing. A leaf cannot be valid before its
-            // issuer, so the issuer's notBefore is the correct earliest value — and this is what
-            // makes backdating safe against CAs whose own notBefore was not backdated, including
-            // every CA created before that change. Consistent with how the notAfter clamp above
-            // adjusts and warns instead of throwing.
-            validFrom = CertificateValidityUtil.ClampToIssuer(validFrom, caMatch.NotBefore, out var startClamped);
-            if (startClamped)
-            {
-                var startMsg = $"Certificate NotBefore raised to the issuing CA's start date ({caMatch.NotBefore:O}); "
-                             + "a certificate cannot be valid before its issuer.";
-                _logger.LogWarning(startMsg);
-                issuanceDiagnostics.Add(Diagnostic.Warning(
-                    ErrorCodes.NotBeforeRaisedToIssuer,
-                    "Start date raised",
-                    startMsg,
-                    field: "validFrom"));
-            }
-            CertificateValidityUtil.EnsureUsableWindow(validFrom, validTo);
+            var (validFrom, validTo) = IssuerBoundWindow(notBefore, notAfter, effectiveCertProfile,
+                csrEntity.IsInfrastructureCert, isCaCertificate: allowCaProfile || effectiveCertProfile.IsCaProfile,
+                caSpace, caMatch, ceilingEnforcement, issuanceDiagnostics);
 
             // Generate 128-bit random serial number (CA/BF BR §7.1
             // requires ≥64 bits from CSPRNG). Use 17 bytes with a forced 0x00
@@ -963,10 +891,12 @@ namespace ModularCA.Core.Services
             var effectiveCertProfile = await _profileResolver.ResolveCertProfileAsync(csrEntity.CertProfileId.Value);
 
             if (!_validation.NotBeyondMaximumDate(notBefore, notAfter, effectiveCertProfile))
-                throw new Exception("NotAfter date is beyond the maximum allowed date");
+                throw new ConfigurationValidationException($"The reissued certificate's NotAfter exceeds the certificate profile's maximum validity ({effectiveCertProfile.ValidityPeriodMax ?? "P1Y (default)"} from its start). Reduce the validity period or update the cert profile.",
+                    ErrorCodes.ValidityExceedsProfileMaximum);
 
             if (!_validation.ValidityDurationMeetsMinimum(notBefore, notAfter, effectiveCertProfile))
-                throw new Exception($"Reissued certificate validity duration is shorter than the profile's minimum ({effectiveCertProfile.ValidityPeriodMin ?? "not set"}). Extend NotAfter or use a different profile.");
+                throw new ConfigurationValidationException($"Reissued certificate validity duration is shorter than the profile's minimum ({effectiveCertProfile.ValidityPeriodMin ?? "not set"}). Extend NotAfter or use a different profile.",
+                    ErrorCodes.ValidityBelowProfileMinimum);
 
             EnsureKeyAllowedBySystemPolicy(reissuePublicKey);
             _validation.ValidateAgainstCertProfile(csrEntity.KeyAlgorithm, csrEntity.KeySize, csrEntity.SignatureAlgorithm, effectiveCertProfile);
@@ -1703,6 +1633,151 @@ namespace ModularCA.Core.Services
                     $"Certificate issuance is blocked — the issuing CA's space {scope.SpaceId} no longer exists.", ErrorCodes.IssuingCaDisabled);
             if (!scope.IsEnabled)
                 throw new ConfigurationValidationException("Certificate issuance is blocked — the space is disabled.", ErrorCodes.SpaceDisabled);
+        }
+
+        /// <summary>
+        /// Refuses a requested window the certificate profile does not allow: an expiry past its
+        /// maximum validity measured from the requested start (<see cref="ErrorCodes.ValidityExceedsProfileMaximum"/>),
+        /// or a duration under its minimum (<see cref="ErrorCodes.ValidityBelowProfileMinimum"/>), which an
+        /// infrastructure certificate is not held to here because its caller may already have
+        /// clamped it to the parent CA's expiry; <see cref="IssuerBoundWindow"/> checks it after the
+        /// clamp. Issuance and <see cref="ValidityRefusalAsync"/> both run it.
+        /// </summary>
+        private void EnsureWithinProfileWindow(DateTime? notBefore, DateTime? notAfter, EffectiveCertProfile effectiveCertProfile, bool isInfrastructureCert)
+        {
+            // Measured from the requested start, not from now: an explicit notBefore is honoured
+            // as given below, so measuring from now let a backdated start stretch the lifetime.
+            if (!_validation.NotBeyondMaximumDate(notBefore, notAfter, effectiveCertProfile))
+            {
+                var maxNotAfter = _validation.MaximumNotAfter(notBefore, effectiveCertProfile);
+                throw new ConfigurationValidationException($"NotAfter date exceeds the certificate profile's maximum validity. Max allowed: {effectiveCertProfile.ValidityPeriodMax ?? "P1Y (default)"} from the certificate's start (until {maxNotAfter:yyyy-MM-dd}). Reduce the validity period or update the cert profile.",
+                    ErrorCodes.ValidityExceedsProfileMaximum);
+            }
+
+            if (!isInfrastructureCert && !_validation.ValidityDurationMeetsMinimum(notBefore, notAfter, effectiveCertProfile))
+                throw new ConfigurationValidationException($"Certificate validity duration is shorter than the profile's minimum ({effectiveCertProfile.ValidityPeriodMin ?? "not set"}). Either extend NotAfter, clear the minimum on the cert profile, or use a different profile.",
+                    ErrorCodes.ValidityBelowProfileMinimum);
+        }
+
+        /// <summary>
+        /// The window a certificate is signed for: the requested start (or the backdated default)
+        /// and expiry (or the profile's default), shortened to the space's validity ceiling (or
+        /// refused where the scope refuses and <paramref name="ceilingEnforcement"/> lets it), clamped
+        /// to the issuing CA's end (refused, <see cref="ErrorCodes.IssuingCaExpiresTooSoon"/>, when
+        /// that leaves less than the profile's minimum) and raised to its start, and refused when
+        /// what is left is no usable window. Issuance and <see cref="ValidityRefusalAsync"/> both run it.
+        /// </summary>
+        private (DateTime ValidFrom, DateTime ValidTo) IssuerBoundWindow(
+            DateTime? notBefore, DateTime? notAfter, EffectiveCertProfile effectiveCertProfile,
+            bool isInfrastructureCert, bool isCaCertificate, EffectivePolicy? caSpace, X509Certificate caMatch,
+            ValidityCeilingEnforcement ceilingEnforcement, List<Diagnostic> issuanceDiagnostics)
+        {
+            // The default expiry is measured from the requested start (from now when none was
+            // requested), so a backdated start without an expiry cannot outlive the profile either.
+            var timeDefault = DefaultExpiry(notBefore, effectiveCertProfile,
+                useMaximum: isInfrastructureCert || isCaCertificate);
+
+            // Backdate an auto-generated start time so the certificate is valid on verifiers whose
+            // clocks trail ours. An explicitly requested notBefore is honoured as given.
+            // AsUtc: a requested window read back from the database arrives as
+            // DateTimeKind.Unspecified, and every comparison, clamp and audit record below should
+            // see the same instant the certificate will carry. See CertificateValidityUtil.AsUtc.
+            var validFrom = CertificateValidityUtil.AsUtc(notBefore) ?? CertificateValidityUtil.DefaultNotBefore();
+            var validTo = CertificateValidityUtil.AsUtc(notAfter) ?? timeDefault;
+
+            // The space ceiling is applied before the issuing CA's own expiry so that a
+            // certificate limited by both reports both reasons rather than only the tighter one.
+            validTo = ApplySpaceValidityCeiling(
+                validTo, validFrom, caSpace,
+                isInfrastructureCert,
+                isCaCertificate,
+                ceilingEnforcement,
+                issuanceDiagnostics);
+
+            // Clamp certificate validity to the issuing CA's NotAfter with a 5-minute margin
+            // for clock skew. Both auto-generated and explicitly requested dates are clamped
+            // rather than rejected — the caller receives a warning in the IssuanceResult so
+            // they know the date was adjusted.
+            var caNotAfterMargin = caMatch.NotAfter - TimeSpan.FromMinutes(5);
+            if (validTo > caNotAfterMargin)
+            {
+                var originalValidTo = validTo;
+                validTo = caNotAfterMargin;
+                var msg = $"Certificate validity clamped from {originalValidTo:yyyy-MM-dd} to {validTo:yyyy-MM-dd} because the issuing CA expires on {caMatch.NotAfter:yyyy-MM-dd}.";
+                _logger.LogWarning(msg);
+                issuanceDiagnostics.Add(Diagnostic.Warning(
+                    ErrorCodes.ValidityClampedToIssuer,
+                    "Validity shortened",
+                    msg,
+                    remediation: "Renew or replace the issuing CA to issue for the full requested period.",
+                    field: "validTo"));
+
+                // After clamping, verify the shortened validity still meets the profile's minimum.
+                if (!_validation.ValidityDurationMeetsMinimum(validFrom, validTo, effectiveCertProfile))
+                {
+                    var minDuration = effectiveCertProfile.ValidityPeriodMin ?? "P0D";
+                    throw new ConfigurationValidationException(
+                        $"Cannot issue certificate: the issuing CA expires on {caMatch.NotAfter:yyyy-MM-dd}, " +
+                        $"which would produce a validity shorter than the profile's minimum ({minDuration}). " +
+                        $"Either reduce the profile's minimum validity, extend the CA's lifetime, or use a different CA.", ErrorCodes.IssuingCaExpiresTooSoon);
+                }
+            }
+
+            // Raise to the issuer's start rather than refusing. A leaf cannot be valid before its
+            // issuer, so the issuer's notBefore is the correct earliest value — and this is what
+            // makes backdating safe against CAs whose own notBefore was not backdated, including
+            // every CA created before that change. Consistent with how the notAfter clamp above
+            // adjusts and warns instead of throwing.
+            validFrom = CertificateValidityUtil.ClampToIssuer(validFrom, caMatch.NotBefore, out var startClamped);
+            if (startClamped)
+            {
+                var startMsg = $"Certificate NotBefore raised to the issuing CA's start date ({caMatch.NotBefore:O}); "
+                             + "a certificate cannot be valid before its issuer.";
+                _logger.LogWarning(startMsg);
+                issuanceDiagnostics.Add(Diagnostic.Warning(
+                    ErrorCodes.NotBeforeRaisedToIssuer,
+                    "Start date raised",
+                    startMsg,
+                    field: "validFrom"));
+            }
+            CertificateValidityUtil.EnsureUsableWindow(validFrom, validTo);
+            return (validFrom, validTo);
+        }
+
+        /// <inheritdoc />
+        public async Task<RequestValidationException?> ValidityRefusalAsync(
+            Guid signingProfileId, Guid certProfileId, DateTime? notBefore, DateTime? notAfter,
+            ValidityCeilingEnforcement ceilingEnforcement, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                var effectiveCertProfile = await _profileResolver.ResolveCertProfileAsync(certProfileId);
+                EnsureWithinProfileWindow(notBefore, notAfter, effectiveCertProfile, isInfrastructureCert: false);
+
+                var signingProfile = await _db.SigningProfiles.AsNoTracking()
+                    .FirstOrDefaultAsync(p => p.Id == signingProfileId, cancellationToken);
+                if (signingProfile == null)
+                    return null;
+                var (caMatch, refCACert) = await ResolveCaAsync(signingProfile);
+                var issuingCaEntity = await IssuingCaGuard.EnsureUsableAsync(
+                    _db, refCACert, caMatch, requireAuthority: true, DateTime.UtcNow, cancellationToken);
+                var caSpace = issuingCaEntity != null
+                    ? await _policies.ResolveAsync(issuingCaEntity.SpaceId, cancellationToken)
+                    : null;
+                IssuerBoundWindow(notBefore, notAfter, effectiveCertProfile, isInfrastructureCert: false,
+                    isCaCertificate: effectiveCertProfile.IsCaProfile, caSpace, caMatch, ceilingEnforcement, []);
+                return null;
+            }
+            catch (RequestValidationException refusal) when (ErrorCodes.IsValidityRefusal(refusal.Code))
+            {
+                return refusal;
+            }
+            catch (RequestValidationException)
+            {
+                // Not a refusal of the window (the CA cannot issue, a profile is gone): issuance
+                // says so itself when it is asked to issue.
+                return null;
+            }
         }
 
         /// <summary>

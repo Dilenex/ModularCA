@@ -103,7 +103,9 @@ export const ACTION_PLAIN_NAMES: Readonly<Record<string, string>> = {
     'AcmeCleanupCompleted': 'ACME cleanup finished',
     'ProtocolCleanupCompleted': 'Protocol record cleanup finished',
     'SshLoginNameSweepCompleted': 'SSH login name sweep finished',
-    'ExpiredCertificatesRevoked': 'Expired certificates revoked',
+    'ExpiredCertificatesCounted': 'Expired certificates counted',
+    // The name the count had before 0.5.0; it never revoked anything.
+    'ExpiredCertificatesRevoked': 'Expired certificates counted (older record)',
     'SchedulerJobFailed': 'Scheduled job failed',
     'KeystoreLoaded': 'Keystore loaded',
     'KeystoreAppended': 'Keystore appended to',

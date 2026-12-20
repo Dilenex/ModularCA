@@ -17,3 +17,9 @@ export function findTourTarget(name: string, within?: HTMLElement | null): HTMLE
     };
     return (within && within.isConnected ? laidOut(within) : null) ?? laidOut(document);
 }
+
+/** Every element marked with this tour name that is laid out, in page order: a stop marked as a group. */
+export function findTourTargets(name: string): HTMLElement[] {
+    return Array.from(document.querySelectorAll<HTMLElement>(`[${TOUR_ATTRIBUTE}="${name}"]`))
+        .filter((el) => el.getClientRects().length > 0);
+}

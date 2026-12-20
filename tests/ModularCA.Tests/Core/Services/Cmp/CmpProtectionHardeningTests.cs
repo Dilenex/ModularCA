@@ -81,7 +81,7 @@ public class CmpProtectionHardeningTests
     /// lax CA's row is written first, which is the row the old label-blind lookup read for the
     /// label-less route.
     /// </summary>
-    private static Harness Build(bool laxCmpSigner = false)
+    private static Harness Build(bool laxCmpSigner = false, Func<ModularCADbContext, ICertificateRevocationService>? revocation = null)
     {
         var databaseName = $"cmp-{Guid.NewGuid():N}";
         var db = InMemoryDbContextFactory.Create(databaseName);
@@ -154,7 +154,7 @@ public class CmpProtectionHardeningTests
         var audit = new RecordingAudit();
         var signer = TestSigner.Over(keystore, databaseName);
         var service = new CmpService(db,
-            InstanceCeremonyEndpointTests.Fake<ICertificateRevocationService>.Create(),
+            revocation?.Invoke(db) ?? InstanceCeremonyEndpointTests.Fake<ICertificateRevocationService>.Create(),
             new CaResolverService(db), audit,
             InstanceCeremonyEndpointTests.Fake<IEnrollmentPipeline>.Create(),
             new EnrollmentTokenServiceStub(),
@@ -354,6 +354,152 @@ public class CmpProtectionHardeningTests
         Assert.StartsWith("Not authorized to revoke this certificate", row.Error);
         Assert.Equal(h.LaxCaId, row.CaId);
         Assert.DoesNotContain(h.Audit.Entries, e => e.MessageType == "RR");
+    }
+
+    /// <summary>
+    /// "A disabled CA stops issuing, but continues responding and revoking through the protocols it
+    /// has enabled." At a lax CA that is disabled, or in a disabled space, an rr is taken to the
+    /// revocation handler exactly as at an enabled one (here refused for want of authority, which
+    /// shows it got that far), while any other body is refused with notAuthorized saying the CA is not
+    /// issuing. CMP switched off for the CA still refuses everything.
+    /// </summary>
+    [Theory]
+    [InlineData("disabled")]
+    [InlineData("space-disabled")]
+    public async Task A_ca_out_of_service_takes_revocation_requests_and_refuses_the_rest(string state)
+    {
+        var h = Build();
+        var laxCa = await h.Db.CertificateAuthorities.SingleAsync(c => c.Id == h.LaxCaId);
+        var tokens = new EnrollmentTokenService(h.Db, h.Signer);
+        var (_, secret) = await tokens.GenerateCmpSharedSecretAsync(
+            Guid.NewGuid(), "rr-device", TimeSpan.FromHours(1), 0, h.LaxCaId, laxCa.SpaceId);
+        var targetSerial = new Org.BouncyCastle.Math.BigInteger("0A1B2C3E", 16);
+        h.Db.Certificates.Add(new CertificateEntity
+        {
+            CertificateId = Guid.NewGuid(),
+            SerialNumber = CertificateUtil.FormatSerialNumber(targetSerial),
+            SubjectDN = "CN=someone-else, O=ModularCA",
+            Issuer = h.LaxSubjectDn,
+            Pem = "-",
+            NotBefore = DateTime.UtcNow.AddDays(-1),
+            NotAfter = DateTime.UtcNow.AddDays(30),
+        });
+        if (state == "disabled")
+            laxCa.IsEnabled = false;
+        else
+            h.Db.Spaces.Add(new SpaceEntity { Id = laxCa.SpaceId!.Value, Name = "Branch", Slug = "branch", IsEnabled = false });
+        await h.Db.SaveChangesAsync();
+
+        var rr = PbmacRevocationRequest(System.Text.Encoding.UTF8.GetBytes(secret), "rr-device", targetSerial, h.LaxSubjectDn);
+        var answered = PkiMessage.GetInstance(Asn1Object.FromByteArray(await h.Service.ProcessRequestAsync(rr, "lax", "10.0.0.5")));
+        Assert.Equal(PkiBody.TYPE_REVOCATION_REP, answered.Body.Type);
+        Assert.Contains(h.Audit.Entries, e => e.MessageType == "RRRejected" && e.CaId == h.LaxCaId);
+
+        var (text, bits) = ReadError(await h.Service.ProcessRequestAsync(PbmacMessage(Sha256, HmacSha256, 1000), "lax", "10.0.0.5"));
+        Assert.Equal(ModularCA.Core.Services.CaServiceRule.NotIssuing, text);
+        Assert.Equal([23], bits); // notAuthorized
+    }
+
+    /// <summary>Records the CA certificates a CRL is regenerated for.</summary>
+    private sealed class RegeneratedCrls : ICrlService
+    {
+        public List<Guid> Generated { get; } = [];
+        public Task<string> GenerateCrlAsync(Guid caCertificateId, CancellationToken cancellationToken = default)
+        {
+            Generated.Add(caCertificateId);
+            return Task.FromResult("");
+        }
+        public Task<string> GenerateDeltaCrlAsync(Guid caCertificateId, CancellationToken cancellationToken = default) => Task.FromResult("");
+        public Task<string?> GetLatestCrlAsync(Guid caCertificateId, CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);
+        public Task<string?> GetLatestDeltaCrlAsync(Guid caCertificateId, CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);
+        public Task<CrlBlob?> GetLatestCrlRawAsync(Guid caCertificateId, CancellationToken cancellationToken = default) => Task.FromResult<CrlBlob?>(null);
+        public Task<CrlBlob?> GetLatestDeltaCrlRawAsync(Guid caCertificateId, CancellationToken cancellationToken = default) => Task.FromResult<CrlBlob?>(null);
+    }
+
+    /// <summary>
+    /// An authorized rr at a lax CA that is disabled, or in a disabled space (or the default CA, on
+    /// the label-less route), through the real revocation service: granted, journaled, committed,
+    /// and the CA's CRL regenerated. With the journal refusing, it is refused and nothing changes.
+    /// </summary>
+    [Theory]
+    [InlineData("disabled", "lax", false)]
+    [InlineData("space-disabled", "lax", false)]
+    [InlineData("disabled", null, false)]
+    [InlineData("disabled", "lax", true)]
+    [InlineData("space-disabled", "lax", true)]
+    public async Task An_authorized_rr_at_a_ca_out_of_service_is_journaled_and_published(string state, string? label, bool journalRefuses)
+    {
+        var (signer, answers) = ModularCA.Tests.Journal.JournaledRevocationTests.JournalSigner.Create();
+        if (journalRefuses)
+            answers.Answer = ModularCA.Tests.Journal.JournaledRevocationTests.JournalSigner.Refusing(ModularCA.Shared.Signing.SigningRefusalReason.JournalUnavailable);
+        var crls = new RegeneratedCrls();
+        var h = Build(revocation: db => new CertificateRevocationService(db, null!, null!, new NoopNotificationService(), crls,
+            NullLogger<CertificateRevocationService>.Instance, null, new RecordingAuditService(), signer));
+        var laxCa = await h.Db.CertificateAuthorities.SingleAsync(c => c.Id == h.LaxCaId);
+        if (label == null)
+        {
+            // The lax CA is made the default, so the label-less route addresses it whatever its state.
+            foreach (var ca in h.Db.CertificateAuthorities)
+                ca.IsDefault = ca.Id == h.LaxCaId;
+        }
+        var tokens = new EnrollmentTokenService(h.Db, h.Signer);
+        var (token, secret) = await tokens.GenerateCmpSharedSecretAsync(
+            Guid.NewGuid(), "rr-device", TimeSpan.FromHours(1), 0, h.LaxCaId, laxCa.SpaceId);
+        h.Db.EnrollmentTokens.Single(t => t.Id == token.Id).SubjectRestriction = "O=ModularCA";
+        var targetSerial = new Org.BouncyCastle.Math.BigInteger("0A1B2C40", 16);
+        var targetId = Guid.NewGuid();
+        h.Db.Certificates.Add(new CertificateEntity
+        {
+            CertificateId = targetId,
+            SerialNumber = CertificateUtil.FormatSerialNumber(targetSerial),
+            SubjectDN = "CN=device-7, O=ModularCA",
+            Issuer = h.LaxSubjectDn,
+            IssuerCertificateId = laxCa.CertificateId,
+            Pem = "-",
+            NotBefore = DateTime.UtcNow.AddDays(-1),
+            NotAfter = DateTime.UtcNow.AddDays(30),
+        });
+        if (state == "disabled")
+            laxCa.IsEnabled = false;
+        else
+            h.Db.Spaces.Add(new SpaceEntity { Id = laxCa.SpaceId!.Value, Name = "Branch", Slug = "branch", IsEnabled = false });
+        await h.Db.SaveChangesAsync();
+
+        var rr = PbmacRevocationRequest(System.Text.Encoding.UTF8.GetBytes(secret), "rr-device", targetSerial, h.LaxSubjectDn);
+        var response = PkiMessage.GetInstance(Asn1Object.FromByteArray(await h.Service.ProcessRequestAsync(rr, label, "10.0.0.5")));
+
+        Assert.Equal(PkiBody.TYPE_REVOCATION_REP, response.Body.Type);
+        var status = Assert.Single(RevRepContent.GetInstance(response.Body.Content).GetStatus());
+        h.Db.ChangeTracker.Clear();
+        var row = await h.Db.Certificates.AsNoTracking().SingleAsync(c => c.CertificateId == targetId);
+        if (journalRefuses)
+        {
+            // The in-memory provider cannot roll the change back; that nothing changes is pinned on
+            // SQLite through ACME (JournaledRevocationTests). Here: refused, and nothing published.
+            Assert.Equal(2, status.Status.IntValueExact); // rejection
+            Assert.Empty(crls.Generated);
+        }
+        else
+        {
+            Assert.Equal(0, status.Status.IntValueExact); // granted
+            Assert.True(row.Revoked);
+            Assert.Equal(ModularCA.Journal.RecordType.Revocation, Assert.Single(answers.Taken).Type);
+            Assert.Contains(laxCa.CertificateId!.Value, crls.Generated);
+        }
+    }
+
+    [Fact]
+    public async Task Cmp_switched_off_for_a_ca_out_of_service_still_refuses_revocation()
+    {
+        var h = Build();
+        var laxCa = await h.Db.CertificateAuthorities.SingleAsync(c => c.Id == h.LaxCaId);
+        laxCa.IsEnabled = false;
+        (await h.Db.CaProtocolConfigs.SingleAsync(c => c.CaId == h.LaxCaId)).IsEnabled = false;
+        await h.Db.SaveChangesAsync();
+
+        var rr = PbmacRevocationRequest(System.Text.Encoding.UTF8.GetBytes("secret"), "rr-device",
+            new Org.BouncyCastle.Math.BigInteger("0A1B2C3F", 16), h.LaxSubjectDn);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => h.Service.ProcessRequestAsync(rr, "lax", "10.0.0.5"));
     }
 
     /// <summary>

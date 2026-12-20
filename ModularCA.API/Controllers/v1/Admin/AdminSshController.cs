@@ -38,25 +38,36 @@ public class AdminSshController(ISshCaService sshCaService, ICurrentUserService 
     private SshCaActor Actor() => new(currentUser.User?.Id, currentUser.User?.Username, HttpContext.Connection.RemoteIpAddress?.ToString());
 
     /// <summary>
-    /// Lists the SSH CA keys whose CA is inside the caller's <see cref="SpaceFence"/> (SSH CAs are
-    /// instance CAs, so this needs instance scope), with their metadata, including the id of the
-    /// certificate authority each belongs to (which rights on the key are held on), the public KRL
-    /// download URL and where each private key is held (<c>keyStorage</c>: <c>signer</c>,
-    /// <c>legacyFile</c> for a key file still awaiting its import into the signer, or <c>pkcs11</c>).
+    /// Lists the SSH CA keys with their settings, where each private key is held and the state of each key's KRL.
     /// </summary>
     /// <remarks>
-    /// Each key also says what the signer and its row come to (<see cref="SshKeyCustody"/>):
-    /// <c>signerState</c> is <c>held</c>, <c>awaitingImport</c> (still a key file on the node),
-    /// <c>notHeld</c> (its row gives the key to the signer, which lists none) or <c>unknown</c>
-    /// (the signer is locked or did not answer). For a key that is not held,
-    /// <c>signerStateCode</c> is the reason as a code and <c>signerStateReason</c> the reason
-    /// for an operator, with the path looked at and what the signer answered; <c>keyFile</c> is
-    /// where the key file is expected. <c>importedAt</c> is set on a key that was a plaintext
-    /// file on the node and has been imported. Each key also says what its KRL is now:
-    /// <c>krlVersion</c>, <c>krlRevokedCertificates</c> and <c>krlLastRevokedAt</c>, the time of
-    /// the newest revocation, null when nothing is revoked or the time was not recorded.
-    /// <c>reviewBy</c> is the key's advisory review date, UTC: a reminder that changes nothing
-    /// about what the key signs.
+    /// <para>
+    /// SSH CAs belong to the instance, not to a space, so the list holds keys only for a caller
+    /// who holds <c>cert.revoke</c> at system scope or on an instance CA; otherwise it is empty.
+    /// Each key has <c>id</c>, <c>name</c>, <c>certificateAuthorityId</c> (the CA that rights on
+    /// the key are held on), <c>keyType</c>, <c>keySize</c>, <c>publicKey</c>, <c>isUserCa</c>,
+    /// <c>isHostCa</c>, <c>maxValidityHours</c>, <c>isEnabled</c>, <c>createdAt</c>,
+    /// <c>reviewBy</c> (an advisory review date, UTC, that changes nothing about what the key
+    /// signs), <c>keyAdvisories</c> (an RSA key under 3072 bits keeps signing and is marked for
+    /// replacement), and <c>krlUrl</c> and <c>publicKeyUrl</c>, the public addresses hosts fetch
+    /// them from.
+    /// </para>
+    /// <para>
+    /// <c>keyStorage</c> says where the private key is held: <c>signer</c>, <c>pkcs11</c>, or
+    /// <c>legacyFile</c> for a key file on the node that awaits its import into the signer.
+    /// <c>signerState</c> says what the signer reports: <c>held</c>, <c>awaitingImport</c>,
+    /// <c>notHeld</c> (the key should be in the signer, which does not list it) or
+    /// <c>unknown</c> (the signer is locked or did not answer). For a key that is not held,
+    /// <c>signerStateCode</c> gives the reason as a code and <c>signerStateReason</c> in words,
+    /// with the path looked at and what the signer answered, and <c>keyFile</c> where the key file
+    /// is expected. <c>importedAt</c> is set on a key that was a plaintext file on the node and
+    /// has been imported.
+    /// </para>
+    /// <para>
+    /// The KRL as it stands: <c>krlVersion</c>, <c>krlRevokedCertificates</c> and
+    /// <c>krlLastRevokedAt</c>, the time of the newest revocation, null when nothing is revoked
+    /// or the time was not recorded.
+    /// </para>
     /// </remarks>
     [HttpGet("ca-keys")]
     [Authorize(Policy = "CaOperator")]
@@ -134,17 +145,36 @@ public class AdminSshController(ISshCaService sshCaService, ICurrentUserService 
     }
 
     /// <summary>
-    /// Creates an SSH CA whose key the signer generates and holds. SSH CAs are instance CAs: if
-    /// the instance requires key ceremonies, initiates a ceremony instead. A non-null
-    /// <c>spaceId</c> is 400, since an SSH CA cannot belong to a space. The derived label is
-    /// checked first, ceremony or not: a control character in the name or key type, or an invalid
-    /// or reserved label, is 400; a label or name another CA has (or takes while this one is saved)
-    /// is 409. While the instance is in PQC Only mode it is 400 <c>MCA-POL-005</c>, before any
-    /// ceremony is opened. A signer that is locked, or cannot hold SSH CA keys, is 503 with the reason.
-    /// Both <c>isUserCa</c> and <c>isHostCa</c> are accepted, so a key may sign both types. When
-    /// <c>maxValidityHours</c> is omitted it is 24 for a key that signs user certificates and
-    /// 8760 for a host-only key (<see cref="SshCaKeyDefaults"/>).
+    /// Creates an SSH CA whose key the signer generates and holds, or opens the key ceremony that creates it.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Send <c>name</c> and optionally <c>keyType</c> (<c>ed25519</c> by default, <c>ecdsa</c>
+    /// or <c>rsa</c>), <c>keySize</c>, <c>isUserCa</c> (true when left out), <c>isHostCa</c>
+    /// (false when left out; a key may sign both kinds) and <c>maxValidityHours</c>, the longest
+    /// certificate the key signs: 24 hours by default for a key that signs user certificates,
+    /// 8760 for a host-only key. The name, lower-cased with spaces turned into hyphens, becomes
+    /// the CA's label. SSH CAs belong to the instance: a <c>spaceId</c> is refused with 400.
+    /// Needs step-up for <c>create-ssh-ca</c> in the <c>X-MFA-Token</c> header (403 with
+    /// <c>requiresStepUp</c> without it).
+    /// </para>
+    /// <para>
+    /// When the instance requires key ceremonies, the answer is <c>requiresCeremony</c>,
+    /// <c>ceremonyId</c>, <c>status</c>, <c>requiredApprovals</c> and a <c>message</c>, and the CA
+    /// is created when the ceremony is executed. Otherwise the answer is the new key's
+    /// <c>id</c>, <c>name</c>, <c>keyType</c>, <c>keySize</c>, <c>publicKey</c>,
+    /// <c>createdAt</c>, <c>maxValidityHours</c> and <c>reviewBy</c>; the creation is audited.
+    /// </para>
+    /// <para>
+    /// Checked before any ceremony is opened: 400 for a control character in the name or key
+    /// type, an RSA key under 3072 bits, an invalid or reserved label, and while the instance is
+    /// in PQC Only mode (<c>MCA-POL-005</c>); 409 when another CA has the label or the name. Also
+    /// 400 for a key type or size that is not supported; 503 with the reason when the signer is
+    /// locked or cannot hold SSH CA keys. Refused with 503 unless the instance is in full mode.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The new SSH CA.</param>
+    /// <param name="mfaToken">The step-up token for <c>create-ssh-ca</c>.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("ca-keys")]
     [Authorize(Policy = "SystemOperator")]
@@ -252,7 +282,7 @@ public class AdminSshController(ISshCaService sshCaService, ICurrentUserService 
     /// <summary>
     /// Moves the advisory review date of an SSH CA key. The date must be in the future and at
     /// most ten years ahead, otherwise 400. Needs ca.manage on the key's CA; a key that does not
-    /// exist or lies outside the caller's <see cref="SpaceFence"/> is 404. Answers the key's id
+    /// exist or lies outside the caller's space fence is 404. Answers the key's id
     /// and the new <c>reviewBy</c>, and the service writes the audit entry.
     /// </summary>
     /// <remarks>
@@ -297,27 +327,44 @@ public class AdminSshController(ISshCaService sshCaService, ICurrentUserService 
     }
 
     /// <summary>
-    /// Signs a user public key, producing an SSH user certificate for exactly one of a user of
-    /// this console (<c>subjectUserId</c>) or a service identity with no account
-    /// (<c>serviceLabel</c>); neither or both is 400. For a user, who must exist and be active,
-    /// every principal must be a login name that user holds on the key (400 naming the one that
-    /// is not): an administrator grants a name first and cannot add one here. For a service
-    /// identity the principals are typed and checked against the certificate profile. The CA
-    /// writes the key id: a <c>keyId</c> in the body is refused (400) unless it is exactly what
-    /// the CA would write. At least one principal is required. Whoever signs here decides whose
-    /// name a public key is certified under, so the route asks step-up MFA
-    /// (<c>sign-ssh-cert</c>, issued for the key id).
-    /// Requires both an SSH signing profile and cert profile for validation.
-    /// The CA key is identified by the route parameter; the signing profile must reference the same key.
-    /// A certificate profile whose type is <c>host</c> is refused (400 saying so); one with no
-    /// type serves either (<see cref="SshProfileCertificateType"/>).
-    /// A validity over a profile's maximum, or over what a login name asked for allows, is 400;
-    /// with none asked the certificate lasts as long as the profiles, the key and the login
-    /// names allow.
-    /// The certificate carries exactly the extensions the profiles and the request come to. A
-    /// locked signer, a key the signer cannot serve and a key awaiting its import into the signer
-    /// are 503 with the reason; a certificate the signer's rules refuse is 400 with its reason.
+    /// Signs an SSH user certificate for a user of this console or for a service identity.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Send <c>publicKey</c>, <c>principals</c> (at least one), <c>sshSigningProfileId</c>,
+    /// <c>sshCertProfileId</c>, exactly one of <c>subjectUserId</c> (a user of this console) and
+    /// <c>serviceLabel</c> (a service identity with no account; 400 for neither or both), and
+    /// optionally <c>validityHours</c> and <c>extensions</c>. For a user, who must exist, be
+    /// active, be someone the SSH CA may refer to and hold <c>cert.request</c> on it, every
+    /// principal must be a login name that user holds on this key (400 naming the one that is
+    /// not): grant the name first. For a service identity the principals are checked against the
+    /// certificate profile only. The CA writes the key id (the username, or <c>svc:</c> and the
+    /// label); a <c>keyId</c> in the body is refused with 400 unless it is exactly that.
+    /// </para>
+    /// <para>
+    /// The signing profile must allow user certificates and point at the key in the route; a
+    /// certificate profile whose certificate type is <c>host</c> is refused, and one with none
+    /// serves either kind. With no extensions asked the signing profile's defaults apply, and its
+    /// force command and source-address restrictions are added. The certificate profile then
+    /// limits the number of principals, their patterns (a pattern that does not compile or takes
+    /// too long counts as not matching) and, when it lists allowed extensions, the extensions so
+    /// far; its required extensions are added last. A validity over either profile's maximum, or over
+    /// what a login name allows, is 400; with none asked the certificate lasts as long as the
+    /// profiles, the key and the login names allow.
+    /// </para>
+    /// <para>
+    /// The answer is <c>id</c>, <c>keyId</c>, <c>serialNumber</c>, <c>signedCertificate</c> (the
+    /// certificate in OpenSSH form), <c>validAfter</c> and <c>validBefore</c>; the issuance is
+    /// audited. Needs step-up for <c>sign-ssh-cert</c> on this key: whoever signs here decides
+    /// whose name a public key is certified under. 400 for an unknown profile, a disabled key or
+    /// CA, a key that does not sign user certificates, a certificate the signer's rules refuse,
+    /// and while the instance is in PQC Only mode (<c>MCA-POL-005</c>); 503 with the reason when
+    /// the signer is locked, cannot serve the key, or the key awaits its import into the signer.
+    /// Refused with 503 in maintenance and DR mode.
+    /// </para>
+    /// </remarks>
+    /// <param name="caKeyId">The SSH CA key that signs.</param>
+    /// <param name="request">The public key, its subject, principals and profiles.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("ca-keys/{caKeyId:guid}/certificates/sign-user")]
     [Authorize(Policy = "CaOperator")]
@@ -406,19 +453,34 @@ public class AdminSshController(ISshCaService sshCaService, ICurrentUserService 
     }
 
     /// <summary>
-    /// Signs a host public key, producing an SSH host certificate.
-    /// The CA writes the key id, the first hostname: a <c>keyId</c> in the body is refused (400)
-    /// unless it is exactly that.
-    /// Requires both an SSH signing profile and cert profile for validation.
-    /// The CA key is identified by the route parameter; the signing profile must reference the same key.
-    /// A certificate profile whose type is <c>user</c> is refused (400 saying so); one with no
-    /// type serves either (<see cref="SshProfileCertificateType"/>).
-    /// With no validity asked the certificate lasts as long as the profiles and the key allow.
-    /// A host certificate lets its holder answer as that host, so the route asks step-up MFA
-    /// (<c>sign-ssh-cert</c>, issued for the key id), as signing a user key does.
-    /// A locked signer, a key the signer cannot serve and a key awaiting its import into the
-    /// signer are 503 with the reason; a certificate the signer's rules refuse is 400 with its reason.
+    /// Signs an SSH host certificate for one or more hostnames.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Send <c>publicKey</c>, <c>hostnames</c> (the certificate's principals),
+    /// <c>sshSigningProfileId</c>, <c>sshCertProfileId</c> and optionally <c>validityHours</c>.
+    /// The CA writes the key id, the first hostname; a <c>keyId</c> in the body is refused with
+    /// 400 unless it is exactly that. The signing profile must allow host certificates and point
+    /// at the key in the route; a certificate profile whose certificate type is <c>user</c> is
+    /// refused, and one with none serves either kind. The certificate profile limits the number
+    /// of hostnames and their patterns (a pattern that does not compile or takes too long counts
+    /// as not matching). A validity over either profile's maximum is 400; with none asked the
+    /// certificate lasts as long as the profiles and the key allow. A host certificate carries no
+    /// options.
+    /// </para>
+    /// <para>
+    /// The answer is <c>id</c>, <c>keyId</c>, <c>serialNumber</c>, <c>signedCertificate</c> (the
+    /// certificate in OpenSSH form), <c>validAfter</c> and <c>validBefore</c>; the issuance is
+    /// audited. A host certificate lets its holder answer as that host, so this needs step-up for
+    /// <c>sign-ssh-cert</c> on this key, as signing a user key does. 400 for an unknown profile, a
+    /// disabled key or CA, a key that does not sign host certificates, a certificate the signer's
+    /// rules refuse, and while the instance is in PQC Only mode (<c>MCA-POL-005</c>); 503 with
+    /// the reason when the signer is locked, cannot serve the key, or the key awaits its import
+    /// into the signer. Refused with 503 in maintenance and DR mode.
+    /// </para>
+    /// </remarks>
+    /// <param name="caKeyId">The SSH CA key that signs.</param>
+    /// <param name="request">The public key, hostnames and profiles.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("ca-keys/{caKeyId:guid}/certificates/sign-host")]
     [Authorize(Policy = "CaOperator")]
@@ -542,6 +604,10 @@ public class AdminSshController(ISshCaService sshCaService, ICurrentUserService 
     /// certificate from before login names), who issued it and whether that was the subject, and
     /// why the subject held each login name.
     /// </summary>
+    /// <param name="caKeyId">The SSH CA key whose certificates are listed.</param>
+    /// <param name="page">The 1-based page; below 1 is read as 1, and a page past the end is empty.</param>
+    /// <param name="pageSize">Certificates per page, 50 by default, held between 1 and 200.</param>
+    /// <param name="sort"><c>createdAt</c>, <c>keyId</c> or <c>validBefore</c>, descending with a leading <c>-</c>; <c>-createdAt</c> by default.</param>
     [HttpGet("ca-keys/{caKeyId:guid}/certificates")]
     [Authorize(Policy = "CaOperator")]
     public async Task<IActionResult> GetCertificates(Guid caKeyId, [FromQuery] int page = 1, [FromQuery] int pageSize = 50, [FromQuery] string? sort = null)
@@ -552,7 +618,7 @@ public class AdminSshController(ISshCaService sshCaService, ICurrentUserService 
 
     /// <summary>
     /// Downloads the signed SSH certificate content as a text file, when its SSH CA is inside the
-    /// caller's <see cref="SpaceFence"/>.
+    /// caller's space fence.
     /// </summary>
     [HttpGet("certificates/{id:guid}/download")]
     [Authorize(Policy = "CaOperator")]
@@ -573,15 +639,18 @@ public class AdminSshController(ISshCaService sshCaService, ICurrentUserService 
     }
 
     /// <summary>
-    /// Downloads the binary KRL (Key Revocation List) of the specified SSH CA key, built from its
-    /// public key and its revoked serials. With nothing revoked it is a KRL with no entries; the
-    /// JSON message below is answered only when
-    /// <see cref="ModularCA.Core.Services.SshCaService.ServeKrlWithNoEntries"/> is turned off.
-    /// As on the public route, the bytes are the same until a certificate of the key is
-    /// revoked, the answer carries a strong <c>ETag</c>, and a request whose
-    /// <c>If-None-Match</c> names it is answered 304
-    /// (<see cref="ModularCA.API.Controllers.v1.Public.SshKrlHttp"/>).
+    /// Downloads the key revocation list (KRL) of an SSH CA key.
     /// </summary>
+    /// <remarks>
+    /// The same file as the public <c>/ssh/ca-keys/{id}/krl</c>: an OpenSSH binary KRL
+    /// (<c>application/octet-stream</c>, named <c>revoked_keys.krl</c>) listing the serials of
+    /// the key's revoked certificates, a list with no entries when nothing is revoked. The bytes
+    /// stay the same until a certificate of the key is revoked. The answer carries a strong
+    /// <c>ETag</c> and <c>Cache-Control: no-cache</c>, and a request whose <c>If-None-Match</c>
+    /// names the current ETag is answered 304. 400 when the key does not exist or its public key
+    /// cannot be read.
+    /// </remarks>
+    /// <param name="id">The SSH CA key.</param>
     [HttpGet("ca-keys/{id:guid}/krl")]
     [Authorize(Policy = "CaOperator")]
     public async Task<IActionResult> DownloadKrl(Guid id)
@@ -669,7 +738,7 @@ public class AdminSshController(ISshCaService sshCaService, ICurrentUserService 
 }
 
 /// <summary>
-/// Request model for generating an SSH CA key. An unknown member (a pre-0.4.0 <c>tenantId</c>) is
+/// Request model for generating an SSH CA key. An unknown member (such as <c>tenantId</c>) is
 /// refused with 400, never read as no space.
 /// </summary>
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
@@ -706,7 +775,7 @@ public class SetSshCaKeyReviewByRequest
 
 /// <summary>
 /// Request model for signing a user SSH public key via the admin endpoint. It names exactly one
-/// of <see cref="SubjectUserId"/> and <see cref="ServiceLabel"/>.
+/// of <c>subjectUserId</c> and <c>serviceLabel</c>.
 /// </summary>
 public class SignSshUserKeyRequest
 {

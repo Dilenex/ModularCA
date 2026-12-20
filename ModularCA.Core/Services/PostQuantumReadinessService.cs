@@ -977,8 +977,8 @@ public sealed class PostQuantumReadinessService
             {
                 Basis = "Secret settings stored wrapped and CMP shared secrets, counted from their rows. Secrets inside backup archives are not counted. "
                     + (underSignerKeyAlone == null
-                        ? "How many are still sealed under the system signing key alone, as versions before 0.4.7 sealed them, was not read."
-                        : "The second count is of those still sealed under a key derived from the system signing key alone, as versions before 0.4.7 sealed them."),
+                        ? "How many are still sealed under the system signing key alone, as versions before 0.5.0 sealed them, was not read."
+                        : "The second count is of those still sealed under a key derived from the system signing key alone, as versions before 0.5.0 sealed them."),
                 OnRecord = onRecord,
                 UnderSignerKeyAlone = underSignerKeyAlone,
             },

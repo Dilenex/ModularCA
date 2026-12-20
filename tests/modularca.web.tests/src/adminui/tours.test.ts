@@ -9,7 +9,7 @@ import {
 } from '@adminui/tours/tourDefinitions';
 import {
     SCREEN_MARGIN, STOP_TEXT_MAX_WORDS, STOP_TEXT_MIN_WORDS, counterText, hasPointingStop, highlightBox, isLastStop, mayStartTour,
-    offerState, onPage, partAfter, placeCard, stopsFor, tourPreferenceKey, tourRecord, withoutMissingStop, wordCount, type TourStop,
+    offerState, onPage, partAfter, placeCard, stopsFor, tourPreferenceKey, tourRecord, unionBox, withoutMissingStop, wordCount, type TourStop,
 } from '@adminui/tours/tourModel';
 
 /**
@@ -364,6 +364,19 @@ describe('the card of a stop', () => {
         expect(highlightBox({ top: 100, left: 200, width: 300, height: 50 }, viewport)).toEqual({ top: 94, left: 194, width: 312, height: 62 });
         const tall = highlightBox({ top: -500, left: 0, width: 1280, height: 3000 }, viewport);
         expect(tall).toEqual({ top: 6, left: 6, width: 1268, height: 788 });
+    });
+
+    it('a group stop goes round every element of its name: the Dashboard\'s counters, not the first alone', () => {
+        expect(unionBox([])).toBeNull();
+        expect(unionBox([
+            { top: 100, left: 20, width: 200, height: 120 },
+            { top: 100, left: 236, width: 200, height: 120 },
+            { top: 236, left: 20, width: 200, height: 120 },
+        ])).toEqual({ top: 100, left: 20, width: 416, height: 256 });
+        const stop = tourById('admin-dashboard')!.stops.find((s) => s.target === 'dashboard-stats')!;
+        expect(stop.group).toBe(true);
+        const dashboard = read('pages/Dashboard.tsx');
+        expect(dashboard).toContain('nodes[t.id] = <div data-tour="dashboard-stats" className="grid">{t.node}</div>;');
     });
 });
 

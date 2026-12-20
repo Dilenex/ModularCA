@@ -70,6 +70,31 @@ public sealed class BackupArchiveFilesTests : IDisposable
         Assert.Null(BackupArchiveFiles.Find(Dir, name));
     }
 
+    /// <summary>
+    /// A link in the backup directory named as an archive, pointing at an archive outside it, is
+    /// neither listed nor found, so a restore cannot be pointed through it. Skipped (returns) where
+    /// the platform or the account cannot create links.
+    /// </summary>
+    [Fact]
+    public void Find_refuses_a_link_named_as_an_archive()
+    {
+        var outside = Path.Combine(_root, "outside.enc");
+        File.WriteAllBytes(outside, BackupArchiveEndpointTests.Archive(200));
+        const string name = "modularca-backup-20260101-000000-link.enc";
+        try
+        {
+            File.CreateSymbolicLink(Path.Combine(Dir, name), outside);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            // Windows without the privilege to create links.
+            return;
+        }
+
+        Assert.Null(BackupArchiveFiles.Find(Dir, name));
+        Assert.DoesNotContain(BackupArchiveFiles.List(Dir), f => f.Name == name);
+    }
+
     [Fact]
     public void Find_returns_a_listed_archive_of_either_kind()
     {

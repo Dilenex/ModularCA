@@ -6,12 +6,14 @@ export interface CaOcspRow {
     mode: string;
     /** Why every OCSP request for this CA is refused; null when it is answered. */
     problem: string | null;
+    /** False for a disabled CA, which still answers OCSP but cannot have its responder reissued. */
+    caEnabled: boolean;
 }
 
 /**
- * The CAs that are expected to answer OCSP, from the hierarchy feed, children included. A CA the
- * feed reports nothing for (disabled, no certificate) or as `off` (OCSP not served) is left out.
- * Refusing CAs come first.
+ * The CAs that are expected to answer OCSP, from the hierarchy feed, children included, disabled
+ * ones too: a disabled CA still answers OCSP while its OCSP is on. A CA the feed reports nothing
+ * for (no certificate) or as `off` (OCSP not served) is left out. Refusing CAs come first.
  */
 export function ocspRows(hierarchy: any[]): CaOcspRow[] {
     const rows: CaOcspRow[] = [];
@@ -19,7 +21,7 @@ export function ocspRows(hierarchy: any[]): CaOcspRow[] {
         for (const ca of cas || []) {
             const state = ca?.ocspResponder;
             if (state && state.mode !== 'off') {
-                rows.push({ id: ca.id, name: ca.name || ca.label || ca.id, mode: state.mode, problem: state.problem ?? null });
+                rows.push({ id: ca.id, name: ca.name || ca.label || ca.id, mode: state.mode, problem: state.problem ?? null, caEnabled: ca.isEnabled !== false });
             }
             walk(ca?.children);
         }
@@ -74,3 +76,14 @@ export function ocspBadgeTitle(ca: { label?: string | null; ocspResponder?: { mo
 /** The sentence under a refusing CA: what it means for clients, and what to do. */
 export const OCSP_REFUSED_CONSEQUENCE =
     'Every OCSP request for a certificate this CA issued is answered "unauthorized". Reissue the OCSP responder on the Services tab of the CA\'s page.';
+
+/** The same for a disabled CA, whose responder certificate cannot be reissued until it is enabled. */
+export const OCSP_REFUSED_CONSEQUENCE_DISABLED =
+    'Every OCSP request for a certificate this CA issued is answered "unauthorized". The responder certificate cannot be reissued while the CA is disabled: enable the CA, reissue the responder, then disable the CA again.';
+
+/** The System Health line for a CA whose OCSP refuses every request. */
+export function ocspRefusingText(row: Pick<CaOcspRow, 'name' | 'caEnabled'>): string {
+    return row.caEnabled
+        ? `OCSP for ${row.name} refuses every request`
+        : `OCSP for ${row.name} refuses every request. Its responder certificate cannot be reissued while the CA is disabled: enable the CA, reissue the responder, then disable the CA again`;
+}

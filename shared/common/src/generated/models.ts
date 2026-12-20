@@ -387,7 +387,6 @@ export interface CaCrlStatusDto {
     caId: string;
     caName: string;
     caEnabled: boolean;
-    crlServed: boolean;
     caCertificateId: string;
     caCertificateSerial?: string | null;
     caCertificateNotAfter?: string | null;
@@ -713,6 +712,7 @@ export interface CertPolicyConfig {
     rsaSignaturePadding: string;
     algorithmSunsetRules: string[];
     defaultKeyFamily: E.DefaultKeyFamily;
+    expireCheckEnabled: boolean;
     expireCheckSchedule: string;
 }
 

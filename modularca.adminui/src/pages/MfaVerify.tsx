@@ -3,7 +3,7 @@ import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { API_BASE, apiGet, authClient } from '../api/client';
 import { createDpopProof } from '@shared-auth/api/dpop';
 import { csrfHeader } from '@shared/csrf';
-import { consumeReturnUrl, homeFor, type PortalUser } from '../portal';
+import { consumeReturnUrl, homeFor, signInPathKeepingReturn, type PortalUser } from '../portal';
 import { CERTIFICATE_PICKER_HINT } from './loginErrors';
 
 interface MfaVerifyState {
@@ -34,7 +34,7 @@ const MfaVerify: React.FC = () => {
                 <div className="bg-raised p-5 sm:p-8 rounded-lg shadow-lg w-full max-w-md border border-line text-center space-y-4">
                     <p className="text-ink">MFA session expired or missing.</p>
                     <Link
-                        to="/login"
+                        to={signInPathKeepingReturn('/login')}
                         className="inline-block text-accent-ink hover:underline"
                     >
                         Back to Login
@@ -75,7 +75,7 @@ const MfaVerify: React.FC = () => {
                 const msg = err.error || err.message || 'Verification failed';
                 // Expired/invalid MFA token — redirect back to login
                 if (resp.status === 401 && msg.toLowerCase().includes('mfa token')) {
-                    navigate('/login', { replace: true });
+                    navigate(signInPathKeepingReturn('/login'), { replace: true });
                     return;
                 }
                 throw new Error(msg);
@@ -306,7 +306,7 @@ const MfaVerify: React.FC = () => {
 
                 <div className="text-center">
                     <Link
-                        to="/login"
+                        to={signInPathKeepingReturn('/login')}
                         className="text-sm text-ink-muted hover:text-ink transition-colors"
                     >
                         Back to Login

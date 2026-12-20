@@ -110,11 +110,22 @@ public class MtlsController : ControllerBase
     }
 
     /// <summary>
-    /// Returns the current mTLS authentication configuration — whether the auth
-    /// subdomain is enabled and the full URL the login UI should redirect to for
-    /// the browser certificate picker. mTLS login is now SNI-gated on the main
-    /// HTTPS listener; there is no longer a separate port.
+    /// Returns whether client certificate sign-in is offered and the address of the host that asks for the certificate.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// No sign-in needed. The answer is <c>enabled</c>, true when the mTLS Auth Subdomain setting
+    /// is set, and <c>subdomain</c>, the <c>https://</c> address of that certificate host (null
+    /// when it is not set). A short name such as <c>mtls</c> is joined to the instance's public
+    /// domain; a name with a dot in it is used as it is.
+    /// </para>
+    /// <para>
+    /// The certificate host shares the instance's HTTPS port: the server asks for a client
+    /// certificate only on a connection made to that host name. A browser therefore signs in with
+    /// a certificate by navigating to <c>/auth/mtls/login-redirect</c> (certificate first) or
+    /// <c>/auth/mtls/verify-redirect</c> (certificate after a password) on that host.
+    /// </para>
+    /// </remarks>
     [HttpGet("auth-info")]
     [AllowAnonymous]
     public IActionResult GetAuthInfo()
@@ -143,9 +154,14 @@ public class MtlsController : ControllerBase
     }
 
     /// <summary>
-    /// Returns the list of CAs the authenticated user is allowed to obtain mTLS certificates from,
-    /// based on group memberships where <see cref="CaGroupEntity.MtlsSigningCaId"/> is configured.
+    /// Lists the CAs the caller may get a sign-in client certificate from.
     /// </summary>
+    /// <remarks>
+    /// A group can name an mTLS signing CA, which signs its members' client certificates; the
+    /// list holds each such CA of the caller's groups once, as <c>caId</c>, <c>caName</c> and
+    /// <c>caLabel</c>. It is empty when none of the caller's groups names one. Pass a <c>caId</c>
+    /// from it to <c>enroll</c>.
+    /// </remarks>
     [Authorize]
     [HttpGet("allowed-cas")]
     public async Task<IActionResult> GetAllowedCas()
@@ -165,19 +181,31 @@ public class MtlsController : ControllerBase
     }
 
     /// <summary>
-    /// Enrolls a new mTLS client certificate for the authenticated user.
-    /// Generates an RSA-2048 keypair, issues a client certificate signed by the specified CA,
-    /// and returns a PKCS#12 file containing the certificate and private key.
-    /// The PKCS#12 password is returned in the X-Pkcs12-Password response header.
-    /// Returns 401 when unauthenticated, 403 on MFA step-up or CA authorization failures,
-    /// 404 when the user or the CA certificate does not exist, and 409 when the CA
-    /// exists but its signing key is currently unavailable (keystore state prevents signing).
-    /// A CA in a PQC Only scope issues no sign-in certificate, whose key is always RSA 2048: 400
-    /// <c>MCA-POL-002</c> before any key is generated (<see cref="PqcOnlyGuard.EnsureSignInCredentialAsync"/>).
-    /// Step-up with an authenticator app or security key is always required; an account with
-    /// neither is refused with 403 and told to set one up first, since a certificate is never a
-    /// first or only factor to enroll.
+    /// Issues a sign-in client certificate to the caller and returns it with its private key as a PKCS#12 file.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Send <c>caId</c>, one of the CAs <c>allowed-cas</c> lists, and optionally
+    /// <c>deviceName</c>, a name to tell the credential apart. The server generates an RSA 2048
+    /// key and a one-year client certificate for it (subject <c>CN</c> the username, extended key
+    /// usage client authentication) signed by that CA, and answers with a PKCS#12 file
+    /// (<c>application/x-pkcs12</c>) holding the certificate, its key and the CA's certificate.
+    /// The file's password is in the <c>X-Pkcs12-Password</c> response header; neither the key nor
+    /// the password is kept by the server. The certificate becomes a client certificate credential
+    /// of the account, a second factor; the enrollment is audited.
+    /// </para>
+    /// <para>
+    /// Needs step-up with an authenticator app or a security key for <c>mtls-enroll</c>, in the
+    /// <c>X-MFA-Token</c> header: 403 with <c>requiresStepUp</c> without it, and 403 when the
+    /// account has neither, since a certificate is never the first second factor to set up. Also
+    /// 403 when the CA is not one of <c>allowed-cas</c>; 404 when the CA's certificate is not on
+    /// record; 400 <c>MCA-POL-002</c>, before any key is generated, when PQC Only mode covers the
+    /// CA's space or the instance, since the certificate's key is RSA; 409 when the CA's key is
+    /// not available for signing. Refused with 503 in maintenance and DR mode.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The CA to sign with and the device name.</param>
+    /// <param name="mfaToken">The step-up token for <c>mtls-enroll</c>.</param>
     [Authorize]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("enroll")]
@@ -192,7 +220,7 @@ public class MtlsController : ControllerBase
         if (!hasTotpPrecheck && !hasWebAuthnPrecheck)
             return StatusCode(403, new { error = "Set up an authenticator app or security key first. Enrolling a client certificate needs step-up verification with one of them." });
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.MtlsEnroll))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         var user = await _db.Users.FindAsync(userId.Value);
         if (user == null)
@@ -421,14 +449,27 @@ public class MtlsController : ControllerBase
     }
 
     /// <summary>
-    /// Revokes an mTLS credential by ID. Requires step-up MFA verification via X-MFA-Token header.
-    /// Cannot revoke the user's last remaining MFA method. Revokes the credential and ends every
-    /// session of the account (the current one included) in one save, since a session does not
-    /// record which credential opened it; then revokes the underlying certificate through the
-    /// revocation service (<see cref="RevokeCredentialCertificateAsync"/>).
+    /// Revokes one of the caller's client certificate credentials and signs out every session of the account.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Needs step-up for <c>mtls-delete</c> on this credential, in the <c>X-MFA-Token</c> header
+    /// (403 with <c>requiresStepUp</c> without it). The credential stops signing in at once, and
+    /// every session of the account ends, this one included, since a session does not record
+    /// which credential opened it: the caller signs in again. The certificate behind it is then
+    /// revoked with the reason superseded, as any revocation is: its CA's CRL is regenerated and
+    /// the revocation notified. A certificate already revoked or on hold is left as it is. Audited as
+    /// <c>MfaMtlsRemoved</c>, <c>UserSessionsEnded</c> and <c>CertificateRevoked</c>.
+    /// </para>
+    /// <para>
+    /// 404 when the credential does not exist or is not the caller's; 409 when it is already
+    /// revoked, or when it is the account's last second factor (no authenticator app, no security
+    /// key and no other usable client certificate): set up another first. Refused with 503 in DR
+    /// mode.
+    /// </para>
+    /// </remarks>
     /// <param name="id">The credential to revoke; it must belong to the caller.</param>
-    /// <param name="mfaToken">The step-up token for <see cref="StepUpOps.MtlsDelete"/> on this credential.</param>
+    /// <param name="mfaToken">The step-up token for <c>mtls-delete</c> on this credential.</param>
     [Authorize]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpDelete("credentials/{id}")]
@@ -440,7 +481,7 @@ public class MtlsController : ControllerBase
 
         // Require step-up MFA verification
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.MtlsDelete, id.ToString()))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         var credential = await _db.MtlsCredentials.FirstOrDefaultAsync(c => c.Id == id && c.UserId == userId.Value);
         if (credential == null)
@@ -545,31 +586,39 @@ public class MtlsController : ControllerBase
     }
 
     /// <summary>
-    /// Verifies mTLS during the login MFA flow. Reads the client certificate from the TLS connection,
-    /// validates it against the user's stored mTLS credentials, and issues the session on success,
-    /// recorded as opened by a password and a certificate. Where
-    /// <see cref="SignInFactors.CertificateMayFollowPassword"/> does not allow the certificate (an
-    /// enforced group, or a system-group member with an authenticator app or security key) it is
-    /// refused with 403. <c>mfa_setup_required</c> comes from <see cref="SignInFactors.SetupRequired"/>,
-    /// as at every sign-in and refresh, so a system-group member without an authenticator app or
-    /// security key gets a session confined to enrolling one.
-    /// Accepts the temporary MFA token from the login endpoint (no JWT required), consumed once,
-    /// also against concurrent requests on other nodes (<see cref="PendingMfaToken.ConsumeAsync"/>);
-    /// a token minted by a certificate login is refused, since one certificate is not two factors.
-    /// A credential whose certificate is revoked or on hold is refused and audited, and a valid
-    /// DPoP proof binds the new session's refresh token to the proving key. A certificate that
-    /// fails chain validation counts as a failed attempt, and one that locks the account sends the
-    /// account-locked notification, as at password sign-in. The session wears the
-    /// user's default access badge when they have one.
+    /// Completes a password sign-in with the client certificate of the TLS connection and returns the session's tokens.
     /// </summary>
     /// <remarks>
-    /// <c>[AllowAnonymous]</c> is required, not optional. <c>StartModularCA</c> sets a
-    /// <c>FallbackPolicy</c> of <c>RequireAuthenticatedUser</c>, so without it this endpoint
-    /// answered 401 before the body ever ran — while its own summary promised "no JWT required",
-    /// which is the whole point of an MFA-completion step. mTLS as a second factor was therefore
-    /// unreachable. <c>TotpController.Verify</c> carries the identical summary AND the attribute;
-    /// this is the sibling that was missed.
+    /// <para>
+    /// No access token is needed. Send the <c>mfaToken</c> the password sign-in returned. The
+    /// certificate is read from the TLS connection, so the request must reach the server on the
+    /// certificate host (<c>auth-info</c>), the only name that asks for one; a browser uses
+    /// <c>prepare-redirect</c> and <c>verify-redirect</c> instead. The certificate must be one of
+    /// the account's client certificate credentials and chain to the CA that issued it, with a
+    /// revocation check when the security policy's Require mTLS OCSP Check is on. A valid
+    /// <c>DPoP</c> proof header binds the session's refresh token to the proving key.
+    /// </para>
+    /// <para>
+    /// The answer is <c>token</c>, <c>expiresAt</c>, <c>refreshToken</c>,
+    /// <c>idleTimeoutMinutes</c> and, when the account must set up an authenticator app or a
+    /// security key before anything else, <c>mfaSetupRequired</c>, as at password sign-in. The
+    /// session is recorded as opened by a password and a certificate, starts with the account's
+    /// default badge when it has one, and the oldest sessions beyond the security policy's
+    /// concurrent-session limit end. A certificate is accepted after a password only outside the
+    /// groups the WebAuthn settings enforce a second factor for, and for a member of a system
+    /// group only when they have neither an authenticator app nor a security key; otherwise 403.
+    /// </para>
+    /// <para>
+    /// The <c>mfaToken</c> is spent by the first request that presents it, whatever follows. 400
+    /// without one; 401 when it is unknown, expired or spent, when the sign-in began with a
+    /// certificate (one certificate is not two factors), when no certificate was presented, or
+    /// when it matches none of the account's usable credentials; 401 when its credential's
+    /// certificate is revoked or on hold, and when it fails chain validation, which counts as a
+    /// failed sign-in and can lock the account; 403 when the account is disabled or locked.
+    /// Limited to 25 requests in 5 minutes per address (429).
+    /// </para>
     /// </remarks>
+    /// <param name="request">The pending sign-in's <c>mfaToken</c>.</param>
     [AllowAnonymous]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("verify")]
@@ -836,16 +885,33 @@ public class MtlsController : ControllerBase
             new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(30) });
 
     /// <summary>
-    /// Sets a short-lived, HttpOnly, Secure cookie carrying the MFA token, scoped to the
-    /// shared parent of the main and mTLS subdomains so the subsequent navigation to the
-    /// mTLS subdomain's <see cref="VerifyRedirect"/> can read it. Operators call this from
-    /// the main origin BEFORE navigating to the mTLS subdomain — the response sets the
-    /// cookie and returns 200; the UI then does <c>window.location.href = subdomain URL</c>
-    /// without any query parameter. Validates the MFA token exists in cache (without
-    /// consuming it — <see cref="VerifyRedirect"/> does the consume), and refuses one minted by a
-    /// certificate login. This is where the flow starts, so it also sets the
-    /// <see cref="FlowBindingCookie"/> the one-time code will be bound to.
+    /// Starts a browser's certificate sign-in after a password by handing the pending sign-in to the certificate host in cookies.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The first of three steps. The browser calls this on the main address with the
+    /// <c>mfaToken</c> the password sign-in returned, then navigates to
+    /// <c>/auth/mtls/verify-redirect</c> on the certificate host (<c>auth-info</c>), with nothing
+    /// in the query, and finally exchanges the one-time code it comes back with at
+    /// <c>exchange</c>. No access token is needed.
+    /// </para>
+    /// <para>
+    /// The answer is <c>{ ok: true }</c> with two HttpOnly, Secure cookies scoped to the domain
+    /// the main and certificate hosts share, so the certificate host receives them:
+    /// <c>MfaMtlsHandoff</c>, carrying the token for 60 seconds (SameSite=None, since it travels
+    /// on a navigation to another host), and <c>MtlsFlowBinding</c>, which ties the flow to this
+    /// browser for 5 minutes (SameSite=Strict). The token stays out of the address, the logs and
+    /// the browser history. When the two hosts share no domain of at least two labels (for
+    /// example an address given by IP, or no public domain set), the cookies stay on the main
+    /// host and <c>verify-redirect</c> on the certificate host finds no token.
+    /// </para>
+    /// <para>
+    /// The token is checked but not spent here. 400 without <c>mfaToken</c>; 401 when it is
+    /// unknown or expired, or when the sign-in began with a certificate. Limited to 20 requests in
+    /// 5 minutes per address (429).
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The pending sign-in's <c>mfaToken</c>.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("prepare-redirect")]
     [AllowAnonymous]
@@ -881,31 +947,34 @@ public class MtlsController : ControllerBase
     }
 
     /// <summary>
-    /// Browser-navigation mTLS verification endpoint. Unlike the POST /verify endpoint (which
-    /// uses fetch and can't trigger TLS renegotiation), this GET endpoint forces the browser
-    /// to navigate here directly, triggering a fresh TLS handshake and the certificate picker.
-    /// On success, redirects back to the admin UI with a one-time auth code in the query; the
-    /// session is bound to a DPoP key when that code is exchanged (<see cref="ExchangeCode"/>).
-    /// The code is bound to the <see cref="FlowBindingCookie"/> <see cref="PrepareRedirect"/> set,
-    /// and a request without that cookie is sent back with <c>error=browser_mismatch</c>.
-    /// A credential whose certificate is revoked or on hold is refused and audited; a certificate
-    /// that fails chain validation counts as a failed attempt and can lock the account, as at
-    /// <see cref="Verify"/>. The certificate must be allowed after a password
-    /// (<see cref="SignInFactors.CertificateMayFollowPassword"/>, else <c>error=certificate_not_accepted</c>),
-    /// and the session carries <c>mfa_setup_required</c> as <see cref="Verify"/> computes it.
-    /// <para>
-    /// Reads the MFA token only from the <see cref="MfaHandoffCookie"/> cookie set by
-    /// <see cref="PrepareRedirect"/>; there is no query-string form. The cookie keeps the token
-    /// out of referer headers, server logs, and browser history.
-    /// </para>
-    /// The token is consumed once, also against concurrent requests on other nodes
-    /// (<see cref="PendingMfaToken.ConsumeAsync"/>), and one minted by a certificate login is refused. The session
-    /// wears the user's default access badge when they have one.
+    /// Completes a browser's password sign-in with a client certificate and sends the browser back with a one-time code.
     /// </summary>
     /// <remarks>
-    /// <c>[AllowAnonymous]</c> for the same reason as <see cref="Verify"/>: the caller is
-    /// part-way through login and holds only a temporary MFA token, so the global
-    /// <c>RequireAuthenticatedUser</c> fallback made this endpoint answer 401 unconditionally.
+    /// <para>
+    /// The second of three steps, after <c>prepare-redirect</c>. The browser navigates here on the
+    /// certificate host (<c>auth-info</c>); the TLS handshake asks for a client certificate, which
+    /// a request made from a page's script could not prompt for. The pending sign-in is read only
+    /// from the <c>MfaMtlsHandoff</c> cookie, which is cleared on the way through, and the
+    /// <c>MtlsFlowBinding</c> cookie must come with it.
+    /// </para>
+    /// <para>
+    /// The certificate is checked as at <c>verify</c>: one of the account's usable credentials,
+    /// chaining to the CA that issued it, and accepted after a password for this account. On
+    /// success the session is opened as there and the browser is redirected to
+    /// <c>/mfa-callback?code=</c> on the main address with a one-time code, good for 30 seconds
+    /// and only for the browser holding the <c>MtlsFlowBinding</c> cookie; the page trades it at
+    /// <c>exchange</c>. No token ever appears in an address.
+    /// </para>
+    /// <para>
+    /// Every failure is a redirect to <c>/login?error=</c> on the main address, with:
+    /// <c>no_certificate</c>, <c>mfa_token_missing</c>, <c>browser_mismatch</c> (no
+    /// <c>MtlsFlowBinding</c> cookie), <c>mfa_expired</c>, <c>mfa_method_not_allowed</c> (the
+    /// sign-in began with a certificate), <c>user_not_found</c>, <c>cert_not_matched</c>,
+    /// <c>cert_revoked</c> (revoked or on hold), <c>cert_chain_invalid</c> (counts as a failed
+    /// sign-in and can lock the account), <c>account_locked</c> (disabled or locked) or
+    /// <c>certificate_not_accepted</c>. Every error after <c>mfa_expired</c> comes after the
+    /// pending sign-in was spent, so the user signs in again. Limited to 25 requests in 5 minutes per address (429).
+    /// </para>
     /// </remarks>
     [AllowAnonymous]
     [HttpGet("verify-redirect")]
@@ -1072,16 +1141,35 @@ public class MtlsController : ControllerBase
     }
 
     /// <summary>
-    /// Certificate-first login by browser navigation. Reads the client certificate from the TLS
-    /// connection and looks up the thumbprint in MtlsCredentials. A certificate never signs in on
-    /// its own (<see cref="SignInFactors"/>): when the account has an authenticator app or security
-    /// key, the browser is sent back with a one-time code for a pending-MFA token recorded as
-    /// certificate-first; otherwise it is sent to <c>/login?error=certificate_needs_second_factor</c>
-    /// and the refusal is audited. The code is bound to a <see cref="FlowBindingCookie"/> set on this
-    /// response (<see cref="ExchangeCode"/>). A credential whose certificate is revoked or on hold is
-    /// refused and audited; a certificate that fails chain validation counts as a failed attempt and
-    /// can lock the account, which sends the account-locked notification.
+    /// Starts a browser sign-in with a client certificate as the first factor and sends the browser back with a one-time code.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// No sign-in and no username needed: the browser navigates here on the certificate host
+    /// (<c>auth-info</c>), the TLS handshake asks for a client certificate, and the account is the
+    /// one whose client certificate credential it is. The certificate must chain to the CA that
+    /// issued the credential, with a revocation check when the security policy's Require mTLS
+    /// OCSP Check is on.
+    /// </para>
+    /// <para>
+    /// A certificate never signs in on its own. When the account has an authenticator app, or a
+    /// security key while WebAuthn is on, the browser is redirected to <c>/mfa-callback?code=</c>
+    /// on the main address with a one-time code, good for 30 seconds and only for this browser:
+    /// the response sets the <c>MtlsFlowBinding</c> cookie (HttpOnly, Secure, SameSite=Strict, 5
+    /// minutes) the code is bound to. <c>exchange</c> trades the code for a pending sign-in to
+    /// finish with that factor; it lasts the security policy's MFA session lifetime (60 to 900
+    /// seconds).
+    /// </para>
+    /// <para>
+    /// Every failure is a redirect to <c>/login?error=</c> on the main address, with:
+    /// <c>no_certificate</c>, <c>auth_failed</c> (no credential matches), <c>cert_revoked</c>
+    /// (revoked or on hold), <c>cert_chain_invalid</c> (counts as a failed sign-in and can lock
+    /// the account, which sends the account-locked notification), <c>account_locked</c> (disabled
+    /// or locked) or <c>certificate_needs_second_factor</c> (the account has neither factor).
+    /// Refusals of a known certificate are audited. Limited to 10 requests in 5 minutes per
+    /// address (429).
+    /// </para>
+    /// </remarks>
     [HttpGet("login-redirect")]
     [AllowAnonymous]
     public async Task<IActionResult> LoginRedirect()
@@ -1176,16 +1264,34 @@ public class MtlsController : ControllerBase
     }
 
     /// <summary>
-    /// Exchanges a one-time authorization code (issued by verify-redirect or login-redirect)
-    /// for what it carries: the session tokens of a password-and-certificate sign-in (with
-    /// <c>mfaSetupRequired</c> when the session is confined to enrollment, and the idle timeout in
-    /// force as <c>idleTimeoutMinutes</c>, read at the exchange), or the pending-MFA
-    /// token of a certificate-first one. The code expires after 30 seconds and is claimed through
-    /// <see cref="ModularCA.Auth.Services.IReplayGuard"/>, so of concurrent exchanges exactly one
-    /// gets it. It must come from the browser that holds the <see cref="FlowBindingCookie"/> it was
-    /// bound to; any other request is refused with 401 and the code is spent. A valid DPoP proof on
-    /// this request binds the session's refresh token to the proving key.
+    /// Trades the one-time code of a browser certificate sign-in for the session's tokens or for the pending sign-in.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The last step of a redirect sign-in. Send <c>code</c>, the value <c>verify-redirect</c> or
+    /// <c>login-redirect</c> put in the <c>/mfa-callback</c> address, from the browser that holds
+    /// the <c>MtlsFlowBinding</c> cookie the flow set; the cookie is cleared. No access token is
+    /// needed.
+    /// </para>
+    /// <para>
+    /// After <c>verify-redirect</c> the answer is the session: <c>token</c>, <c>expiresAt</c>,
+    /// <c>refreshToken</c>, <c>idleTimeoutMinutes</c> (the security policy's idle timeout now)
+    /// and, when the account must set up an authenticator app or a security key before anything
+    /// else, <c>mfaSetupRequired</c>. A valid <c>DPoP</c> proof header on this request binds the
+    /// session's refresh token to the proving key; a navigation cannot carry one, so this is where
+    /// the binding happens. After <c>login-redirect</c> the answer is <c>requiresMfa</c>,
+    /// <c>mfaToken</c> and <c>availableMethods</c> (<c>totp</c>, <c>webauthn</c>), with
+    /// <c>method</c> naming it when there is only one; finish with the authenticator app or security key as after
+    /// a password.
+    /// </para>
+    /// <para>
+    /// A code is good for 30 seconds and once: of concurrent exchanges exactly one gets it. 401
+    /// "Invalid or expired authorization code" for an unknown, expired or spent code, and for a
+    /// request without the matching cookie, which spends the code and is audited. Limited to 20
+    /// requests in 5 minutes per address (429).
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The one-time <c>code</c>.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("exchange")]
     [AllowAnonymous]
@@ -1403,41 +1509,41 @@ public class MtlsController : ControllerBase
 }
 
 /// <summary>
-/// Request body for mTLS enrollment.
+/// Request body for issuing a sign-in client certificate.
 /// </summary>
 public class MtlsEnrollRequest
 {
-    /// <summary>The CA to use for signing the mTLS client certificate.</summary>
+    /// <summary>The CA that signs the certificate: one of those <c>allowed-cas</c> lists.</summary>
     public Guid CaId { get; set; }
 
-    /// <summary>Optional friendly name for the credential (e.g. "Work Laptop").</summary>
+    /// <summary>Optional name to tell the credential apart, such as "Work laptop".</summary>
     public string? DeviceName { get; set; }
 }
 
 /// <summary>
-/// Request body for mTLS MFA verification during the login flow (uses MFA token, no JWT required).
+/// Request body for completing a password sign-in with a client certificate.
 /// </summary>
 public class MtlsMfaVerifyRequest
 {
-    /// <summary>The temporary MFA token issued by the login endpoint after successful password verification.</summary>
+    /// <summary>The <c>mfaToken</c> the password sign-in returned.</summary>
     public string MfaToken { get; set; } = string.Empty;
 }
 
 /// <summary>
-/// Request body for exchanging a one-time mTLS authorization code for JWT tokens.
+/// Request body for trading the one-time code of a browser certificate sign-in.
 /// </summary>
 public class MtlsCodeExchangeRequest
 {
-    /// <summary>The one-time authorization code received from the mTLS redirect.</summary>
+    /// <summary>The <c>code</c> of the <c>/mfa-callback</c> address the sign-in redirected to.</summary>
     public string Code { get; set; } = string.Empty;
 }
 
 /// <summary>
-/// Request body for setting the cross-subdomain MFA handoff cookie before redirecting the
-/// browser to the mTLS auth subdomain.
+/// Request body for handing a pending sign-in to the certificate host before the browser
+/// navigates there.
 /// </summary>
 public class MtlsPrepareRedirectRequest
 {
-    /// <summary>The temporary MFA token issued by the login endpoint.</summary>
+    /// <summary>The <c>mfaToken</c> the password sign-in returned.</summary>
     public string MfaToken { get; set; } = string.Empty;
 }

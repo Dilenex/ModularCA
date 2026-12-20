@@ -7,9 +7,11 @@ export default function CertIssuanceFlow() {
                 Certificate Issuance Flow
             </h1>
             <p className="text-lg text-ink-muted leading-relaxed mb-8">
-                A certificate is issued along one of three paths: a request an operator makes in the console
-                and issues, a self-service request that an operator issues, and enrollment through a protocol
-                (ACME, EST, SCEP, CMP). Every path goes through the same profile checks and the same signing.
+                A certificate is issued along one of several paths: a request made in the management console or
+                in self-service that an operator approves where required and issues; enrollment through a
+                protocol (ACME, EST, SCEP, CMP, Windows autoenrollment); the public enrollment page with an
+                enrollment credential; cert-manager and the integration API; and reissue, one at a time or in
+                bulk. Every path goes through the same profile checks and the same signer.
             </p>
 
             {/* Core Flow */}
@@ -24,8 +26,8 @@ export default function CertIssuanceFlow() {
                         there. Issuance then holds the request to its profiles, the certificate quota of the CA,
                         the state of the CA and its space, the certificate policy and the name constraints, and
                         refuses with the reason when one of them fails. The signer signs with the key of the
-                        issuing CA and the certificate is stored. After that it is sent to Certificate Transparency
-                        logs, where those are set up, and written to the audit log.
+                        issuing CA, records the certificate in its journal, and the certificate is stored. After that
+                        it is sent to Certificate Transparency logs, where those are set up, and written to the audit log.
                     </>}>
                     <Node cx={89} y={14} title="Request" sub="console, API, protocol" w={150} />
                     <Edge d="M164 41 H188" />
@@ -33,7 +35,7 @@ export default function CertIssuanceFlow() {
                     <Edge d="M340 41 H364" />
                     <Node cx={441} y={14} title="Issuance checks" sub="profiles, quota, names" w={150} />
                     <Edge d="M516 41 H540" />
-                    <Node cx={617} y={14} title="Signing" sub="key of the issuing CA" w={150} />
+                    <Node cx={617} y={14} title="Signer" sub="signs, then journals it" w={150} />
                     <Edge d="M692 41 H716" />
                     <Node cx={793} y={14} title="Stored" sub="then CT and audit" w={150} />
                     <Edge d="M265 68 V128" />
@@ -55,13 +57,18 @@ export default function CertIssuanceFlow() {
                     several channels:
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-4">
-                    <li><strong>Management console:</strong> Request Certificate, at /admin/certificates/request. This makes a request; it is issued from Certificate Requests</li>
-                    <li><strong>Self-service:</strong> Request Certificate, at /user/request</li>
-                    <li><strong>REST API:</strong> POST /api/v1/user/requests makes a request; POST /api/v1/admin/certificates/issue issues one that is waiting</li>
+                    <li><strong>Management Console:</strong> Request Certificate, at /admin/certificates/request. This makes a request; it is issued from Certificate Requests</li>
+                    <li><strong>Self-service:</strong> Request Certificate, at /user/request. Every self-service request waits for an operator of the CA to approve it where its profile requires that, and to issue it</li>
+                    <li><strong>REST API:</strong> POST /api/v1/user/requests or POST /api/v1/user/requests/upload makes a request for yourself; POST /api/v1/admin/certificates/issue issues one that is waiting</li>
                     <li><strong>ACME:</strong> the CSR arrives when the client finalizes its order</li>
                     <li><strong>EST:</strong> the CSR arrives at /.well-known/est/&lt;ca-label&gt;/simpleenroll</li>
                     <li><strong>SCEP:</strong> the CSR arrives wrapped in PKCS#7</li>
                     <li><strong>CMP:</strong> the request arrives as a certificate request message</li>
+                    <li><strong>Windows autoenrollment:</strong> a domain-joined machine or user enrolls through a certificate template, which names the profiles</li>
+                    <li><strong>Public enrollment page:</strong> an enrollment credential&apos;s link or QR code opens a page for pasting a CSR (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">POST /api/v1/public/enroll/&#123;token&#125;</code>); it issues under the profiles the credential names</li>
+                    <li><strong>cert-manager:</strong> with an API key, at POST /api/v1/integration/cert-manager/sign</li>
+                    <li><strong>Integration API:</strong> with an API key, at POST /api/v1/integration/infra/certificates</li>
+                    <li><strong>Reissue and bulk reissue:</strong> a new certificate over the same key, for one certificate from its page, or for many from a CA&apos;s Issued Certificates tab</li>
                 </ul>
 
                 <h3 className="text-lg font-semibold text-ink mb-2">2. Request Approval</h3>
@@ -80,7 +87,7 @@ export default function CertIssuanceFlow() {
                     by <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">ProfileResolutionService</code>,
                     which merges a child profile with its inherited parent. When inheritance is enabled, the
                     child can only impose equal or stricter constraints -- looser overrides are rejected during
-                    inheritance validation. Three profile types participate: cert profiles (extensions, validity,
+                    inheritance validation. Three profile types participate: certificate profiles (extensions, validity,
                     key constraints), request profiles (approval mode, DN rules, SAN rules), and signing profiles
                     (CA binding, algorithm restrictions).
                 </p>
@@ -92,6 +99,7 @@ export default function CertIssuanceFlow() {
                     <li>The certificate profile must be in the issuing CA&apos;s scope (unbound, the CA&apos;s space&apos;s, or bound to the CA)
                         via <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">CertProfileScope</code></li>
                     <li>A profile marked as a CA profile is refused for an end-entity certificate</li>
+                    <li>A request that names no validity gets the certificate profile&apos;s Default validity, held within its shortest and longest; an empty default means the longest. A new install sets 365 days on each built-in end-entity profile whose longest allows it</li>
                     <li>The requested validity must not be over the certificate profile&apos;s maximum (one year when the profile sets none), nor under its minimum</li>
                     <li>The validity is then shortened to the ceiling of the space or the instance, and to end five minutes before the issuing CA&apos;s certificate does, with a warning. A validity shortened that way is checked against the profile&apos;s minimum again</li>
                     <li>Subject and SAN overrides are validated again, and the final names are held to the request profile&apos;s rules</li>
@@ -100,13 +108,18 @@ export default function CertIssuanceFlow() {
                         via <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">ICertPolicyService</code>: an error refuses the request, a warning is logged</li>
                     <li>The names are checked against the name constraints of every CA in the path, up to the root (RFC 5280 section 4.2.1.10)</li>
                     <li>Extended key usages are the certificate profile&apos;s, less any the signing profile does not allow. Key usage comes from the certificate profile</li>
+                    <li>Where the instance or the issuing CA&apos;s space is in PQC Only mode, a key that is not post-quantum is refused with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MCA-POL-002</code>, and an issuing CA, or a CA above it, whose key is not post-quantum with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MCA-POL-003</code>. A profile of such a scope saved with a classical algorithm added is refused with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MCA-POL-006</code>. Each refusal starts with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">[PqcOnly]</code>. The console&apos;s own Web TLS certificate is the one exception: it may keep an RSA or ECDSA key</li>
                 </ul>
 
                 <h3 className="text-lg font-semibold text-ink mb-2">4. CA Signing</h3>
                 <p className="text-ink leading-relaxed mb-3">
                     The signer signs the certificate with the private key of the issuing CA. CA keys are
                     kept by the signer, in its keystore files or in an HSM, and the rest of the product asks
-                    the signer to sign and never reads a CA key. The certificate includes:
+                    the signer to sign and never reads a CA key. The signer also writes what it signed into its
+                    journal. At every start each node asks the signer for the certificate records the journal holds,
+                    and writes back any certificate the database has lost: it is marked &ldquo;restored&rdquo; and audited
+                    as <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">CertificateRestoredFromJournal</code>. The
+                    certificate includes:
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-4">
                     <li>Subject from the validated CSR (with optional subject/SAN overrides applied)</li>
@@ -124,10 +137,11 @@ export default function CertIssuanceFlow() {
                 <p className="text-ink leading-relaxed mb-3">
                     The signed certificate is stored in the database by itself; the chain to its root is built
                     when a download or a protocol asks for it. If Certificate Transparency is configured, the certificate is
-                    submitted to CT logs in the background, which never holds up issuance. A unified
+                    submitted to CT logs in the background, which never holds up issuance. A unified{' '}
                     <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">CertificateIssued</code> audit
-                    entry is created regardless of issuance path (admin UI, REST API, ACME, EST, SCEP, CMP),
-                    providing a single source of truth. A private key the server generated is not stored with
+                    entry is created regardless of issuance path (Management Console, REST API, ACME, EST, SCEP, CMP),
+                    providing a single source of truth. A reissue also writes{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">CertificateReissued</code>. A private key the server generated is not stored with
                     the certificate: it stays held on the request until its one download, as Server-Side Key
                     Generation describes below.
                 </p>
@@ -273,6 +287,12 @@ export default function CertIssuanceFlow() {
                     protected by ASP.NET Core Data Protection, until the certificate is issued and downloaded
                     with the key as one PKCS#12 file. It is then deleted.
                 </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    A requester uses the self-service addresses: <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">POST /api/v1/user/requests/request-with-key</code> makes the
+                    request, and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">POST /api/v1/user/requests/&#123;id&#125;/pkcs12</code> downloads the certificate and key once.
+                    An operator uses <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">POST /api/v1/admin/certificates/issue-with-key</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">POST /api/v1/admin/requests/&#123;id&#125;/pkcs12</code>, as drawn below. Your own certificates are renewed with
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">POST /api/v1/user/certificates/&#123;serial&#125;/renew</code> and revoked with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">POST /api/v1/user/certificates/&#123;serial&#125;/revoke</code>.
+                </p>
                 <Sequence
                     label="Server-side key generation: the request that makes the key, and the one download that hands it over."
                     actors={['Console', 'ModularCA']} colWidth={300}
@@ -286,7 +306,7 @@ export default function CertIssuanceFlow() {
                         { from: 1, to: 0, reply: true, text: '200 application/x-pkcs12' },
                     ]}
                     caption={<>
-                        Both addresses are under <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/api/v1/admin/</code>. The
+                        Both addresses are the operator&apos;s, under <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/api/v1/admin/</code>. The
                         first request makes the key pair and a CSR on the server and answers with a request, not a
                         certificate: the key is held on that request, wrapped with Data Protection and never put
                         in the keystore. The request is then approved and issued like any other. One download,
@@ -309,7 +329,7 @@ export default function CertIssuanceFlow() {
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-4">
                     <li><strong>Console and API requests, approval not required:</strong> the request is stored
-                        as Pending. Nothing issues it by itself: an operator of the CA issues it from Pending
+                        as Pending. Nothing issues it by itself: an operator of the CA issues it from Certificate
                         Requests, with no approval step in between.</li>
                     <li><strong>Console and API requests, approval required:</strong> the request is stored as
                         Pending Approval and is refused at issuance until it has been approved.</li>
@@ -391,22 +411,22 @@ export default function CertIssuanceFlow() {
                 </div>
                 <h3 className="text-lg font-semibold text-ink mb-2">What is offered where</h3>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-4">
-                    <li><strong>A new CA in the console</strong> (New certificate authority under Authorities): RSA, ECDSA, Ed25519, ML-DSA-44, ML-DSA-65, ML-DSA-87 and, of SLH-DSA, the six SHA2 sets (128F, 128S, 192F, 192S, 256F, 256S). The form marks the three S sets as high compute, because a key and every signature made with it take seconds, and warns that few systems can validate a post-quantum certificate yet. From 0.4.7 it also lists six Composite ML-DSA algorithms under Composite ML-DSA (experimental): ML-DSA-65 with ECDSA P-256 or P-384, ML-DSA-87 with ECDSA P-384, ML-DSA-65 with Ed25519, and ML-DSA-65 with RSA 3072 or 4096 (PSS)</li>
-                    <li><strong>The first CA in the setup wizard:</strong> RSA, ECDSA, Ed25519, ML-DSA and, of SLH-DSA, the same six SHA2 sets. From 0.4.7 it also offers the six composites, under Composite ML-DSA (experimental). The wizard does not offer Ed448</li>
-                    <li><strong>The API</strong> accepts every key on the list above for a new CA but Ed448: from 0.4.6 a new CA with an Ed448 key is refused with 400, in the console, the API, a key ceremony and a bootstrap file. A CA that already has such a key keeps issuing. A composite whose RSA half is under 3072 bits is refused for a new CA too</li>
+                    <li><strong>A new CA in the console</strong> (New certificate authority under Authorities): RSA, ECDSA, Ed25519, ML-DSA-44, ML-DSA-65, ML-DSA-87 and, of SLH-DSA, the six SHA2 sets (128F, 128S, 192F, 192S, 256F, 256S). The form marks the three S sets as high compute, because a key and every signature made with it take seconds, and warns that few systems can validate a post-quantum certificate yet. From 0.5.0 it also lists six Composite ML-DSA algorithms under Composite ML-DSA (experimental): ML-DSA-65 with ECDSA P-256 or P-384, ML-DSA-87 with ECDSA P-384, ML-DSA-65 with Ed25519, and ML-DSA-65 with RSA 3072 or 4096 (PSS)</li>
+                    <li><strong>The first CA in the setup wizard:</strong> RSA, ECDSA, Ed25519, ML-DSA and, of SLH-DSA, the same six SHA2 sets. From 0.5.0 it also offers the six composites, under Composite ML-DSA (experimental). The wizard does not offer Ed448</li>
+                    <li><strong>The API</strong> accepts every key on the list above for a new CA but Ed448: from 0.5.0 a new CA with an Ed448 key is refused with 400, in the console, the API, a key ceremony and a bootstrap file. A CA that already has such a key keeps issuing. A composite whose RSA half is under 3072 bits is refused for a new CA too</li>
                     <li><strong>A CA key on an HSM</strong> (PKCS#11) can be RSA, ECDSA, Ed25519 or Ed448. ML-DSA, SLH-DSA and Composite ML-DSA keys are software keys only</li>
-                    <li><strong>A request with its own key</strong> (a CSR) may carry any key on the list that the two profiles allow. The signing profile made with each CA and the profile editor list the twelve sets of SLH-DSA: the six SHA2 sets and, from 0.4.7, the six SHAKE sets. The certificate profiles a new install starts with for servers, users and devices list one, SLH-DSA-SHA2-128F; add another set to a profile to issue with it. The same holds for Composite ML-DSA: the signing profile made with each CA lists the six composites the console offers, and those certificate profiles list none as a key until an administrator adds one</li>
-                    <li><strong>A profile that already exists is not changed.</strong> One made by a version before 0.4.6 lists SLH-DSA-SHA2-128F as its only SLH-DSA set, and one made before 0.4.7 lists no SHAKE set. Because an intermediate CA&apos;s key is checked against its parent&apos;s signing profile and the CA certificate profile, an intermediate with another set is refused under such a parent until an administrator adds the set to both profiles. A profile made before 0.4.7 lists no composite, so a composite intermediate is refused there with code MCA-PRF-000 until the parent&apos;s signing profile and the CA certificate profile (its key algorithms and its signature algorithms) list the algorithm. A root is checked against no profile</li>
-                    <li><strong>A key the server generates</strong> is one of RSA 2048, 3072, 4096, 7680 or 8192, ECDSA P-256, P-384 or P-521, Ed25519, Ed448, ML-DSA-44, ML-DSA-65, ML-DSA-87 or SLH-DSA-SHA2-128F, and the request form offers only those the chosen profiles allow. From 0.4.7 a Composite ML-DSA key, and any of the other eleven SLH-DSA sets, is offered as well, exactly when the certificate profile lists the algorithm by name. The key a form starts on is the first one the profiles allow, or ML-DSA-65 where they allow it once the instance&apos;s default key family (Settings, Certificate Policy) is PostQuantum</li>
+                    <li><strong>A request with its own key</strong> (a CSR) may carry any key on the list that the two profiles allow. The signing profile made with each CA and the profile editor list the twelve sets of SLH-DSA: the six SHA2 sets and, from 0.5.0, the six SHAKE sets. The certificate profiles a new install starts with for servers, users and devices list one, SLH-DSA-SHA2-128F; add another set to a profile to issue with it. The same holds for Composite ML-DSA: the signing profile made with each CA lists the six composites the console offers, and those certificate profiles list none as a key until an administrator adds one</li>
+                    <li><strong>A profile that already exists is not changed.</strong> One made by a version before 0.5.0 lists SLH-DSA-SHA2-128F as its only SLH-DSA set. Because an intermediate CA&apos;s key is checked against its parent&apos;s signing profile and the CA certificate profile, an intermediate with another set is refused under such a parent until an administrator adds the set to both profiles. A profile made before 0.5.0 lists no composite, so a composite intermediate is refused there with code MCA-PRF-000 until the parent&apos;s signing profile and the CA certificate profile (its key algorithms and its signature algorithms) list the algorithm. A root is checked against no profile</li>
+                    <li><strong>A key the server generates</strong> is one of RSA 2048, 3072, 4096, 7680 or 8192, ECDSA P-256, P-384 or P-521, Ed25519, Ed448, ML-DSA-44, ML-DSA-65, ML-DSA-87 or SLH-DSA-SHA2-128F, and the request form offers only those the chosen profiles allow. From 0.5.0 a Composite ML-DSA key, and any of the other eleven SLH-DSA sets, is offered as well, exactly when the certificate profile lists the algorithm by name. The key a form starts on is the first one the profiles allow, or ML-DSA-65 where they allow it once the instance&apos;s default key family (Settings, Certificate Policy) is PostQuantum</li>
                     <li><strong>SCEP</strong> is served only by a CA whose key is RSA, and a CA with any other key starts with SCEP off</li>
-                    <li><strong>Key usages follow the key.</strong> A certificate profile lists the usages its certificates carry, and the profiles a new install starts with list keyEncipherment. From 0.4.6 an end-entity certificate leaves out the usages its key cannot perform: keyEncipherment and dataEncipherment for every key but RSA, and keyAgreement as well for Ed25519, Ed448, ML-DSA and SLH-DSA. A profile whose usages leave such a key none is refused with MCA-CFG-024</li>
-                    <li><strong>The timestamp service</strong> of a CA whose key is Ed448, made before 0.4.6, answers every request with a rejection: its timestamp certificate has an Ed448 key, and this version cannot sign a timestamp token with one</li>
-                    <li><strong>The Web TLS certificate</strong> of the instance is reissued and renewed with an RSA or ECDSA key only</li>
+                    <li><strong>Key usages follow the key.</strong> A certificate profile lists the usages its certificates carry, and the profiles a new install starts with list keyEncipherment. From 0.5.0 an end-entity certificate leaves out the usages its key cannot perform: keyEncipherment and dataEncipherment for every key but RSA, and keyAgreement as well for Ed25519, Ed448, ML-DSA and SLH-DSA. A profile whose usages leave such a key none is refused with MCA-CFG-024</li>
+                    <li><strong>The timestamp service</strong> of a CA whose key is Ed448, made before 0.5.0, answers every request with a rejection: its timestamp certificate has an Ed448 key, and this version cannot sign a timestamp token with one</li>
+                    <li><strong>The Web TLS certificate</strong> of the instance is reissued and renewed with an RSA, ECDSA or ML-DSA key only</li>
                     <li><strong>On Windows</strong> the platform cannot check a chain signed with Ed25519 or Ed448, so certificate sign-in, mTLS, EST re-enrollment and SCEP renewal refuse a certificate of such a CA and name the algorithm</li>
                 </ul>
                 <h3 className="text-lg font-semibold text-ink mb-2">Post-quantum and Composite ML-DSA</h3>
                 <p className="text-ink leading-relaxed mb-3">
-                    A Composite ML-DSA key (RFC 10073, from 0.4.7) is one key made of an ML-DSA half and a classical
+                    A Composite ML-DSA key (RFC 10073, from 0.5.0) is one key made of an ML-DSA half and a classical
                     half, and its signature is one value holding both signatures. Wherever ModularCA verifies one, on
                     a certificate, a CRL, an OCSP request or a certificate request, both halves must verify. The
                     name, such as <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MLDSA65-ECDSA-P384-SHA512</code>, is
@@ -428,8 +448,23 @@ export default function CertIssuanceFlow() {
                     <li><strong>Requests.</strong> A request over a composite key is accepted by upload, ACME, EST and CMP where the profiles allow the algorithm. A CSR that cannot be read is refused with code MCA-REQ-005 and one whose signature does not verify with MCA-REQ-001; ACME answers both with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">badCSR</code>, EST with 400, and CMP a spoiled proof of possession with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">badPOP</code></li>
                     <li><strong>RSA inside a composite.</strong> The smallest RSA size a certificate profile names, and the certificate policy&apos;s MinRsaKeySize, apply to the RSA half</li>
                     <li><strong>Not served:</strong> SCEP at a CA whose key is not RSA, and Windows autoenrollment for a composite key, because its CMC request is a CMS signature and no standard defines a composite one</li>
-                    <li><strong>The CA&apos;s own certificates.</strong> A composite CA&apos;s OCSP responder and timestamp signer hold ML-DSA keys of the composite&apos;s level, in certificates the composite CA signs. From 0.4.7 an ML-DSA or SLH-DSA CA gives them keys of its own parameter set (ML-DSA-87 under an ML-DSA-87 CA); before, they were ML-DSA-65 and SLH-DSA-SHA2-128F whatever the CA&apos;s set</li>
+                    <li><strong>The CA&apos;s own certificates.</strong> A composite CA&apos;s OCSP responder and timestamp signer hold ML-DSA keys of the composite&apos;s level, in certificates the composite CA signs. From 0.5.0 an ML-DSA or SLH-DSA CA gives them keys of its own parameter set (ML-DSA-87 under an ML-DSA-87 CA); before, they were ML-DSA-65 and SLH-DSA-SHA2-128F whatever the CA&apos;s set</li>
                     <li><strong>PKCS#12.</strong> A file with an ML-DSA, SLH-DSA or composite key is written with PBES2 (PBKDF2 with HMAC-SHA-256, AES-256-CBC) and an HMAC-SHA-256 MAC, 200,000 iterations each. A file with any other key keeps the older form, 3DES for the key, 40-bit RC2 for the certificates and a SHA-1 MAC, for the clients that read nothing newer</li>
+                </ul>
+            </section>
+
+            {/* ML-KEM */}
+            <section className="mb-10">
+                <h2 className="text-2xl font-bold text-ink mb-3">ML-KEM Encryption Certificates</h2>
+                <p className="text-ink leading-relaxed mb-3">
+                    From 0.5.0 a certificate can certify an ML-KEM key (FIPS 203: ML-KEM-512, ML-KEM-768 or
+                    ML-KEM-1024). An ML-KEM key encrypts keys and cannot sign, so it never signs a CSR, and no
+                    enrollment protocol enrolls one. A certificate profile must list the algorithm before it is offered.
+                </p>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-4">
+                    <li><strong>A key the CA generates:</strong> asked for on Request Certificate. No CSR is made: the request holds the public key, and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">POST /api/v1/admin/certificates/issue-with-key</code> answers with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">csr: null</code>. The key is delivered once, as every key the CA generates</li>
+                    <li><strong>A key you made yourself:</strong> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">POST /api/v1/user/requests/kem/challenge</code>, then <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">POST /api/v1/user/requests/kem</code> with the answer. The CA encapsulates a secret to the key and you prove you hold the key with an HMAC under that secret, once. The request holds no private key and is approved and issued like any other</li>
+                    <li><strong>Key delivery by CMS:</strong> wherever the one-time PKCS#12 of a server-generated key is offered, the key can instead be taken encrypted to an ML-KEM-768 or ML-KEM-1024 certificate your own account holds, made from a key you proved by challenge: <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">POST /api/v1/user/requests/&#123;id&#125;/key-cms</code>, or <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">POST /api/v1/admin/requests/&#123;id&#125;/key-cms</code>. It is the same one delivery</li>
                 </ul>
             </section>
 

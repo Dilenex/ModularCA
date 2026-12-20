@@ -59,6 +59,11 @@ export interface TourStop {
      * nothing and is shown in the middle of the screen (the last stop of a crash course).
      */
     target: string | null;
+    /**
+     * Set when the target's name marks several elements that are one thing together (the
+     * Dashboard's counters, each a card of its own): the highlight goes round all of them.
+     */
+    group?: boolean;
     title: string;
     /** 20 to 40 words. Names the element as the console labels it, so nothing depends on seeing the highlight. */
     text: string;
@@ -240,6 +245,16 @@ export interface Size {
 export const HIGHLIGHT_PAD = 6;
 export const CARD_GAP = 12;
 export const SCREEN_MARGIN = 12;
+
+/** The smallest box around all of `boxes`, or null when there are none. */
+export function unionBox(boxes: readonly Box[]): Box | null {
+    if (boxes.length === 0) return null;
+    const top = Math.min(...boxes.map((b) => b.top));
+    const left = Math.min(...boxes.map((b) => b.left));
+    const bottom = Math.max(...boxes.map((b) => b.top + b.height));
+    const right = Math.max(...boxes.map((b) => b.left + b.width));
+    return { top, left, width: right - left, height: bottom - top };
+}
 
 /**
  * The highlight drawn around a target: the target's box, a little larger, and never beyond the

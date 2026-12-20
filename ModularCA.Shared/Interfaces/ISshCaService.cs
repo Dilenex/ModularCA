@@ -135,7 +135,9 @@ public interface ISshCaService
     Task<List<SshCaKeyEntity>> GetCaKeysAsync();
 
     /// <summary>
-    /// Lists issued SSH certificates, optionally filtered by CA key.
+    /// Lists issued SSH certificates, optionally filtered by CA key, one page at a time: a page
+    /// below 1 is the first, the page size is held between 1 and
+    /// <see cref="ISshLoginNameService.MaxCertificatePageSize"/>, and a page past the end is empty.
     /// </summary>
     Task<List<SshCertificateEntity>> GetCertificatesAsync(int page = 1, int pageSize = 50, Guid? caKeyId = null, string? sort = null);
 

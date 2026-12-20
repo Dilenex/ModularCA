@@ -34,7 +34,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         /// detail page is serial-based). Each entry is a user with View or Manage access. The original
         /// requestor (who always has implicit view) is surfaced separately for context. Note: users who
         /// can already see/manage the cert via CA-scoped RBAC capabilities are NOT listed here — this is
-        /// only the supplementary ACL. A certificate whose CA is outside the caller's <see cref="SpaceFence"/>, or of
+        /// only the supplementary ACL. A certificate whose CA is outside the caller's space fence, or of
         /// no CA for a caller who is not instance-wide, is not found.
         /// </summary>
         [HttpGet("serial/{serial}")]

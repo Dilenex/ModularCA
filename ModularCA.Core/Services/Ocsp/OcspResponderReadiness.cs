@@ -80,15 +80,20 @@ public static class OcspResponderRules
 /// <param name="ResponderSerial">Serial number of the responder certificate the CA points at; null when it has none or the row is gone.</param>
 /// <param name="ResponderSubject">Subject of that certificate.</param>
 /// <param name="ResponderNotAfter">When that certificate expires.</param>
+/// <param name="CaEnabled">
+/// False for a disabled CA, which still answers OCSP while its OCSP is on but cannot have its
+/// responder certificate reissued until it is enabled again.
+/// </param>
 public sealed record OcspResponderState(Guid CaId, string Mode, string? Problem,
-    string? ResponderSerial = null, string? ResponderSubject = null, DateTime? ResponderNotAfter = null);
+    string? ResponderSerial = null, string? ResponderSubject = null, DateTime? ResponderNotAfter = null, bool CaEnabled = true);
 
 /// <summary>Reports, per CA, whether its OCSP responder can be used.</summary>
 public interface IOcspResponderReadiness
 {
     /// <summary>
-    /// Assesses the given CAs, or every enabled X.509 CA when <paramref name="caIds"/> is null.
-    /// A CA that is disabled, deleted, an SSH CA, or without a certificate is left out.
+    /// Assesses the given CAs, or every X.509 CA when <paramref name="caIds"/> is null. A disabled
+    /// CA is assessed like any other, since it still answers OCSP while its OCSP is on; a deleted
+    /// CA, an SSH CA, or one without a certificate is left out.
     /// </summary>
     Task<IReadOnlyDictionary<Guid, OcspResponderState>> AssessAsync(IReadOnlyCollection<Guid>? caIds = null, CancellationToken ct = default);
 }
@@ -107,7 +112,7 @@ public sealed class OcspResponderReadiness(
     public async Task<IReadOnlyDictionary<Guid, OcspResponderState>> AssessAsync(IReadOnlyCollection<Guid>? caIds = null, CancellationToken ct = default)
     {
         var query = db.CertificateAuthorities.AsNoTracking()
-            .Where(ca => ca.IsEnabled && !ca.IsDeleted && !ca.IsSshCa && ca.CertificateId != null);
+            .Where(ca => !ca.IsDeleted && !ca.IsSshCa && ca.CertificateId != null);
         if (caIds != null)
             query = query.Where(ca => caIds.Contains(ca.Id));
 
@@ -115,6 +120,7 @@ public sealed class OcspResponderReadiness(
             .Select(ca => new
             {
                 ca.Id,
+                ca.IsEnabled,
                 ca.OcspResponderCertificateId,
                 CaRevoked = ca.Certificate != null && ca.Certificate.Revoked,
                 CaNotAfter = ca.Certificate != null ? ca.Certificate.NotAfter : (DateTime?)null,
@@ -150,15 +156,15 @@ public sealed class OcspResponderReadiness(
             // A CA that answers nothing for its own reasons has no responder problem to report.
             if (!served || switchedOff.Contains(ca.Id) || ca.CaRevoked || ca.CaNotAfter < now)
             {
-                states[ca.Id] = new OcspResponderState(ca.Id, "off", null);
+                states[ca.Id] = new OcspResponderState(ca.Id, "off", null, CaEnabled: ca.IsEnabled);
                 continue;
             }
 
             if (ca.OcspResponderCertificateId == null)
             {
                 states[ca.Id] = policy.AllowCaDirectSigning
-                    ? new OcspResponderState(ca.Id, "direct", null)
-                    : new OcspResponderState(ca.Id, "none", "This CA has no OCSP responder certificate.");
+                    ? new OcspResponderState(ca.Id, "direct", null, CaEnabled: ca.IsEnabled)
+                    : new OcspResponderState(ca.Id, "none", "This CA has no OCSP responder certificate.", CaEnabled: ca.IsEnabled);
                 continue;
             }
 
@@ -180,7 +186,7 @@ public sealed class OcspResponderReadiness(
                     problem = "The responder certificate this CA points at cannot be read.";
                 }
             }
-            states[ca.Id] = new OcspResponderState(ca.Id, "delegated", problem, row?.SerialNumber, row?.SubjectDN, row?.NotAfter);
+            states[ca.Id] = new OcspResponderState(ca.Id, "delegated", problem, row?.SerialNumber, row?.SubjectDN, row?.NotAfter, ca.IsEnabled);
         }
 
         return states;

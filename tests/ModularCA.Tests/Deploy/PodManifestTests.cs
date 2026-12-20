@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using YamlDotNet.RepresentationModel;
 using Xunit;
 
@@ -248,6 +249,31 @@ public sealed class PodManifestTests
         Assert.Contains("--signer-dir)", entrypoint);
         Assert.Contains("\"$signer_dir/signer.yaml\"", entrypoint);
         Assert.Contains("\"$signer_dir/db.yaml\"", entrypoint);
+    }
+
+    /// <summary>
+    /// The pod, the compose file and its <c>.env.example</c> name the image of the release this
+    /// tree leads to (VERSION without its pre-release suffix, since no -dev or -rc build is
+    /// published as an image), every container the same one; scripts/sync-package-versions.mjs
+    /// rewrites them when VERSION moves.
+    /// </summary>
+    [Fact]
+    public void The_container_examples_run_the_release_this_tree_leads_to()
+    {
+        var version = Read("VERSION").Trim();
+        var release = Regex.Replace(version, "[-+].*$", "");
+        foreach (var file in new[] { "deploy/container/modularca-pod.yaml", "deploy/compose/compose.yaml", "deploy/compose/.env.example" })
+        {
+            var tags = Regex.Matches(Read(file), @"ghcr\.io/dilenex/modularca:([A-Za-z0-9._-]+)").Select(m => m.Groups[1].Value).ToList();
+            Assert.NotEmpty(tags);
+            Assert.All(tags, tag => Assert.True(tag == release,
+                $"{file} names :{tag}, not :{release}; run node scripts/sync-package-versions.mjs"));
+        }
+
+        var pod = Pod();
+        var images = ((YamlSequenceNode)pod["initContainers"]).Children.Concat(((YamlSequenceNode)pod["containers"]).Children)
+            .Cast<YamlMappingNode>().Select(c => c["image"].ToString()).Distinct().ToList();
+        Assert.Equal([$"ghcr.io/dilenex/modularca:{release}"], images);
     }
 
     private static YamlMappingNode Pod()

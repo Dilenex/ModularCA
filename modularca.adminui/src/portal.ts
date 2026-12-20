@@ -12,6 +12,7 @@
  * navigation to the other prefix (see the switch link in the sidebar), which re-resolves this.
  */
 import { canUseAdminConsole as canUseConsole, type EffectiveCapabilities } from './authz';
+import { LOGIN_ERROR_MESSAGES } from './pages/loginErrors';
 
 export type Portal = 'admin' | 'user' | 'auth';
 
@@ -52,26 +53,98 @@ export function homeFor(user: PortalUser | null | undefined): string {
     return canUseAdminConsole(user) ? '/admin/dashboard' : '/user/dashboard';
 }
 
+/** Resolves a returnUrl where the page has no origin of its own (a test). Never reached. */
+const NO_ORIGIN = 'https://origin.invalid';
+
 /**
- * Accepts a `returnUrl` only if it is a same-origin path into one of the portals. Anything
- * else (another origin, a protocol-relative `//host`, an API path) is dropped, so the login
- * page cannot be used as an open redirect.
+ * Accepts a `returnUrl` only if it resolves, on this page's origin, to a path into one of the
+ * portals, and returns that resolved path with its query (no fragment). The prefix is checked on
+ * the resolved path, so dot segments (`/admin/../api`, `/admin/%2e%2e/auth`) cannot step out of
+ * the portals, and anything that resolves elsewhere (another origin, `//host`, `/\host`,
+ * `javascript:`, `data:`) is dropped: the sign-in page cannot be used as a redirect.
  */
 export function safeReturnUrl(candidate: string | null | undefined): string | null {
     if (!candidate) return null;
-    if (!/^\/(admin|user|docs)(\/|\?|$)/.test(candidate)) return null;
-    if (candidate.startsWith('//')) return null;
-    return candidate;
+    let origin = NO_ORIGIN;
+    try {
+        const own = window.location.origin;
+        if (own && own !== 'null') origin = own;
+    } catch { /* no page origin: the placeholder stands in */ }
+    let url: URL;
+    try {
+        url = new URL(candidate, origin);
+    } catch {
+        return null;
+    }
+    if (url.origin !== origin) return null;
+    if (!/^\/(admin|user|docs)(\/|$)/.test(url.pathname)) return null;
+    return url.pathname + url.search;
 }
 
 const RETURN_KEY = 'modca:returnUrl';
 
-/** Keeps a validated returnUrl across the sign-in pages (login → MFA → callback). */
+/**
+ * Keeps a validated returnUrl across the sign-in pages (login, MFA, callback). Called by the
+ * sign-in page with the returnUrl of its address: a load without one forgets the value an
+ * earlier visit kept, so on a shared workstation the next person is not taken to the previous
+ * person's page. A returnUrl that is not accepted changes nothing.
+ */
 export function rememberReturnUrl(candidate: string | null | undefined): void {
-    const safe = safeReturnUrl(candidate);
     try {
+        if (!candidate) {
+            sessionStorage.removeItem(RETURN_KEY);
+            return;
+        }
+        const safe = safeReturnUrl(candidate);
         if (safe) sessionStorage.setItem(RETURN_KEY, safe);
     } catch { /* storage unavailable: the user simply lands on their home page */ }
+}
+
+/**
+ * What the sign-in page does with its own query on each load. A returnUrl is remembered as
+ * {@link rememberReturnUrl} does. A load without one forgets the remembered value, except a load
+ * the server sent back from a failed certificate sign-in: those routes redirect to
+ * `/login?error=<code>` and never carry a returnUrl themselves, and it is still the same sign-in.
+ * Only a code the sign-in page knows counts, so an arbitrary `?error=` forgets as before.
+ */
+export function rememberReturnUrlOnSignInLoad(search: string): void {
+    const params = new URLSearchParams(search);
+    const returnUrl = params.get('returnUrl');
+    const code = params.get('error')?.trim();
+    if (!returnUrl && code && Object.prototype.hasOwnProperty.call(LOGIN_ERROR_MESSAGES, code)) return;
+    rememberReturnUrl(returnUrl);
+}
+
+/** The remembered returnUrl, left in place: for a sign-in page that sends the browser back to /login. */
+function rememberedReturnUrl(): string | null {
+    try {
+        return safeReturnUrl(sessionStorage.getItem(RETURN_KEY));
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * The path of a sign-in page (`/login`, `/banner`) with an optional sign-in error code and a
+ * returnUrl, the latter only if {@link safeReturnUrl} accepts it.
+ */
+export function signInPath(path: string, error?: string | null, returnUrl?: string | null): string {
+    const params = new URLSearchParams();
+    const code = error?.trim();
+    if (code) params.set('error', code);
+    const back = safeReturnUrl(returnUrl);
+    if (back) params.set('returnUrl', back);
+    const query = params.toString();
+    return query ? `${path}?${query}` : path;
+}
+
+/**
+ * {@link signInPath} with the remembered returnUrl, for a page in the middle of a sign-in (the
+ * second factor, the certificate callback) that sends the browser back to /login: the sign-in
+ * page forgets the remembered value on a load without one, and this is still the same sign-in.
+ */
+export function signInPathKeepingReturn(path: string, error?: string | null): string {
+    return signInPath(path, error, rememberedReturnUrl());
 }
 
 /** Reads and clears the remembered returnUrl. */

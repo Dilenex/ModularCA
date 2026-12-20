@@ -23,7 +23,7 @@ namespace ModularCA.API.Controllers.v1.Admin;
 /// creating new accounts if the server requires external account binding
 /// (RFC 8555 section 7.3.4). A key is bound to one CA when it is created, or, as every key
 /// created before keys were bound, accepted at every CA's ACME endpoint. Keys are managed as
-/// instance credentials either way: listing keys needs a <see cref="SpaceFence"/> instance-wide
+/// instance credentials either way: listing keys needs a space fence instance-wide
 /// for cert.revoke, and creating or deleting one needs ca.manage at system scope. The HMAC key
 /// is sealed by the signer (<see cref="AcmeEabKeyMaterial"/>) and returned once, in the answer
 /// to the call that created it; nothing here returns it again, and it is erased once the key has
@@ -98,16 +98,35 @@ public class AdminAcmeEabController(
     }
 
     /// <summary>
-    /// Generates a new EAB key with a random KeyId and HMAC secret, bound to the CA
-    /// <see cref="CreateEabKeyRequest.CertificateAuthorityId"/> names (accepted at every CA when
-    /// it names none) and usable until <see cref="CreateEabKeyRequest.ExpiresAt"/> (no end when it
-    /// is left out). The HMAC key is sealed by the signer before it is stored; the response
-    /// includes it, base64url-encoded, this once, and it must be securely distributed to the
-    /// ACME client. Refused (403) to a caller without ca.manage at system scope; 400 with
-    /// <c>MCA-REQ-000</c> for an expiry that has passed; 404 for a CA that does not exist; 400
-    /// with <c>MCA-CFG-040</c> for an SSH CA or a reserved <c>system-</c> CA; 503 with
-    /// <c>MCA-SGN-000</c> when the signer cannot seal the key, and nothing is stored.
+    /// Creates an external account binding (EAB) key, which an ACME client presents to register
+    /// an account where a binding is required.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The key has a random key ID and a random HMAC key (RFC 8555 section 7.3.4). The body is
+    /// optional: <c>description</c>; <c>certificateAuthorityId</c>, the one CA that accepts the
+    /// key (left out, every CA accepts it); and <c>expiresAt</c>, after which it is refused (left
+    /// out, it has no end; a time without a zone is UTC). A key binds one account and is then
+    /// used up.
+    /// </para>
+    /// <para>
+    /// The answer has <c>id</c>, <c>keyId</c>, <c>hmacKey</c> (base64url), <c>description</c>,
+    /// <c>createdAt</c>, <c>expiresAt</c>, <c>certificateAuthorityId</c>, <c>caName</c> and
+    /// <c>caLabel</c>. The HMAC key is sealed by the signer before it is stored and is returned
+    /// only here, so give it to the ACME client's operator over a secure channel. The creation is
+    /// written to the audit log (<c>AcmeEabKeyCreated</c>).
+    /// </para>
+    /// <para>
+    /// Needs <c>ca.manage</c> at system scope, since EAB keys are instance credentials, and a
+    /// step-up token for <c>create-eab-key</c>; 403 otherwise. 400 (<c>MCA-REQ-000</c>) for an
+    /// expiry that has passed; 404 (<c>MCA-RES-000</c>) for a CA that does not exist; 400
+    /// (<c>MCA-CFG-040</c>) for an SSH CA or one of the system's own CAs (a <c>system-</c>
+    /// label), which never serve ACME; 503 (<c>MCA-SGN-000</c>) when the signer cannot seal the
+    /// key, and nothing is stored. Refused unless the instance is in full mode.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The optional description, CA and expiry.</param>
+    /// <returns>The new key, with its HMAC key this once.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
     [Authorize]

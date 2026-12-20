@@ -46,7 +46,7 @@ public class AdminPolicySyncController(
             return Unauthorized();
 
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(cache, HttpContext, mfaToken, StepUpOps.PolicySync, "directory"))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         if (!config.PolicySync.Enabled)
             return BadRequest(new { error = "Policy sync is not enabled. Set PolicySync.Enabled = true in system configuration." });
@@ -88,18 +88,34 @@ public class AdminPolicySyncController(
     };
 
     /// <summary>
-    /// Imports profiles from an uploaded YAML file. The profile type must be specified
-    /// as a query parameter: "cert", "signing", or "request".
-    /// Requires step-up MFA verification via the X-MFA-Token header.
-    /// Caps upload size at <see cref="MaxYamlUploadBytes"/>, rejects
-    /// unexpected content types / extensions, and walks the parsed <see cref="YamlStream"/>
-    /// to enforce a node-count ceiling before the object graph reaches the policy service.
-    /// <c>file.FileName</c> is sanitized before being written to the audit
-    /// log so attacker-controlled multipart filenames cannot stage stored XSS against admins.
+    /// Imports certificate, signing or request profiles from an uploaded YAML file.
     /// </summary>
-    /// <param name="profileType">The profile type: "cert", "signing", or "request".</param>
+    /// <remarks>
+    /// <para>
+    /// Profiles in the file are created, or updated when they already exist; none is deleted. The
+    /// upload is multipart form data with the file in <c>file</c>, and needs a step-up for
+    /// <c>policy-import</c>, bound to <c>profileType</c>, in the <c>X-MFA-Token</c> header (403
+    /// with <c>requiresStepUp</c> otherwise).
+    /// </para>
+    /// <para>
+    /// A request body over 262,144 bytes is refused with 413 before it is read. Each of these is 400:
+    /// no file or an empty one, a missing or unknown
+    /// <c>profileType</c>, a content type other than a YAML or plain-text type or
+    /// <c>application/octet-stream</c>, a file name not ending in <c>.yaml</c> or <c>.yml</c>,
+    /// text that is not valid YAML, and a file of more than 10,000 YAML nodes (aliases
+    /// counted as expanded).
+    /// </para>
+    /// <para>
+    /// The answer has the counts <c>created</c>, <c>updated</c>, <c>unchanged</c> and
+    /// <c>expiryWarningsRecomputed</c> (certificates whose expiry warnings were recomputed because
+    /// their certificate profile's warning settings changed), and <c>errors</c>, the problems met
+    /// during the import, which also raise a warning alert. Audited as
+    /// <c>PolicySyncImported</c> with the file's name, made safe to display.
+    /// </para>
+    /// </remarks>
+    /// <param name="profileType">The kind of profile the file holds: <c>cert</c>, <c>signing</c> or <c>request</c>.</param>
     /// <param name="file">The YAML file to import.</param>
-    /// <param name="mfaToken">Step-up MFA token from the X-MFA-Token header.</param>
+    /// <param name="mfaToken">The step-up token for <c>policy-import</c>.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("/api/v1/admin/policy/import")]
     [RequestSizeLimit(MaxYamlUploadBytes)]
@@ -113,7 +129,7 @@ public class AdminPolicySyncController(
             return Unauthorized();
 
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(cache, HttpContext, mfaToken, StepUpOps.PolicyImport, profileType))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         if (file == null || file.Length == 0)
             return BadRequest(new { error = "No file uploaded." });

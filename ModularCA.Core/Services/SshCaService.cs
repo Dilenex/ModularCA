@@ -776,9 +776,7 @@ public class SshCaService : ISshCaService
         var query = _db.SshCertificates.AsNoTracking().AsQueryable();
         if (caKeyId.HasValue)
             query = query.Where(c => c.SshCaKeyId == caKeyId.Value);
-        return await Ordered(query, sort)
-            .Skip((page - 1) * pageSize).Take(pageSize)
-            .ToListAsync();
+        return await ListPage.Of(page, pageSize, ISshLoginNameService.MaxCertificatePageSize).Apply(Ordered(query, sort)).ToListAsync();
     }
 
     /// <summary>

@@ -97,9 +97,19 @@ public partial class AdminSpaceController(
     }
 
     /// <summary>
-    /// Returns detailed information about a space including CA count, user count, and certificate
-    /// count, and its PQC Only state as <see cref="GetAll"/> gives it.
+    /// Returns one space with its settings and counts.
     /// </summary>
+    /// <remarks>
+    /// The answer has <c>id</c>, <c>name</c>, <c>slug</c>, <c>description</c>, <c>isEnabled</c>,
+    /// <c>createdAt</c>, <c>maxValidityDays</c> (0 for no ceiling), <c>validityCeilingBehavior</c>,
+    /// <c>requireKeyCeremony</c>, <c>ceremonyRequiredApprovals</c>, <c>caCount</c>,
+    /// <c>userCount</c> (the distinct members of the space's groups), <c>certificateCount</c> (the
+    /// CA certificates of its CAs, the current ones and those a renewal superseded), and its PQC
+    /// Only state as the list gives it: <c>pqcOnlySince</c>, the start of the mode with the
+    /// instance's taken into account (null while it is off), and <c>pqcOnlySource</c>
+    /// (<c>instance</c>, <c>space</c> or <c>both</c>). A space that does not exist is 404.
+    /// </remarks>
+    /// <param name="id">The space's id.</param>
     [HttpGet("{id:guid}")]
     public async Task<IActionResult> GetById(Guid id)
     {
@@ -151,12 +161,27 @@ public partial class AdminSpaceController(
     }
 
     /// <summary>
-    /// Creates a new space. The slug is auto-generated from the name if not provided. Spaces are
-    /// not counted, limited or licensed: an instance may have any number of them, and the response
-    /// carries no license hint. The slug <c>system</c> is reserved for instance CAs' groups. With
-    /// <see cref="CreateSpaceRequest.PqcOnly"/>, the space is created in PQC Only mode, from its
-    /// creation; no preview is asked, since the space is empty, and <c>PqcOnlyTurnedOn</c> is audited.
+    /// Creates a space, with its four built-in groups.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>name</c> is required; a name or slug another space has is 409. The slug is made from
+    /// <c>slug</c>, or from the name when none is sent: lowercase, with every character other than
+    /// letters, digits and dashes turned into a dash. The slug <c>system</c> is reserved for the
+    /// groups of instance CAs (400). Spaces are not counted, limited or licensed: an instance may
+    /// have any number.
+    /// </para>
+    /// <para>
+    /// The space gets its built-in Administrator, Operator, Auditor and User groups
+    /// (<c>space-{slug}-admin</c>, <c>-operator</c>, <c>-auditor</c>, <c>-user</c>), each with the
+    /// built-in role of the same kind as its base role. <c>maxValidityDays</c> defaults to 0 (no
+    /// ceiling) and <c>validityCeilingBehavior</c> to <c>Shorten</c>. With <c>pqcOnly</c> true the
+    /// space is in PQC Only mode from its creation; no impact preview is asked, since the space is
+    /// empty, and <c>PqcOnlyTurnedOn</c> is audited besides <c>SpaceCreated</c>. The answer is 201
+    /// with the new space.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The new space.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
     [RequireStepUp(StepUpOps.CreateSpace)]
@@ -257,11 +282,36 @@ public partial class AdminSpaceController(
     }
 
     /// <summary>
-    /// Updates a space's name, description, validity ceiling or ceremony policy (space quotas were removed in 0.4.0).
-    /// Disabling RequireKeyCeremony (true to false) requires step-up MFA verification
-    /// to prevent accidental or malicious removal of ceremony protections. A change that needs a
-    /// policy-change ceremony nobody else could approve is refused with 409 before anything is saved.
+    /// Changes a space's name, slug, description, validity ceiling, enabled state or key-ceremony
+    /// policy.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Only the fields sent change. A name or slug another space has is 409, a name empty or only
+    /// spaces is 400 (the name is stored trimmed), the slug <c>system</c> is 400, and a negative <c>maxValidityDays</c> is 400. Changing
+    /// <c>isEnabled</c> needs a step-up for <c>enable-space</c> or <c>disable-space</c> in the
+    /// <c>X-MFA-Token</c> header: 403 with <c>requiresStepUp</c> otherwise. A space that does not
+    /// exist is 404. While a space is disabled its CAs follow the rule for a disabled CA: "A disabled CA stops issuing, but continues responding and revoking through the protocols it has enabled."
+    /// They issue nothing and the anonymous downloads of their certificates are refused.
+    /// </para>
+    /// <para>
+    /// A change to <c>requireKeyCeremony</c> or <c>ceremonyRequiredApprovals</c> (stored as at
+    /// least 1) applies at once only for a system super-administrator, and turning
+    /// <c>requireKeyCeremony</c> off then needs a step-up for <c>disable-ceremony-requirement</c>
+    /// (403 otherwise). Anyone else's change opens a policy-change ceremony for the space: the
+    /// other fields are saved, and the answer is 202 with <c>ceremonyId</c>, <c>message</c> and
+    /// <c>space</c>, which still shows the current ceremony policy. Such a change is refused with
+    /// 409 before anything is saved when nobody else could approve the ceremony, and 409 when one is
+    /// already pending for the space.
+    /// </para>
+    /// <para>
+    /// Audited as <c>SpaceUpdated</c>. The answer is the space's fields as the list gives them,
+    /// without the counts and PQC Only state.
+    /// </para>
+    /// </remarks>
+    /// <param name="id">The space's id.</param>
+    /// <param name="request">The fields to change.</param>
+    /// <param name="mfaToken">The step-up token, when the change needs one.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id:guid}")]
     public async Task<IActionResult> Update(
@@ -284,7 +334,7 @@ public partial class AdminSpaceController(
             if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, op))
                 return StatusCode(403, new
                 {
-                    error = "MFA re-verification required to change a space's enabled state. Call /api/v1/auth/mfa/verify-stepup first.",
+                    error = "MFA re-verification required to change a space's enabled state. " + ModularCA.API.Filters.StepUpRefusal.Instruction,
                     requiresStepUp = true
                 });
         }
@@ -327,11 +377,13 @@ public partial class AdminSpaceController(
                     _cache, HttpContext, mfaToken, StepUpOps.DisableCeremonyRequirement))
                 return StatusCode(403, new
                 {
-                    error = "MFA re-verification required to disable key ceremony requirement. Call /api/v1/auth/mfa/verify-stepup first.",
+                    error = "MFA re-verification required to disable key ceremony requirement. " + ModularCA.API.Filters.StepUpRefusal.Instruction,
                     requiresStepUp = true
                 });
         }
 
+        if (RequestText.BlankError(request.Name, "name") is string blankName)
+            return BadRequest(new { error = blankName });
         if (request.Name != null)
         {
             var nameExists = await _db.Spaces.AnyAsync(t => t.Name == request.Name.Trim() && t.Id != id);
@@ -464,15 +516,39 @@ public partial class AdminSpaceController(
     }
 
     /// <summary>
-    /// Combined, atomic update of a space's editable settings as a single sub-resource:
-    /// the validity ceiling, per-CA issuance quotas, and the space + per-CA controlled-user approval
-    /// quorums. Backs the space detail page's unified Save. Because any of these fields is considered
-    /// sensitive, the whole save is gated by ONE step-up MFA token (<see cref="StepUpOps.UpdateSpaceSettings"/>),
-    /// so editing several fields prompts the operator exactly once. A key-ceremony downgrade by a
-    /// non-system-super caller is still routed through a space policy-change ceremony (202), mirroring
-    /// <see cref="Update"/>, and refused with 409 before anything is saved when nobody else could
-    /// approve that ceremony. PUT replaces the settings representation with the supplied desired state.
+    /// Saves a space's settings page in one request, with one step-up.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Covers the description, the validity ceiling (<c>maxValidityDays</c>, 0 for none, and
+    /// <c>validityCeilingBehavior</c>), the key-ceremony policy (<c>requireKeyCeremony</c>,
+    /// <c>ceremonyRequiredApprovals</c>), the issuance quotas of the space's CAs, and the user
+    /// quorums of the space and its CAs. One <c>update-space-settings</c> step-up covers it all.
+    /// Fields left out or null are not changed. The user quorums are written only when
+    /// <c>applyUserQuorums</c> is true, and then <c>userQuorum</c> null clears the space's value.
+    /// </para>
+    /// <para>
+    /// A quorum below 1, or a CA quorum above the space's new effective value, is 400; entries of
+    /// <c>caQuorums</c> for CAs outside the space are ignored. Each <c>caQuotas</c> entry names a
+    /// CA's Administrator group (404 when it does not exist, 400 for another kind of group), and its
+    /// limits must be 0 (unlimited) or more (400). A negative <c>maxValidityDays</c> is 400. A space
+    /// that does not exist is 404.
+    /// </para>
+    /// <para>
+    /// A change to the key-ceremony policy or to a user quorum applies at once only for a system
+    /// super-administrator. Anyone else's opens one policy-change ceremony for the space with all of
+    /// those changes: the other settings are saved, and the answer is 202 with <c>ceremonyId</c>,
+    /// <c>message</c> and <c>settings</c>. Such a save is refused with 409 before anything is saved
+    /// when nobody else could approve the ceremony, and 409 when one is already pending for the
+    /// space.
+    /// </para>
+    /// <para>
+    /// Audited as <c>SpaceUpdated</c>. The answer is <c>id</c>, <c>name</c>, <c>description</c>,
+    /// <c>requireKeyCeremony</c>, <c>ceremonyRequiredApprovals</c> and <c>userQuorum</c>.
+    /// </para>
+    /// </remarks>
+    /// <param name="id">The space's id.</param>
+    /// <param name="request">The settings.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id:guid}/settings")]
     [RequireStepUp(StepUpOps.UpdateSpaceSettings, "id")]
@@ -676,9 +752,23 @@ public partial class AdminSpaceController(
     };
 
     /// <summary>
-    /// Disables a space (soft delete). The space and its CAs remain in the database
-    /// but are marked as disabled. Does not delete any data. Requires step-up MFA.
+    /// Disables a space, keeping it, its CAs and their data.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Its CAs follow the rule for a disabled CA: "A disabled CA stops issuing, but continues responding and revoking through the protocols it has enabled." While the
+    /// space is disabled its CAs issue nothing and the anonymous downloads of their certificates
+    /// are refused; they still take revocation requests and answer about what exists through the
+    /// protocols switched on for them, their CRLs are still signed and served, and they answer OCSP
+    /// while their OCSP is on. To stop OCSP answers, switch OCSP off for the CA or revoke its
+    /// certificate. All of it serves again once the space is enabled (<c>PUT</c> with
+    /// <c>isEnabled: true</c>). Needs a step-up for <c>disable-space</c> in the <c>X-MFA-Token</c> header (403 with
+    /// <c>requiresStepUp</c> otherwise); 404 for an unknown space, 400 for one already disabled.
+    /// Audited as <c>SpaceDisabled</c>.
+    /// </para>
+    /// </remarks>
+    /// <param name="id">The space's id.</param>
+    /// <param name="mfaToken">The step-up token for <c>disable-space</c>.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpDelete("{id:guid}")]
     public async Task<IActionResult> Disable(
@@ -699,7 +789,7 @@ public partial class AdminSpaceController(
                 _cache, HttpContext, mfaToken, StepUpOps.DisableSpace))
             return StatusCode(403, new
             {
-                error = "MFA re-verification required to disable a space. Call /api/v1/auth/mfa/verify-stepup first.",
+                error = "MFA re-verification required to disable a space. " + ModularCA.API.Filters.StepUpRefusal.Instruction,
                 requiresStepUp = true
             });
 
@@ -755,17 +845,16 @@ public class CreateSpaceRequest
 
     /// <summary>
     /// Longest validity, in days, a leaf certificate issued by this space's CAs may carry.
-    /// 0 = unlimited. Exceeding it shortens the certificate and raises MCA-ISS-004 rather than
-    /// refusing issuance; see SpaceEntity.MaxValidityDays.
+    /// 0 = unlimited. What happens to a request above it is <c>validityCeilingBehavior</c>.
     /// </summary>
     public int? MaxValidityDays { get; set; }
 
     /// <summary>
-    /// What to do when a request exceeds <see cref="MaxValidityDays"/>: <c>Shorten</c> (the
-    /// default, and the behaviour the ceiling shipped with) or <c>Refuse</c>. Refuse governs
-    /// interactive and admin issuance only — ACME, EST, SCEP, CMP and the renewal jobs always
-    /// shorten, because the enrolling client can neither see the space ceiling nor change its
-    /// own request. See SpaceEntity.ValidityCeilingBehavior.
+    /// What to do when a request exceeds <c>maxValidityDays</c>: <c>Shorten</c> (the default:
+    /// the certificate is issued shorter, with warning <c>MCA-ISS-004</c>) or <c>Refuse</c>.
+    /// Refuse governs interactive and administrator issuance only: ACME, EST, SCEP, CMP and the
+    /// renewal jobs always shorten, because the enrolling client can neither see the space ceiling
+    /// nor change its own request.
     /// </summary>
     public ValidityCeilingBehavior? ValidityCeilingBehavior { get; set; }
 
@@ -793,39 +882,37 @@ public class UpdateSpaceRequest
 
     /// <summary>
     /// Longest validity, in days, a leaf certificate issued by this space's CAs may carry.
-    /// 0 = unlimited. Exceeding it shortens the certificate and raises MCA-ISS-004 rather than
-    /// refusing issuance; see SpaceEntity.MaxValidityDays.
+    /// 0 = unlimited. What happens to a request above it is <c>validityCeilingBehavior</c>.
     /// </summary>
     public int? MaxValidityDays { get; set; }
 
     /// <summary>
-    /// What to do when a request exceeds <see cref="MaxValidityDays"/>: <c>Shorten</c> (the
-    /// default, and the behaviour the ceiling shipped with) or <c>Refuse</c>. Refuse governs
-    /// interactive and admin issuance only — ACME, EST, SCEP, CMP and the renewal jobs always
-    /// shorten, because the enrolling client can neither see the space ceiling nor change its
-    /// own request. See SpaceEntity.ValidityCeilingBehavior.
+    /// What to do when a request exceeds <c>maxValidityDays</c>: <c>Shorten</c> (the default:
+    /// the certificate is issued shorter, with warning <c>MCA-ISS-004</c>) or <c>Refuse</c>.
+    /// Refuse governs interactive and administrator issuance only: ACME, EST, SCEP, CMP and the
+    /// renewal jobs always shorten, because the enrolling client can neither see the space ceiling
+    /// nor change its own request.
     /// </summary>
     public ValidityCeilingBehavior? ValidityCeilingBehavior { get; set; }
 
     /// <summary>Enable or disable the space. Used to re-enable a previously disabled space.</summary>
     public bool? IsEnabled { get; set; }
 
-    /// <summary>Whether CA creation in this space requires a key ceremony approval workflow.</summary>
+    /// <summary>Whether creating a CA in this space requires a key ceremony.</summary>
     public bool? RequireKeyCeremony { get; set; }
 
     /// <summary>
-    /// Number of approvals required for key ceremonies in this space. Values are clamped
-    /// to a minimum of 1 at write time (<c>Math.Max(1, value)</c>). The initiator is never
-    /// counted toward this total, so a value of 1 still requires one approver other than
-    /// the person who started the ceremony.
+    /// Number of approvals required for key ceremonies in this space, stored as at least 1. The
+    /// initiator is never counted toward this total, so a value of 1 still requires one approver
+    /// other than the person who started the ceremony.
     /// </summary>
     public int? CeremonyRequiredApprovals { get; set; }
 }
 
 /// <summary>
-/// Request body for the combined space-settings sub-resource (<c>PUT spaces/{id}/settings</c>).
-/// Carries the full desired state the space detail page edits in one Save: ceilings, key-ceremony
-/// policy, per-CA issuance quotas, and space/CA user-approval quorums.
+/// Request body for saving a space's settings page (<c>PUT /api/v1/admin/spaces/{id}/settings</c>):
+/// the validity ceiling, the key-ceremony policy, the issuance quotas of its CAs, and the user
+/// quorums of the space and its CAs.
 /// </summary>
 public class UpdateSpaceSettingsRequest
 {
@@ -834,18 +921,16 @@ public class UpdateSpaceSettingsRequest
 
     /// <summary>
     /// Longest validity, in days, a leaf certificate issued by this space's CAs may carry.
-    /// 0 = unlimited. Absent from this request type until now, which meant the space detail
-    /// page's Save posted the field and the server dropped it — see the apply block in
-    /// <c>UpdateSettings</c>.
+    /// 0 = unlimited. What happens to a request above it is <c>validityCeilingBehavior</c>.
     /// </summary>
     public int? MaxValidityDays { get; set; }
 
     /// <summary>
-    /// What to do when a request exceeds <see cref="MaxValidityDays"/>: <c>Shorten</c> (the
-    /// default, and the behaviour the ceiling shipped with) or <c>Refuse</c>. Refuse governs
-    /// interactive and admin issuance only — ACME, EST, SCEP, CMP and the renewal jobs always
-    /// shorten, because the enrolling client can neither see the space ceiling nor change its
-    /// own request. See SpaceEntity.ValidityCeilingBehavior.
+    /// What to do when a request exceeds <c>maxValidityDays</c>: <c>Shorten</c> (the default:
+    /// the certificate is issued shorter, with warning <c>MCA-ISS-004</c>) or <c>Refuse</c>.
+    /// Refuse governs interactive and administrator issuance only: ACME, EST, SCEP, CMP and the
+    /// renewal jobs always shorten, because the enrolling client can neither see the space ceiling
+    /// nor change its own request.
     /// </summary>
     public ValidityCeilingBehavior? ValidityCeilingBehavior { get; set; }
 
@@ -856,23 +941,23 @@ public class UpdateSpaceSettingsRequest
     public int? CeremonyRequiredApprovals { get; set; }
 
     /// <summary>
-    /// When true, the space + per-CA user-approval quorum overrides are applied (clearing the
-    /// space override when <see cref="UserQuorum"/> is null). When false they are left untouched —
-    /// so a client that couldn't load the quorum tree never accidentally clears it.
+    /// When true, the user quorums of the space and its CAs are written (clearing the space's
+    /// value when <c>userQuorum</c> is null). When false they are left untouched, so a client that
+    /// could not load the quorums never clears them by accident.
     /// </summary>
     public bool ApplyUserQuorums { get; set; }
 
-    /// <summary>Space user-approval quorum override; null = inherit the System quorum.</summary>
+    /// <summary>The space's user quorum; null clears it, so that the effective value is 1.</summary>
     public int? UserQuorum { get; set; }
 
-    /// <summary>Per-CA user-approval quorum overrides for this space's CAs.</summary>
+    /// <summary>The user quorums of this space's CAs.</summary>
     public List<CaQuorumItem> CaQuorums { get; set; } = new();
 
-    /// <summary>Per-CA issuance quota updates, keyed by the CA admin group id.</summary>
+    /// <summary>Issuance quotas of this space's CAs, each set on a CA's Administrator group.</summary>
     public List<CaQuotaItem> CaQuotas { get; set; } = new();
 }
 
-/// <summary>A per-CA user-approval quorum override; null <see cref="Quorum"/> inherits the space.</summary>
+/// <summary>One CA's user quorum; a null <c>quorum</c> takes the space's.</summary>
 public class CaQuorumItem
 {
     /// <summary>The certificate authority id.</summary>
@@ -882,15 +967,15 @@ public class CaQuorumItem
     public int? Quorum { get; set; }
 }
 
-/// <summary>A per-CA issuance quota update, addressed by the CA admin group id.</summary>
+/// <summary>One CA's issuance quota, addressed by the CA's Administrator group.</summary>
 public class CaQuotaItem
 {
-    /// <summary>The CA admin group id the quota is configured on.</summary>
+    /// <summary>The id of the CA's Administrator group, which holds the quota.</summary>
     public Guid GroupId { get; set; }
 
     /// <summary>Maximum active certificates. 0 = unlimited.</summary>
     public int MaxCertificates { get; set; }
 
-    /// <summary>Maximum pending CSRs. 0 = unlimited.</summary>
+    /// <summary>A limit on pending certificate requests, stored and shown but not enforced: nothing refuses a request over it. 0 = none.</summary>
     public int MaxPendingRequests { get; set; }
 }

@@ -385,6 +385,7 @@ check "manual: an unknown option is a usage error" 'printf "%s" "$OUT" | grep -q
     cmp 1.2.0 1.1.9 1; cmp 1.10.0 1.9.0 1; cmp 1.0.0 1.0.0 0; cmp 1.0.0 1.0.0-rc.1 1
     cmp 1.0.0-rc.1 1.0.0 -1; cmp 1.0.0-alpha 1.0.0-alpha.1 -1; cmp 1.0.0-alpha.1 1.0.0-alpha.beta -1
     cmp 1.0.0-beta.2 1.0.0-beta.11 -1; cmp 1.0.0-rc.1 1.0.0-beta 1; cmp 0.4.7-dev.1.4 0.4.7-dev.1.10 -1
+    cmp 0.5.0-dev.1.1 0.4.7-dev.1.16 1; cmp 0.5.0-dev.1.1 0.4.5 1; cmp 0.5.0 0.4.7-dev.1.16 1
     for v in 01.0.0 1.0 1.0.0-01 1.0.0- 1.0.0+x a.b.c "1.0.0 "; do valid_version "$v" && echo "accepted $v"; done
     for v in 0.4.8 0.4.8-rc.1 10.20.30-dev.1.4; do valid_version "$v" || echo "refused $v"; done
 ) > "$WORK/order" 2>&1

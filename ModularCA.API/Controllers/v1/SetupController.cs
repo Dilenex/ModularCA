@@ -62,8 +62,8 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
     /// The network check is not the control that matters. Every caller, loopback included, must
     /// also present the one-time setup token below, which exists only on the server console.
     /// </para>
-    /// Also validates the one-time setup token from the <c>X-Setup-Token</c> header when
-    /// a token has been configured (i.e., the server is running in setup mode).
+    /// Also validates the one-time setup token from the <c>X-Setup-Token</c> header, and refuses
+    /// every caller when no token was minted at startup.
     /// </summary>
     private IActionResult? RejectNonLocalRequest()
     {
@@ -117,11 +117,15 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
         return StatusCode(403, new { error = message });
     }
 
+    /// <summary>The refusal on an instance that minted no setup token at startup.</summary>
+    private const string NoSetupTokenError =
+        "Setup is not available on this instance. To re-run setup, restart the service and use the setup token printed on its console.";
+
     /// <summary>
     /// KC-11: Validates the one-time setup token from the <c>X-Setup-Token</c> header.
     /// Returns a 403 result when the token is missing or invalid, 403 with an
-    /// "expired" message once the TTL has elapsed, or null when valid. Skips
-    /// validation when no token has been configured (non-setup mode).
+    /// "expired" message once the TTL has elapsed, or null when valid. An instance that minted
+    /// no token at startup refuses with 403 too.
     /// <para>
     /// Delegates to <see cref="Startup.SetupTokenHolder.ValidateToken"/> so the
     /// compare runs in constant time over UTF-8 bytes and the 30-minute TTL is
@@ -153,11 +157,7 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
                 Log.Warning(
                     "Setup wizard: {Path} called from {CallerIp} on an instance that has no setup token; refusing.",
                     HttpContext.Request.Path, HttpContext.Connection.RemoteIpAddress);
-                return StatusCode(403, new
-                {
-                    error = "Setup is not available on this instance. To re-run setup, restart the "
-                          + "service and use the setup token printed on its console."
-                });
+                return StatusCode(403, new { error = NoSetupTokenError });
 
             case Startup.SetupTokenHolder.ValidationResult.Missing:
                 Log.Warning(
@@ -214,18 +214,29 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
     }
 
     /// <summary>
-    /// KC-11: Validates the one-time setup token provided in the <c>X-Setup-Token</c> header.
-    /// The setup UI calls this endpoint to verify the operator's token before proceeding with
-    /// the wizard. Returns 200 with <c>valid=true</c> on success, 403 if the token is missing,
-    /// incorrect, or expired, and 404 if the system is already configured.
-    /// <para>
-    /// Hardening: comparison is constant-time (see <see cref="Startup.SetupTokenHolder.ValidateToken"/>),
-    /// the token carries a 30-minute TTL enforced here, and this path is enrolled in
-    /// <see cref="Middleware.LoginRateLimitMiddleware"/> so brute-force attempts are
-    /// capped per IP. Both successful and failed validations are emitted to the audit
-    /// log (the token value itself is never written).
-    /// </para>
+    /// Checks the setup token the operator entered in the first-run wizard.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The wizard's first step. The server prints a one-time setup token on its console when it
+    /// starts in setup mode; the operator copies it into the wizard, which sends it in the
+    /// <c>X-Setup-Token</c> header here and on every later setup call. The token is good for 30
+    /// minutes from startup; restarting the server makes a new one.
+    /// </para>
+    /// <para>
+    /// Answers 200 with <c>valid</c> true for the right token, and 403 with <c>valid</c> false and
+    /// <c>error</c> when it is missing, wrong or expired. An instance that minted no token at
+    /// startup (one that found nothing to set up then) answers 403 with <c>valid</c> false whatever
+    /// is sent, as every other setup call refuses there; restarting the service mints one when
+    /// setup is needed. Each check is written to the server log with the caller's address, never the
+    /// token. At most 10 attempts per address in 5 minutes, then 429.
+    /// </para>
+    /// <para>
+    /// Reachable only from the server itself or a private network (only from the server itself when
+    /// it was started with <c>--setup-loopback-only</c>): 403 from anywhere else. 404 once setup has
+    /// finished and the instance is configured.
+    /// </para>
+    /// </remarks>
     [HttpGet("validate-token")]
     public IActionResult ValidateToken()
     {
@@ -251,10 +262,11 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
         switch (result)
         {
             case Startup.SetupTokenHolder.ValidationResult.NotInSetupMode:
-                Log.Information(
-                    "Setup wizard: validate-token called from {CallerIp} — no token configured, allowing.",
+                // No token was minted at startup, so every other setup call refuses; so does this one.
+                Log.Warning(
+                    "Setup wizard: validate-token called from {CallerIp} on an instance that has no setup token; refusing.",
                     remoteIp);
-                return Ok(new { valid = true, message = "No setup token required." });
+                return StatusCode(403, new { valid = false, error = NoSetupTokenError });
 
             case Startup.SetupTokenHolder.ValidationResult.Valid:
                 Log.Information(
@@ -284,16 +296,27 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
     }
 
     /// <summary>
-    /// Returns the current setup status. The body is intentionally
-    /// minimal — we no longer leak <c>databaseConnected</c> / <c>needsDbConfig</c> to the
-    /// unauthenticated caller because the presence or absence of those fields let an
-    /// external scanner fingerprint a mid-setup install. The wizard's local SPA still needs
-    /// to know whether to route the operator to the DB-creds step or the bootstrap step, so
-    /// we surface a single coarse <c>step</c> enum value; everything else (host/port/user
-    /// shape, error reason) is logged server-side via Serilog.
-    /// When <c>staleDb=true</c>, the wizard should surface the recovery flow that calls
-    /// <c>POST /api/v1/setup/database/drop</c>.
+    /// Returns which step of the first-run wizard the instance is at.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The wizard calls this when it opens, before the operator has entered the setup token, so it
+    /// needs none. The answer has <c>configured</c> (always false here), <c>step</c>, and the
+    /// fields <c>databaseConnected</c>, <c>needsDbConfig</c> and <c>staleDb</c> that
+    /// <c>step</c> is made from. <c>step</c> is <c>database</c> until the database administrator
+    /// credentials are saved (<c>databaseConnected</c> true means they are saved, not that a
+    /// connection was made; <c>needsDbConfig</c> is its opposite), then
+    /// <c>stale-db-recovery</c> when the application database still holds CAs of an earlier
+    /// installation while this one has no configuration file (<c>staleDb</c> true; the
+    /// recovery is <c>POST /api/v1/setup/database/drop</c>), and otherwise <c>bootstrap</c>, the
+    /// step that creates the CAs and the administrator.
+    /// </para>
+    /// <para>
+    /// Reachable only from the server itself or a private network (only from the server itself when
+    /// it was started with <c>--setup-loopback-only</c>): 403 from anywhere else. 404 once setup has
+    /// finished and the instance is configured.
+    /// </para>
+    /// </remarks>
     [HttpGet("status")]
     public IActionResult GetStatus()
     {
@@ -345,14 +368,30 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
     }
 
     /// <summary>
-    /// Drops the application database identified in <c>config/setup-database.yaml</c>, and the
-    /// audit database only when <see cref="SetupDropDatabasesRequest.WipeAudit"/> is set, using
-    /// the stored root credentials. Used by the setup wizard's stale-state recovery flow when the
-    /// DB has CAs from a previous install but the on-disk config is fresh. Audit history is kept
-    /// by default, as across a command-line reset and bootstrap (<c>--wipe-audit</c>), and the
-    /// bootstrap that follows keeps the audit database unless told to erase it too. A request
-    /// without a body keeps it. Refuses to run once <c>config.yaml</c> exists.
+    /// Drops the application database, and on request the audit database, so the first-run wizard
+    /// can start over after an earlier installation.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The wizard's recovery step, offered when the status read answers
+    /// <c>stale-db-recovery</c>: the application database still holds CAs of an earlier
+    /// installation, and this one has no configuration yet. Drops the databases named in the
+    /// settings saved by <c>POST /api/v1/setup/database/save</c>, with the database administrator
+    /// credentials saved there. The optional body
+    /// <c>{ "wipeAudit": true }</c> drops the audit database too, erasing the earlier
+    /// installation's audit history; without it, or without a body, the audit database is kept,
+    /// as a command-line reset keeps it without <c>--wipe-audit</c>. Sessions still attached to
+    /// a database are ended so the drop can go through.
+    /// </para>
+    /// <para>
+    /// Needs the setup token in the <c>X-Setup-Token</c> header (403 when missing, wrong or
+    /// expired, and on an instance that did not start in setup mode), from the server itself or a
+    /// private network (403 otherwise). 404 once the instance is configured. 400 when no database
+    /// administrator credentials are saved. 500 when the drop fails; the cause goes to the server
+    /// log. Answers 200 with <c>dropped</c> (the databases dropped), <c>auditKept</c> and
+    /// <c>message</c>.
+    /// </para>
+    /// </remarks>
     /// <param name="request">Whether to drop the audit database as well; optional.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("database/drop")]
@@ -479,16 +518,33 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
     }
 
     /// <summary>
-    /// Tests a database connection with the provided credentials.
-    /// Returns whether the connection succeeded and if the database already exists.
-    /// Gate behind <see cref="IsConfigured"/> so that once setup has
-    /// completed, anonymous callers cannot use this endpoint as an SSRF / credential-stuffing
-    /// oracle against arbitrary PostgreSQL hosts. A middleware in the pipeline provides a
-    /// second layer of defense against forgotten per-action checks.
-    /// Connection string is built via <see cref="ModularCA.Shared.Utils.PostgresConnection"/>
-    /// with typed property assignment, host/username/port are validated before use, and the
-    /// exception message is never returned to the unauthenticated caller.
+    /// Tests the PostgreSQL administrator credentials the operator entered in the first-run
+    /// wizard, and whether the application database already exists.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The wizard's database step, before the credentials are saved. The body has the server's
+    /// <c>rootHost</c> and <c>rootPort</c>, the administrator's <c>rootUsername</c> and
+    /// <c>rootPassword</c>, <c>sslMode</c> (TLS to the server; a value that cannot be read is
+    /// taken as <c>Require</c>) and <c>appDatabase</c>, the name the application database will
+    /// have; the other fields of the save call are ignored here. The connection attempt waits at
+    /// most 5 seconds.
+    /// </para>
+    /// <para>
+    /// Answers 200 with <c>connected</c> true and <c>databaseExists</c>, or 200 with
+    /// <c>connected</c> false and a fixed <c>error</c> when the connection fails: the cause goes to
+    /// the server log only. 400 with the same fixed answer for a host that is not a DNS name or an
+    /// IP address, a port outside 1 to 65535, or a user name other than 1 to 64 letters, digits,
+    /// dots, hyphens and underscores.
+    /// </para>
+    /// <para>
+    /// Needs the setup token in the <c>X-Setup-Token</c> header (403 when missing, wrong or
+    /// expired, and on an instance that did not start in setup mode), from the server itself or a
+    /// private network (403 otherwise). 404 once the instance is configured, so nobody can probe
+    /// database servers through a configured instance. At most 5 attempts per address in 5
+    /// minutes, then 429.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("database/test")]
     public IActionResult TestDatabaseConnection([FromBody] SetupDatabase dbConfig)
@@ -552,13 +608,30 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
     }
 
     /// <summary>
-    /// Returns available algorithms, key sizes, and default values for the setup wizard UI,
-    /// and which root key algorithms this host cannot check a chain of.
-    /// The default SAN list is pre-populated from the host's own DNS name
-    /// plus the incoming <c>Host</c> header so the issued Web TLS certificate matches the
-    /// address the operator used to reach the wizard. Defaults remain merge-only — any
-    /// entry the operator removes in the SPA is honored by <see cref="Initialize"/>.
+    /// Returns the choices and starting values the first-run wizard offers.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The answer has <c>algorithms</c>, <c>keySizes</c> and <c>signatureAlgorithms</c> (the lists
+    /// the profiles setup creates start with); <c>defaultRootCa</c> (RSA 4096, 10 years);
+    /// <c>defaultFeatures</c> (CRL and OCSP on, the enrollment protocols off);
+    /// <c>defaultWebTlsCertificate</c>, the console's own TLS certificate; and
+    /// <c>unverifiableChainAlgorithms</c>, which of Ed25519 and Ed448, as a root key, would give
+    /// chains this host cannot check.
+    /// </para>
+    /// <para>
+    /// The TLS certificate's SANs start with <c>localhost</c> and <c>127.0.0.1</c>, and add the
+    /// server's own host name and the address the operator opened the wizard at (as
+    /// <c>IP:</c> for an address, <c>DNS:</c> for a name), so the certificate matches it; its
+    /// common name becomes the first of those DNS names other than <c>localhost</c>. The operator
+    /// may remove any of them: setup uses the list it is sent.
+    /// </para>
+    /// <para>
+    /// Needs the setup token in the <c>X-Setup-Token</c> header (403 when missing, wrong or
+    /// expired, and on an instance that did not start in setup mode), from the server itself or a
+    /// private network (403 otherwise). 404 once the instance is configured.
+    /// </para>
+    /// </remarks>
     [HttpGet("defaults")]
     public IActionResult GetDefaults()
     {
@@ -634,15 +707,32 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
     }
 
     /// <summary>
-    /// Saves database credentials to setup-database.yaml and restarts the application
-    /// so the DI-registered DbContext picks up the correct connection string.
-    /// The setup UI should call this first, wait for the app to come back, then call /initialize.
-    /// Refuses to run if any CA already exists in the DB, even in the
-    /// tiny window between a successful <see cref="Initialize"/> call and Kestrel closing
-    /// the listener. Prevents an attacker from re-writing <c>setup-database.yaml</c> during
-    /// graceful shutdown and triggering a second bootstrap against attacker-supplied root
-    /// credentials.
+    /// Saves the database settings the operator entered in the first-run wizard, and restarts the
+    /// server so it uses them.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The wizard's database step, after the test call. The body has <c>rootHost</c>,
+    /// <c>rootPort</c>, <c>rootUsername</c> and <c>rootPassword</c> (a PostgreSQL administrator
+    /// that setup uses to create the databases and their accounts), <c>sslMode</c> (a value that
+    /// cannot be read is saved as <c>Require</c>), <c>appDatabase</c> and <c>appUsername</c>,
+    /// and <c>auditDatabase</c> and <c>auditUsername</c>. The settings are written to the server's
+    /// setup settings file, readable by the server's own account only where the platform allows
+    /// it (on Windows the server log asks the operator to restrict it).
+    /// </para>
+    /// <para>
+    /// Answers 200 with <c>restarting</c> true and a message, then stops the server once the answer
+    /// is sent, for its service manager to start it again; the wizard waits for it to come back and
+    /// goes on with <c>POST /api/v1/setup/initialize</c>. 400 when <c>rootPassword</c> is empty.
+    /// </para>
+    /// <para>
+    /// Needs the setup token in the <c>X-Setup-Token</c> header (403 when missing, wrong or
+    /// expired, and on an instance that did not start in setup mode), from the server itself or a
+    /// private network (403 otherwise). 404 once the instance is configured, and also as soon as
+    /// the database holds a CA, so the settings cannot be rewritten while a finished setup shuts
+    /// down. At most 3 attempts per address in 10 minutes, then 429.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("database/save")]
     public IActionResult SaveDatabaseCredentials([FromBody] SetupDatabase dbConfig)
@@ -750,25 +840,56 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
     }
 
     /// <summary>
-    /// Accepts the full setup configuration, runs the bootstrap procedure, and returns
-    /// the generated admin credentials. Invalidates the setup middleware cache on success.
-    /// The method body is serialized behind a process-wide
-    /// <see cref="SemaphoreSlim"/> and wraps the bootstrap in a MySQL <c>GET_LOCK</c>
-    /// advisory lock so two concurrent callers (including multi-instance deployments
-    /// behind a load balancer) cannot both race <c>BootstrapService.RunFromSetupRequest</c>.
-    /// A Web TLS SAN other than DNS or IP is refused with 400 before any setup work
-    /// (<c>BootstrapCertCreator.EnsureWebTlsSansSupported</c>), as is a request that does not
-    /// answer <c>admin.multipleAdministrators</c>: false starts key ceremonies off for the
-    /// instance and the first space and allows self-approval, true starts ceremonies on and
-    /// self-approval off. With <c>pqcOnly</c> true, what PQC Only refuses (an explicit classical
-    /// default key family, a root key that is not post-quantum, a Web TLS key that is neither
-    /// post-quantum nor RSA or ECDSA, SCEP or MSAE turned on) is refused with 400 and its
-    /// <c>MCA-POL</c> code before any setup work, and a root key left out is ML-DSA-65
-    /// (<see cref="ModularCA.Bootstrap.PqcOnlySetup.PrepareSetupRequest"/>). An empty
-    /// <c>issuingCa</c> section, a root CA name with a comma, and an Issuing CA
-    /// setup could not make (<see cref="ModularCA.Bootstrap.BootstrapIssuingCa.EnsureUsable"/>) are
-    /// refused with 400 before any setup work too; the Issuing CA's name is logged.
+    /// Runs the first-run setup: creates the databases, the root CA, the Issuing CA and the first
+    /// administrator, then restarts the server into normal operation.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The wizard's last step. The body has the sections <c>organization</c> (<c>name</c>, the
+    /// first space, required), <c>rootCa</c> (<c>commonName</c> required, the subject, key
+    /// algorithm and size, validity in years), <c>issuingCa</c> (whether to make one under the
+    /// root, its name, key and validity; left out, it is made with its defaults), <c>admin</c>
+    /// (<c>username</c>, <c>password</c>, <c>email</c>, and <c>multipleAdministrators</c>,
+    /// required), <c>features</c> (CRL, OCSP and the enrollment protocols to switch on),
+    /// <c>webTlsCertificate</c> (the console's own TLS certificate), <c>database</c>,
+    /// <c>security</c>, <c>network</c>, and <c>pqcOnly</c>. With no database administrator
+    /// password in <c>database</c>, the settings saved by
+    /// <c>POST /api/v1/setup/database/save</c> are used, all of them.
+    /// </para>
+    /// <para>
+    /// <c>admin.multipleAdministrators</c> false starts key ceremonies off for the instance and the
+    /// first space and lets an administrator approve their own requests; true starts ceremonies on
+    /// and self-approval off. <c>pqcOnly</c> true starts the instance in PQC Only mode: an explicit
+    /// classical default key family, a root key that is not post-quantum, a TLS key that is neither
+    /// post-quantum nor RSA or ECDSA, and SCEP or MSAE switched on are refused, and a root key left
+    /// out is ML-DSA-65.
+    /// </para>
+    /// <para>
+    /// Refused with 400 before anything is created: a missing organization name, root CA common
+    /// name or <c>admin.multipleAdministrators</c>; a root CA name or label the system signing CA
+    /// already has; a root CA name with a comma; a section sent as null; an RSA root key under 3072
+    /// bits; an Issuing CA setup could not make; what PQC Only refuses (with its <c>MCA-POL</c>
+    /// code); an administrator password the default password policy refuses; a TLS SAN other than
+    /// <c>DNS:</c> or <c>IP:</c>, an unusable TLS subject, or a SAN list none of whose entries
+    /// matches the address the operator opened the wizard at; and no database administrator
+    /// password, given or saved.
+    /// </para>
+    /// <para>
+    /// Answers 200 with <c>success</c>, <c>message</c>, <c>adminUsername</c>,
+    /// <c>rootCaName</c>, <c>rootCaLabel</c>, <c>rootCaSha256Fingerprint</c>,
+    /// <c>issuingCaName</c> and <c>warnings</c>; <c>adminPassword</c> is always null. The setup
+    /// endpoints close at once, and the server stops once the answer is sent, for its service
+    /// manager to start it again configured. 500 with <c>success</c> false and a message carrying a
+    /// correlation id when setup fails; the details go to the server log. 409 while another setup
+    /// runs, on this server or on another one sharing the database server.
+    /// </para>
+    /// <para>
+    /// Needs the setup token in the <c>X-Setup-Token</c> header (403 when missing, wrong or
+    /// expired, and on an instance that did not start in setup mode), from the server itself or a
+    /// private network (403 otherwise). 404 once the instance is configured. At most 3 attempts
+    /// per address in 10 minutes, then 429.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("initialize")]
     public IActionResult Initialize([FromBody] SetupRequest request)

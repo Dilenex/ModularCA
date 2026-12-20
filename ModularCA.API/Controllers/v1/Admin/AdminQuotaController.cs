@@ -30,7 +30,7 @@ public class AdminQuotaController(
     /// <summary>
     /// Returns quota usage summaries for all enabled CAs, including issued counts,
     /// remaining capacity, and warning/exceeded status.
-    /// The caller sees the CAs inside their <see cref="SpaceFence"/>; an instance-wide caller sees all.
+    /// The caller sees the CAs inside their space fence; an instance-wide caller sees all.
     /// </summary>
     [HttpGet]
     public async Task<IActionResult> GetAllQuotas()
@@ -191,11 +191,24 @@ public class AdminQuotaController(
     }
 
     /// <summary>
-    /// Updates certificate quota limits on a CA group. Only a CA's Administrator-template group
-    /// takes them (400 otherwise); saving clears limits left on the CA's Operator-template group
-    /// before 0.4.7 (<see cref="ModularCA.Core.Services.QuotaLimits"/>). Use 0 to indicate unlimited.
+    /// Sets a CA's issuance quota on its Administrator group.
     /// </summary>
-    /// <param name="groupId">The CA group ID to update.</param>
+    /// <remarks>
+    /// <para>
+    /// <c>maxCertificates</c> caps the CA's active certificates. <c>maxPendingRequests</c> is a limit
+    /// on its pending certificate requests that is stored and shown but not enforced: nothing
+    /// refuses a request over it. 0 is unlimited, and a negative value is 400. Only a CA's
+    /// Administrator group takes a quota (400 for any other group); a group that does not exist is
+    /// 404.
+    /// </para>
+    /// <para>
+    /// Saving also clears any limits an older release left on the CA's Operator group, which
+    /// otherwise still apply while the Administrator group sets none. Audited as
+    /// <c>QuotaUpdated</c> with the old and new values. The answer is the group's <c>id</c>,
+    /// <c>name</c>, <c>maxCertificates</c> and <c>maxPendingRequests</c>.
+    /// </para>
+    /// </remarks>
+    /// <param name="groupId">The CA's Administrator group.</param>
     /// <param name="request">The new quota limits.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{groupId:guid}")]
@@ -257,6 +270,6 @@ public class UpdateQuotaRequest
     /// <summary>Maximum certificates that can be issued. 0 = unlimited.</summary>
     public int MaxCertificates { get; set; }
 
-    /// <summary>Maximum pending CSRs allowed. 0 = unlimited.</summary>
+    /// <summary>A limit on pending certificate requests, stored and shown but not enforced: nothing refuses a request over it. 0 = none.</summary>
     public int MaxPendingRequests { get; set; }
 }

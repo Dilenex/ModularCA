@@ -27,8 +27,7 @@ public class AdminLdapController(
     ILdapGroupSyncService syncService,
     SystemConfig config,
     IAuditService audit,
-    ICurrentUserService currentUser,
-    EnvVarConfigOverlay envOverlay) : ControllerBase
+    ICurrentUserService currentUser) : ControllerBase
 {
     /// <summary>
     /// Triggers a full LDAP group sync for all active users.
@@ -101,14 +100,40 @@ public class AdminLdapController(
     }
 
     /// <summary>
-    /// Updates LDAP group-to-role mapping configuration. Requires step-up MFA (the same
-    /// <see cref="StepUpOps.UpdateConfig"/> token as the LDAP config save). Mappings that target a
-    /// system or privilege-controlled group are rejected with 400 unless already stored unchanged.
-    /// Changing the group search base, filter or mappings is super-only (403 otherwise), as on the
-    /// LDAP config save; others may toggle GroupSyncEnabled and AutoProvisionUsers. A save by a super
-    /// rewrites mapping targets still naming a space group by its pre-0.4.0 <c>org-</c> name.
-    /// A field left null keeps its value. <c>AutoProvisionUsers</c> is stored and has no effect.
+    /// Changes the LDAP group-sync settings: whether it runs, where groups are found, and which
+    /// LDAP group maps to which group.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A field left null keeps its value. Changing <c>groupSearchBaseDn</c>,
+    /// <c>groupSearchFilter</c> or <c>groupToRoleMappings</c> is for a system super-administrator
+    /// only (403 otherwise), as on the LDAP settings save, since whoever controls the directory
+    /// could sign in as any account; anyone with access may switch <c>groupSyncEnabled</c> and
+    /// <c>autoProvisionUsers</c>. <c>autoProvisionUsers</c> is stored and has no effect: an LDAP
+    /// sign-in never creates an account.
+    /// </para>
+    /// <para>
+    /// <c>groupToRoleMappings</c> must be a JSON object of strings (400 otherwise), and a new or
+    /// changed entry may not target a system group or a privileged group (400); an entry stored
+    /// before, unchanged, passes, and sync skips such targets. <c>groupSearchBaseDn</c> must be a DN
+    /// with at least one <c>=</c>, and <c>groupSearchFilter</c> must contain <c>{0}</c> (the user's
+    /// DN) and balanced braces and parentheses (400 otherwise). A save by a system
+    /// super-administrator also rewrites any mapping target that names a space group by its
+    /// <c>org-</c> name to its <c>space-</c> name, when that group exists.
+    /// </para>
+    /// <para>
+    /// A refused request leaves the running settings as they were. The change applies at once and
+    /// is saved with the other settings. A value the settings store refuses answers 400, a save
+    /// that kept meeting other changes 409, and a save that fails 500 with a
+    /// <c>correlationId</c>; each of these puts back what the request changed. A change the store
+    /// took stands even when config.yaml cannot be written or the store cannot be read back
+    /// afterwards. 409 when another settings save kept this node's settings for 15 seconds.
+    /// Audited as <c>LdapMappingUpdated</c>.
+    /// The answer is <c>message</c>.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The settings to change.</param>
+    /// <param name="controlledUsers">Supplied by the server.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("group-mappings")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
@@ -116,47 +141,36 @@ public class AdminLdapController(
         [FromServices] IControlledUserCeremonyService controlledUsers)
     {
         await currentUser.EnsureLoadedAsync();
+        await using var settingsChange = await ConfigSave.BeginAsync(HttpContext, config, currentUser, audit);
+        if (settingsChange.Busy is { } busy)
+            return busy;
         var identityChanged =
             (request.GroupSearchBaseDn != null && request.GroupSearchBaseDn.Trim() != config.LdapAuth.GroupSearchBaseDn)
             || (request.GroupSearchFilter != null && request.GroupSearchFilter != config.LdapAuth.GroupSearchFilter)
             || (request.GroupToRoleMappings != null && request.GroupToRoleMappings != config.LdapAuth.GroupToRoleMappings);
         if (identityChanged && (currentUser.User == null || !await controlledUsers.IsSuperAsync(currentUser.User.Id)))
             return StatusCode(403, new { error = AdminConfigController.LdapIdentitySuperOnly });
+        if (GroupMappingsRequestError(request) is string requestError)
+            return BadRequest(new { error = requestError });
         if (request.GroupToRoleMappings != null
             && await syncService.ValidateMappingsAsync(request.GroupToRoleMappings, config.LdapAuth.GroupToRoleMappings) is { } mappingError)
             return BadRequest(new { error = mappingError });
+
+        var mappings = request.GroupToRoleMappings ?? config.LdapAuth.GroupToRoleMappings;
+        if (currentUser.User != null && await controlledUsers.IsSuperAsync(currentUser.User.Id))
+            mappings = await syncService.RewriteRenamedSpaceGroupsAsync(mappings);
+
         if (request.GroupSyncEnabled.HasValue)
             config.LdapAuth.GroupSyncEnabled = request.GroupSyncEnabled.Value;
         if (request.AutoProvisionUsers.HasValue)
             config.LdapAuth.AutoProvisionUsers = request.AutoProvisionUsers.Value;
         if (request.GroupSearchBaseDn != null)
-        {
-            var dn = request.GroupSearchBaseDn.Trim();
-            if (string.IsNullOrWhiteSpace(dn) || !dn.Contains('='))
-                return BadRequest(new { error = "GroupSearchBaseDn must be a valid DN (non-empty and contain at least one '=' sign, e.g. 'ou=Groups,dc=example,dc=com')." });
-            config.LdapAuth.GroupSearchBaseDn = dn;
-        }
+            config.LdapAuth.GroupSearchBaseDn = request.GroupSearchBaseDn.Trim();
         if (request.GroupSearchFilter != null)
-        {
-            var filter = request.GroupSearchFilter;
-            if (!filter.Contains("{0}"))
-                return BadRequest(new { error = "GroupSearchFilter must contain a {0} placeholder, which is replaced with the user's DN." });
-            if (filter.Count(c => c == '{') != filter.Count(c => c == '}'))
-                return BadRequest(new { error = "GroupSearchFilter has unbalanced braces." });
-            if (filter.Count(c => c == '(') != filter.Count(c => c == ')'))
-                return BadRequest(new { error = "GroupSearchFilter has unbalanced parentheses." });
-            config.LdapAuth.GroupSearchFilter = filter;
-        }
-        if (request.GroupToRoleMappings != null)
-        {
-            try { JsonSerializer.Deserialize<Dictionary<string, string>>(request.GroupToRoleMappings); }
-            catch (JsonException) { return BadRequest(new { error = "GroupToRoleMappings must be valid JSON (Dictionary<string, string>)." }); }
-            config.LdapAuth.GroupToRoleMappings = request.GroupToRoleMappings;
-        }
-        if (currentUser.User != null && await controlledUsers.IsSuperAsync(currentUser.User.Id))
-            config.LdapAuth.GroupToRoleMappings = await syncService.RewriteRenamedSpaceGroupsAsync(config.LdapAuth.GroupToRoleMappings);
-
-        await PersistConfigAsync();
+            config.LdapAuth.GroupSearchFilter = request.GroupSearchFilter;
+        config.LdapAuth.GroupToRoleMappings = mappings;
+        if (await settingsChange.SaveAsync() is { } refused)
+            return refused;
 
         await audit.LogAsync(
             AuditActionType.LdapMappingUpdated,
@@ -177,24 +191,33 @@ public class AdminLdapController(
     }
 
     /// <summary>
-    /// Serializes the current in-memory configuration to config.yaml on disk through
-    /// <see cref="ModularCA.Shared.Utils.ConfigYamlWriter"/> (no <c>DB</c> section, written in place
-    /// so the file keeps its owner, group and mode). Silently ignores write failures (e.g.
-    /// read-only filesystem in containers). A request without the settings services
-    /// (<see cref="SettingsServicesMissingException"/>) is not such a failure and is not ignored:
-    /// it fails the request.
+    /// Why the group-sync settings in <paramref name="request"/> cannot be stored, or null when
+    /// they can: a group search base that is not a DN, a group filter without <c>{0}</c> or with
+    /// unbalanced braces or parentheses, or mappings that are not a JSON object of strings.
     /// </summary>
-    private async Task PersistConfigAsync()
+    private static string? GroupMappingsRequestError(UpdateGroupMappingsRequest request)
     {
-        try
+        if (request.GroupSearchBaseDn != null)
         {
-            await ConfigSave.SaveAsync(HttpContext, config, envOverlay, currentUser);
+            var dn = request.GroupSearchBaseDn.Trim();
+            if (string.IsNullOrWhiteSpace(dn) || !dn.Contains('='))
+                return "GroupSearchBaseDn must be a valid DN (non-empty and contain at least one '=' sign, e.g. 'ou=Groups,dc=example,dc=com').";
         }
-        catch (Exception ex) when (ex is not SettingsServicesMissingException)
+        if (request.GroupSearchFilter is string filter)
         {
-            // The file may be read-only (container deployments); the change still applies in memory.
-            Serilog.Log.Warning(ex, "The LDAP settings were changed in memory and could not be saved.");
+            if (!filter.Contains("{0}"))
+                return "GroupSearchFilter must contain a {0} placeholder, which is replaced with the user's DN.";
+            if (filter.Count(c => c == '{') != filter.Count(c => c == '}'))
+                return "GroupSearchFilter has unbalanced braces.";
+            if (filter.Count(c => c == '(') != filter.Count(c => c == ')'))
+                return "GroupSearchFilter has unbalanced parentheses.";
         }
+        if (request.GroupToRoleMappings != null)
+        {
+            try { JsonSerializer.Deserialize<Dictionary<string, string>>(request.GroupToRoleMappings); }
+            catch (JsonException) { return "GroupToRoleMappings must be valid JSON (Dictionary<string, string>)."; }
+        }
+        return null;
     }
 }
 
@@ -204,23 +227,23 @@ public class UpdateGroupMappingsRequest
     /// <summary>Whether CA group memberships are synced from LDAP group membership.</summary>
     public bool? GroupSyncEnabled { get; set; }
     /// <summary>
-    /// Stored, and has no effect: an LDAP sign-in never creates an account
-    /// (<see cref="LdapAuthConfig.AutoProvisionUsers"/>).
+    /// Stored, and has no effect: an LDAP sign-in never creates an account.
     /// </summary>
     public bool? AutoProvisionUsers { get; set; }
 
-    /// <summary>DN under which groups are searched, e.g. <c>ou=Groups,dc=example,dc=com</c>. Changing it is super-only.</summary>
+    /// <summary>DN under which groups are searched, e.g. <c>ou=Groups,dc=example,dc=com</c>. Changing it is for a system super-administrator only.</summary>
     [StringLength(1024)]
     public string? GroupSearchBaseDn { get; set; }
 
-    /// <summary>LDAP filter for the user's groups; must contain <c>{0}</c>, which stands for the user's DN, and balanced braces and parentheses. Changing it is super-only.</summary>
+    /// <summary>LDAP filter for the user's groups; must contain <c>{0}</c>, which stands for the user's DN, and balanced braces and parentheses. Changing it is for a system super-administrator only.</summary>
     [StringLength(1024)]
     public string? GroupSearchFilter { get; set; }
 
     /// <summary>
     /// JSON object mapping LDAP group DNs to CA group names, e.g.
     /// <c>{"CN=CA-Admins,DC=example,DC=com": "my-ca-admin"}</c>. Targets that are system or
-    /// privilege-controlled groups are refused unless already stored. Changing it is super-only.
+    /// privileged groups are refused unless already stored. Changing it is for a system
+    /// super-administrator only.
     /// </summary>
     public string? GroupToRoleMappings { get; set; }
 }

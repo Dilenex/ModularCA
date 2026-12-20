@@ -39,13 +39,22 @@ public class AdminPasswordPolicyController(
     }
 
     /// <summary>
-    /// How the stored policy compares with NIST SP 800-63B and what the bundled blocklist holds:
-    /// <c>nist80063B</c> carries the preset's id and name, <c>meets</c>, and one sentence per
-    /// difference (<see cref="PasswordPolicyPresets.DifferencesFromNist80063B"/>);
-    /// <c>bundledBlocklist</c> says whether the shipped list was found, how many entries it has,
-    /// and its file name. Read-only: the console uses it to offer the preset, never to apply it.
-    /// 404 when no policy is configured.
+    /// Compares the password policy with NIST SP 800-63B and describes the bundled blocklist.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>nist80063B</c> has the preset's id (<c>nist-sp-800-63b</c>) in <c>preset</c>, its
+    /// <c>name</c>, <c>meets</c> (true when nothing differs), and <c>differences</c>, one sentence
+    /// for each way the policy differs. <c>bundledBlocklist</c> says whether the blocklist shipped
+    /// with the product was found (<c>available</c>), how many <c>entries</c> it has, its
+    /// <c>fileName</c> beside the program files, and whether the policy uses it (<c>inUse</c>).
+    /// </para>
+    /// <para>
+    /// Changes nothing: the console uses it to offer the preset. 404 when no password policy is
+    /// configured.
+    /// </para>
+    /// </remarks>
+    /// <returns>The comparison and the blocklist's state.</returns>
     [HttpGet("guidance")]
     public async Task<IActionResult> Guidance()
     {
@@ -74,14 +83,24 @@ public class AdminPasswordPolicyController(
     }
 
     /// <summary>
-    /// Applies a named preset to the password policy in one action. One preset exists,
-    /// <c>nist-sp-800-63b</c> (<see cref="PasswordPolicyPresets.ApplyNist80063B"/>): minimum length
-    /// 15, no required character class or count, no expiry, the bundled blocklist on; a maximum
-    /// length under 64 becomes 128; history and the administrator's own blocklist are kept.
-    /// Every setting stays editable afterwards through <see cref="Update"/>. Requires step-up MFA
-    /// (<see cref="StepUpOps.UpdateConfig"/>). 404 for an unknown preset. Passwords already
-    /// stored keep working: the policy is applied when a password is next set or changed.
+    /// Applies a named preset to the password policy in one step.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// One preset exists, <c>nist-sp-800-63b</c> (matched without regard to case): minimum length
+    /// 15, no required character class or count, no expiry, and the bundled blocklist on; a
+    /// maximum length under 64 becomes 128; the history and the administrator's own dictionary
+    /// are kept. Every setting stays editable afterwards with
+    /// <c>PUT /api/v1/admin/password-policy</c>. With no policy stored, one is created.
+    /// </para>
+    /// <para>
+    /// Passwords already stored keep working: the policy applies when a password is next set or
+    /// changed. 404 for an unknown preset. Needs a step-up token for <c>update-config</c>; 503
+    /// unless the instance is in full mode. Writes a <c>PasswordPolicyUpdated</c> audit record.
+    /// Answers the policy now stored.
+    /// </para>
+    /// </remarks>
+    /// <param name="preset">The preset's id.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("presets/{preset}")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
@@ -116,14 +135,26 @@ public class AdminPasswordPolicyController(
     }
 
     /// <summary>
-    /// Applies a partial update to the password policy; null fields are left untouched. Requires
-    /// step-up MFA (<see cref="StepUpOps.UpdateConfig"/>). The resulting policy must pass
-    /// <see cref="PasswordPolicyBounds.Problem"/> (400 otherwise, nothing saved). A dictionary
-    /// names a file in <see cref="PasswordPolicyBounds.DictionaryDirectory"/> by its file name;
-    /// an empty string clears it, and the stored value sent back unchanged keeps it.
-    /// <c>UseBundledBlocklist</c> turns the check against the shipped blocklist on or off; the
-    /// dictionary, when set, is checked as well either way.
+    /// Updates the password policy; a field left out or null keeps its stored value.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The policy that results must have a minimum length of at least 8, no negative number, a
+    /// maximum length (0 for none) not below the minimum length or the character-class minimums
+    /// together, and a history of at most 24 passwords; 400 otherwise, and nothing is saved.
+    /// <c>useBundledBlocklist</c> turns the check against the blocklist shipped with the product
+    /// on or off. <c>dictionaryPath</c> names the administrator's own list by its file name in the
+    /// <c>config/password-dictionaries</c> folder of the application directory, checked as well as
+    /// the bundled blocklist; empty clears it, the stored value sent back keeps it, and anything
+    /// else that is not a file there is refused with 400.
+    /// </para>
+    /// <para>
+    /// Passwords already stored keep working: the policy applies when a password is next set or
+    /// changed. Needs a step-up token for <c>update-config</c>; 503 unless the instance is in full
+    /// mode. Writes a <c>PasswordPolicyUpdated</c> audit record. Answers the policy now stored.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The settings to change.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut]
     [RequireStepUp(StepUpOps.UpdateConfig)]
@@ -247,9 +278,9 @@ public static class PasswordPolicyBounds
 /// <summary>Request body for PUT /api/v1/admin/password-policy; null fields are left untouched.</summary>
 public class PasswordPolicyUpdateRequest
 {
-    /// <summary>Shortest password allowed, in characters; at least <see cref="PasswordPolicyBounds.MinLengthFloor"/>.</summary>
+    /// <summary>Shortest password allowed, in characters; at least 8.</summary>
     public int? MinLength { get; set; }
-    /// <summary>Longest password allowed, in characters; 0 means no cap. Must not be below <see cref="MinLength"/> or the character-class minimums together.</summary>
+    /// <summary>Longest password allowed, in characters; 0 means no cap. Must not be below <c>minLength</c> or the character-class minimums together.</summary>
     public int? MaxLength { get; set; }
     /// <summary>Whether a password needs at least one upper-case letter.</summary>
     public bool? RequireUppercase { get; set; }
@@ -272,18 +303,18 @@ public class PasswordPolicyUpdateRequest
     /// no account is then treated as expired, whatever date an earlier policy stamped on it.
     /// </summary>
     public int? MaxAgeDays { get; set; }
-    /// <summary>How many prior passwords a new one may not repeat, at most <see cref="PasswordPolicyBounds.MaxHistoryCount"/>; 0 keeps no history.</summary>
+    /// <summary>How many prior passwords a new one may not repeat, at most 24; 0 keeps no history.</summary>
     public int? HistoryCount { get; set; }
 
     /// <summary>
     /// Whether a new password is checked against the blocklist shipped with the product
-    /// (<c>password-blocklist/bundled-blocklist.txt</c> beside the binaries).
+    /// (<c>password-blocklist/bundled-blocklist.txt</c> beside the program files).
     /// </summary>
     public bool? UseBundledBlocklist { get; set; }
 
     /// <summary>
-    /// The file name of a dictionary in <see cref="PasswordPolicyBounds.DictionaryDirectory"/>;
-    /// empty clears it. A path is refused. The administrator's own list: checked in addition to
+    /// The file name of a dictionary in the <c>config/password-dictionaries</c> folder of the
+    /// application directory; empty clears it. A path is refused. The administrator's own list: checked in addition to
     /// the bundled blocklist, not instead of it.
     /// </summary>
     public string? DictionaryPath { get; set; }

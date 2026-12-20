@@ -2279,7 +2279,10 @@ var healthChecks = builder.Services.AddHealthChecks()
     .AddCheck<ModularCA.API.HealthChecks.JournalHealthCheck>("journal")
     // The notices about each CA's key and certificate over time (expiry, key usage period).
     // Always healthy: a CA certificate nearing its end is acted on in months, not by a probe.
-    .AddCheck<ModularCA.API.HealthChecks.CaLifecycleHealthCheck>("ca-lifecycle");
+    .AddCheck<ModularCA.API.HealthChecks.CaLifecycleHealthCheck>("ca-lifecycle")
+    // Whether the certificate policy is enforced at issuance. Always healthy: a setting, said on
+    // System Health, not a reason to stop serving.
+    .AddCheck<ModularCA.API.HealthChecks.CertificatePolicyHealthCheck>("certificate-policy");
 // A node whose remote signer did not answer at start reads the wrapped secrets in the background
 // once it does, without a restart, and reports itself not ready until then.
 if (signerSecretsState.Pending)
@@ -3438,6 +3441,14 @@ if (!isSetupMode && controlActive)
     }
 }
 
+// The certificate policy off is said at each start: an instance that switched the expired-certificate
+// count off before 0.4.7, or a backup of one, comes up with it off. The setting is left as it is.
+if (!isSetupMode && ModularCA.Core.Services.CertificatePolicySwitchCheck.Warning(config.CertPolicy) is { } certPolicyWarning)
+{
+    Log.Warning("{CertificatePolicyWarning}", certPolicyWarning);
+    Console.WriteLine($"[STARTUP] WARNING: {certPolicyWarning}");
+}
+
 // 0.4.0 S5: ca.manage at instance scope became a controlled tier. Name the accounts that hold it
 // outside the system-operator group, so the change is visible after an upgrade. Likewise the
 // Kerberos realms whose enrollment identity is not a service identity of the realm's scope.
@@ -3600,7 +3611,7 @@ if (!needsSetup)
         var trustDb = scope.ServiceProvider.GetRequiredService<ModularCADbContext>();
         var unloadedAnchors = trustDb.TrustAnchors.Count(t => t.IsEnabled);
         if (unloadedAnchors > 0)
-            Log.Warning("{Count} imported trust anchor(s) are enabled but no longer loaded: the Trust Anchors page was taken out in 0.4.7 and nothing used them. "
+            Log.Warning("{Count} imported trust anchor(s) are enabled but no longer loaded: the Trust Anchors page was taken out in 0.5.0 and nothing used them. "
                 + "The rows are kept in the TrustAnchors table.", unloadedAnchors);
 
         // A CA whose certificate was renewed has a current certificate the keystore files do

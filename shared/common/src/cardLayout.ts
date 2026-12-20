@@ -60,6 +60,12 @@ export interface CardSpec {
      * is one it fits, otherwise before the wide cards (zone `lead`), in listed order.
      */
     lead?: boolean;
+    /**
+     * A wide card that keeps its listed place after the medium and small cards instead of coming
+     * first: in their columns, at their width, when its ask fits half the content width and there
+     * are medium or small cards to join; otherwise under them at the block's width.
+     */
+    trailing?: boolean;
 }
 
 /** The width steps for a content width. */
@@ -212,6 +218,7 @@ interface Item {
     static?: CardStatic;
     table: boolean;
     lead: boolean;
+    trailing: boolean;
     /** min(ask, C). */
     need: number;
     h: number;
@@ -228,17 +235,21 @@ function baseZone(c: Pick<CardSpec, 'ask' | 'static'>): CardZone {
     return cardKind(c.ask) === 'wide' ? 'wide' : 'mixed';
 }
 
+/** Whether a card is a trailing wide card (CardSpec's `trailing`). */
+const isTrailing = (c: Pick<CardSpec, 'ask' | 'static' | 'trailing'>) => !!c.trailing && !c.static && cardKind(num(c.ask)) === 'wide';
+
 /**
- * The cards in zone order with no width to go on: static top, lead, wide, small, medium, static
- * bottom, each in listed order. This is the one-column order below the phone width and the plain-flow
- * order before the first measurement.
+ * The cards in zone order with no width to go on: static top, lead, wide, small, medium, trailing
+ * wide, static bottom, each in listed order. This is the one-column order below the phone width
+ * and the plain-flow order before the first measurement.
  */
 export function cardFlowOrder(cards: readonly CardSpec[]): { id: string; kind: CardKind; zone: CardZone }[] {
-    const bucket = (c: CardSpec) => c.static === 'top' ? 0 : c.static === 'bottom' ? 4 : c.lead && cardKind(c.ask) !== 'wide' ? 0.5 : ({ wide: 1, small: 2, medium: 3 } as const)[cardKind(c.ask)];
+    const bucket = (c: CardSpec) => c.static === 'top' ? 0 : c.static === 'bottom' ? 4 : c.lead && cardKind(c.ask) !== 'wide' ? 0.5
+        : isTrailing(c) ? 3.5 : ({ wide: 1, small: 2, medium: 3 } as const)[cardKind(c.ask)];
     return cards
         .map((c, index) => ({ c, index, b: bucket(c) }))
         .sort((a, b) => a.b - b.b || a.index - b.index)
-        .map(({ c, b }) => ({ id: c.id, kind: cardKind(c.ask), zone: b === 0.5 ? 'lead' as const : baseZone(c) }));
+        .map(({ c, b }) => ({ id: c.id, kind: cardKind(c.ask), zone: b === 0.5 ? 'lead' as const : b === 3.5 ? 'mixed' as const : baseZone(c) }));
 }
 
 /**
@@ -252,7 +263,14 @@ export function cardFlowOrder(cards: readonly CardSpec[]): { id: string; kind: C
  * with a column of small cards beside it, and with no side column the widest width any of them
  * would get alone (the smallest step that holds the widest ask when the stack is the whole page).
  * Lead cards go in that side column, or before the wide cards. When the side column ends past
- * what the wide cards may be stretched, the cards next in listed order go under the wide cards.
+ * what the wide cards may be stretched, the cards next in listed order go under the wide cards,
+ * each that brings the two ends closer; a card too tall to do so is passed over and the next one
+ * tried. A single medium or small card that would be left alone after the block goes last in the
+ * block's shorter column: the side column where it fits, otherwise under the wide cards at their
+ * width; where that would leave the two ends farther apart than before by more than squaring
+ * covers, it goes under the block instead, as wide as the wide cards. A trailing wide card
+ * (`trailing`) joins the medium and small cards after the block when its ask fits half the content
+ * width, and otherwise goes under them at the block's width.
  * More than four small cards left for the medium and small zone that all fit one row in equal
  * shares (no share below the widest ask) take that row, ahead of the medium cards; a single small
  * card goes last in a column, or after medium cards laid one to a row, never alone on a line.
@@ -277,8 +295,8 @@ function planCards(cards: readonly CardSpec[], width: number, options: CardPlanO
     const empty = cards.filter((c) => !c.static).length <= EMPTY_PAGE_MAX_CARDS;
     const floor = narrow ? C : empty ? S.half : S.quarter;
     const items: Item[] = cards.map((c, index) => ({
-        id: c.id, kind: cardKind(num(c.ask)), static: c.static, table: !!c.table, lead: !!c.lead && !c.static && cardKind(num(c.ask)) !== 'wide', index, h: num(c.height),
-        need: Math.min(C, num(c.ask)),
+        id: c.id, kind: cardKind(num(c.ask)), static: c.static, table: !!c.table, lead: !!c.lead && !c.static && cardKind(num(c.ask)) !== 'wide',
+        trailing: isTrailing(c), index, h: num(c.height), need: Math.min(C, num(c.ask)),
     }));
 
     const sections: PlanSection[] = [];
@@ -318,14 +336,15 @@ function planCards(cards: readonly CardSpec[], width: number, options: CardPlanO
 
     const tops = items.filter((c) => c.static === 'top');
     const bottoms = items.filter((c) => c.static === 'bottom');
-    const wides = items.filter((c) => !c.static && c.kind === 'wide');
+    const wides = items.filter((c) => !c.static && c.kind === 'wide' && !c.trailing);
+    const trailing = items.filter((c) => c.trailing);
     const smalls = items.filter((c) => !c.static && c.kind === 'small');
     const mids = items.filter((c) => !c.static && c.kind === 'medium');
 
     if (narrow) {
         for (const c of tops) row([c], C, 'top');
         for (const c of items.filter((i) => i.lead)) row([c], C, 'lead');
-        for (const c of [...wides, ...smalls, ...mids, ...bottoms]) if (!c.lead) row([c], C, c.static ?? (c.kind === 'wide' ? 'wide' : 'mixed'));
+        for (const c of [...wides, ...smalls, ...mids, ...trailing, ...bottoms]) if (!c.lead) row([c], C, c.static ?? (c.kind === 'wide' && !c.trailing ? 'wide' : 'mixed'));
         return finish(C, narrow, empty, sections, placed, cards);
     }
 
@@ -361,7 +380,7 @@ function planCards(cards: readonly CardSpec[], width: number, options: CardPlanO
         if (!sh) {
             const step = [S.half, S.twoThirds, S.threeQuarters, C].find((x) => fits(need, x)) ?? C;
             // A stack that is the whole page takes its step and is centered; beside other cards it spans the page as they do.
-            const others = mids.length + smalls.length + leadsBefore.length > 0;
+            const others = mids.length + smalls.length + leadsBefore.length + trailing.length > 0;
             const w = wides.length > 1 ? (others ? C : step) : empty && wides[0].table ? step : C;
             for (const c of wides) row([c], w, 'wide');
         } else {
@@ -376,15 +395,45 @@ function planCards(cards: readonly CardSpec[], width: number, options: CardPlanO
             }
             for (const f of fills) from!.splice(from!.indexOf(f), 1);
             // When the side column ends past what the wide cards may be stretched, the cards next in
-            // listed order go under the wide cards, each while it brings the two ends closer.
+            // listed order go under the wide cards, each that brings the two ends closer; one too
+            // tall to is passed over, so a short card after it can still close the gap. Cards that
+            // read in listed order (small ones, and medium ones in `listed` order) do not pass one
+            // of their kind.
             const under: Item[] = [];
+            const take = (c: Item) => (c.kind === 'small' ? smalls : mids).splice((c.kind === 'small' ? smalls : mids).indexOf(c), 1);
             const rest = [...mids, ...smalls].sort((a, b) => a.index - b.index);
+            const passed = new Set<CardKind>();
             for (const c of rest) {
                 if (used - target <= CARD_STRETCH_MAX_PX * (wides.length + under.length) + EPS) break;
-                if (target + g + c.h - used > used - target) break;
+                if (passed.has(c.kind)) continue;
+                if (target + g + c.h - used > used - target) {
+                    if (c.kind === 'small' || options.mediumOrder === 'listed') passed.add(c.kind);
+                    continue;
+                }
                 under.push(c);
                 target += g + c.h;
-                (c.kind === 'small' ? smalls : mids).splice((c.kind === 'small' ? smalls : mids).indexOf(c), 1);
+                take(c);
+            }
+            // A single card left for the zone after the block would end on an edge of its own: it
+            // goes last in the block's shorter column instead (the side column where it fits), unless
+            // the ends would then be farther apart than they were by more than squaring covers; such
+            // a card goes under the block, as wide as the wide cards.
+            const left = [...mids, ...smalls];
+            let lone: Item | null = null;
+            if (left.length === 1 && !trailing.length) {
+                const c = left[0];
+                const toSide = used < target && (sh.medium ? fits(c.need, sh.side) : c.kind === 'small');
+                // The column it joins and the other one: where each ends and how many lines it has.
+                const [joins, other] = toSide
+                    ? [{ end: used + g + c.h, lines: fills.length + 1 }, { end: target, lines: wides.length + under.length }]
+                    : [{ end: target + g + c.h, lines: wides.length + under.length + 1 }, { end: used, lines: fills.length }];
+                const shorter = joins.end < other.end ? joins : other;
+                const inBlock = (toSide || fits(c.need, sh.w))
+                    && Math.abs(joins.end - other.end) <= Math.abs(used - target) + CARD_STRETCH_MAX_PX * shorter.lines + EPS;
+                if (inBlock && toSide) { fills.push(c); used += g + c.h; }
+                else if (inBlock) { under.push(c); target += g + c.h; }
+                else if (fits(c.need, sh.w)) lone = c;
+                if (inBlock || lone) take(c);
             }
             const x = sh.w + g;
             sections.push({
@@ -393,6 +442,7 @@ function planCards(cards: readonly CardSpec[], width: number, options: CardPlanO
                     { x, width: sh.side, lines: fills.map((f) => [slot(f, x, sh.side, 'wide')]) },
                 ],
             });
+            if (lone) row([lone], sh.w, 'mixed');
         }
     }
 
@@ -401,6 +451,13 @@ function planCards(cards: readonly CardSpec[], width: number, options: CardPlanO
     if (smalls.length > SMALL_ROW_MIN_CARDS && smalls.length * (widest(smalls) + g) - g <= C + EPS) {
         const n = smalls.length;
         row(smalls.splice(0), (C - (n - 1) * g) / n, 'mixed');
+    }
+
+    // Trailing wide cards that fit half join the medium and small cards, in listed order among them.
+    const joined = mids.length + smalls.length ? trailing.filter((c) => fits(c.need, S.half)) : [];
+    if (joined.length) {
+        mids.push(...joined);
+        mids.sort(options.mediumOrder === 'listed' ? (a, b) => a.index - b.index : (a, b) => b.h - a.h || a.index - b.index);
     }
 
     const smallNeed = widest(smalls), midNeed = widest(mids);
@@ -455,12 +512,20 @@ function planCards(cards: readonly CardSpec[], width: number, options: CardPlanO
         rows(mids.splice(0), midAcross, 'mixed');
     }
 
+    // The other trailing wide cards go under everything else, as wide as the block above them.
+    for (const c of trailing) {
+        if (joined.includes(c)) continue;
+        const right = placed.filter((p) => p.zone !== 'top').reduce((m, p) => Math.max(m, p.x + p.width), 0);
+        if (right > 0) row([c], fits(c.need, right) ? right : C, 'mixed');
+        else solo(c, 'mixed');
+    }
+
     for (const c of bottoms) row([c], C, 'bottom');
     return finish(C, narrow, empty, sections, placed, cards);
 }
 
 function inputsOf(cards: readonly CardSpec[], width: number, narrow: boolean): string {
-    return JSON.stringify([round(width), narrow, cards.map((c) => [c.id, num(c.ask), c.static ?? '', !!c.table, !!c.lead])]);
+    return JSON.stringify([round(width), narrow, cards.map((c) => [c.id, num(c.ask), c.static ?? '', !!c.table, !!c.lead, !!c.trailing])]);
 }
 
 function finish(C: number, narrow: boolean, empty: boolean, sections: PlanSection[], cards: PlannedCard[], specs: readonly CardSpec[]): CardPlan {

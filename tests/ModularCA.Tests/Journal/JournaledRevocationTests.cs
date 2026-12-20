@@ -698,4 +698,153 @@ public sealed class JournaledRevocationTests
         // It comes before the warnings.
         Assert.Equal(SignerJournalState.RevocationsWaiting, SignerJournalState.Assess(fine with { FreeBytes = 1L << 20 }, now, now.AddMinutes(-6)).Status);
     }
+
+    // ── A CA out of service keeps revoking ─────────────────────────────────
+
+    /// <summary>A kid-signed JWS that says what the test wants: the account and the payload.</summary>
+    private sealed class FixedJws(Guid accountId, string payload) : IAcmeJwsService
+    {
+        public Task<ModularCA.Shared.Models.Acme.AcmeJwsPayload> ParseAndVerifyAsync(string rawBody, string requestUrl)
+            => Task.FromResult(new ModularCA.Shared.Models.Acme.AcmeJwsPayload
+            {
+                AccountId = accountId, Kid = $"https://ca.example/acme/account/{accountId}", Payload = payload,
+            });
+        public string ComputeThumbprint(string jwkJson) => "thumb";
+        public void VerifySignature(string protectedB64, string payloadB64, string signatureB64, string jwkJson) { }
+    }
+
+    private sealed class Nonces : IAcmeNonceService
+    {
+        public Task<string> GenerateAsync() => Task.FromResult("nonce");
+        public Task<bool> ConsumeAsync(string nonce) => Task.FromResult(true);
+        public Task CleanupExpiredAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task<bool> HasExpiredNoncesAsync(CancellationToken cancellationToken = default) => Task.FromResult(false);
+    }
+
+    /// <summary>The order service, of which revoke-cert asks only who ordered the certificate: the given account.</summary>
+    public class OrderedBy : DispatchProxy
+    {
+        public Guid Account { get; set; }
+
+        /// <inheritdoc />
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+            => targetMethod!.Name == nameof(IAcmeOrderService.GetAccountIdForCertificateSerialAsync)
+                ? Task.FromResult<Guid?>(Account)
+                : throw new NotSupportedException(targetMethod.Name);
+    }
+
+    /// <summary>Takes the world's CA out of service: disabled itself, or its space disabled.</summary>
+    private static void TakeOutOfService(World world, string state)
+    {
+        using var db = world.Db();
+        var ca = db.CertificateAuthorities.Single(c => c.Id == world.CaId);
+        if (state == "disabled")
+            ca.IsEnabled = false;
+        else
+        {
+            var space = new SpaceEntity { Id = Guid.NewGuid(), Name = "Branch", Slug = "branch", IsEnabled = false };
+            db.Spaces.Add(space);
+            ca.SpaceId = space.Id;
+        }
+        db.SaveChanges();
+    }
+
+    /// <summary>
+    /// Posts revoke-cert for the world's first leaf through the real ACME JWS filter, with the
+    /// action's own attributes, and the real action over the real revocation service. The leaf's
+    /// row is given the certificate's own serial first, as issuance would have stored it.
+    /// </summary>
+    private static async Task<IActionResult> AcmeRevokeAsync(World world, ModularCADbContext db, ISigningService signer)
+    {
+        var leaf = db.Certificates.Single(c => c.CertificateId == world.LeafId);
+        using (var cert = X509CertificateLoader.LoadCertificate(leaf.RawCertificate!))
+            leaf.SerialNumber = ModularCA.Shared.Utils.CertificateUtil.FormatSerialNumber(new Org.BouncyCastle.Math.BigInteger(cert.SerialNumber, 16));
+        var account = new AcmeAccountEntity { JwkJson = "{}", JwkThumbprint = Guid.NewGuid().ToString("N"), CertificateAuthorityId = world.CaId };
+        db.AcmeAccounts.Add(account);
+        db.CaProtocolConfigs.Add(new CaProtocolConfigEntity { CaId = world.CaId, Protocol = "ACME", IsEnabled = true });
+        db.SaveChanges();
+
+        var payload = JsonSerializer.Serialize(new { certificate = Convert.ToBase64String(leaf.RawCertificate!).TrimEnd('=').Replace('+', '-').Replace('/', '_'), reason = 1 });
+        var config = new ModularCA.Shared.Models.Config.SystemConfig();
+        config.Https.PublicDomain = "ca.example";
+        var filterType = ApiAssembly.TypeNamed("ModularCA.API.Filters.AcmeJwsActionFilter");
+        var filter = (Microsoft.AspNetCore.Mvc.Filters.IAsyncActionFilter)Activator.CreateInstance(filterType,
+            new FixedJws(account.Id, payload), new Nonces(), new ModularCA.Core.Services.Acme.AcmeAccountService(db), new CaResolverService(db), db, config, false, true)!;
+
+        var controllerType = ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Acme.AcmeOrderController");
+        var action = controllerType.GetMethod("RevokeCert")!;
+        var http = new DefaultHttpContext();
+        http.Request.ContentType = "application/jose+json";
+        http.Request.RouteValues["caLabel"] = "journal-test";
+        var descriptor = new Microsoft.AspNetCore.Mvc.Abstractions.ActionDescriptor
+        {
+            EndpointMetadata = [.. controllerType.GetCustomAttributes(true), .. action.GetCustomAttributes(true)],
+        };
+        var actionContext = new ActionContext(http, new Microsoft.AspNetCore.Routing.RouteData(), descriptor);
+        var executing = new Microsoft.AspNetCore.Mvc.Filters.ActionExecutingContext(actionContext, [], new Dictionary<string, object?>(), new object());
+        var ran = false;
+        await filter.OnActionExecutionAsync(executing, () =>
+        {
+            ran = true;
+            return Task.FromResult(new Microsoft.AspNetCore.Mvc.Filters.ActionExecutedContext(actionContext, [], new object()));
+        });
+        if (!ran)
+            return executing.Result!;
+
+        var orders = DispatchProxy.Create<IAcmeOrderService, OrderedBy>();
+        ((OrderedBy)(object)orders).Account = account.Id;
+        var controller = (ControllerBase)Activator.CreateInstance(controllerType,
+            orders,
+            ModularCA.Tests.Api.InstanceCeremonyEndpointTests.Fake<IAcmeAuthorizationService>.Create(),
+            world.Service(db, signer),
+            ModularCA.Tests.Api.InstanceCeremonyEndpointTests.Fake<IProtocolAuditService>.Create(),
+            ModularCA.Tests.Api.InstanceCeremonyEndpointTests.Fake<IAcmeAccountRateLimiter>.Create(),
+            world.Audit,
+            Activator.CreateInstance(typeof(NullLogger<>).MakeGenericType(controllerType)),
+            config,
+            db)!;
+        controller.ControllerContext = new ControllerContext { HttpContext = http };
+        return await (Task<IActionResult>)action.Invoke(controller, [])!;
+    }
+
+    /// <summary>
+    /// "A disabled CA stops issuing, but continues responding and revoking through the protocols it
+    /// has enabled." A subscriber revokes its certificate over ACME at a CA that is disabled, or in a
+    /// disabled space: the revocation is journaled, committed, and the CA's CRL is regenerated.
+    /// </summary>
+    [Theory]
+    [InlineData("disabled")]
+    [InlineData("space-disabled")]
+    public async Task Acme_revoke_cert_at_a_ca_out_of_service_is_journaled_and_published(string state)
+    {
+        using var world = new World();
+        TakeOutOfService(world, state);
+        var (signer, answers) = JournalSigner.Create();
+        using var db = world.Db();
+
+        Assert.IsType<OkResult>(await AcmeRevokeAsync(world, db, signer));
+
+        Assert.True(world.Certificate(world.LeafId).Revoked);
+        Assert.Equal(RecordType.Revocation, Assert.Single(answers.Taken).Type);
+        Assert.Equal([world.CaCertificateId], world.Crls.Generated);
+    }
+
+    /// <summary>At a CA out of service, a revocation the journal cannot record is refused with 503 and changes nothing, as anywhere.</summary>
+    [Theory]
+    [InlineData("disabled")]
+    [InlineData("space-disabled")]
+    public async Task Acme_revoke_cert_at_a_ca_out_of_service_is_refused_when_the_journal_cannot_record_it(string state)
+    {
+        using var world = new World();
+        TakeOutOfService(world, state);
+        var (signer, answers) = JournalSigner.Create();
+        answers.Answer = JournalSigner.Refusing(SigningRefusalReason.JournalUnavailable);
+        using var db = world.Db();
+
+        var answer = Assert.IsType<ObjectResult>(await AcmeRevokeAsync(world, db, signer));
+
+        Assert.Equal(503, answer.StatusCode);
+        Assert.False(world.Certificate(world.LeafId).Revoked);
+        Assert.Empty(world.Crls.Generated);
+    }
 }

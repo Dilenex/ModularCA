@@ -57,16 +57,45 @@ public class CertManagerController : ControllerBase
     }
 
     /// <summary>
-    /// Signs a CSR submitted by cert-manager. Decodes the base64-encoded PEM CSR,
-    /// validates it against the specified (or default) certificate and signing profiles,
-    /// issues the certificate, and returns the signed certificate and CA chain in base64 PEM format.
-    /// A PQC Only refusal (a key or a CA chain that is not post-quantum) is 400 with its
-    /// <c>MCA-POL</c> code; any other issuance failure stays 500. A certificate profile the
-    /// system keeps for its own certificates is 400 with <c>MCA-CFG-025</c> before the request row
-    /// is written (<see cref="ModularCA.Core.Services.InfrastructureCertProfiles.RequestRefusalAsync"/>).
-    /// Without a duration the certificate gets the profile's default validity, or with none the
-    /// length it was given before 0.4.7 (<see cref="ModularCA.Core.Services.UnnamedExpiry"/>).
+    /// Signs a CSR for the Kubernetes cert-manager external issuer and returns the certificate
+    /// and its CA chain.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The call cert-manager's external issuer makes for each <c>CertificateRequest</c> it is handed.
+    /// Authenticated by a cert-manager integration API key in the <c>X-API-Key</c> header, not a
+    /// session: 503 while the integration is off or has no key, 401 for a missing or wrong key,
+    /// 403 for a key scoped outside the integration's own scope. The certificate is issued at once,
+    /// with no approval step, from the integration's configured signing profile.
+    /// </para>
+    /// <para>
+    /// The body takes <c>csr</c> (a PEM PKCS#10 request, base64-encoded as cert-manager sends it,
+    /// or as plain PEM), and optionally <c>profileId</c> (the certificate profile; the integration's
+    /// configured default without it), <c>duration</c> (a Go duration such as <c>8760h</c> or an
+    /// ISO 8601 one such as <c>P365D</c>), and <c>namespace</c> and <c>name</c> of the Kubernetes
+    /// Certificate resource, which the audit log records. Without a duration the certificate gets
+    /// the profile's default validity; for a profile with none, its own maximum validity (a year
+    /// when it sets none itself), held within the maximum it inherits.
+    /// </para>
+    /// <para>
+    /// 400 for a missing or unreadable CSR, for a CSR whose key cannot sign (ML-KEM), for an
+    /// unreadable duration, when no certificate or signing profile is given or configured, and for
+    /// a profile that does not exist. 400 with <c>MCA-CFG-025</c> for a certificate profile the
+    /// system keeps for its own certificates, before anything is recorded. For a key restricted to a
+    /// space or to the instance, 403 when the signing profile's issuing CA is outside its scope or
+    /// cannot be determined. 400 with the <c>MCA-POL</c> code of the refusal when the CA issues
+    /// only post-quantum certificates (PQC Only) and the CSR's key or the CA's chain is not
+    /// post-quantum. 400 with <c>MCA-ISS-006</c> or <c>MCA-ISS-007</c> for a duration longer than
+    /// the certificate profile's maximum or shorter than its minimum, <c>MCA-ISS-005</c> for one
+    /// past the space's validity ceiling, and <c>MCA-CFG-008</c> when the issuing CA ends too soon
+    /// for the profile's minimum. 500 for any other issuance failure.
+    /// </para>
+    /// <para>
+    /// Answers 200 with <c>certificate</c>, the issued certificate, and <c>ca</c>, the issuing CA's
+    /// certificate followed by its issuers, both base64-encoded PEM. An issuance, or an issuance
+    /// that failed, is written to the audit log. Refused with 503 while the instance is in maintenance or DR mode.
+    /// </para>
+    /// </remarks>
     /// <param name="request">The signing request containing the CSR and metadata.</param>
     /// <returns>The signed certificate and CA certificate in base64 PEM format.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
@@ -200,6 +229,27 @@ public class CertManagerController : ControllerBase
             {
                 error = "Certificate issuance refused: this CA issues only post-quantum certificates (PQC Only), and the request's key "
                     + "or the CA's chain is not post-quantum. Use an ML-DSA, SLH-DSA or Composite ML-DSA key, or another issuer.",
+                code = ex.Code,
+            });
+        }
+        catch (ModularCA.Shared.Errors.RequestValidationException ex)
+            when (ModularCA.Shared.Errors.ErrorCodes.IsValidityRefusal(ex.Code))
+        {
+            _logger.LogWarning(ex, "cert-manager certificate issuance refused for its validity, CSR {CsrId}", csrEntity.Id);
+            await _audit.LogAsync(AuditActionType.CertManagerSignFailed, null, Caller.Actor("cert-manager"),
+                "CertificateRequest", csrEntity.Id.ToString(),
+                new { Subject = parsedCsr.SubjectName, Namespace = request.Namespace, Name = request.Name, Error = "Refused for its validity" },
+                sourceIp, success: false, errorMessage: ex.Message);
+            return BadRequest(new
+            {
+                error = ex.Code switch
+                {
+                    ModularCA.Shared.Errors.ErrorCodes.ValidityExceedsSpaceCeiling =>
+                        "Certificate issuance refused: the requested duration is longer than the space's validity ceiling. Ask for a shorter duration, or leave it out.",
+                    ModularCA.Shared.Errors.ErrorCodes.IssuingCaExpiresTooSoon =>
+                        "Certificate issuance refused: the issuing CA ends too soon for the certificate profile's minimum validity. Renew the CA or use another issuer.",
+                    _ => "Certificate issuance refused: the requested duration is outside the certificate profile's validity limits. Ask for a duration within them, or leave it out.",
+                },
                 code = ex.Code,
             });
         }
@@ -395,8 +445,8 @@ public class CertManagerSignRequest
     public string? Duration { get; set; }
 
     /// <summary>
-    /// Optional certificate profile ID override. Falls back to the configured default
-    /// in <see cref="CertManagerConfig.DefaultCertProfileId"/> if omitted.
+    /// Optional certificate profile id. Without it, the cert-manager integration's configured
+    /// default certificate profile is used.
     /// </summary>
     public Guid? ProfileId { get; set; }
 }

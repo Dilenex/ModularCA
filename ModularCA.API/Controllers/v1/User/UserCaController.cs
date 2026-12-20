@@ -1,3 +1,4 @@
+using ModularCA.Core;
 using System.Text;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -24,22 +25,32 @@ namespace ModularCA.API.Controllers.v1.User
         private readonly ModularCADbContext _db = db;
 
         /// <summary>
-        /// Lists valid CA certificates visible to the user, filtered by space scope, with pagination.
-        /// Each item carries <see cref="CertificateInfoModel.SelfSigned"/>, which the Trusted CAs
-        /// page uses to tell a root to install from an intermediate, a link or a cross-certificate.
+        /// Lists the CA certificates the caller can see, sorted by subject, one page at a time.
         /// </summary>
-        /// <param name="page">Page number (1-based). Defaults to 1.</param>
-        /// <param name="pageSize">Number of items per page. Defaults to 25, clamped to 1-100.</param>
-        /// <returns>A paginated result containing CA certificates and total count metadata.</returns>
+        /// <remarks>
+        /// <para>
+        /// A caller who requests certificates instance-wide sees every CA certificate; any other
+        /// caller sees those of the CAs inside their spaces. The instance's own signing
+        /// certificate is never listed.
+        /// </para>
+        /// <para>
+        /// Answers <c>{ total, page, pageSize, totalPages, items }</c>. Each item carries
+        /// <c>selfSigned</c>: true when the certificate names itself as its issuer and its
+        /// signature verifies under its own key, which is how the Trusted CAs page tells a root to
+        /// install from an intermediate, a link or a cross-certificate.
+        /// </para>
+        /// </remarks>
+        /// <param name="page">Page number, from 1. Defaults to 1.</param>
+        /// <param name="pageSize">Certificates per page, 1 to 100. Defaults to 25.</param>
+        /// <returns>A page of CA certificates.</returns>
         [HttpGet]
         public async Task<IActionResult> GetValidCaCertificates(
             [FromQuery] int page = 1,
             [FromQuery] int pageSize = 25)
         {
-            // Clamp pagination parameters
-            if (page < 1) page = 1;
-            if (pageSize < 1) pageSize = 1;
-            if (pageSize > 100) pageSize = 100;
+            var window = ListPage.Of(page, pageSize);
+            page = window.Page;
+            pageSize = window.PageSize;
 
             var certs = await _certService.GetAllCertificatesAsync();
 
@@ -72,10 +83,7 @@ namespace ModularCA.API.Controllers.v1.User
 
             // Apply pagination after filtering
             var total = ordered.Count;
-            var pagedItems = ordered
-                .Skip((page - 1) * pageSize)
-                .Take(pageSize)
-                .ToList();
+            var pagedItems = window.Apply(ordered).ToList();
             await MarkSelfSignedAsync(pagedItems);
 
             return Ok(new
@@ -83,7 +91,7 @@ namespace ModularCA.API.Controllers.v1.User
                 total,
                 page,
                 pageSize,
-                totalPages = (int)Math.Ceiling((double)total / pageSize),
+                totalPages = window.TotalPages(total),
                 items = pagedItems
             });
         }
@@ -119,7 +127,7 @@ namespace ModularCA.API.Controllers.v1.User
         }
 
         /// <summary>
-        /// Returns true when the caller's <see cref="SpaceFence"/> admits the CA's space; an
+        /// Returns true when the caller's space fence admits the CA's space; an
         /// instance-wide caller always passes. Otherwise false when the certificate is not bound to
         /// any CA row — legacy/standalone trust anchors are not exposed through this API surface.
         /// </summary>
@@ -135,7 +143,7 @@ namespace ModularCA.API.Controllers.v1.User
 
         /// <summary>
         /// Whether <paramref name="cert"/> is a certificate this controller serves: it is a CA
-        /// certificate, it is not the System Signing CA, and the caller's <see cref="SpaceFence"/> admits
+        /// certificate, it is not the System Signing CA, and the caller's space fence admits
         /// its CA (<see cref="CallerCanSeeCaCertAsync"/>). Every miss gets the same 404, so the route is
         /// no existence oracle for leaf certificates or for other spaces' CAs.
         /// </summary>
@@ -150,12 +158,15 @@ namespace ModularCA.API.Controllers.v1.User
         }
 
         /// <summary>
-        /// Details of a CA certificate by serial. Requires the <c>CaUser</c> policy. 404 for an unknown
-        /// serial, for a certificate that is not a CA certificate, for the System Signing CA, and, for a
-        /// caller who is not instance-wide, for anything but the certificate of a CA inside their
-        /// <see cref="SpaceFence"/> (<see cref="IsVisibleCaCertificateAsync"/>). An instance-wide caller
-        /// gets the details of any CA certificate, as <see cref="GetValidCaCertificates"/> lists them.
+        /// Returns the details of a CA certificate the caller can see.
         /// </summary>
+        /// <remarks>
+        /// Serves CA certificates only, the ones the list of CA certificates shows. 404 for an
+        /// unknown serial, a certificate that is not a CA certificate, the instance's own signing
+        /// certificate, and, for a caller who does not request certificates instance-wide, the
+        /// certificate of a CA outside their spaces. A CA's earlier certificate, from before a
+        /// renewal, counts as that CA's.
+        /// </remarks>
         /// <param name="serial">Serial number of the certificate.</param>
         [HttpGet("{serial}")]
         public async Task<ActionResult<CertificateInfoModel>> GetCertificateInfo(string serial)
@@ -168,13 +179,22 @@ namespace ModularCA.API.Controllers.v1.User
         }
 
         /// <summary>
-        /// Downloads a CA certificate, as PEM when <c>Accept</c> names PEM or as DER for
-        /// <c>application/pkix-cert</c>, <c>application/x-x509-ca-cert</c> or <c>application/octet-stream</c>
-        /// (404 for any other <c>Accept</c>). Serves the certificates <see cref="GetCertificateInfo"/>
-        /// does (<see cref="IsVisibleCaCertificateAsync"/>): 404 for a certificate that is not a CA
-        /// certificate, for the System Signing CA, and for a CA outside the caller's <see cref="SpaceFence"/>.
-        /// Requires the <c>CaUser</c> policy.
+        /// Downloads a CA certificate the caller can see, as PEM or DER.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The <c>Accept</c> header chooses the form: PEM (<c>application/x-pem-file</c>) when it
+        /// names PEM, such as <c>application/x-pem-file</c> or
+        /// <c>application/pem-certificate-chain</c>; DER (<c>application/x-x509-ca-cert</c>, a
+        /// <c>.cer</c> file) for <c>application/pkix-cert</c>, <c>application/x-x509-ca-cert</c>
+        /// or <c>application/octet-stream</c>. Any other <c>Accept</c>, or none, gets 404.
+        /// </para>
+        /// <para>
+        /// Serves the same certificates as the CA certificate details: 404 for a certificate that
+        /// is not a CA certificate, the instance's own signing certificate, and a CA outside the
+        /// caller's spaces.
+        /// </para>
+        /// </remarks>
         /// <param name="serial">Serial number of the certificate.</param>
         [HttpGet("{serial}/file")]
         public async Task<IActionResult> GetCertificate(string serial)
@@ -202,12 +222,21 @@ namespace ModularCA.API.Controllers.v1.User
         }
 
         /// <summary>
-        /// Downloads the PEM trust chain for a CA certificate, including the specified CA and all
-        /// intermediate issuers. The self-signed root CA is excluded per RFC 8446 best practice.
-        /// Every hop in the chain is space-checked so a low-privilege user
-        /// cannot walk up the hierarchy into another space's CA. The walk stops at the first
-        /// cross-space parent so the caller still receives the in-scope portion of the chain.
+        /// Downloads a CA certificate the caller can see together with the CAs above it, as one PEM file.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The file (<c>&lt;common name&gt;-chain.pem</c>) starts with the CA's certificate and
+        /// follows it with its parent CAs' certificates, nearest first. The root is left out unless
+        /// it is the direct parent.
+        /// </para>
+        /// <para>
+        /// Each parent must be inside the caller's spaces too: the chain stops at the first parent
+        /// that is not, so the caller gets the part they can see. 404 for an unknown serial, a
+        /// certificate that is not a CA certificate, the instance's own signing certificate, and a
+        /// CA outside the caller's spaces.
+        /// </para>
+        /// </remarks>
         [HttpGet("{serial}/chain")]
         public async Task<IActionResult> GetCaChain(string serial)
         {
@@ -280,8 +309,12 @@ namespace ModularCA.API.Controllers.v1.User
         }
 
         /// <summary>
-        /// Redirects to the public CRL distribution point for the specified CA certificate.
+        /// Redirects to the public CRL of the CA with this certificate serial.
         /// </summary>
+        /// <remarks>
+        /// Answers 302 to <c>/crl/{serial}</c>, which serves the CA's latest full CRL in DER
+        /// without sign-in. The serial is not checked here; the public address answers for it.
+        /// </remarks>
         [HttpGet("{serial}/crl")]
         public IActionResult GetCaCrl(string serial)
         {

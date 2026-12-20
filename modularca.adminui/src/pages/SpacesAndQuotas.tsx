@@ -95,7 +95,7 @@ const QUOTA_GRID = 'grid grid-cols-[minmax(10rem,16rem)_5rem_5rem_5rem_9.5rem_5r
 /** Column headings for CaQuotaRow, on the same grid. */
 export const CaQuotaHeader: React.FC = () => (
     <div className={`px-3 py-2 border-b border-line ${QUOTA_GRID} text-[10px] text-ink-muted font-semibold uppercase tracking-wide bg-sunken`}>
-        <span>CA</span><span>Max</span><span>Issued</span><span>Left</span><span>Usage</span><span>Pending</span><span>Max Pending</span>
+        <span>CA</span><span>Max</span><span>Issued</span><span>Left</span><span>Usage</span><span>Pending</span><span title="Stored and shown; nothing refuses a request over it">Max Pending (not enforced)</span>
     </div>
 );
 

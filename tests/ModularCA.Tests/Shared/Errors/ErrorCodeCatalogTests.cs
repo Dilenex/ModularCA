@@ -126,7 +126,7 @@ public class ErrorCodeCatalogTests
             "MCA-CFG-030", "MCA-CFG-031", "MCA-CFG-032", "MCA-CFG-033", "MCA-CFG-034",
             "MCA-CFG-035", "MCA-CFG-036", "MCA-CFG-037", "MCA-CFG-038", "MCA-CFG-039",
             "MCA-CFG-040", "MCA-CFG-041", "MCA-CFG-050", "MCA-CFG-051", "MCA-CFG-052", "MCA-CFG-053", "MCA-CFG-054",
-            "MCA-ISS-000", "MCA-ISS-001", "MCA-ISS-002", "MCA-ISS-003",
+            "MCA-ISS-000", "MCA-ISS-001", "MCA-ISS-002", "MCA-ISS-003", "MCA-ISS-006", "MCA-ISS-007", "MCA-ISS-008",
             "MCA-LIC-000", "MCA-LIC-001", "MCA-LIC-002", "MCA-LIC-003",
             "MCA-POL-000", "MCA-POL-001", "MCA-POL-002", "MCA-POL-003", "MCA-POL-004",
             "MCA-POL-005", "MCA-POL-006",
@@ -137,7 +137,7 @@ public class ErrorCodeCatalogTests
             "MCA-RES-005", "MCA-RES-006", "MCA-RES-007", "MCA-RES-008", "MCA-RES-009",
             "MCA-RES-010", "MCA-RES-011", "MCA-RES-012", "MCA-RES-013", "MCA-RES-014",
             "MCA-RES-015", "MCA-RES-016", "MCA-RES-017", "MCA-RES-018", "MCA-RES-019", "MCA-RES-020",
-            "MCA-RES-021", "MCA-RES-022", "MCA-RES-025",
+            "MCA-RES-021", "MCA-RES-022", "MCA-RES-025", "MCA-RES-026",
             "MCA-SGN-000", "MCA-SGN-001",
         ];
 

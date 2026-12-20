@@ -211,7 +211,7 @@ public static class ProtocolRunnability
         if (!facts.ServedInstanceWide)
             found.Add(new(SwitchedOffInstanceWide, $"{protocol} is switched off instance-wide, so no CA serves it and every request is refused at the edge. Turn it on under Settings, Features."));
         if (!facts.CaEnabled)
-            found.Add(new(CaDisabled, "The CA is disabled, so it serves no protocol and every request addressed to it is refused. Enable the CA, or turn the protocol off."));
+            found.Add(new(CaDisabled, "The CA is disabled, so it issues nothing; it still answers revocation and status requests through this protocol. Enable the CA, or turn the protocol off."));
         if (facts.CaCertificateRevoked)
             found.Add(new(CaCertificateRevoked, "The CA's certificate is revoked, so the CA signs nothing and every request is refused at issuance. Serve the protocol from another CA."));
         else if (facts.CaValidity is { } validity && (nowUtc < validity.NotBefore || nowUtc > validity.NotAfter))

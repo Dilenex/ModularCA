@@ -41,4 +41,18 @@ public interface IEnrollmentPipeline
     /// protocol that already audits and shapes those refusals keeps doing so.
     /// </returns>
     Task<EnrollmentOutcome> SubmitAsync(EnrollmentSubmission submission, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The refusal issuance would make of the validity window <paramref name="submission"/> asks
+    /// for, before anything is written: the CA, the profiles and the window are resolved as
+    /// <see cref="SubmitAsync"/> resolves them, and the window is put to issuance's own checks
+    /// (<see cref="ModularCA.Core.Services.IIssuanceValidityCheck"/>). Null when it would not be
+    /// refused, or when the CA, the protocol or a profile cannot be resolved, which
+    /// <see cref="SubmitAsync"/> then reports itself. Only the window, the CA and the protocol are
+    /// read from the submission; nothing is authorized, audited or recorded.
+    /// </summary>
+    /// <param name="submission">The request as it will be submitted, its CSR not yet known.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    Task<ModularCA.Shared.Errors.RequestValidationException?> ValidityRefusalAsync(
+        EnrollmentSubmission submission, CancellationToken cancellationToken = default);
 }

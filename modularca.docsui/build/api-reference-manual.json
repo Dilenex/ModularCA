@@ -46,12 +46,12 @@
             "method": "GET",
             "path": "/metrics",
             "category": "Monitoring",
-            "summary": "Prometheus metrics in the text exposition format.",
-            "description": "The path is the Metrics.Path setting, /metrics by default; a change takes effect after a restart. When the Metrics.Enabled feature flag is off the endpoint stays registered and answers 503 with Retry-After: 60, so a scraper sees that metrics are switched off and not a missing page.",
+            "summary": "Serves the Prometheus metrics of this process in the text exposition format.",
+            "description": "The path is the Path field of the Metrics settings, /metrics by default. The `Metrics.Enabled` feature flag (the Prometheus metrics switch in Settings) turns the endpoint off: it stays registered and answers 503 with Retry-After: 60, so a scraper sees that metrics are switched off and not a missing page. Both the path and the flag are read when the server starts, so a change to either takes effect after a restart.",
             "access": { "access": "restricted", "policies": [{ "name": "SystemAuditor", "capability": "audit.view", "scope": "system" }] },
             "responses": [
                 { "status": "200", "description": "Metrics as text/plain (version 0.0.4).", "contentTypes": ["text/plain"] },
-                { "status": "503", "description": "Metrics are switched off (Metrics.Enabled); Retry-After: 60." }
+                { "status": "503", "description": "Metrics are switched off by the `Metrics.Enabled` feature flag; Retry-After: 60." }
             ]
         }
     ]

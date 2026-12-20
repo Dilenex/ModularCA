@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using ModularCA.Core.Services.Ocsp;
 using ModularCA.Shared.Entities;
@@ -451,54 +452,6 @@ public class OcspResponderTests
         }
     }
 
-    /// <summary>A disabled CA refuses to answer at all rather than guessing.</summary>
-    [Fact]
-    public async Task Disabled_CA_does_not_answer()
-    {
-        var ca = TestCaMaterial.CreateCa();
-        var databaseName = $"ocsp-{Guid.NewGuid():N}";
-        var db = InMemoryDbContextFactory.Create(databaseName);
-
-        var caCertId = Guid.NewGuid();
-        db.Certificates.Add(new CertificateEntity
-        {
-            CertificateId = caCertId,
-            SerialNumber = CertificateUtil.FormatSerialNumber(ca.Certificate.SerialNumber),
-            SubjectDN = ca.SubjectDn,
-            Issuer = ca.SubjectDn,
-            IsCA = true,
-            Pem = CertificateUtil.ConvertDerToPem(ca.Certificate.GetEncoded(), "CERTIFICATE"),
-            RawCertificate = ca.Certificate.GetEncoded(),
-            NotBefore = ca.Certificate.NotBefore,
-            NotAfter = ca.Certificate.NotAfter,
-        });
-        db.CertificateAuthorities.Add(new CertificateAuthorityEntity
-        {
-            Id = Guid.NewGuid(),
-            Name = "test-ca",
-            Label = "test-ca",
-            IsEnabled = false,          // the point of the test
-            CertificateId = caCertId,
-        });
-        db.SaveChanges();
-
-        var keystore = new TestKeystore(ca.AsSigner());
-        var service = new OcspResponderService(
-            db, keystore,
-            NullLogger<OcspResponderService>.Instance,
-            new StubSecurityPolicyService(DefaultPolicy()),
-            TestSigner.Over(keystore, databaseName));
-
-        using (db)
-        {
-            var result = new OcspProcessingResult();
-            var responseDer = await service.ProcessOcspRequestAsync(
-                ca.BuildOcspRequest(LeafSerial), "test-ca", result);
-
-            Assert.NotEqual(OcspRespStatus.Successful, new OcspResp(responseDer).Status);
-        }
-    }
-
     /// <summary>A superseded certificate of <paramref name="ca"/> over the same key and name.</summary>
     private static CertificateEntity SupersededSameKeyRow(TestCaMaterial ca)
     {
@@ -726,5 +679,203 @@ public class OcspResponderTests
             Assert.Null(basic.Responses[0].GetCertStatus());
             Assert.IsType<RevokedStatus>(basic.Responses[1].GetCertStatus());
         }
+    }
+
+    // ── Disabled CA, disabled space ──────────────────────────────────────────
+
+    /// <summary>
+    /// A disabled CA whose OCSP is on answers as an enabled one does, good and revoked alike: a CA
+    /// taken out of service keeps publishing revocations, as its CRLs do. It answered tryLater.
+    /// </summary>
+    [Fact]
+    public async Task A_disabled_ca_with_ocsp_on_answers_good_and_revoked_and_still_does_once_enabled()
+    {
+        var ca = TestCaMaterial.CreateCa();
+        var (db, service) = Build(ca, (d, caCertId) =>
+        {
+            d.Certificates.Add(Row(ca, caCertId, LeafSerial, "CN=leaf.example.test", isCa: false));
+            d.Certificates.Add(Row(ca, caCertId, IntermediateSerial, "CN=revoked.example.test", isCa: false,
+                revoked: true, revokedAt: new DateTime(2026, 6, 1, 0, 0, 0, DateTimeKind.Utc)));
+            d.CaProtocolConfigs.Add(new CaProtocolConfigEntity { CaId = d.CertificateAuthorities.Local.Single().Id, Protocol = "OCSP", IsEnabled = true });
+        });
+
+        using (db)
+        {
+            db.CertificateAuthorities.Single().IsEnabled = false;
+            db.SaveChanges();
+            Assert.Null(await StatusForAsync(service, ca, LeafSerial));
+            Assert.IsType<RevokedStatus>(await StatusForAsync(service, ca, IntermediateSerial));
+
+            db.CertificateAuthorities.Single().IsEnabled = true;
+            db.SaveChanges();
+            Assert.Null(await StatusForAsync(service, ca, LeafSerial));
+            Assert.IsType<RevokedStatus>(await StatusForAsync(service, ca, IntermediateSerial));
+        }
+    }
+
+    /// <summary>
+    /// A disabled CA whose delegated responder certificate has expired answers "unauthorized", as an
+    /// enabled one does: it never falls back to signing with the CA key, and the responder cannot be
+    /// reissued while the CA is disabled.
+    /// </summary>
+    [Fact]
+    public async Task A_disabled_ca_with_an_expired_responder_answers_unauthorized()
+    {
+        var ca = TestCaMaterial.CreateCa();
+        var gen = new Org.BouncyCastle.X509.X509V3CertificateGenerator();
+        gen.SetSerialNumber(BigInteger.ValueOf(4242));
+        gen.SetIssuerDN(new Org.BouncyCastle.Asn1.X509.X509Name(ca.SubjectDn));
+        gen.SetSubjectDN(new Org.BouncyCastle.Asn1.X509.X509Name("CN=Expired OCSP Responder"));
+        gen.SetNotBefore(new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        gen.SetNotAfter(new DateTime(2021, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        gen.SetPublicKey(ca.KeyPair.Public);
+        gen.AddExtension(Org.BouncyCastle.Asn1.X509.X509Extensions.ExtendedKeyUsage, false,
+            new Org.BouncyCastle.Asn1.X509.ExtendedKeyUsage(Org.BouncyCastle.Asn1.X509.KeyPurposeID.id_kp_OCSPSigning));
+        var expired = gen.Generate(new Org.BouncyCastle.Crypto.Operators.Asn1SignatureFactory("SHA256WITHRSA", ca.KeyPair.Private));
+        var responderId = Guid.NewGuid();
+        var (db, service) = Build(ca, (d, caCertId) =>
+        {
+            d.Certificates.Add(Row(ca, caCertId, LeafSerial, "CN=leaf.example.test", isCa: false));
+            d.Certificates.Add(new CertificateEntity
+            {
+                CertificateId = responderId,
+                SerialNumber = CertificateUtil.FormatSerialNumber(expired.SerialNumber),
+                SubjectDN = "CN=Expired OCSP Responder",
+                Issuer = ca.SubjectDn,
+                IssuerCertificateId = caCertId,
+                Pem = CertificateUtil.ConvertDerToPem(expired.GetEncoded(), "CERTIFICATE"),
+                NotBefore = expired.NotBefore,
+                NotAfter = expired.NotAfter,
+            });
+            var row = d.CertificateAuthorities.Local.Single();
+            row.OcspResponderCertificateId = responderId;
+            row.IsEnabled = false;
+        });
+
+        using (db)
+        {
+            var der = await service.ProcessOcspRequestAsync(ca.BuildOcspRequest(LeafSerial), "test-ca", new OcspProcessingResult());
+            Assert.Equal(OcspRespStatus.Unauthorized, new OcspResp(der).Status);
+        }
+    }
+
+    /// <summary>A disabled CA with no OCSP row reads it as an enabled CA does: on.</summary>
+    [Fact]
+    public async Task A_disabled_ca_with_no_ocsp_row_answers_as_an_enabled_one_does()
+    {
+        var ca = TestCaMaterial.CreateCa();
+        var (db, service) = Build(ca, (d, caCertId) =>
+            d.Certificates.Add(Row(ca, caCertId, LeafSerial, "CN=leaf.example.test", isCa: false)));
+
+        using (db)
+        {
+            db.CertificateAuthorities.Single().IsEnabled = false;
+            db.SaveChanges();
+            Assert.Null(await StatusForAsync(service, ca, LeafSerial));
+        }
+    }
+
+    /// <summary>A disabled CA whose OCSP is off answers what an enabled one with OCSP off answers: tryLater.</summary>
+    [Fact]
+    public async Task A_disabled_ca_with_ocsp_off_answers_try_later_as_an_enabled_one_does()
+    {
+        var ca = TestCaMaterial.CreateCa();
+        var (db, service) = Build(ca, (d, caCertId) =>
+        {
+            d.Certificates.Add(Row(ca, caCertId, LeafSerial, "CN=leaf.example.test", isCa: false));
+            d.CaProtocolConfigs.Add(new CaProtocolConfigEntity { CaId = d.CertificateAuthorities.Local.Single().Id, Protocol = "OCSP", IsEnabled = false });
+        });
+
+        using (db)
+        {
+            foreach (var enabled in new[] { true, false })
+            {
+                db.CertificateAuthorities.Single().IsEnabled = enabled;
+                db.SaveChanges();
+                var der = await service.ProcessOcspRequestAsync(ca.BuildOcspRequest(LeafSerial), "test-ca", new OcspProcessingResult());
+                Assert.Equal(OcspRespStatus.TryLater, new OcspResp(der).Status);
+            }
+            // Disabling changed no OCSP setting.
+            Assert.False(db.CaProtocolConfigs.Single().IsEnabled);
+        }
+    }
+
+    /// <summary>A CA in a disabled space answers OCSP as before.</summary>
+    [Fact]
+    public async Task A_ca_in_a_disabled_space_answers_ocsp()
+    {
+        var ca = TestCaMaterial.CreateCa();
+        var space = new SpaceEntity { Id = Guid.NewGuid(), Name = "Branch", Slug = "branch", IsEnabled = false };
+        var (db, service) = Build(ca, (d, caCertId) =>
+        {
+            d.Spaces.Add(space);
+            d.CertificateAuthorities.Local.Single().SpaceId = space.Id;
+            d.Certificates.Add(Row(ca, caCertId, LeafSerial, "CN=leaf.example.test", isCa: false));
+        });
+
+        using (db)
+            Assert.Null(await StatusForAsync(service, ca, LeafSerial));
+    }
+
+    /// <summary>Both OCSP addresses give a disabled CA's answer: the long and the short, GET and POST.</summary>
+    [Fact]
+    public async Task Both_ocsp_addresses_answer_for_a_disabled_ca()
+    {
+        var ca = TestCaMaterial.CreateCa();
+        var (db, service) = Build(ca, (d, caCertId) =>
+            d.Certificates.Add(Row(ca, caCertId, LeafSerial, "CN=leaf.example.test", isCa: false)));
+
+        using (db)
+        {
+            db.CertificateAuthorities.Single().IsEnabled = false;
+            db.SaveChanges();
+            var request = ca.BuildOcspRequest(LeafSerial);
+            var encoded = Convert.ToBase64String(request);
+            var services = new ServiceCollection()
+                .AddSingleton<IOcspService>(service).BuildServiceProvider();
+
+            Microsoft.AspNetCore.Mvc.ControllerBase Controller(string name, params object[] args)
+            {
+                var controller = (Microsoft.AspNetCore.Mvc.ControllerBase)Activator.CreateInstance(
+                    ModularCA.Tests.Roles.ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Public." + name), args)!;
+                controller.ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext
+                {
+                    HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext { RequestServices = services },
+                };
+                controller.HttpContext.Request.Body = new MemoryStream(request);
+                return controller;
+            }
+
+            var longForm = Controller("OcspController", service);
+            var shortForm = Controller("PublicShortUrlController", new ModularCA.Core.Services.CertificateStore(db), new NoCrls(), db);
+            var answers = new[]
+            {
+                await Invoke(longForm, "Get", encoded, "test-ca"),
+                await Invoke(longForm, "Post", "test-ca"),
+                await Invoke(shortForm, "OcspGet", encoded, "test-ca"),
+                await Invoke(shortForm, "OcspPost", "test-ca"),
+            };
+            foreach (var answer in answers)
+            {
+                var file = Assert.IsType<Microsoft.AspNetCore.Mvc.FileContentResult>(answer);
+                var resp = new OcspResp(file.FileContents);
+                Assert.Equal(OcspRespStatus.Successful, resp.Status);
+                Assert.Null(Assert.Single(((BasicOcspResp)resp.GetResponseObject()).Responses).GetCertStatus());
+            }
+        }
+    }
+
+    private static Task<Microsoft.AspNetCore.Mvc.IActionResult> Invoke(Microsoft.AspNetCore.Mvc.ControllerBase controller, string action, params object?[] args)
+        => (Task<Microsoft.AspNetCore.Mvc.IActionResult>)controller.GetType().GetMethod(action)!.Invoke(controller, args)!;
+
+    /// <summary>A CRL service with nothing in it; the short-address controller needs one.</summary>
+    private sealed class NoCrls : ICrlService
+    {
+        public Task<string> GenerateCrlAsync(Guid caCertificateId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<string> GenerateDeltaCrlAsync(Guid caCertificateId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<string?> GetLatestCrlAsync(Guid caCertificateId, CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);
+        public Task<string?> GetLatestDeltaCrlAsync(Guid caCertificateId, CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);
+        public Task<CrlBlob?> GetLatestCrlRawAsync(Guid caCertificateId, CancellationToken cancellationToken = default) => Task.FromResult<CrlBlob?>(null);
+        public Task<CrlBlob?> GetLatestDeltaCrlRawAsync(Guid caCertificateId, CancellationToken cancellationToken = default) => Task.FromResult<CrlBlob?>(null);
     }
 }

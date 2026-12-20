@@ -14,7 +14,8 @@ namespace ModularCA.API.Controllers.v1.Admin;
 /// <summary>
 /// Admin endpoints for managing per-protocol rate-limit policy. Rows are keyed by
 /// protocol name (EST, SCEP, CMP, ACME, OCSP, TSA, CRL, CA, Integration, HEALTH, ...).
-/// Missing rows cause the middleware to fall back to its built-in defaults.
+/// A short address with no row of its own (EST_SHORT, EST_WELLKNOWN, OCSP_SHORT, ...) follows its
+/// long form's row, keeping its own count; a name with neither runs on its built-in default.
 /// </summary>
 [ApiController]
 [Route("api/v1/admin/rate-limit-policy")]
@@ -27,14 +28,25 @@ public class AdminRateLimitPolicyController(
     ICurrentUserService currentUser) : ControllerBase
 {
     /// <summary>
-    /// Returns the rate-limit rows that are in effect: one per protocol the middleware has a
-    /// bucket for, named in the middleware's spelling, ordered by name. A stored row under a name
-    /// nothing enforces, or one that repeats a protocol in another case and is not the one in
-    /// effect (<see cref="ModularCA.Core.Services.ProtocolRateLimitService.Resolve"/>), is left
-    /// out: PUT refuses such a name, and the console sends back every row it was given, so
-    /// returning one made every save fail. Those rows stay stored, limit nothing, are named in a
-    /// warning when the policy is first read, and are removed with DELETE by their stored name.
+    /// Lists the per-protocol rate limits in effect, ordered by protocol name.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// One entry for each protocol with a stored limit: <c>id</c>, <c>protocol</c> (in the
+    /// spelling the limiter uses, such as <c>EST</c>, <c>ACME_SHORT</c> or <c>Integration</c>),
+    /// <c>maxRequests</c> and <c>windowMinutes</c> (per source address), and <c>updatedAt</c>. A
+    /// short address with no entry of its own (such as <c>OCSP_SHORT</c>, or <c>EST_WELLKNOWN</c>)
+    /// follows its long form's entry (<c>OCSP</c>, <c>EST</c>) with a count of its own; a protocol
+    /// with neither runs on its built-in default.
+    /// </para>
+    /// <para>
+    /// A stored limit under a name no protocol uses, or a second one for a protocol in other
+    /// letter case that is not the one in effect, is left out, so the list can be sent back to
+    /// <c>PUT</c> as it is. Such limits restrict nothing, are named in a server log warning when
+    /// the limits are first read, and are removed with <c>DELETE</c> by their stored name.
+    /// </para>
+    /// </remarks>
+    /// <returns>The limits in effect.</returns>
     [HttpGet]
     public async Task<IActionResult> List()
     {
@@ -58,15 +70,28 @@ public class AdminRateLimitPolicyController(
     }
 
     /// <summary>
-    /// Bulk upsert — each entry in the body is created or updated by protocol name.
-    /// Protocols not present in the body are left alone (use DELETE for removal). A name the
-    /// rate-limit middleware has no bucket for
-    /// (<see cref="ModularCA.API.Middleware.ProtocolRateLimitMiddleware.KnownProtocols"/>) is a
-    /// 400 and nothing is stored: such a row limits nothing, so a misspelled name used to be
-    /// accepted and audited while the protocol stayed on its old limit. Names are matched without
-    /// case, as the middleware matches them, and stored in the middleware's spelling; a name given
-    /// twice in different case is a 400. The whole body is checked before any row is touched.
+    /// Creates or updates the rate limits of one or more protocols.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The body is an object keyed by protocol name, each value
+    /// <c>{ maxRequests, windowMinutes }</c>, either left out or null to keep the stored value:
+    /// <c>{ "ACME": { "maxRequests": 300, "windowMinutes": 1 } }</c>. A protocol not in the body
+    /// is left alone; remove a limit with <c>DELETE</c>. Names are matched without regard to case
+    /// and stored in the limiter's spelling. The protocols are <c>EST</c>, <c>SCEP</c>,
+    /// <c>CMP</c>, <c>MSAE</c>, <c>ACME</c>, <c>OCSP</c>, <c>TSA</c>, <c>CRL</c>, <c>CA</c>, each
+    /// also with a <c>_SHORT</c> form for its short route, <c>EST_WELLKNOWN</c>,
+    /// <c>PUBLIC_ENROLL</c>, <c>Integration</c> and <c>HEALTH</c>. A change applies at once.
+    /// </para>
+    /// <para>
+    /// The whole body is checked before anything is stored: 400 for an empty body, an unknown
+    /// protocol (the answer lists the known ones), a null entry, a value below 1, and a protocol
+    /// named twice in different case. Needs a step-up token for <c>update-config</c>; 503 unless
+    /// the instance is in full mode. Writes a <c>RateLimitPolicyUpdated</c> audit record. Answers
+    /// <c>{ message, protocols }</c>.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The limits to set, by protocol name.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut]
     [RequireStepUp(StepUpOps.UpdateConfig)]
@@ -135,8 +160,9 @@ public class AdminRateLimitPolicyController(
     }
 
     /// <summary>
-    /// Removes the stored row with exactly this name (case matters), reverting the protocol to
-    /// the middleware's built-in default. The name is not checked against the known protocols,
+    /// Removes the stored row with exactly this name (case matters). The protocol then follows
+    /// what it follows with no row: a short address its long form's row when there is one, anything
+    /// else its built-in default. The name is not checked against the known protocols,
     /// so this also removes a row GET does not list: one under a name nothing enforces, or one
     /// that repeats a protocol in another case.
     /// </summary>
@@ -163,7 +189,7 @@ public class AdminRateLimitPolicyController(
             new { Removed = protocol },
             HttpContext.Connection.RemoteIpAddress?.ToString());
 
-        return Ok(new { message = $"Custom limit for '{protocol}' removed — middleware default applies." });
+        return Ok(new { message = $"Custom limit for '{protocol}' removed. A short address now follows its long form's limit when that has one; anything else uses its built-in default." });
     }
 }
 

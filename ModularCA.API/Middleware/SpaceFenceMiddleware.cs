@@ -3,7 +3,7 @@ using ModularCA.Auth.Authorization;
 namespace ModularCA.API.Middleware;
 
 /// <summary>
-/// Resolves the authenticated caller's <see cref="SpaceFence"/> through
+/// Resolves the authenticated caller's space fence through
 /// <see cref="ICaGroupAuthorizationService.GetFenceAsync"/> and stores it for the request, with
 /// <c>HttpContext.Items["IsSystemAdmin"]</c> for a system admin. An authenticated caller whose
 /// subject cannot be read gets <see cref="SpaceFence.None"/>. Anonymous requests get no fence;

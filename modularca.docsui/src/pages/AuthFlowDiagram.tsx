@@ -21,7 +21,7 @@ export default function AuthFlowDiagram() {
                     label="Signing in with a password and an authenticator code, then calling the API with the access token."
                     actors={['Browser', 'ModularCA']} colWidth={300}
                     steps={[
-                        { from: 0, to: 1, text: 'POST /auth/login', sub: 'username, password' },
+                        { from: 0, to: 1, text: 'POST /auth/login', sub: 'username, password, X-CSRF-Token' },
                         { at: 1, note: 'Check the password', sub: 'local hash or the directory' },
                         { from: 1, to: 0, reply: true, text: '200 requiresMfa: true', sub: 'mfaToken, availableMethods' },
                         { from: 0, to: 1, text: 'POST /auth/totp/verify', sub: 'mfaToken, code' },
@@ -31,7 +31,8 @@ export default function AuthFlowDiagram() {
                         { from: 1, to: 0, reply: true, text: '200 certificates' },
                     ]}
                     caption={<>
-                        The browser posts the username and password. For an account with a second factor the
+                        The browser posts the username and password, with the CSRF header described under
+                        Password Authentication. For an account with a second factor the
                         answer carries no session: it says <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">requiresMfa</code> and
                         gives a short-lived <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">mfaToken</code>, which the browser
                         sends back with the authenticator code. Only then does the server return the access token
@@ -115,8 +116,19 @@ export default function AuthFlowDiagram() {
                 </p>
                 <div className="bg-sunken rounded p-4 data-mono mb-4">
                     POST /auth/login<br />
+                    X-CSRF-Token: (the value of the CSRF cookie)<br />
                     {`{ "username": "admin", "password": "..." }`}
                 </div>
+                <p className="text-ink leading-relaxed mb-3">
+                    <strong>The CSRF token.</strong> Sign-in, certificate sign-in and the password change before
+                    sign-in need a double-submit token. Every response sets a cookie,{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">__Host-CSRF-TOKEN</code> over HTTPS
+                    (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">CSRF-TOKEN</code> over plain HTTP). A POST to one
+                    of these addresses must send the cookie&apos;s value in an{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">X-CSRF-Token</code> header; without it, or with
+                    another value, the answer is 403. A script first makes any request, such as a GET of the sign-in page,
+                    keeps the cookie, and then sends it back with the header. Calls made with a Bearer token need no CSRF token.
+                </p>
                 <p className="text-ink leading-relaxed mb-3">
                     A sign-in refused for a wrong username or password, or for a disabled or locked account,
                     is held to a response budget
@@ -255,6 +267,7 @@ export default function AuthFlowDiagram() {
   ],
   "ip": "192.0.2.10",              // Only when Security.BindJwtToIp is on, with "ipm", the binding mode
   "mfa_setup_required": "true",    // Only while the account still has to set up a second factor
+  "auth_factors": "password+totp", // The factors that opened the session, first factor first
   "badge": "badge-uuid",           // Only while an access badge is worn, with "badgen", its name
   "iat": 1712937600,               // Issued at
   "exp": 1712938020,               // Expires 7 minutes after issue (fixed)
@@ -262,6 +275,14 @@ export default function AuthFlowDiagram() {
   "aud": "ModularCA-API"           // Audience (JWT.Audience)
 }`}</pre>
                 </div>
+
+                <p className="text-ink leading-relaxed mb-3">
+                    Putting on an access badge, taking it off or switching to another
+                    (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">POST /api/v1/auth/badge</code>) mints a new access
+                    token that carries the badge, and records it on the session&apos;s refresh token so later refreshes keep it.
+                    Narrowing what the session may do needs nothing more; broadening it asks for step-up
+                    (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">switch-badge</code>).
+                </p>
 
                 <h3 className="text-lg font-semibold text-ink mb-2">Token Lifecycle</h3>
                 <table className="w-full border-collapse mb-4">
@@ -340,8 +361,8 @@ export default function AuthFlowDiagram() {
                     <li><strong>Maximum session lifetime:</strong> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SecurityPolicy.MaxSessionLifetimeHours</code> limits
                         how long a rotation chain can extend from the original login (12 hours on a new install). It wins over the refresh
                         token lifetime: every refresh token, and the access token issued with it, expires at that horizon at the latest</li>
-                    <li><strong>Idle timeout:</strong> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SecurityPolicy.SessionIdleTimeoutMinutes</code> (0 for
-                        none, at least 5): the console warns a minute before and then signs out, ending only that browser&apos;s
+                    <li><strong>Idle timeout:</strong> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SecurityPolicy.SessionIdleTimeoutMinutes</code> (30
+                        by default; 0 for none, at least 5): the console warns a minute before and then signs out, ending only that browser&apos;s
                         session (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">POST /auth/session/end</code>); the refresh refuses a session idle for longer</li>
                     <li><strong>Client address:</strong> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Security.BindRefreshTokenToIp</code> (on
                         by default) records a refresh that comes from another address than the last one in the audit log. It never refuses the refresh</li>
@@ -358,7 +379,7 @@ export default function AuthFlowDiagram() {
                         clock), and is accepted once. The console makes a new proof for each request, so a client whose clock is within a
                         minute of the server&apos;s is not affected; a bound session on a client whose clock is further off cannot refresh. A sign-in with no proof, from a client that cannot make one, gets a session that is not bound and
                         is not checked</li>
-                    <li><strong>Rate limited:</strong> per client address, 120 refreshes per 5 minutes</li>
+                    <li><strong>Rate limited:</strong> per client address, 300 refreshes per 5 minutes</li>
                 </ul>
             </section>
 
@@ -368,7 +389,7 @@ export default function AuthFlowDiagram() {
                 <p className="text-ink leading-relaxed mb-3">
                     Certain sensitive operations require additional MFA verification even when the user is
                     already authenticated. This is managed by the <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">StepUpMfaProvider</code> context
-                    in both the Admin and User UIs.
+                    on both sides of the console, the management side and the self-service side.
                 </p>
                 <h3 className="text-lg font-semibold text-ink mb-2">Operations Requiring Step-Up (StepUpOps Registry)</h3>
                 <p className="text-ink leading-relaxed mb-3">
@@ -376,17 +397,21 @@ export default function AuthFlowDiagram() {
                     (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">StepUpOps</code>), and the endpoint that issues
                     a step-up token rejects any operation name that is not in it. The list below is a selection by
                     area, not the whole registry: groups, roles, spaces, schedules, CRL schedules, LDAP publishers,
-                    API keys, SSH signing and the JWT secret have operations of their own.
+                    API keys, SSH signing, access badges and the JWT secret have operations of their own.
                 </p>
                 <div className="bg-sunken rounded p-4 data-mono mb-4 overflow-x-auto">
                     <pre className="text-ink">{`Certificate:  revoke-cert, hold-cert, unhold-cert, reissue-cert, export-cert,
-              retire-cert, undo-retire-cert
+              retire-cert, undo-retire-cert, bulk-reissue
+Request:      approve-request, reject-request
 User:        create-user, update-user, delete-user
 Group:        add-group-member, remove-group-member
 Password/MFA: reset-password, reset-mfa, change-password
 Backup:       create-backup, restore-backup, set-backup-password, change-backup-encryption-mode,
               download-backup, upload-backup, delete-backup-upload
-CA:           create-ca, update-ca, revoke-ca, create-ssh-ca, disable-ssh-ca
+CA:           create-ca, update-ca, revoke-ca, renew-ca-certificate, rekey-ca,
+              create-ssh-ca, disable-ssh-ca
+PQC Only:     change-pqc-only
+Update:       stage-update, apply-update
 Profile:      update-signing-profile, delete-signing-profile, update-cert-profile,
               delete-cert-profile, update-request-profile, delete-request-profile
 Whitelist:    create-whitelist, update-whitelist, delete-whitelist
@@ -531,8 +556,9 @@ MFA enroll:   totp-setup, totp-verify-setup, totp-remove,
                         key <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">{`mfa-stepup:{userId}:{jti}:{operation}:{targetId}`}</code> ensures
                         that each token is bound to a specific user, JWT session, operation type, and target
                         resource. This prevents any form of token reuse across different contexts or sessions.
-                        When the JWT has no <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">jti</code> claim
-                        (legacy callers), the key falls back to userId-only scope.
+                        Every access token the server issues carries a{' '}
+                        <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">jti</code>. For a token without one, the key
+                        leaves out the session and still binds the user, the operation and the target.
                     </p>
                 </div>
             </section>

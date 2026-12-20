@@ -7,6 +7,7 @@
 import type { LifecycleHealthItem } from './certLifecycle';
 import { isSystemSigningCa } from './caKeys';
 import { CERT_VIEW, GROUP_MANAGE, type Gate } from '../gates';
+import { INSTANCE_CEREMONY_SETTINGS_PATH, spaceCeremonySettingsPath } from './ceremonyRefusal';
 
 /**
  * The database line of the System Health strip, from the readiness answer's own database check
@@ -101,14 +102,128 @@ export function collapseRepeatedRuns<T extends ActivityRow>(rows: readonly T[]):
 export interface AdministratorsState {
     systemSuperCount: number;
     selfApprovalAllowed: boolean;
+    /** The instance's own key-ceremony switch. */
     keyCeremonyRequired: boolean;
+    /** `selfApprovalOutgrown` or `ceremoniesOutgrown`. */
     outgrown: boolean;
+    /** More than one system-super, and self-approval is allowed. */
+    selfApprovalOutgrown?: boolean;
+    /** More than one account can manage CAs (`caManagerCount`), and ceremonies are off in some scope. */
+    ceremoniesOutgrown?: boolean;
+    /**
+     * Distinct live accounts that are system super-administrators or administrators, or hold
+     * ca.manage reaching a scope whose switch is off (a space's administrator included).
+     */
+    caManagerCount?: number;
+    /** The instance's switch is off. */
+    instanceCeremoniesOff?: boolean;
+    /** The spaces whose switch is off, with or without CAs, by name. */
+    spacesWithCeremoniesOff?: { id: string; name: string; caCount?: number }[];
     /** Accounts holding a system-admin or system-super tier that can act: an upper bound on approvers. */
     privilegedAdministrators?: number;
     /** The approvals a change to an instance-wide privileged account needs. */
     userQuorum?: number;
     /** Two or more such accounts. */
     moreThanOneAdministrator?: boolean;
+}
+
+/** Where the outgrown notice sends the viewer: one link per setting that is still single-administrator. */
+export interface OutgrownLink {
+    key: string;
+    label: string;
+    to: string;
+}
+
+/** The amber outgrown notice: one sentence, and a link to each place to change. */
+export interface OutgrownNotice {
+    text: string;
+    links: OutgrownLink[];
+}
+
+/** Where self-approval is turned off: the Security tab of Settings. */
+export const SELF_APPROVAL_SETTINGS_PATH = '/settings?tab=Security';
+
+/** Spaces Policy, where every space's switch is listed. */
+export const SPACES_POLICY_PATH = '/spaces';
+
+/** The most spaces the outgrown notice links one by one; the rest are one link to Spaces Policy. */
+export const OUTGROWN_SPACE_LINKS = 5;
+
+const OUTGROWN_OPENER = 'More than one person can now manage CAs on this instance, but it is still set up for one:';
+
+/** What the notice says when the server reports outgrown but names nothing the console knows. */
+export const OUTGROWN_GENERIC = 'More than one person can now manage CAs on this instance, but some of its settings are still '
+    + 'those of a single administrator: review self-approval in Settings and key ceremonies on Spaces Policy.';
+
+/** What the Dashboard says when the check could not be made. */
+export const OUTGROWN_CHECK_FAILED = 'The Dashboard could not check whether this instance is still set up for a single '
+    + 'administrator. Reload the page to try again.';
+
+/**
+ * Whether a successful read of the administrators endpoint can be used: its body says `outgrown`
+ * as a boolean. Anything else (an empty body, a proxy's page) is a failed read, so it is never
+ * taken for "nothing to warn about".
+ */
+export function administratorsReadUsable(body: unknown): body is AdministratorsState {
+    return !!body && typeof body === 'object' && typeof (body as { outgrown?: unknown }).outgrown === 'boolean';
+}
+
+/**
+ * Whether a failed read of the administrators endpoint should be said: anything but a 403, which
+ * is the answer to a viewer who is not a system administrator and so has nothing to be told.
+ */
+export function administratorsReadFailed(err: unknown): boolean {
+    return (err as { status?: unknown } | null)?.status !== 403;
+}
+
+/**
+ * The amber notice for an instance where more than one person can manage CAs that is still set
+ * up for one. It names what is off: self-approval (while there are several system-supers), and key
+ * ceremonies for the instance, for one space by name in quotes, or for a number of spaces (while
+ * more than one account can manage CAs in an off scope, a space's administrator included, so the
+ * sentence never claims the second person administers the instance). It links to each place: Settings, the Instance card of
+ * Spaces Policy, and each space's page, the first five spaces by name and the rest as one link to
+ * Spaces Policy. Scopes are independent, so it stays while any scope has ceremonies off. When the
+ * server says outgrown but names nothing the console knows, a generic sentence with links to
+ * Settings and Spaces Policy. Null only when the server says it is not outgrown. An older server,
+ * which reports only the instance's switch, is read as before.
+ */
+export function outgrownNotice(a: AdministratorsState | null): OutgrownNotice | null {
+    if (!a?.outgrown) return null;
+    const halves = typeof a.selfApprovalOutgrown === 'boolean' || typeof a.ceremoniesOutgrown === 'boolean';
+    const selfApproval = halves ? a.selfApprovalOutgrown === true : a.selfApprovalAllowed === true;
+    const ceremonies = halves ? a.ceremoniesOutgrown === true : true;
+    const instanceOff = ceremonies && (typeof a.instanceCeremoniesOff === 'boolean' ? a.instanceCeremoniesOff : a.keyCeremonyRequired === false);
+    const spaces = ceremonies && Array.isArray(a.spacesWithCeremoniesOff)
+        ? a.spacesWithCeremoniesOff.filter((s) => s && typeof s.id === 'string' && s.id)
+        : [];
+    const spaceName = (s: { id: string; name: string }) => `“${s.name || s.id}”`;
+
+    const scopes: string[] = [];
+    if (instanceOff) scopes.push('the instance');
+    if (spaces.length === 1) scopes.push(`space ${spaceName(spaces[0])}`);
+    else if (spaces.length > 1) scopes.push(`${spaces.length} spaces`);
+    const parts: string[] = [];
+    if (selfApproval) parts.push('system super-administrators may approve their own certificate requests');
+    if (scopes.length > 0) parts.push(`key ceremonies are off for ${scopes.join(' and ')}`);
+    if (parts.length === 0)
+        return {
+            text: OUTGROWN_GENERIC,
+            links: [
+                { key: 'self-approval', label: 'Self-approval in Settings', to: SELF_APPROVAL_SETTINGS_PATH },
+                { key: 'spaces-policy', label: 'Key ceremonies on Spaces Policy', to: SPACES_POLICY_PATH },
+            ],
+        };
+
+    const links: OutgrownLink[] = [];
+    if (selfApproval) links.push({ key: 'self-approval', label: 'Self-approval in Settings', to: SELF_APPROVAL_SETTINGS_PATH });
+    if (instanceOff) links.push({ key: 'instance', label: 'Instance key ceremonies on Spaces Policy', to: INSTANCE_CEREMONY_SETTINGS_PATH });
+    for (const s of spaces.slice(0, OUTGROWN_SPACE_LINKS))
+        links.push({ key: `space:${s.id}`, label: `Space ${spaceName(s)}`, to: spaceCeremonySettingsPath(s.id) });
+    const more = spaces.length - OUTGROWN_SPACE_LINKS;
+    if (more > 0)
+        links.push({ key: 'more-spaces', label: `and ${more} more on Spaces Policy`, to: SPACES_POLICY_PATH });
+    return { text: `${OUTGROWN_OPENER} ${parts.join(', and ')}.`, links };
 }
 
 /**

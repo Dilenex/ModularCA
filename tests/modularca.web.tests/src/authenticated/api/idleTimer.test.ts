@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     IDLE_TIMEOUT_KEY,
     IDLE_WARNING_MS,
+    MINIMUM_IDLE_MINUTES,
     createIdleTimer,
+    effectiveIdleMinutes,
     idleState,
     nextBoundary,
     readIdleTimeoutMinutes,
@@ -157,5 +159,23 @@ describe('idle timer', () => {
         timer.dispose();
         await vi.advanceTimersByTimeAsync(10 * MIN);
         expect(expired).not.toHaveBeenCalled();
+    });
+});
+
+describe('the timeout in force for a stored value', () => {
+    it('follows the server: 0 or less is none, a value under the minimum runs as the minimum', () => {
+        expect(MINIMUM_IDLE_MINUTES).toBe(5);
+        expect(effectiveIdleMinutes(0)).toBe(0);
+        expect(effectiveIdleMinutes(-3)).toBe(0);
+        expect(effectiveIdleMinutes(1)).toBe(5);
+        expect(effectiveIdleMinutes(5)).toBe(5);
+        expect(effectiveIdleMinutes(30)).toBe(30);
+    });
+
+    it('is null for anything that is not a number', () => {
+        expect(effectiveIdleMinutes(undefined)).toBeNull();
+        expect(effectiveIdleMinutes(null)).toBeNull();
+        expect(effectiveIdleMinutes('30')).toBeNull();
+        expect(effectiveIdleMinutes(Number.NaN)).toBeNull();
     });
 });

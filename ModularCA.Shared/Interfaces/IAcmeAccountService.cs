@@ -29,8 +29,9 @@ public interface IAcmeAccountService
     Task<Guid?> GetBoundCaIdAsync(Guid id);
 
     /// <summary>
-    /// The enabled CA the account is bound to, which is the CA its requests on the label-less
-    /// routes address; null when the account is unbound or that CA is disabled or deleted.
+    /// The CA the account is bound to, disabled or not, which is the CA its requests on the
+    /// label-less routes address; null when the account is unbound or that CA is deleted. What a
+    /// CA out of service still answers is decided by the caller.
     /// </summary>
     Task<ModularCA.Shared.Entities.CertificateAuthorityEntity?> GetBoundCaAsync(Guid id);
 

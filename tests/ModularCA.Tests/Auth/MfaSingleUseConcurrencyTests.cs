@@ -230,6 +230,9 @@ public sealed class MfaSingleUseConcurrencyTests
         /// <summary>The source address each row was written with, by action.</summary>
         public System.Collections.Concurrent.ConcurrentQueue<(string Action, string? SourceIp)> Addresses { get; } = new();
 
+        /// <summary>Each row's details as JSON, and whether it records a success, by action.</summary>
+        public System.Collections.Concurrent.ConcurrentQueue<(string Action, string DetailsJson, bool Success)> Details { get; } = new();
+
         public Task LogAsync(string actionType, Guid? actorUserId, string? actorUsername, string? targetEntityType = null,
             string? targetEntityId = null, object? details = null, string? sourceIp = null, bool success = true,
             string? errorMessage = null, Guid? certificateAuthorityId = null, Guid? spaceId = null)
@@ -237,6 +240,7 @@ public sealed class MfaSingleUseConcurrencyTests
             Entries.Enqueue((actionType, errorMessage));
             Actors.Enqueue((actionType, actorUsername));
             Addresses.Enqueue((actionType, sourceIp));
+            Details.Enqueue((actionType, JsonSerializer.Serialize(details), success));
             return Task.CompletedTask;
         }
     }
@@ -359,6 +363,51 @@ public sealed class MfaSingleUseConcurrencyTests
 
         Assert.Equal(429, Assert.IsType<ObjectResult>(await w.TotpVerifyAsync(await w.PendingAsync(), Code())).StatusCode);
         Assert.Equal(0, w.RefreshTokenCount());
+    }
+
+    /// <summary>
+    /// One wrong code at sign-in writes one audit row, <c>MfaTotpFailed</c>, which says it was the
+    /// sign-in, how many failed sign-ins the account has and whether it is locked afterwards: counting
+    /// the failure against the account writes no row of its own, and nothing else on the path does.
+    /// A test host was seen with two rows for one code; this pins what the server writes.
+    /// </summary>
+    [Fact]
+    public async Task One_wrong_sign_in_code_writes_one_audit_row()
+    {
+        var w = new World();
+
+        Assert.IsType<UnauthorizedObjectResult>(await w.TotpVerifyAsync(await w.PendingAsync(), Code(10)));
+
+        var (action, error) = Assert.Single(w.Audit.Entries);
+        Assert.Equal(ModularCA.Shared.Enums.AuditActionType.MfaTotpFailed, action);
+        Assert.Equal("Invalid TOTP code", error);
+        var (_, detailsJson, success) = Assert.Single(w.Audit.Details);
+        Assert.False(success);
+        using var details = JsonDocument.Parse(detailsJson);
+        Assert.Equal("totp-verify", details.RootElement.GetProperty("Flow").GetString());
+        Assert.Equal("invalid_code", details.RootElement.GetProperty("Reason").GetString());
+        Assert.Equal(1, details.RootElement.GetProperty("FailedLoginAttempts").GetInt32());
+        Assert.False(details.RootElement.GetProperty("LockedOut").GetBoolean());
+        Assert.Empty(w.Notifications.Locked);
+        Assert.Equal(1, w.User().FailedLoginAttempts);
+    }
+
+    /// <summary>
+    /// The wrong code that reaches the lockout threshold also writes one row, and that row says
+    /// the account is now locked; the lock itself is told to administrators by notification.
+    /// </summary>
+    [Fact]
+    public async Task The_wrong_code_that_locks_the_account_says_so_in_its_one_row()
+    {
+        var w = new World { MaxFailedLoginAttempts = 1 };
+
+        Assert.IsType<UnauthorizedObjectResult>(await w.TotpVerifyAsync(await w.PendingAsync(), Code(10)));
+
+        var (action, _, _) = Assert.Single(w.Audit.Details);
+        Assert.Equal(ModularCA.Shared.Enums.AuditActionType.MfaTotpFailed, action);
+        using var details = JsonDocument.Parse(Assert.Single(w.Audit.Details).DetailsJson);
+        Assert.True(details.RootElement.GetProperty("LockedOut").GetBoolean());
+        Assert.Single(w.Notifications.Locked);
     }
 
     /// <summary>

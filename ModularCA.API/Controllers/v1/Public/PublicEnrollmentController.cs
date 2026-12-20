@@ -17,8 +17,9 @@ using ModularCA.API.Startup;
 namespace ModularCA.API.Controllers.v1.Public;
 
 /// <summary>
-/// Public endpoints for QR code and link-based certificate enrollment.
-/// The enrollment token embedded in the URL serves as authentication — no login required.
+/// Enrollment by link or QR code: the enrollment token in the address is the whole
+/// authorization, and no sign-in is needed. These addresses are served over HTTPS only, since the
+/// token travels in the URL.
 /// </summary>
 [ApiController]
 [Route("api/v1/public/enroll")]
@@ -33,11 +34,22 @@ public class PublicEnrollmentController(
     IAuditService audit) : ControllerBase
 {
     /// <summary>
-    /// Validates an enrollment token and returns the enrollment context (CA name, cert profile info,
-    /// subject restrictions) so the client can render an enrollment form. The CA name is the
-    /// token's own CA's; for a token made before 0.4.7 without a signing profile it is the default
-    /// CA's (<see cref="CaResolverService.DefaultCandidates"/>), as it was.
+    /// Checks an enrollment token and returns what a client needs to show an enrollment form for it.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// No sign-in: the token is the authorization. The answer is <c>caName</c>,
+    /// <c>certProfileName</c>, <c>certProfileDescription</c>, <c>signingProfileName</c>,
+    /// <c>subjectRestriction</c>, <c>sanRestriction</c>, <c>expiresAt</c> and
+    /// <c>usesRemaining</c> (null for a token with no use limit). The CA is the token's own, or the
+    /// issuer of its signing profile; for an older token that names neither, the default CA.
+    /// Reading the token does not use it up.
+    /// </para>
+    /// <para>
+    /// 404 when the token is unknown, revoked, expired or used up, with one message for all four.
+    /// </para>
+    /// </remarks>
+    /// <param name="token">The enrollment token from the link or QR code.</param>
     [HttpGet("{token}")]
     public async Task<IActionResult> GetEnrollmentInfo(string token)
     {
@@ -104,26 +116,52 @@ public class PublicEnrollmentController(
     }
 
     /// <summary>
-    /// Accepts a PEM-encoded CSR, validates it against the enrollment token's profile constraints,
-    /// issues the certificate (or queues it for approval), and returns the PEM certificate chain.
-    /// The enrollment token is consumed (one use deducted) on successful submission, and only when
-    /// it is scoped to the CA that will issue, the signing profile's issuer
-    /// (<see cref="EnrollmentTokenService.ScopeRefusal"/>). A token made from 0.4.7 on
-    /// (<see cref="EnrollmentTokenEntity.NamedTarget"/>) issues under exactly the signing,
-    /// certificate and request profiles it names; one restricted to another protocol is refused
-    /// first, and what it names is checked again before it is spent (<see cref="NamedTargetRefusalAsync"/>,
-    /// 503 on a refusal). A token made before keeps the earlier resolution
-    /// (<see cref="LegacyProfilesAsync"/>) until it expires, is used up or is revoked; a request
-    /// profile it names that no longer exists is a 503 too, and so is, for either kind of token, a
-    /// certificate profile the system keeps for its own certificates
-    /// (<see cref="InfrastructureCertProfiles.WhyInfrastructureAsync"/>), refused before the token
-    /// is spent. The request row records the token's id.
-    /// Returns 400 on invalid token or CSR input, and on a key the system key policy refuses
-    /// (MCA-POL-000), which is checked before the token is spent and again at issuance; 503 when
-    /// the operator has not finished configuring a CA or enrollment profile (setup incomplete);
-    /// and 500 on unknown server-side issuance failures. Every refusal is audited; see
-    /// <see cref="AuditRejectionAsync"/>.
+    /// Submits a certificate signing request with an enrollment token, and issues the certificate
+    /// or queues the request for approval.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// No sign-in: the token is the authorization. The body is <c>{ csrPem }</c>, a PEM PKCS#10
+    /// request. The token issues under the signing, certificate and request profiles it names,
+    /// through the CA that issues for its signing profile; the request must stay within the
+    /// token's subject and SAN restrictions and its request profile's rules. An older token that
+    /// does not name all three profiles uses its own profiles when it names both the signing and
+    /// certificate profile, and otherwise an enabled protocol configuration of its CA (EST first),
+    /// or of the default CA when it names none.
+    /// </para>
+    /// <para>
+    /// One use of the token is spent only after every check passes, and only when the token is
+    /// scoped to the CA that will issue. When the request profile requires approval the answer is
+    /// 202 with <c>status</c> set to <c>pending_approval</c> and the request's <c>csrId</c>; otherwise
+    /// the certificate is issued at once and the answer is 200 with <c>status</c> set to
+    /// <c>issued</c>, <c>certificatePem</c>, <c>serialNumber</c>, <c>subject</c>,
+    /// <c>notBefore</c> and <c>notAfter</c>.
+    /// </para>
+    /// <para>
+    /// 400 when the token is unknown, revoked, expired or used up; when no CSR is sent or it
+    /// cannot be read; when its key is one the system key policy refuses (code
+    /// <c>MCA-POL-000</c>, checked before the token is spent); when a name is outside the token's
+    /// restrictions; when the token is restricted to another protocol or is not scoped to the CA
+    /// that would issue; when the request profile
+    /// refuses the request; and when the certificate policy refuses it at issuance (with its
+    /// code). 503 when what the token issues under is missing or no longer usable: no profiles
+    /// named, a signing profile that is gone or issues from no CA, a certificate profile that is
+    /// gone or kept for the system's own certificates, a disabled CA or one whose certificate is
+    /// missing, revoked or out of date, or a request profile that is gone, bound to another CA or
+    /// does not allow the certificate profile. Nothing is spent or stored on any of these. 400 (409
+    /// for a conflict such as a used-up quota) with a fixed <c>error</c> and the refusal's
+    /// <c>code</c> when issuance refuses on its own rules, such as the certificate profile's
+    /// validity limits or an issuing CA that ends too soon. 500 when issuance fails for another
+    /// reason. In maintenance and DR mode the route answers 503, and
+    /// past the per-address rate limit, 429.
+    /// </para>
+    /// <para>
+    /// Every refusal is written to the audit log as a rejected token enrollment that names the
+    /// token by its id, never by its value. The stored request records the token it was made with.
+    /// </para>
+    /// </remarks>
+    /// <param name="token">The enrollment token from the link or QR code.</param>
+    /// <param name="request">The certificate signing request, in PEM.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("{token}")]
     public async Task<IActionResult> SubmitEnrollment(string token, [FromBody] QrEnrollmentRequest request)
@@ -365,6 +403,13 @@ public class PublicEnrollmentController(
             await AuditRejectionAsync(entity, subject, ex.Message, issuingCa);
             return BadRequest(new { error = "Enrollment rejected: the request is not permitted by the certificate policy.", code = ex.Code });
         }
+        catch (RequestValidationException ex)
+        {
+            // A refusal issuance made on its own rules (the profile's validity, the issuing CA, the
+            // space): the caller's error, said without the profile or CA it names.
+            await AuditRejectionAsync(entity, subject, ex.Message, issuingCa);
+            return StatusCode(ex.Status, new { error = "Enrollment rejected: the certificate this token issues is not permitted by its profiles or its issuing CA. Ask the administrator who gave you the token.", code = ex.Code });
+        }
         catch (Exception ex)
         {
             Log.Error(ex, "Public enrollment certificate issuance failed for CSR {CsrId}", csrEntity.Id);
@@ -503,7 +548,7 @@ public class PublicEnrollmentController(
     }
 
     /// <summary>
-    /// Writes a <see cref="AuditActionType.QrEnrollmentRejected"/> row for a refused token
+    /// Writes a <c>QrEnrollmentRejected</c> row for a refused token
     /// enrollment. Every refusal on this anonymous endpoint (unusable token, unreadable CSR, a
     /// name outside the token's restrictions, a key outside the system key policy, a request-profile
     /// refusal, a CA or profile not configured, a token that could not be consumed, a certificate
@@ -535,11 +580,19 @@ public class PublicEnrollmentController(
     }
 
     /// <summary>
-    /// Serves a minimal, mobile-friendly HTML enrollment page for the given token.
-    /// This standalone page validates the token, accepts a CSR paste, and returns the issued certificate.
-    /// The CA name shown is the token's own CA's; for a token made before 0.4.7 without a signing
-    /// profile it is the default CA's (<see cref="CaResolverService.DefaultCandidates"/>), as it was.
+    /// Serves a small HTML enrollment page for an enrollment token, for a phone or browser.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// No sign-in. The page names the CA and the certificate profile, takes a pasted CSR, submits
+    /// it to <c>POST /api/v1/public/enroll/{token}</c> and shows the certificate issued. The CA
+    /// shown is found as on <c>GET /api/v1/public/enroll/{token}</c>. An unknown, revoked,
+    /// expired or used-up token gets an HTML error page, with HTTP 200. The answer is
+    /// <c>text/html</c> with a Content Security Policy of its own that admits only the page's
+    /// script.
+    /// </para>
+    /// </remarks>
+    /// <param name="token">The enrollment token from the link or QR code.</param>
     [HttpGet("{token}/page")]
     [Produces("text/html")]
     public async Task<IActionResult> GetEnrollmentPage(string token)
@@ -815,10 +868,10 @@ public class PublicEnrollmentController(
 }
 
 /// <summary>
-/// Request body for QR code-based certificate enrollment.
+/// A certificate signing request submitted with an enrollment token.
 /// </summary>
 public class QrEnrollmentRequest
 {
-    /// <summary>PEM-encoded PKCS#10 Certificate Signing Request.</summary>
+    /// <summary>The certificate signing request: PKCS#10, PEM-encoded.</summary>
     public string CsrPem { get; set; } = string.Empty;
 }

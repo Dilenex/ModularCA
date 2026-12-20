@@ -24,20 +24,28 @@ namespace ModularCA.API.Controllers.v1.User
     public class UserAcmeController(ModularCADbContext db, SystemConfig config, IFeatureFlagService featureFlags) : ControllerBase
     {
         /// <summary>
-        /// Lists the CAs that serve ACME and that the caller may see, as
-        /// <c>[{ name, label, isDefault, directoryUrl, eabRequired }]</c> ordered by name. A CA is listed when
-        /// ACME is switched on instance-wide (the <c>ACME.Enabled</c> feature flag), the CA serves
-        /// ACME by the rule its directory applies (<see cref="AcmeCaPolicy.RefusalAsync"/>: enabled,
-        /// not an SSH CA, no reserved <c>system-</c> label, an enabled ACME configuration), it has
-        /// a label to address it by, and its space is inside the caller's <see cref="SpaceFence"/>
-        /// for requesting certificates, the rule <c>/api/v1/user/authorities</c> applies. With the
-        /// flag off the list is empty. <c>directoryUrl</c> is built from the public HTTPS base URL,
-        /// the one the directory advertises its own endpoints under. <c>eabRequired</c> says
-        /// whether an ACME client must register with an external account binding at that CA, by
-        /// the rule new-account enforces (<see cref="AcmeCaPolicy.EabRequiredAsync"/>): the
-        /// instance-wide setting or the CA's own, which the CA's directory announces in its
-        /// <c>meta</c> as well.
+        /// Lists the CAs the caller may request certificates from that serve ACME, each with the
+        /// directory URL to give an ACME client.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// Each item has <c>name</c>, <c>label</c>, <c>isDefault</c>, <c>directoryUrl</c> and
+        /// <c>eabRequired</c>, ordered by name. A CA is listed when it serves ACME by the rule its
+        /// directory applies (enabled, not an SSH CA, not one of the system's own CAs with a
+        /// <c>system-</c> label, ACME switched on in its protocol configuration), has a label to
+        /// address it by, and is in a space where the caller may request certificates, by the
+        /// rule <c>GET /api/v1/user/authorities</c> applies. While ACME is switched off for the
+        /// instance (its feature flag) the list is empty.
+        /// </para>
+        /// <para>
+        /// <c>directoryUrl</c> is on the public HTTPS base URL, the one the directory gives its own
+        /// endpoints under. <c>eabRequired</c> says whether an ACME client must register with an
+        /// external account binding at that CA, because ACME Policies requires one at every CA or
+        /// the CA's own ACME configuration does; the CA's directory announces the same in its
+        /// <c>meta</c>.
+        /// </para>
+        /// </remarks>
+        /// <returns>The CAs that serve ACME, with their directory URLs.</returns>
         [HttpGet]
         public async Task<IActionResult> List()
         {

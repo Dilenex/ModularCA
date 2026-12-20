@@ -432,7 +432,8 @@ const MyX509Certificates: React.FC = () => {
                         <div className="bg-crit-soft border border-crit/40 rounded p-3">
                             <p className="text-xs text-crit">
                                 Revocation is <span className="font-semibold">permanent</span> and cannot be undone. The
-                                certificate will stop being trusted once the next CRL is published.
+                                CA publishes it right away; a system that cached an earlier CRL keeps trusting the
+                                certificate until it fetches the new one.
                             </p>
                         </div>
                         <div className="text-sm text-ink-muted break-words">

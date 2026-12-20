@@ -47,7 +47,7 @@ namespace ModularCA.Database.Migrations
                 SET "IsEnabled" = true,
                     "Cidrs" = '["0.0.0.0/0","::/0"]',
                     "Description" = left(
-                        'Opened by the upgrade to 0.4.7: this rule was disabled, which let every address in.'
+                        'Opened by the upgrade to 0.5.0: this rule was disabled, which let every address in.'
                             || coalesce(' Previous description: ' || nullif(btrim(u."Description"), ''), ''),
                         500),
                     "UpdatedAt" = now()
@@ -61,7 +61,7 @@ namespace ModularCA.Database.Migrations
                     "Id", "Name", "Description", "Scope", "CertificateAuthorityId", "Protocol",
                     "Cidrs", "IsEnabled", "IsSystemDefault", "CreatedAt", "UpdatedAt")
                 SELECT gen_random_uuid(), a."Name",
-                    'Opened by the upgrade to 0.4.7: this area had no rule, which let every address in.',
+                    'Opened by the upgrade to 0.5.0: this area had no rule, which let every address in.',
                     a."Scope", NULL, NULL,
                     '["0.0.0.0/0","::/0"]', true, true, now(), now()
                 FROM (VALUES

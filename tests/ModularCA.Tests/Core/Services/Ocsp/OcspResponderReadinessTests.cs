@@ -173,14 +173,42 @@ public class OcspResponderReadinessTests
         var db = InMemoryDbContextFactory.Create($"ocsp-ready-{Guid.NewGuid():N}");
         var ca = TestCaMaterial.CreateCa();
         var switchedOff = SeedCa(db, ca, "switched-off", () => Row(Responder(ca, ocspSigning: false), isCa: false), ocspSwitchedOff: true);
-        var disabled = SeedCa(db, ca, "disabled", enabled: false);
+        var disabledOff = SeedCa(db, ca, "disabled-off", () => Row(Responder(ca, ocspSigning: false), isCa: false), enabled: false, ocspSwitchedOff: true);
 
         var states = await Readiness(db).AssessAsync();
         Assert.Equal(("off", null), (states[switchedOff].Mode, states[switchedOff].Problem));
-        Assert.False(states.ContainsKey(disabled));
+        // A disabled CA whose OCSP is off answers nothing, so nothing is reported for it.
+        Assert.Equal(("off", null, false), (states[disabledOff].Mode, states[disabledOff].Problem, states[disabledOff].CaEnabled));
 
         var whenOcspIsOff = await Readiness(db, ocspServed: false).AssessAsync();
         Assert.All(whenOcspIsOff.Values, s => Assert.Equal("off", s.Mode));
+    }
+
+    /// <summary>
+    /// A disabled CA still answers OCSP while its OCSP is on, so its responder is reported like any
+    /// other: an expired one is a problem, a missing one is a problem without direct signing, and a
+    /// good one answers. The state says the CA is disabled, for the text that says the responder
+    /// cannot be reissued until the CA is enabled.
+    /// </summary>
+    [Fact]
+    public async Task A_disabled_ca_with_ocsp_on_is_reported_like_any_other()
+    {
+        var db = InMemoryDbContextFactory.Create($"ocsp-ready-{Guid.NewGuid():N}");
+        var ca = TestCaMaterial.CreateCa();
+        var fine = SeedCa(db, ca, "disabled-fine", () => Row(Responder(ca), isCa: false), enabled: false);
+        var expired = SeedCa(db, ca, "disabled-expired",
+            () => Row(Responder(ca, notBefore: new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc), notAfter: new DateTime(2021, 1, 1, 0, 0, 0, DateTimeKind.Utc)), isCa: false),
+            enabled: false);
+        var missing = SeedCa(db, ca, "disabled-missing", enabled: false);
+
+        var states = await Readiness(db).AssessAsync();
+
+        Assert.Equal(("delegated", (string?)null, false), (states[fine].Mode, states[fine].Problem, states[fine].CaEnabled));
+        Assert.Equal("delegated", states[expired].Mode);
+        Assert.NotNull(states[expired].Problem);
+        Assert.False(states[expired].CaEnabled);
+        Assert.Equal(("none", false), (states[missing].Mode, states[missing].CaEnabled));
+        Assert.NotNull(states[missing].Problem);
     }
 
     [Fact]

@@ -329,7 +329,7 @@ public sealed class CaCryptoperiodTests
             config, null, new RecordingAuditService(), new CurrentUserStub(),
             new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions())),
             new RecordingAlertService(), null, null, null, null, null)!;
-        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { RequestServices = ModularCA.Tests.TestUtils.SettingsSaving.Writable(config) } };
         var body = Activator.CreateInstance(ApiAssembly.TypeNamed(ns + "CaLifecycleUpdateRequest"))!;
         body.GetType().GetProperty("RootExpiryNoticeDays")!.SetValue(body, root);
         body.GetType().GetProperty("IntermediateExpiryNoticeDays")!.SetValue(body, intermediate);

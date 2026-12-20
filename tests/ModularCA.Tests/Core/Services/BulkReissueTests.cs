@@ -301,6 +301,28 @@ public sealed class BulkReissueTests
     }
 
     /// <summary>
+    /// A certificate whose profile came, after the plan, to require a longer validity than its
+    /// reissue gets is refused (not failed): issuance refuses the validity as a request error.
+    /// </summary>
+    [Fact]
+    public async Task A_validity_the_profile_no_longer_allows_is_a_refused_item_not_a_failed_one()
+    {
+        var lane = await Lane.CreateAsync();
+        var profile = lane.AddProfile("Later Longer Minimum");
+        var leaf = await lane.IssueAsync(lane.Source, "minimum.example.test", profileId: profile);
+        var plan = await lane.PlanAsync(lane.Source, new BulkReissuePlanRequest());
+
+        lane.W.Db.CertProfiles.Single(p => p.Id == profile).ValidityPeriodMin = "P20Y";
+        lane.W.Db.SaveChanges();
+        await lane.RunAsync(plan.Id);
+
+        var row = lane.Rows(plan.Id)[leaf.CertificateId];
+        Assert.Equal(BulkReissueRunOutcomes.Refused, row.Outcome);
+        Assert.NotEqual(BulkReissueReasons.Error, row.Reason);
+        Assert.False(lane.Row(leaf.CertificateId).IsReissued);
+    }
+
+    /// <summary>
     /// A certificate whose profile came to list time stamping, so the system keeps it for its own
     /// certificates, is refused: by the plan when it already had, and by the run when it changed
     /// after the plan. Either way it is reported under CaOrInfrastructure, not reissued, and a run

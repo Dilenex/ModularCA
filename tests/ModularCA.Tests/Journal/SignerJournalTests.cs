@@ -497,7 +497,7 @@ public class SignerJournalTests
         // The message stays short, counts them all, and says where the whole list is.
         Assert.Contains("leaves out 7 serial(s)", refused.Message, StringComparison.Ordinal);
         Assert.Contains(", ...", refused.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain("b206", refused.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("b206", refused.Message.Replace(ca.CaId.Value.ToString("D"), string.Empty, StringComparison.Ordinal), StringComparison.OrdinalIgnoreCase);
         Assert.Contains($"GET /api/v1/admin/authorities/{ca.CaId.Value:D}/revoked-serials/missing-from-crl", refused.Message, StringComparison.Ordinal);
 
         // It stands in what the signer reports of its journal.

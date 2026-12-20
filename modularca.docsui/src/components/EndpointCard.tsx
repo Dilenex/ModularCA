@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import type { ApiAccess, ApiOperation, ApiSchema } from './apiReference';
-import { accessLabel, declaresSuccessShape, firstSentence, typeLabel } from './apiReference';
+import { accessLabel, declaresSuccessShape, firstSentence, pathSegments, typeLabel } from './apiReference';
 import SchemaView from './SchemaView';
 
 const methodColors: Record<string, string> = {
@@ -76,7 +76,8 @@ function Shape({ schema, schemas, contentTypes }: { schema?: ApiSchema; schemas:
 
 /**
  * One operation of the API reference, read-only: method, path and summary, and when opened its
- * description, who may call it, its parameters, its request body and its declared responses.
+ * description, who may call it, its parameters, its request body and its declared responses. The
+ * path is always readable whole: the summary gives way to it.
  */
 export default function EndpointCard({ operation, schemas }: { operation: ApiOperation; schemas: Record<string, ApiSchema> }) {
     const [expanded, setExpanded] = useState(false);
@@ -86,49 +87,64 @@ export default function EndpointCard({ operation, schemas }: { operation: ApiOpe
     const access = accessLabel(operation.access);
     const headline = firstSentence(operation.summary);
 
+    const badges = (
+        <>
+            {operation.deprecated && (
+                <span className="inline-flex items-center px-2 py-0.5 text-xs font-medium rounded-full bg-warn-soft text-warn whitespace-nowrap">
+                    Deprecated
+                </span>
+            )}
+            {access && (
+                <span className="inline-flex items-center px-2 py-0.5 text-xs font-medium rounded-full bg-sunken text-ink-muted whitespace-nowrap">
+                    {access}
+                </span>
+            )}
+            <svg
+                className={`ml-2 w-4 h-4 shrink-0 text-ink-faint transition-transform ${expanded ? 'rotate-180' : ''}`}
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+            >
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+            </svg>
+        </>
+    );
+
     return (
         <div className="bg-raised border border-line rounded-lg overflow-hidden transition-colors hover:border-line-strong">
+            {/* The path takes the width it needs and the summary truncates beside it. Where the first
+                line cannot hold the method, the path and the badges, the path goes on a line of its own
+                under the method, breaking only before a "/". The badges sit at the right of the first
+                line; an invisible copy of them at the end of the flow keeps the path and the summary
+                from running under them. */}
             <button
                 type="button"
-                className="w-full text-left px-4 py-3 flex items-center gap-3 cursor-pointer"
+                className="relative w-full text-left px-4 py-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 cursor-pointer"
                 onClick={() => setExpanded((prev) => !prev)}
                 aria-expanded={expanded}
             >
                 <span
-                    className={`inline-flex items-center justify-center px-2 py-0.5 text-xs font-bold rounded-full uppercase tracking-wide min-w-[56px] ${methodColors[operation.method] ?? 'bg-sunken text-ink'}`}
+                    className={`inline-flex items-center justify-center px-2 py-0.5 text-xs font-bold rounded-full uppercase tracking-wide min-w-[56px] shrink-0 ${methodColors[operation.method] ?? 'bg-sunken text-ink'}`}
                 >
                     {operation.method}
                 </span>
 
-                <code className={`data-mono text-ink truncate ${operation.deprecated ? 'line-through' : ''}`}>
-                    {operation.path}
+                <code className={`data-mono text-ink max-w-full ${operation.deprecated ? 'line-through' : ''}`}>
+                    {pathSegments(operation.path).map((segment, i) => (
+                        <Fragment key={i}>{i > 0 && <wbr />}<span className="whitespace-nowrap">{segment}</span></Fragment>
+                    ))}
                 </code>
 
-                <span className="hidden sm:inline text-sm text-ink-muted truncate ml-2">
+                <span className="hidden sm:block flex-1 basis-0 min-w-0 text-sm text-ink-muted truncate">
                     {headline}
                 </span>
 
-                <span className="ml-auto mr-2 shrink-0 flex items-center gap-1.5">
-                    {operation.deprecated && (
-                        <span className="inline-flex items-center px-2 py-0.5 text-xs font-medium rounded-full bg-warn-soft text-warn">
-                            Deprecated
-                        </span>
-                    )}
-                    {access && (
-                        <span className="inline-flex items-center px-2 py-0.5 text-xs font-medium rounded-full bg-sunken text-ink-muted">
-                            {access}
-                        </span>
-                    )}
+                <span aria-hidden="true" className="invisible h-0 ml-auto shrink-0 flex items-center gap-1.5 overflow-hidden">
+                    {badges}
                 </span>
-
-                <svg
-                    className={`w-4 h-4 shrink-0 text-ink-faint transition-transform ${expanded ? 'rotate-180' : ''}`}
-                    fill="none"
-                    stroke="currentColor"
-                    viewBox="0 0 24 24"
-                >
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                </svg>
+                <span className="absolute right-4 top-3 h-5 flex items-center gap-1.5">
+                    {badges}
+                </span>
             </button>
 
             {/* Summary visible on small screens below the header */}

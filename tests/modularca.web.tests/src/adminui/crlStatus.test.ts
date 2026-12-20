@@ -8,7 +8,7 @@ import { CRL_COLUMN_SIZES } from '@adminui/pages/distributionLayout';
 
 const now = new Date('2026-12-16T12:00:00Z');
 const row = (over: Record<string, unknown> = {}): any => ({
-    caId: 'ca-1', caName: 'Root', caEnabled: true, crlServed: true, caCertificateId: 'cert-1', keyGeneration: null,
+    caId: 'ca-1', caName: 'Root', caEnabled: true, caCertificateId: 'cert-1', keyGeneration: null,
     scheduleId: 's-1', scheduleEnabled: true, fullScheduleCount: 1, hasDelta: false,
     crlNumber: 7, thisUpdate: '2026-12-16T06:00:00Z', nextUpdate: '2026-12-16T18:00:00Z', ...over,
 });

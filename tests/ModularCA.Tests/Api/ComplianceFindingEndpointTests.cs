@@ -249,6 +249,12 @@ public sealed class ComplianceFindingEndpointTests
             paged.AddRange(json.GetProperty("items").EnumerateArray().Select(i => i.GetProperty("id").GetGuid()));
         }
         Assert.Equal(open, paged);
+
+        // A page whose row offset overflows is empty rather than the first page again.
+        var far = Json(await ListAsync(desk, page: int.MaxValue, pageSize: 200));
+        Assert.Empty(far.GetProperty("items").EnumerateArray());
+        Assert.Equal(6, far.GetProperty("totalCount").GetInt32());
+        Assert.Equal(200, far.GetProperty("pageSize").GetInt32());
     }
 
     [Fact]

@@ -449,6 +449,78 @@ public sealed class SingleAdministratorCeremonyTests
         Assert.True(two.GetProperty("moreThanOneAdministrator").GetBoolean());
     }
 
+    /// <summary>
+    /// The administrators read names every scope with ceremonies off, with or without CAs: with
+    /// setup's single-administrator state and a second super, turning the instance's switch on
+    /// leaves the read outgrown while the first space, which holds the CA, and the other space, which
+    /// holds none, are still off; it clears only once both are on. The older fields keep their meaning.
+    /// </summary>
+    [Fact]
+    public async Task The_administrators_read_names_each_scope_with_ceremonies_off()
+    {
+        var w = new SingleAdminWorld(requireCeremony: false);
+        w.User("second-super", w.SuperGroup);
+        var before = await ReadAdministrators(w);
+        Assert.Equal(2, before.GetProperty("systemSuperCount").GetInt32());
+        Assert.False(before.GetProperty("selfApprovalAllowed").GetBoolean());
+        Assert.False(before.GetProperty("keyCeremonyRequired").GetBoolean());
+        Assert.True(before.GetProperty("outgrown").GetBoolean());
+        Assert.True(before.GetProperty("ceremoniesOutgrown").GetBoolean());
+        Assert.False(before.GetProperty("selfApprovalOutgrown").GetBoolean());
+        Assert.True(before.GetProperty("instanceCeremoniesOff").GetBoolean());
+        var spaces = before.GetProperty("spacesWithCeremoniesOff").EnumerateArray().ToList();
+        Assert.Equal(["First", "Other"], spaces.Select(s => s.GetProperty("name").GetString()));
+        Assert.Equal(w.Space, spaces[0].GetProperty("id").GetGuid());
+        Assert.Equal([1, 0], spaces.Select(s => s.GetProperty("caCount").GetInt32()));
+
+        w.Db.SecurityPolicies.Single().RequireKeyCeremony = true;
+        w.Db.SaveChanges();
+        var instanceOn = await ReadAdministrators(w);
+        Assert.True(instanceOn.GetProperty("keyCeremonyRequired").GetBoolean());
+        Assert.False(instanceOn.GetProperty("instanceCeremoniesOff").GetBoolean());
+        Assert.True(instanceOn.GetProperty("outgrown").GetBoolean());
+
+        w.Db.Spaces.Single(s => s.Id == w.Space).RequireKeyCeremony = true;
+        w.Db.SaveChanges();
+        var emptyOff = await ReadAdministrators(w);
+        Assert.True(emptyOff.GetProperty("outgrown").GetBoolean());
+        Assert.Equal("Other", Assert.Single(emptyOff.GetProperty("spacesWithCeremoniesOff").EnumerateArray()).GetProperty("name").GetString());
+
+        w.Db.Spaces.Single(s => s.Id == w.OtherSpace).RequireKeyCeremony = true;
+        w.Db.SaveChanges();
+        var allOn = await ReadAdministrators(w);
+        Assert.False(allOn.GetProperty("outgrown").GetBoolean());
+        Assert.Empty(allOn.GetProperty("spacesWithCeremoniesOff").EnumerateArray());
+    }
+
+    /// <summary>Without a security policy row the read still answers, from the entity defaults, instead of 404.</summary>
+    [Fact]
+    public async Task The_administrators_read_answers_without_a_policy_row()
+    {
+        var w = new SingleAdminWorld(requireCeremony: false);
+        w.User("second-super", w.SuperGroup);
+        w.Db.SecurityPolicies.RemoveRange(w.Db.SecurityPolicies);
+        w.Db.SaveChanges();
+
+        var read = await ReadAdministrators(w);
+        Assert.True(read.GetProperty("keyCeremonyRequired").GetBoolean());
+        Assert.False(read.GetProperty("instanceCeremoniesOff").GetBoolean());
+        Assert.Equal(1, read.GetProperty("userQuorum").GetInt32());
+        // The spaces are still read: both are off.
+        Assert.True(read.GetProperty("outgrown").GetBoolean());
+        Assert.Equal(2, read.GetProperty("spacesWithCeremoniesOff").GetArrayLength());
+    }
+
+    /// <summary>The administrators read, as the system-super calls it.</summary>
+    private static async Task<JsonElement> ReadAdministrators(SingleAdminWorld w)
+    {
+        var controller = New(w, Ns + "AdminSecurityPolicyController", w.Admin,
+            w.Db, InstanceCeremonyEndpointTests.Fake<ModularCA.Shared.Interfaces.ISecurityPolicyService>.Create(),
+            new RecordingAuditService(), new CurrentUserStub(w.Admin), Controlled(w), GroupAuth(w), PolicyChanges(w), NewCache());
+        var ok = Assert.IsType<OkObjectResult>(await Call(controller, "Administrators"));
+        return JsonDocument.Parse(JsonSerializer.Serialize(ok.Value)).RootElement.Clone();
+    }
+
     /// <summary>A ceremony no switch governs offers none, whoever asks.</summary>
     [Fact]
     public async Task A_refusal_no_requirement_governs_offers_no_switch()

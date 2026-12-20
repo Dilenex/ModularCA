@@ -24,8 +24,8 @@ namespace ModularCA.API.Controllers.v1.Admin;
 /// Admin endpoints for managing certificate signing requests including approval, rejection,
 /// multi-person approval workflows, CSR parsing, and profile validation.
 /// Approve/reject/cancel resolve the target CA and enforce the caller's
-/// <see cref="SpaceFence"/>: approving and rejecting need <c>cert.approve</c> on the request's CA,
-/// cancelling and issuing <c>cert.revoke</c>. The <c>system-super</c> self-approval bypass is gated on
+/// space fence: approving and rejecting need <c>cert.approve</c> on the request's CA,
+/// canceling and issuing <c>cert.revoke</c>. The <c>system-super</c> self-approval bypass is gated on
 /// <c>SecurityPolicyEntity.AllowSystemSuperSelfApproval</c> (DB-backed, see <c>/admin/security-policy</c>).
 /// </summary>
 [ApiController]
@@ -58,12 +58,26 @@ public class AdminCertSignRequestController(
     private readonly ICertificateAccessEvaluator _certificateAccessEvaluator = certificateAccessEvaluator;
 
     /// <summary>
-    /// Retrieves all pending certificate signing requests. CLM-022: the service-layer
-    /// <c>accessibleCaIds</c> parameter now filters at the database level so non-system-admin
-    /// callers only receive CSRs belonging to CAs they can access. System admins receive all.
+    /// Lists the certificate requests of the CAs the caller can view, in every status, newest
+    /// first.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Needs <c>cert.view</c>. A system administrator sees every request; anyone else sees the
+    /// requests of the CAs they hold <c>cert.view</c> on. Requests the system writes for its own
+    /// certificates are not listed. The list is not paged and has no search parameter.
+    /// </para>
+    /// <para>
+    /// Each row has the subject, names, key, status, submission time, requester, CA, request and
+    /// certificate profile names, the rejection reason, whether the CA holds a key for it, and
+    /// <c>approvalCount</c> with, while it awaits approval, <c>requiredCount</c>. An issued request also carries
+    /// <c>issuedCertificateId</c>, <c>issuedCertificateSerial</c> and
+    /// <c>issuedCertificateStatus</c>: what the certificate is now, <c>active</c>,
+    /// <c>revoked</c> or <c>expired</c>; they are null when no certificate was issued.
+    /// </para>
+    /// </remarks>
     /// <param name="caId">Optional: only requests routed to this CA (the console's scope).</param>
-    /// <param name="spaceId">Optional: only requests routed to CAs of this space. The pre-0.4.0 <c>tenantId</c> is refused (400).</param>
+    /// <param name="spaceId">Optional: only requests routed to CAs of this space. A <c>tenantId</c> parameter is refused (400).</param>
     [HttpGet]
     [Authorize(Policy = "CaAuditor")]
     [RefuseQueryKey("tenantId", "spaceId")]
@@ -97,13 +111,27 @@ public class AdminCertSignRequestController(
     private const string RequestProfileRequired = "A request profile is required: name the one this request is made under as requestProfileId.";
 
     /// <summary>
-    /// Generates a new certificate signing request from the provided parameters, with a key
-    /// pair the server generates. The private key is held on the request until the certificate
-    /// is issued and downloaded as PKCS#12 from <c>{id}/pkcs12</c>. Requires CaOperator
-    /// (state-changing: persists a CsrSubmitted record) — overrides the read-only CaAuditor
-    /// class policy so an auditor cannot seed the issuance pipeline. The request names its
-    /// request profile (400 without one) and is held to it (<see cref="RequestProfileEnforcement"/>).
+    /// Submits a certificate request on an operator's behalf for a key pair the server
+    /// generates, from a subject name.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Needs <c>cert.revoke</c> on the CA of the signing profile, the operator's right; viewing
+    /// requests alone is not enough. The request names its request profile in
+    /// <c>requestProfileId</c> (400 without one), and its subject and names are held to that
+    /// profile's rules (400 with code <c>MCA-CFG-022</c> and the reason otherwise). A request
+    /// profile that names no certificate profile accepts any for an operator. A certificate
+    /// profile the system keeps for its own certificates is refused with 400 and code
+    /// <c>MCA-CFG-025</c>; a CA's service certificates are issued on its page.
+    /// </para>
+    /// <para>
+    /// Answers <c>csrId</c>, <c>csr</c> (the request in PEM, empty for an ML-KEM key, which
+    /// cannot sign) and <c>keyHeld</c>. The private key is not in the answer: the CA holds it
+    /// until the certificate is issued and it is downloaded from
+    /// <c>POST /api/v1/admin/requests/{id}/pkcs12</c>. The submission is audited. Refused with
+    /// 503 in maintenance and DR mode.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost]
     [Authorize]
@@ -126,12 +154,28 @@ public class AdminCertSignRequestController(
     }
 
     /// <summary>
-    /// Downloads an issued request's certificate, its chain and the private key the CA held for
-    /// it as one PKCS#12 under the caller's password, and deletes the held key. Gated as
-    /// certificate export is: CaOperator on the request's CA, manage rights on the certificate,
-    /// and step-up MFA. Answers 409 with the reason when the certificate is not issued yet, the
-    /// key was already delivered, or no key was ever held.
+    /// Downloads an issued request's certificate, its chain and the private key the CA generated
+    /// for it as one PKCS#12 file.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Gated as exporting a certificate is: <c>cert.revoke</c> on the request's CA, manage
+    /// access to the issued certificate, and a step-up for exporting a certificate, issued for
+    /// the request id. The file is protected with the password in the body (8 to 256
+    /// characters). The key can be downloaded once: the CA deletes it in the same step, and the
+    /// delivery is audited.
+    /// </para>
+    /// <para>
+    /// Answers the file as <c>application/x-pkcs12</c>. 404 when the request does not exist, its
+    /// CA is in a space the caller cannot reach, or the caller may not manage the certificate;
+    /// 400 for a password that is too short; 409 with <c>error</c> and <c>outcome</c> when the
+    /// certificate is not issued yet, the key was already delivered, or no key was ever held.
+    /// Refused with 503 in DR mode. The file's protection follows the key, as described for
+    /// <c>POST /api/v1/user/requests/{id}/pkcs12</c>, and the key can instead be taken
+    /// encrypted to the caller's own ML-KEM certificate from
+    /// <c>POST /api/v1/admin/requests/{id}/key-cms</c>; the two are one delivery.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
     [HttpPost("{id:guid}/pkcs12")]
     [Authorize(Policy = "CaOperator")]
@@ -160,13 +204,25 @@ public class AdminCertSignRequestController(
     }
 
     /// <summary>
-    /// The other form of the one delivery: the held key encrypted, as CMS AuthEnvelopedData
-    /// (<c>application/cms</c>), to an ML-KEM-768 or ML-KEM-1024 certificate the calling
-    /// operator's own account holds and proved by challenge. Gated exactly as
-    /// <see cref="DownloadPkcs12"/>: CaOperator on the request's CA, manage rights on the issued
-    /// certificate, step-up MFA. The held key is deleted in the same save; 400 with the reason
-    /// when the recipient certificate is refused (<see cref="KemRecipientResolver"/>).
+    /// Downloads the private key the CA generated for an issued request, encrypted as CMS to an
+    /// ML-KEM certificate the calling account holds.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The other form of the one delivery of <c>POST /api/v1/admin/requests/{id}/pkcs12</c>,
+    /// gated the same way and refused the same way (404, 409, 503 in DR mode), with the same
+    /// audit record naming the delivery form and the recipient serial. The CA deletes the held
+    /// key in the same step.
+    /// </para>
+    /// <para>
+    /// The recipient, named by <c>recipientSerial</c>, is always a certificate of the calling
+    /// account's own: issued here to the caller's request for an ML-KEM-768 or ML-KEM-1024 key
+    /// the caller made and proved by challenge, with <c>keyEncipherment</c>, unrevoked and within
+    /// its validity. Otherwise 400 with <c>error</c> and <c>outcome</c> set to <c>RecipientRefused</c>,
+    /// and the key stays held. Answers <c>application/cms</c>, as described for
+    /// <c>POST /api/v1/user/requests/{id}/key-cms</c>.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
     [HttpPost("{id:guid}/key-cms")]
     [Authorize(Policy = "CaOperator")]
@@ -193,10 +249,13 @@ public class AdminCertSignRequestController(
     }
 
     /// <summary>
-    /// The calling operator's own certificates a held key may be encrypted to
-    /// (<see cref="KemRecipientResolver.EligibleAsync"/>). Own rows only: the recipient of a
-    /// delivery is always the caller's own certificate.
+    /// Lists the calling account's own certificates that a held private key may be encrypted to.
     /// </summary>
+    /// <remarks>
+    /// Only the caller's own: the recipient of a delivery is always a certificate of the caller's.
+    /// The rows and the rule are those of <c>GET /api/v1/user/requests/kem-recipients</c>.
+    /// Needs <c>cert.revoke</c>.
+    /// </remarks>
     [HttpGet("kem-recipients")]
     [Authorize(Policy = "CaOperator")]
     public async Task<IActionResult> GetKemRecipients()
@@ -208,10 +267,16 @@ public class AdminCertSignRequestController(
     }
 
     /// <summary>
-    /// Parses a PEM-encoded CSR and returns structured data including subject DN components,
-    /// SANs, key information, requested extensions, and signature validation status.
-    /// This is a read-only operation that does not store anything.
+    /// Reads a PEM certificate signing request and returns its subject, names, key, requested
+    /// extensions and whether its signature verifies.
     /// </summary>
+    /// <remarks>
+    /// Nothing is stored. Needs <c>cert.view</c> on any CA. 400 for an empty or malformed
+    /// request; when it parses but is not valid, 400 with <c>error</c> and <c>details</c>. A
+    /// request over a Composite ML-DSA key is read with the composite's name as its key and
+    /// signature algorithm, and is valid only when both halves of its signature verify. Allowed
+    /// in every instance mode.
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("parse-csr")]
     [Authorize]
@@ -236,15 +301,25 @@ public class AdminCertSignRequestController(
     }
 
     /// <summary>
-    /// Validates parsed CSR subject and SAN fields against a request profile's SubjectDnRules
-    /// and SanRules. Returns per-field validation results (valid/warning/error) without storing anything.
-    /// This is a preview endpoint, but the profile patterns it runs are operator-authored and the
-    /// values are caller-supplied, so every match goes through <see cref="ProfileRegex"/> under a
-    /// bounded timeout. A pattern that times out or does not compile yields "error" (never "valid")
-    /// with a message pointing at the profile, so a broken profile surfaces as broken here instead
-    /// of previewing as a pass and then behaving differently at issuance time.
-    /// Requirements and per-type SAN rules are compared ignoring case (<see cref="RequestProfileRules"/>), as issuance compares them.
+    /// Checks subject fields and subject alternative names against a request profile's rules,
+    /// as a preview before a request is submitted.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Nothing is stored. Needs <c>cert.view</c> on any CA. The rules are the profile's after
+    /// inheritance, the ones issuance applies; requirements and name types are compared ignoring
+    /// case, as issuance compares them. A pattern in the profile that does not compile or takes
+    /// too long to match is reported as an error naming the profile, never as valid. 404 when
+    /// the request profile does not exist or is in a space the caller cannot reach. Allowed in
+    /// every instance mode.
+    /// </para>
+    /// <para>
+    /// Answers <c>valid</c>, <c>fieldResults</c> (each <c>field</c>, <c>status</c>,
+    /// <c>message</c>) and <c>sanResults</c> (each <c>type</c>, <c>value</c>, <c>status</c>,
+    /// <c>message</c>). A status is <c>valid</c>, <c>warning</c> or <c>error</c>, and
+    /// <c>valid</c> is false when any result is an error.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("validate-against-profile")]
     [Authorize]
@@ -503,11 +578,31 @@ public class AdminCertSignRequestController(
     }
 
     /// <summary>
-    /// Uploads an externally-generated PEM-encoded CSR for processing, with optional
-    /// subject and SAN overrides that replace the CSR's original values during issuance.
-    /// Requires CaOperator (state-changing: persists a CsrSubmitted record) — overrides the
-    /// read-only CaAuditor class policy so an auditor cannot seed the issuance pipeline.
+    /// Submits a certificate signing request (CSR) made elsewhere, with optional subject and name
+    /// overrides that replace the CSR's own values at issuance.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Needs <c>cert.revoke</c> on the CA of the signing profile, the operator's right; viewing
+    /// requests alone is not enough. The request names its request profile in
+    /// <c>requestProfileId</c> (400 without one); the CSR's names, with the overrides applied,
+    /// are held to it (400 with code <c>MCA-CFG-022</c> and the reason otherwise). A certificate
+    /// profile the system keeps for its own certificates is refused with 400 and code
+    /// <c>MCA-CFG-025</c>. <c>notBefore</c> and <c>notAfter</c> optionally ask for a validity.
+    /// </para>
+    /// <para>
+    /// The CSR must be signed by the key it asks to have certified. One that cannot be read is
+    /// refused with 400 and code <c>MCA-REQ-005</c>, one whose signature does not verify with
+    /// <c>MCA-REQ-001</c>, and one over an ML-KEM key, which cannot sign, with
+    /// <c>MCA-REQ-006</c> (an ML-KEM certificate is requested with a key the CA generates, from
+    /// <c>POST /api/v1/admin/certificates/issue-with-key</c>); nothing is stored. For a Composite
+    /// ML-DSA key both halves of the signature must verify.
+    /// </para>
+    /// <para>
+    /// Answers 200 with no body; the submission is audited. Refused with 503 in maintenance and
+    /// DR mode.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("upload")]
     [Authorize]
@@ -535,19 +630,36 @@ public class AdminCertSignRequestController(
     }
 
     /// <summary>
-    /// Records an approval for a pending CSR. When the required approval count is met,
-    /// the CSR status transitions to "Approved" and is ready for issuance. A requester may approve
-    /// their own request only under <see cref="RequestApprovals.MaySelfApproveAsync"/>, and that
-    /// approval completes it whatever the count: it is audited and answered as <c>selfApproved</c>.
-    /// Needs <c>cert.approve</c> on the request's CA and <c>profile.use</c> on its profiles. A
-    /// person's request under a certificate profile the system keeps for its own certificates is
-    /// refused, whenever it was made (<see cref="InfrastructureCertProfiles.EnsureRequestableAsync"/>,
-    /// 400 <c>MCA-CFG-025</c>); reject it instead. A request the system wrote for one of its own
-    /// certificates (flagged <see cref="ModularCA.Shared.Entities.CertRequestEntity.IsInfrastructureCert"/>)
-    /// is refused outright, 409 <c>MCA-RES-017</c>
-    /// (<see cref="ModularCA.Core.Services.CaServiceCertificates.ServiceRequestRefusal"/>): no
-    /// person approves it, and the path that wrote it issues it without an approval.
+    /// Records the caller's approval of an open certificate request.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Needs <c>cert.approve</c> on the request's CA, <c>profile.use</c> on its certificate and
+    /// signing profiles (403 otherwise), and a step-up for approving a request, issued for the
+    /// request id. A request whose CA is in a space the caller cannot reach is 404. A request
+    /// that names no CA is decided only by a system administrator (403 for anyone else).
+    /// </para>
+    /// <para>
+    /// When the approvals reach the count the request needs, its status becomes
+    /// <c>Approved</c> and it is ready to issue; until then it is <c>PartiallyApproved</c>. A
+    /// request that is no longer open (<c>Pending</c>, <c>PendingApproval</c> or
+    /// <c>PartiallyApproved</c>) is 400, and so is a second approval by the same person. A requester may not approve their own request (400), unless they are in the
+    /// system-super group and the security policy allows a system-super to approve their own; such
+    /// an approval completes the request whatever its count and is audited as a self-approval.
+    /// </para>
+    /// <para>
+    /// A request under a certificate profile the system keeps for its own certificates is
+    /// refused with 400 and code <c>MCA-CFG-025</c>, whenever it was made; reject it instead.
+    /// When the request no longer satisfies its request profile (which may have changed since it
+    /// was made), the answer is 409 with code <c>MCA-CFG-022</c> and the reason. A request the
+    /// system wrote for one of its own certificates is refused with 409 and code
+    /// <c>MCA-RES-017</c>: no person approves it.
+    /// </para>
+    /// <para>
+    /// Answers <c>message</c>, <c>status</c>, <c>approvalCount</c>, <c>requiredCount</c> and
+    /// <c>selfApproved</c>. The approval is audited. Refused with 503 in maintenance and DR mode.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("{id:guid}/approve")]
     [Authorize]
@@ -639,9 +751,13 @@ public class AdminCertSignRequestController(
     }
 
     /// <summary>
-    /// Returns all approval records for a given certificate signing request.
-    /// Requires CaAuditor policy and enforces space isolation via the CSR's signing profile.
+    /// Lists the approvals recorded for a certificate request, oldest first.
     /// </summary>
+    /// <remarks>
+    /// Needs <c>cert.view</c> on the request's CA. 404 when the request does not exist or its CA
+    /// is in a space the caller cannot reach. Each row is <c>id</c>, <c>approverId</c>,
+    /// <c>approverUsername</c>, <c>decision</c>, <c>comment</c> and <c>timestamp</c>.
+    /// </remarks>
     [HttpGet("{id:guid}/approvals")]
     [Authorize(Policy = "CaAuditor")]
     public async Task<IActionResult> GetApprovals(Guid id)
@@ -672,11 +788,16 @@ public class AdminCertSignRequestController(
     }
 
     /// <summary>
-    /// How the request's approval stands: the approvals it needs and has, how many other accounts
-    /// could still approve it, whether its requester's own approval would complete it, and whether
-    /// those together can complete it (<see cref="ApprovalOutlook"/>). CaAuditor, fenced to the
-    /// request's CA as <see cref="GetApprovals"/> is.
+    /// Returns how a certificate request's approval stands and whether the people who can
+    /// approve it are enough to complete it.
     /// </summary>
+    /// <remarks>
+    /// Needs <c>cert.view</c> on the request's CA; 404 when the request does not exist or its CA
+    /// is in a space the caller cannot reach. Answers <c>requiredCount</c>,
+    /// <c>approvalCount</c>, <c>othersWhoCanApprove</c> (how many other accounts could still
+    /// approve it), <c>requesterMaySelfApprove</c> (whether the requester's own approval would
+    /// complete it), <c>canComplete</c> and <c>selfApproved</c>.
+    /// </remarks>
     [HttpGet("{id:guid}/approval-outlook")]
     [Authorize(Policy = "CaAuditor")]
     public async Task<IActionResult> GetApprovalOutlook(Guid id)
@@ -703,12 +824,17 @@ public class AdminCertSignRequestController(
     }
 
     /// <summary>
-    /// How a request the caller is about to make would be approved: whether the request profile
-    /// requires approval, how many approvals it needs, how many other accounts could approve a
-    /// request on the signing profile's CA under these profiles, and whether the caller's own
-    /// approval would complete it. The request form shows it before the request is made, so a
-    /// request nobody could approve is known up front. Needs the capability submitting needs.
+    /// Returns how a request the caller is about to submit would be approved, so a request nobody
+    /// could approve is known before it is made.
     /// </summary>
+    /// <remarks>
+    /// Needs what submitting needs: <c>cert.revoke</c> on the CA of the signing profile. Answers
+    /// <c>requiresApproval</c> (whether the request profile requires approval),
+    /// <c>requiredCount</c>, <c>othersWhoCanApprove</c> (how many other accounts could approve
+    /// a request on that CA under these profiles), <c>requesterMaySelfApprove</c> (whether the
+    /// caller's own approval would complete it) and <c>canComplete</c>. When no approval is
+    /// required the counts are 0 and <c>canComplete</c> is true.
+    /// </remarks>
     /// <param name="requestProfileId">The request profile the request would be made under.</param>
     /// <param name="signingProfileId">The signing profile it would name.</param>
     /// <param name="certProfileId">The certificate profile it would name.</param>
@@ -738,10 +864,24 @@ public class AdminCertSignRequestController(
     }
 
     /// <summary>
-    /// Rejects a pending certificate signing request with a reason. Needs <c>cert.approve</c> on
-    /// the request's CA, as approving does. A request the system wrote for one of its own
-    /// certificates is refused, 409 <c>MCA-RES-017</c>, as approving it is.
+    /// Rejects an open certificate request with a reason.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Needs <c>cert.approve</c> on the request's CA, as approving does, and a step-up for
+    /// rejecting a request, issued for the request id. 404 when the request does not exist or
+    /// its CA is in a space the caller cannot reach; 403 for a request that names no CA unless
+    /// the caller is a system administrator. Only an open request (<c>Pending</c>,
+    /// <c>PendingApproval</c> or <c>PartiallyApproved</c>) can be rejected; any other is 400. A
+    /// request the system wrote for one of its own certificates is refused with 409 and code
+    /// <c>MCA-RES-017</c>.
+    /// </para>
+    /// <para>
+    /// The status becomes <c>Rejected</c> with the reason, and a key the CA held for the request
+    /// is discarded. Audited. Answers <c>message</c>, <c>id</c> and <c>reason</c>. Refused with
+    /// 503 in DR mode.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpPost("{id:guid}/reject")]
     [Authorize]
@@ -786,12 +926,22 @@ public class AdminCertSignRequestController(
     }
 
     /// <summary>
-    /// Cancels an approved (but not yet issued) certificate signing request.
-    /// Sets the status to "Cancelled" so it no longer appears as actionable. Needs
-    /// <c>cert.revoke</c> on the request's CA (the <c>CaOperator</c> policy), as issuing does. A
-    /// request the system wrote for one of its own certificates is refused, 409 <c>MCA-RES-017</c>:
-    /// canceling the one the Web TLS provisioning is still trying would stop it until a restart.
+    /// Cancels an open or approved certificate request that has not been issued.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Needs <c>cert.revoke</c> on the request's CA, as issuing does. 404 when the request does
+    /// not exist or its CA is in a space the caller cannot reach. Only a request that is
+    /// <c>Pending</c>, <c>PendingApproval</c>, <c>PartiallyApproved</c> or <c>Approved</c> and
+    /// has no certificate yet can be canceled; any other is 400. A request the system wrote for
+    /// one of its own certificates is refused with 409 and code <c>MCA-RES-017</c>.
+    /// </para>
+    /// <para>
+    /// The status becomes <c>Cancelled</c> (the value as stored) with the reason, so the request
+    /// is no longer actionable, and a key the CA held for it is discarded. Audited. Answers
+    /// <c>message</c>, <c>id</c> and <c>reason</c>. Refused with 503 in DR mode.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpPost("{id:guid}/cancel")]
     [Authorize(Policy = "CaOperator")]
@@ -808,6 +958,7 @@ public class AdminCertSignRequestController(
         // Space fence.
         var fenceCancel = await EnforceSpaceFenceAsync(csr.SigningProfileId, Capabilities.CertRevoke);
         if (fenceCancel != null) return fenceCancel;
+        // Canceling the request Web TLS provisioning is still trying would stop it until a restart.
         if (csr.IsInfrastructureCert)
             throw ModularCA.Core.Services.CaServiceCertificates.ServiceRequestRefusal();
 
@@ -849,7 +1000,7 @@ public class AdminCertSignRequestController(
 
     /// <summary>
     /// Returns null when the caller may act on the CSR, or an <see cref="IActionResult"/>
-    /// (NotFound) when the CSR's CA is outside the caller's <see cref="SpaceFence"/> for
+    /// (NotFound) when the CSR's CA is outside the caller's space fence for
     /// <paramref name="capability"/>. The CA is the one the signing profile's issuer is, a deleted
     /// one included, as the capability check reads it (<see cref="RequestApprovers.CaOfAsync"/>).
     /// An instance-wide caller always passes; anyone else is refused a CSR whose CA cannot be resolved.
@@ -882,45 +1033,46 @@ public class AdminCertSignRequestController(
 }
 
 /// <summary>
-/// Request body for parsing a PEM-encoded CSR without storing it.
+/// Request body for reading a certificate signing request without storing it.
 /// </summary>
 public class ParseCsrRequest
 {
     /// <summary>
-    /// PEM-encoded CSR string to parse.
+    /// The PKCS#10 certificate signing request to read, PEM-encoded.
     /// </summary>
     public string Pem { get; set; } = string.Empty;
 }
 
 /// <summary>
-/// Request body for approving a certificate signing request.
+/// Request body for approving a certificate request.
 /// </summary>
 public class ApproveCsrRequest
 {
     /// <summary>
-    /// Optional comment explaining the approval decision.
+    /// Optional comment explaining the approval, kept with the approval record.
     /// </summary>
     public string? Comment { get; set; }
 }
 
 /// <summary>
-/// Request body for cancelling a certificate signing request.
+/// Request body for canceling a certificate request.
 /// </summary>
 public class CancelCsrRequest
 {
     /// <summary>
-    /// Reason for cancellation.
+    /// Why the request is canceled; recorded on the request and in the audit record.
     /// </summary>
     public string Reason { get; set; } = string.Empty;
 }
 
 /// <summary>
-/// Request body for rejecting a certificate signing request.
+/// Request body for rejecting a certificate request.
 /// </summary>
 public class RejectCsrRequest
 {
     /// <summary>
-    /// Reason for the rejection.
+    /// Why the request is rejected; recorded on the request and in the audit record.
+    /// <c>Unspecified</c> when left out.
     /// </summary>
     public string Reason { get; set; } = "Unspecified";
 }

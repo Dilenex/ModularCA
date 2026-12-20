@@ -296,7 +296,8 @@ const IdentityDrawer: React.FC<{ identity: ServiceIdentity; groups: GroupOption[
     });
 
     const tabBtn = (k: DrawerTab) => (
-        <button key={k} onClick={() => setTab(k)} className={`px-3 py-1.5 text-xs font-medium border-b-2 -mb-px transition-colors ${tab === k ? 'border-accent text-accent-ink' : 'border-transparent text-ink-muted hover:text-ink'}`}>
+        <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
+            className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 ${tab === k ? 'border-accent text-accent-ink' : 'border-transparent text-ink-muted hover:text-ink'}`}>
             {TAB_LABEL[k]}{dirty[k] && <span className="ml-1 text-warn" title="Unsaved changes" aria-label="unsaved changes">•</span>}
         </button>
     );
@@ -329,7 +330,7 @@ const IdentityDrawer: React.FC<{ identity: ServiceIdentity; groups: GroupOption[
                     <button disabled={busy} onClick={() => setConfirmDelete(true)} className="px-2.5 py-1 text-xs rounded border bg-crit-soft text-crit border-crit/40 hover:bg-crit/15 disabled:opacity-40">Delete</button>
                 </span>
             </div>
-            <div className="flex gap-1 border-b border-line">{tabBtn('overview')}{tabBtn('groups')}{tabBtn('audit')}</div>
+            <div className="tab-strip" role="tablist" aria-label="Service identity">{tabBtn('overview')}{tabBtn('groups')}{tabBtn('audit')}</div>
             {unsavedNotes}
 
             {tab === 'overview' && (

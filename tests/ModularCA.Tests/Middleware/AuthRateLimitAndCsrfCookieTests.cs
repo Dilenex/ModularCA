@@ -55,6 +55,19 @@ public sealed class AuthRateLimitAndCsrfCookieTests
         Assert.Null(Bucket(method, path));
     }
 
+    /// <summary>
+    /// The setup token check is a GET, so its 10-in-5-minutes budget sits in the GET table; in the
+    /// POST table it throttled nothing.
+    /// </summary>
+    [Fact]
+    public void The_setup_token_check_draws_from_its_budget_as_the_get_it_is()
+    {
+        var bucket = Bucket("GET", "/api/v1/setup/validate-token");
+        Assert.NotNull(bucket);
+        Assert.Equal(("/api/v1/setup/validate-token", 10, 5), bucket.Value);
+        Assert.Null(Bucket("POST", "/api/v1/setup/validate-token"));
+    }
+
     [Fact]
     public async Task Repeated_certificate_redirect_sign_ins_from_one_address_get_429()
     {

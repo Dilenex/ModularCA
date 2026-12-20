@@ -11,7 +11,7 @@
 
 [Unit]
 Description=ModularCA update helper (waits for a request from the console)
-Documentation=https://github.com/edphemeral/modularCA
+Documentation=https://github.com/Dilenex/ModularCA
 
 [Path]
 PathExists=/opt/modularca/updates/apply.request

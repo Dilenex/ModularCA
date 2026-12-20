@@ -32,6 +32,9 @@ public class FailedEnrollmentAuditTests
     {
         public int Calls;
 
+        public Task<ModularCA.Shared.Errors.RequestValidationException?> ValidityRefusalAsync(EnrollmentSubmission submission, CancellationToken cancellationToken = default)
+            => Task.FromResult<ModularCA.Shared.Errors.RequestValidationException?>(null);
+
         public Task<EnrollmentOutcome> SubmitAsync(EnrollmentSubmission submission, CancellationToken cancellationToken = default)
         {
             Interlocked.Increment(ref Calls);

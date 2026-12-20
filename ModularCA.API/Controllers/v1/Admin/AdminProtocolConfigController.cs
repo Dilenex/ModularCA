@@ -73,12 +73,15 @@ public class AdminProtocolConfigController(
     private static readonly string[] ConfigurableProtocols = ["EST", "SCEP", "CMP", "ACME", "OCSP", "MSAE"];
 
     /// <summary>
-    /// The protocols switched on instance-wide, as upper-case names
-    /// (<c>{ enabledProtocols: ["ACME", "EST", ...] }</c>): each protocol this page configures
-    /// whose system feature flag is on. The protocol configuration page reads it to leave out a
-    /// protocol the instance does not serve; it replaces the list the anonymous
-    /// <c>/api/v1/public/info</c> used to carry. A read under the controller's policy.
+    /// Lists the protocols with a per-CA configuration that are switched on for the instance.
     /// </summary>
+    /// <remarks>
+    /// The answer is <c>{ enabledProtocols }</c>, upper-case names of EST, SCEP, CMP, ACME, OCSP
+    /// and MSAE, each listed when its feature flag is on. The protocol configuration page reads it
+    /// to leave out a protocol the instance does not serve. Needs <c>cert.revoke</c> at system
+    /// scope, in a space or on a CA.
+    /// </remarks>
+    /// <returns>The protocols switched on.</returns>
     [HttpGet("system-protocols")]
     [Authorize(Policy = "CaOperator")]
     public IActionResult GetSystemProtocols()
@@ -90,29 +93,45 @@ public class AdminProtocolConfigController(
         });
 
     /// <summary>
-    /// Get the protocol configs for a given CA that this system can actually run: a protocol
-    /// turned off by its system feature flag is left out of the listing, and each remaining row
-    /// carries <c>advisories</c>, every reason it cannot serve a request on this CA
-    /// (<see cref="ProtocolRunnability.Blockers"/>), empty when nothing is known to stop it, and
-    /// <c>certProfileInfrastructure</c>, true when the certificate profile it names is one the
-    /// system keeps for its own certificates
-    /// (<see cref="ModularCA.Core.Services.InfrastructureCertProfiles.InfrastructureIdsAsync"/>).
-    /// Each row also carries <c>requestProfileId</c> and <c>requestProfileName</c>, the request
-    /// profile that holds the protocol's requests to name rules and approval (null for none);
-    /// <c>certProfileNotAllowed</c>, for ACME, EST, SCEP and CMP, the MCA-CFG-022 sentence when that
-    /// request profile does not allow the row's certificate profile, naming the allowed profiles
-    /// this CA can use (advice only: the protocol
-    /// still issues under it), null otherwise; and
-    /// <c>clientAddress</c>, the absolute address clients are pointed at
-    /// (<see cref="ModularCA.Core.Services.ProtocolClientAddress"/>), null when there is none to
-    /// give.
+    /// Lists one CA's protocol configurations, with every reason each cannot serve a request.
     /// </summary>
     /// <remarks>
-    /// A protocol disabled system-wide is refused at the edge by <c>ProtocolFeatureGateMiddleware</c>,
-    /// so listing its configuration here showed an operator settings for something that cannot
-    /// run. The row is filtered out of the response, never deleted — turning the flag back on
-    /// restores the configuration exactly as it was.
+    /// <para>
+    /// One row per protocol the CA has a configuration for. A protocol switched off for the
+    /// instance (its feature flag) is left out, since every request for it is refused before it
+    /// reaches the CA; its configuration is kept, and shows again once the flag is back on.
+    /// </para>
+    /// <para>
+    /// Each row has <c>id</c>, <c>caId</c>, <c>protocol</c>, <c>enabled</c>, the signing,
+    /// certificate and request profiles with their names (<c>signingProfileId</c>,
+    /// <c>signingProfileName</c>, <c>certProfileId</c>, <c>certProfileName</c>,
+    /// <c>requestProfileId</c>, <c>requestProfileName</c>; null for none), and the protocol's own
+    /// settings: <c>estRequireClientCert</c>, <c>estHttpAuthEnabled</c>,
+    /// <c>scepChallengeRequired</c>, <c>cmpRequireSignature</c>, <c>cmpSignerConfigured</c>
+    /// (whether the CA has its own CMP message signer), <c>acmeRequireEab</c>,
+    /// <c>acmeAllowedChallengeTypes</c>, <c>acmeAllowPrivateAddressValidation</c>,
+    /// <c>msaeAllowUsernameToken</c> and <c>msaeAllowKerberos</c>.
+    /// </para>
+    /// <para>
+    /// It also has <c>advisories</c>, the sentences naming every reason the protocol cannot serve
+    /// a request on this CA (for example SCEP on a CA whose key is not RSA, a revoked or expired
+    /// CA certificate, a missing profile, EST or MSAE with no authentication method on, PQC Only),
+    /// empty when nothing is known to stop it; <c>certProfileInfrastructure</c>, true when the
+    /// certificate profile is one the system keeps for its own certificates;
+    /// <c>certProfileNotAllowed</c>, for ACME, EST, SCEP and CMP, the <c>MCA-CFG-022</c> sentence
+    /// when the request profile does not allow the certificate profile, naming the allowed ones
+    /// this CA can use (advice only: the protocol still issues under it), null otherwise;
+    /// <c>clientAddress</c>, the absolute address to give clients, null when there is none; and
+    /// <c>capabilities</c>, what the protocol declares it can do (such as <c>Enroll</c>,
+    /// <c>ReEnroll</c>, <c>Poll</c>), null for a protocol that declares nothing.
+    /// </para>
+    /// <para>
+    /// Needs <c>cert.revoke</c> on the CA. 404 for a CA that does not exist and for the System
+    /// Signing CA, which serves no protocol; 400 for an SSH CA, which has no X.509 protocols.
+    /// </para>
     /// </remarks>
+    /// <param name="caId">The CA's id.</param>
+    /// <returns>The CA's protocol configurations.</returns>
     [HttpGet("{caId:guid}")]
     [Authorize(Policy = "CaOperator")]
     public async Task<IActionResult> GetByCa(Guid caId)
@@ -202,28 +221,51 @@ public class AdminProtocolConfigController(
     }
 
     /// <summary>
-    /// Create or update a protocol config for a CA. A protocol that is not one of ACME, EST, SCEP,
-    /// CMP, OCSP and MSAE is 400 (<c>MCA-REQ-000</c>), before the step-up token is read. A body that still sends
-    /// <c>isPublicVisible</c> is accepted and the field ignored. A certificate profile outside the CA's scope
-    /// (<see cref="ModularCA.Core.Authorization.CertProfileScope"/>) is refused (400), and so is a
-    /// signing profile that does not issue from this CA's certificate. So is an infrastructure
-    /// certificate profile (<see cref="ModularCA.Core.Services.InfrastructureCertProfiles.WhyInfrastructureAsync"/>,
-    /// code <c>MCA-CFG-025</c>), unless the row already names it and the request switches the protocol off.
-    /// <c>enabled</c> left out keeps the stored switch, and a protocol with no configuration yet
-    /// stays off; an explicit <c>false</c> turns it off. A request profile must exist and be
-    /// unbound or bound to this CA (400, <c>MCA-CFG-039</c>, worded alike for both, so a profile
-    /// of a CA the caller cannot see is not told); the all-zero id sets none, and OCSP ignores
-    /// the field. For ACME, EST, SCEP and CMP, a new row, or one whose certificate or request
-    /// profile changes, must pair them as the request profile allows (400, <c>MCA-CFG-022</c>,
-    /// <see cref="ModularCA.Core.Helpers.RequestProfileCertProfiles.CheckAsync"/>, naming only the
-    /// allowed profiles this CA can use), and a request profile that no longer exists is refused
-    /// (400, <c>MCA-CFG-039</c>); a row saved
-    /// with its stored pair unchanged still saves. While the CA's scope is in PQC Only mode,
-    /// turning SCEP on is refused (400, <c>MCA-POL-004</c>): it enrolls RSA keys only. Turning MSAE on
-    /// there is allowed, and the answer's <c>advisories</c> says that Windows clients' classical keys
-    /// are refused; ACME, EST and CMP are unchanged. Needs <c>ca.manage</c> on the CA. Requires
-    /// step-up MFA verification via the X-MFA-Token header.
+    /// Creates or updates one protocol's configuration on a CA.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The protocol is one of ACME, EST, SCEP, CMP, OCSP and MSAE, in any case (400,
+    /// <c>MCA-REQ-000</c>, for another, before the step-up token is read). Each field left out or
+    /// null keeps its stored value. <c>enabled</c> left out keeps the switch as it is, and a
+    /// protocol with no configuration yet starts off; an explicit <c>false</c> turns it off.
+    /// <c>requestProfileId</c> set to the all-zero id sets none; OCSP ignores it.
+    /// <c>isPublicVisible</c> is accepted and ignored. The answer has <c>id</c>, <c>caId</c>,
+    /// <c>protocol</c>, <c>enabled</c>, <c>signingProfileId</c>, <c>certProfileId</c>,
+    /// <c>requestProfileId</c> and <c>advisories</c>. The change is written to the audit log
+    /// (<c>ProtocolConfigUpdated</c>).
+    /// </para>
+    /// <para>
+    /// Refused with 400: turning on a protocol that cannot work with the CA's key (SCEP on a CA
+    /// whose key is not RSA); turning SCEP on while the CA's scope is in PQC Only mode
+    /// (<c>MCA-POL-004</c>), since it enrolls RSA keys only; a signing profile that does not
+    /// exist or does not issue from this CA's current certificate; a certificate profile that does
+    /// not exist, belongs to another scope than the CA's (<c>MCA-CFG-019</c>), or is one the
+    /// system keeps for its own certificates (<c>MCA-CFG-025</c>, unless the configuration
+    /// already names it and the request switches the protocol off); a request profile that does
+    /// not exist or is bound to another CA (<c>MCA-CFG-039</c>, worded alike for both); Kerberos
+    /// for MSAE without an enabled realm binding on the CA's space; and an MSAE configuration left
+    /// with no authentication method.
+    /// </para>
+    /// <para>
+    /// For ACME, EST, SCEP and CMP, a new configuration, or one whose certificate or request
+    /// profile changes, must pair them as the request profile allows (400, <c>MCA-CFG-022</c>,
+    /// naming the allowed profiles this CA can use); a configuration saved with its stored pair
+    /// unchanged still saves. Turning MSAE on in PQC Only mode is allowed, and
+    /// <c>advisories</c> says that Windows clients' classical keys are refused there.
+    /// </para>
+    /// <para>
+    /// Needs <c>ca.manage</c> on the CA and a step-up token for <c>update-protocol-config</c>
+    /// issued for the CA's id (403 with <c>requiresStepUp</c> without one). 404 for a CA that does
+    /// not exist and for the System Signing CA; 400 for an SSH CA. Refused unless the instance is
+    /// in full mode.
+    /// </para>
+    /// </remarks>
+    /// <param name="caId">The CA's id.</param>
+    /// <param name="protocol">The protocol: ACME, EST, SCEP, CMP, OCSP or MSAE.</param>
+    /// <param name="request">The fields to change.</param>
+    /// <param name="mfaToken">The step-up token, sent as the <c>X-MFA-Token</c> header.</param>
+    /// <returns>The saved configuration and any advisories.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{caId:guid}/{protocol}")]
     [Authorize(Policy = "CaAdmin")]
@@ -255,7 +297,7 @@ public class AdminProtocolConfigController(
             });
 
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.UpdateProtocolConfig, caId.ToString()))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         // Refuse a combination the protocol itself cannot express — today, SCEP on a non-RSA
         // authority. Only when the request turns the protocol ON: an already-stored row is left
@@ -538,9 +580,8 @@ public class ProtocolConfigUpdateRequest
     public Guid? RequestProfileId { get; set; }
 
     /// <summary>
-    /// No longer read. The public pages list no enrollment endpoint, so there is nothing to show
-    /// or hide; the field is still accepted so a client that sends it is not refused, and its
-    /// value is not stored.
+    /// Accepted and ignored: the public pages list no enrollment endpoint, so there is nothing to
+    /// show or hide. Its value is not stored.
     /// </summary>
     public bool? IsPublicVisible { get; set; }
     // EST

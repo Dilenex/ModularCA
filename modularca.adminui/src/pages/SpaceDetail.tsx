@@ -24,6 +24,7 @@ import { ceremonyLink } from './ceremonyLinks';
 import { INSTANCE_CEREMONY_SETTINGS_PATH, KEY_CEREMONIES_ANCHOR, USERS_PATH, approverCountHint, requirementWarning } from './ceremonyRefusal';
 import { useAuth } from '../context/AuthContext';
 import { actionButton } from '@shared/components/actionButtons';
+import { SPACE_DISABLE_WARNING, spaceDisableQuestion } from './disableWarnings';
 
 const num = (s: string) => (s.trim() === '' ? null : parseInt(s, 10));
 
@@ -50,7 +51,7 @@ const SpaceDetail: React.FC = () => {
     const [quorum, setQuorum] = useState<SpaceQ | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
-    const [confirm, setConfirm] = useState<{ title: string; message: string; confirmLabel: string; confirmClass?: string; action: () => Promise<void> } | null>(null);
+    const [confirm, setConfirm] = useState<{ title: string; message: React.ReactNode; confirmLabel: string; confirmClass?: string; action: () => Promise<void> } | null>(null);
 
     // ── edit buffers (seeded from source on load / Cancel) ──
     const blankForm = { description: '', maxValidityDays: 0, validityCeilingBehavior: 'Shorten' as ValidityCeilingBehavior, requireKeyCeremony: false, ceremonyRequiredApprovals: 1 };
@@ -182,7 +183,12 @@ const SpaceDetail: React.FC = () => {
             title: enabling ? 'Enable Space' : 'Disable Space',
             message: enabling
                 ? `Enable space "${t.name}"? Its CAs may issue again.`
-                : `Disable space "${t.name}"? Its CAs stop issuing. Nothing is deleted, and the space can be enabled again.`,
+                : (
+                    <>
+                        <p>{spaceDisableQuestion(t.name)}</p>
+                        <p className="mt-2 text-warn">{SPACE_DISABLE_WARNING}</p>
+                    </>
+                ),
             confirmLabel: enabling ? 'Enable' : 'Disable',
             confirmClass: enabling
                 ? 'px-4 py-2 text-sm bg-ok text-on-accent rounded hover:bg-ok-hover transition-colors'
@@ -315,7 +321,7 @@ const SpaceDetail: React.FC = () => {
                     <div>
                         <h3 className="text-sm font-semibold text-ink">Per-CA Issuance Quotas <span className="text-ink-muted font-normal">({cas.length})</span></h3>
                         <p className="text-xs text-ink-muted mt-1">
-                            Per-CA certificate issuance ceilings (0 = unlimited).{mode === 'view' ? ' Switch to Edit to change.' : ' Edit values and use Save above.'}
+                            Per-CA certificate issuance ceilings (0 = unlimited). Max Pending is stored and shown but not enforced: nothing refuses a request over it.{mode === 'view' ? ' Switch to Edit to change.' : ' Edit values and use Save above.'}
                         </p>
                     </div>
                     {cas.length === 0 ? (

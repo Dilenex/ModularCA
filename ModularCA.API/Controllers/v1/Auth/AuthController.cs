@@ -100,9 +100,12 @@ namespace ModularCA.API.Controllers.v1.Auth
         }
 
         /// <summary>
-        /// Returns the system use notification banner for display on login pages.
-        /// Returns empty when no banner is configured.
+        /// Returns the system use notification that sign-in pages show before a user signs in.
         /// </summary>
+        /// <remarks>
+        /// No sign-in needed. The answer is <c>banner</c> (the notice text) and <c>title</c>, each
+        /// null when the security policy sets none.
+        /// </remarks>
         [AllowAnonymous]
         [HttpGet("login-banner")]
         public async Task<IActionResult> GetLoginBanner()
@@ -114,24 +117,61 @@ namespace ModularCA.API.Controllers.v1.Auth
         }
 
         /// <summary>
-        /// Password login. With a second factor enrolled, returns a pending-MFA token recorded as
-        /// password-first; otherwise issues the session, wearing the user's default access badge
-        /// when they have one, and recorded as opened by a password (<see cref="SignInFactors"/>).
-        /// A client certificate is offered as the second factor only where
-        /// <see cref="SignInFactors.CertificateMayFollowPassword"/> allows it: not to a member of a
-        /// group <c>WebAuthn.EnforceForGroups</c> names, by group name or template, and not to a
-        /// system-group member who has an authenticator app or security key. Issuing the
-        /// pending-MFA token does not clear the account's failed-attempt count; the second factor
-        /// does, when it completes, so second-factor guesses run into the same lockout. The password is checked by <see cref="PasswordCredentialCheck"/>
-        /// according to the account's password source: a Local account against the local hash
-        /// only, a Directory account against the directory only, and an Inherit account by the
-        /// instance LDAP rule, where a refused directory bind never falls back to the local hash and
-        /// an unreachable directory refuses the sign-in without counting a failed attempt. An
-        /// Inherit account the directory accepts becomes a Directory account
-        /// (<see cref="PasswordCredentialCheck.LearnDirectorySourceAsync"/>). The forced password
-        /// change and password expiry gates concern the local password and apply only when the
-        /// local hash answered.
+        /// Signs in with a username and password and returns the session's tokens, or asks for a second factor.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// No access token is needed, but the request must carry an <c>X-CSRF-Token</c> header
+        /// holding the value of the CSRF cookie the server sets on any response
+        /// (<c>__Host-CSRF-TOKEN</c> over HTTPS, <c>CSRF-TOKEN</c> over plain HTTP); without it the
+        /// answer is 403. A <c>DPoP</c> proof header for this URL, when sent, binds the session's
+        /// refresh token to the proving key, and every refresh must then prove the same key.
+        /// </para>
+        /// <para>
+        /// Without a second factor the answer is <c>token</c> (an access token that lasts 7
+        /// minutes), <c>expiresAt</c>, <c>refreshToken</c> and <c>idleTimeoutMinutes</c> (the
+        /// security policy's idle timeout, 0 for none). <c>mfaSetupRequired</c> is true when the
+        /// account must set up a second factor before anything else: a member of a system group
+        /// needs an authenticator app or a security key, anyone else any second factor, a client
+        /// certificate included. <c>mtlsOnlyWarning</c> is true when a client certificate is the
+        /// account's only second factor. The session starts with the account's default badge when
+        /// it has one. Where the security policy limits concurrent sessions (3 unless changed),
+        /// the oldest sessions beyond the limit end.
+        /// </para>
+        /// <para>
+        /// With a second factor set up, the answer is <c>requiresMfa</c>, an <c>mfaToken</c> (good
+        /// for the security policy's MFA session lifetime, 5 minutes unless changed) and
+        /// <c>availableMethods</c>: <c>totp</c> (complete with <c>totp/verify</c>),
+        /// <c>webauthn</c> (<c>webauthn/assertion-options</c>, then <c>webauthn/assertion</c>)
+        /// or <c>mtls</c> (<c>mtls/verify</c>). With one method it is also named as
+        /// <c>method</c>, and for a security key the WebAuthn options come with it as
+        /// <c>assertionOptions</c>. A client certificate is offered after a password only outside
+        /// the groups the WebAuthn settings enforce a second factor for, and to a member of a
+        /// system group only when they have neither an authenticator app nor a security key. The
+        /// failed-attempt count clears only when the second factor succeeds.
+        /// </para>
+        /// <para>
+        /// The password is checked by the account's password source: a Local account against its
+        /// local password only, a Directory account against the directory only, and an Inherit
+        /// account by the instance's setting. With LDAP sign-in on, an Inherit account asks the
+        /// directory first: a password it refuses is final, and the local password counts only
+        /// when the directory has no entry for the account. An Inherit account the directory
+        /// accepts becomes a Directory account. With LDAP group sync on, a directory sign-in
+        /// brings the account's groups up to date.
+        /// </para>
+        /// <para>
+        /// 401 "Invalid username or password" for an unknown user, a wrong password, or a directory
+        /// that cannot be reached (which counts no failed attempt); every refusal takes about the
+        /// same time. Account states are told only after the password is right: 403 for a disabled
+        /// or locked account, a password that must be changed first (<c>requirePasswordChange</c>;
+        /// use <c>change-password</c>), an expired password (<c>passwordExpired</c>), or a second
+        /// factor that is required and not set up (<c>requiresMfaEnrollment</c>). The forced
+        /// change and the expiry concern the local password only. Wrong passwords lock the account
+        /// at the security policy's threshold and send the account-locked notification. Limited to
+        /// 10 requests in 5 minutes per address, and in failures per username (20 unless changed);
+        /// 429 beyond either.
+        /// </para>
+        /// </remarks>
         /// <param name="request">The username and password.</param>
         [AllowAnonymous]
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
@@ -568,7 +608,7 @@ namespace ModularCA.API.Controllers.v1.Auth
         /// <summary>
         /// After a rotated refresh token was presented again and the account's sessions were ended
         /// (<see cref="EndSessionsAfterReuseAsync"/>): audits it as
-        /// <see cref="AuditActionType.RefreshTokenReuse"/> (a failure), raises the Warning security
+        /// <c>RefreshTokenReuse</c> (a failure), raises the Warning security
         /// alert <c>RefreshTokenReuse</c> when the alert service is registered (it never throws),
         /// and returns the 401 with <see cref="RefreshTokenReuseCode"/>, which the console keeps to
         /// say on the sign-in page why the session ended.
@@ -585,55 +625,53 @@ namespace ModularCA.API.Controllers.v1.Auth
         }
 
         /// <summary>
-        /// Rotates a refresh token. The DPoP proof is validated once, up front. Presenting a token
-        /// that is already revoked revokes the whole family and returns 401.
-        /// A session past the security policy's maximum session lifetime, counted from its sign-in
-        /// (<see cref="ModularCA.Shared.Utils.SessionLifetime"/>), is refused with 401 and its token
-        /// revoked; the successor of any other never expires later than that horizon, and neither
-        /// does the access token returned with it.
-        /// The presented token is revoked by a conditional update in the same transaction that
-        /// inserts its successor, so a concurrent request that loses the race is treated as reuse;
-        /// one that lost to a revocation that was not a rotation (a logout, an idle sign-out) gets
-        /// the plain 401 of a revoked session. The rotation runs to the end even if the client hangs up.
-        /// <para>
-        /// A token that was rotated and is presented again (a replay, or the lost race) is the one
-        /// sign that a refresh token was copied, so it ends every session of the account
-        /// (<see cref="EndSessionsAfterReuseAsync"/>): the access token the other holder already
-        /// has stops on its next request instead of running until it expires. It is audited as
-        /// <see cref="AuditActionType.RefreshTokenReuse"/>, raised as a security alert, and answered
-        /// with 401 <c>REFRESH_TOKEN_REUSE</c> (<see cref="RefusedForReuseAsync"/>). A token revoked
-        /// because its sessions were already ended (a logout, a credential change) was not
-        /// rotated; presenting it is a stale device, and ends nothing more.
-        /// </para>
-        /// <para>
-        /// The one exception is the second chance (<see cref="RefreshGrace"/>, <see cref="SecondChanceAsync"/>):
-        /// the same token presented again within 30 seconds of its rotation, with a proof from the
-        /// key it is bound to, while its successor is unused and bound to that key, and the
-        /// rotation's answer is cached (kept only when that rotation was proved with the same key),
-        /// gets that answer again and nothing is written to the database. A request that loses a
-        /// concurrent rotation waits up to half a second for the winner's answer before it is
-        /// treated as reuse.
-        /// </para>
-        /// <para>
-        /// The factors that opened the session ride on the refresh token
-        /// (<see cref="SignInFactors.FromRefreshToken"/>) and are recorded again in the new access
-        /// token and carried by its successor. <c>mfa_setup_required</c> is computed from what the
-        /// account has enrolled by <see cref="SignInFactors.SetupRequired"/>, as at every sign-in,
-        /// with a security key counted only while WebAuthn is on.
-        /// </para>
-        /// <para>
-        /// A rotation is not activity by itself: the successor carries the session's last activity
-        /// forward, moved only by how long ago the client reports the user's last input
-        /// (<see cref="SessionRefreshRequest.IdleMs"/>, held by <see cref="SessionIdle.LastActivity"/>).
-        /// A session idle for longer than the security policy's idle timeout
-        /// (<see cref="SessionIdle.IsOver"/>, where the server last saw it in use is the later of
-        /// the token's issue and its stored last activity, which a badge switch sets) is refused
-        /// with 401 <c>SESSION_IDLE</c>, carrying the timeout as <c>idleMinutes</c>, and its token
-        /// revoked. This check comes before the proof-of-possession check, as it did before. The
-        /// idle timeout in force (<see cref="SessionIdle.Effective"/>) is returned with the tokens
-        /// as <c>idleTimeoutMinutes</c>, for the console's own idle timer.
-        /// </para>
+        /// Exchanges a refresh token for a new access token and a new refresh token.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// No access token is needed. Send <c>refreshToken</c> from the sign-in or the last refresh
+        /// and, for a client acting for a person, <c>idleMs</c>: the milliseconds since that
+        /// person's last input, on the client's own clock. When the session was bound to a key at
+        /// sign-in (any sign-in that carried a <c>DPoP</c> proof), the request must carry a
+        /// <c>DPoP</c> proof from that key, or it is refused with 401 <c>REFRESH_POP_INVALID</c>
+        /// (unless the instance is configured only to record the mismatch).
+        /// The answer is <c>token</c> (an access token that lasts 7 minutes), <c>expiresAt</c>,
+        /// the new <c>refreshToken</c>, <c>idleTimeoutMinutes</c> and, when the account must set up
+        /// a second factor first, <c>mfaSetupRequired</c>. The presented refresh token is spent;
+        /// the session keeps its badge.
+        /// </para>
+        /// <para>
+        /// A session lasts at most the security policy's maximum session lifetime, counted from
+        /// the sign-in (12 hours unless changed): past it, 401 "Session lifetime exceeded" and the
+        /// user signs in again. No token returned here outlives that limit.
+        /// </para>
+        /// <para>
+        /// A refresh is not activity. The session's last activity moves only to now less
+        /// <c>idleMs</c>, never back and never ahead; an absent or negative value changes nothing.
+        /// When the last activity is older than the security policy's idle timeout (30 minutes
+        /// unless changed, 0 for none), or the server has not seen the session in use for that
+        /// long plus 7 minutes, the refresh is refused with 401 <c>SESSION_IDLE</c>, carrying the
+        /// timeout as <c>idleMinutes</c>, and the token is revoked. A client that sends no
+        /// <c>idleMs</c> is signed out an idle timeout after sign-in however often it refreshes.
+        /// Access tokens last 7 minutes whatever the client: refresh by <c>expiresAt</c>.
+        /// </para>
+        /// <para>
+        /// A refresh token that was already exchanged and is presented again is taken as a copied
+        /// token: every session of the account ends at once, the refresh is refused with 401
+        /// <c>REFRESH_TOKEN_REUSE</c>, and it is audited and raised as a security alert. One
+        /// exception covers a lost answer: the same token presented again within 30 seconds, with
+        /// a proof from the key the session is bound to, while its successor is unused, gets the
+        /// same answer again. A token revoked by a sign-out gets a 401 with no code and ends
+        /// nothing more.
+        /// </para>
+        /// <para>
+        /// Also 401 for an unknown or expired token, and 401 <c>REFRESH_FINGERPRINT_MISMATCH</c>
+        /// when the client's <c>User-Agent</c> differs from the one at sign-in (unless the
+        /// instance is configured to allow that; the token is revoked). 403 when the account is
+        /// disabled or locked (the token is revoked). Limited to 300 requests in 5 minutes per
+        /// address (429).
+        /// </para>
+        /// </remarks>
         [AllowAnonymous]
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
         [HttpPost("refresh")]
@@ -921,19 +959,30 @@ namespace ModularCA.API.Controllers.v1.Auth
         }
 
         /// <summary>
-        /// Pre-JWT password change endpoint for users who are forced to change their password
-        /// on next login (e.g., first login or admin-initiated reset). Does not require a JWT
-        /// because the user has not yet been issued one. Verifies the old password, validates
-        /// the new password against the configured password policy, updates the hash, clears
-        /// the <see cref="Shared.Entities.UserEntity.PasswordChangeOnNextLogon"/> flag, and
-        /// requires the user to re-login with the new password. A Directory account keeps no local
-        /// password, so it is refused with the generic 401 without consulting the local hash or
-        /// counting a failed attempt. A wrong old password counts as a failed attempt, and one that
-        /// locks the account sends the account-locked notification, as at password sign-in. When
-        /// the replaced password is the one the headless bootstrap
-        /// left in <c>config/initial-admin-password</c>, the file is deleted (best-effort; a
-        /// failure is logged as a warning).
+        /// Replaces a password that must be changed before its owner can sign in.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// For an account that sign-in refuses with <c>requirePasswordChange</c> (a temporary
+        /// password an administrator set) or <c>passwordExpired</c>. No access token is needed;
+        /// send <c>username</c>, <c>oldPassword</c>, <c>newPassword</c> and
+        /// <c>confirmNewPassword</c>, with the <c>X-CSRF-Token</c> header as for sign-in. This is
+        /// not the everyday password change, which a signed-in user makes from their account with
+        /// step-up. On success every session of the account ends and the user signs in again with
+        /// the new password.
+        /// </para>
+        /// <para>
+        /// 400 when a field is missing, the two new passwords differ, the new one equals the old
+        /// one, or the password policy turns it down (its objections in <c>details</c>); 401
+        /// "Invalid username or password" for an unknown user, a wrong old password or a Directory
+        /// account, which has no local password (no failed attempt is counted for it); 403 when
+        /// the account is disabled or locked, or its password does not need changing. A wrong old
+        /// password counts as a failed sign-in and can lock the account, as at sign-in. When the
+        /// replaced password is the one an installation set up without the setup wizard left in
+        /// <c>config/initial-admin-password</c>, that file is deleted. Limited to 5 requests in 5
+        /// minutes per address.
+        /// </para>
+        /// </remarks>
         [AllowAnonymous]
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
         [HttpPost("change-password")]
@@ -1143,22 +1192,28 @@ namespace ModularCA.API.Controllers.v1.Auth
         internal string ConfigDirectory { get; set; } = Path.Combine(AppContext.BaseDirectory, "config");
 
         /// <summary>
-        /// Claims an account with a one-time claim token: sets its password, once, without a session
-        /// or an old password. This is how the first administrator of a headless bootstrap given
-        /// <c>Administration.ClaimTokenSha256</c> gets in, and how an account given a token on the
-        /// host with <c>--issue-claim-token</c> does. The new password must meet the password policy
-        /// and is checked before the token, so a weak one is answered with the policy's objections
-        /// whatever the token. Every refusal of the token itself (no such claim, expired, already
-        /// used, or an account that is disabled, a service identity or a Directory account) gets the
-        /// same 400 answer, <see cref="ClaimRefusedMessage"/>, after the same login response delay,
-        /// and is audited as <see cref="AuditActionType.UserLoginFailed"/> with source <c>claim</c>.
-        /// A claim used up is audited as <see cref="AuditActionType.UserAccountClaimed"/>; the
-        /// account's sessions are ended, any lockout from failed sign-ins and the forced change at
-        /// next sign-in are cleared, and its password source is left as it is (Local for the
-        /// bootstrap administrator). Rate limited per IP like
-        /// the other anonymous credential endpoints. When the replaced password was the one the
-        /// bootstrap left in <c>initial-admin-password</c>, that file is deleted.
+        /// Sets an account's password with a one-time claim token, without a session or an old password.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// How the first administrator of an installation set up without the browser wizard gets
+        /// in, and how an account given a claim token on the host with
+        /// <c>--issue-claim-token</c> does. Send <c>token</c>, <c>newPassword</c> and
+        /// <c>confirmNewPassword</c>. On success the token is spent, every session of the account
+        /// ends, any lockout and any forced password change are cleared, and the answer carries
+        /// the <c>username</c> to sign in with.
+        /// </para>
+        /// <para>
+        /// The new password is checked against the password policy before the token, so a weak
+        /// one gets the policy's objections (400, in <c>details</c>) whatever the token. Every
+        /// refusal of the token itself (unknown, expired, already used, or for an account that is
+        /// disabled, a service identity or a Directory account) gets the same 400 "The claim token
+        /// is not valid" after the same delay, and is audited. Also 400 when the token or password
+        /// is missing or too long, or the two passwords differ. When the replaced password is the
+        /// one the setup left in <c>config/initial-admin-password</c>, that file is deleted.
+        /// Limited to 10 requests in 15 minutes per address.
+        /// </para>
+        /// </remarks>
         /// <param name="request">The token, the new password and its confirmation.</param>
         [AllowAnonymous]
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
@@ -1224,16 +1279,15 @@ namespace ModularCA.API.Controllers.v1.Auth
         }
 
         /// <summary>
-        /// Logs the current user out of every session of the account, on this device and every
-        /// other: there is no per-device sign-out. Every refresh token is revoked and the security
-        /// stamp rotates (<see cref="ModularCA.Core.Helpers.UserSessionTermination"/>), so access
-        /// tokens held elsewhere are refused on their next request. The presented JWT's <c>jti</c>
-        /// is also stored in the distributed cache so the
-        /// <see cref="Middleware.TokenRevocationMiddleware"/> rejects it by itself. Audited as
-        /// <see cref="AuditActionType.UserLogout"/> with the number of refresh tokens revoked.
-        /// The browser's documentation ticket cookie is cleared with the session; a ticket on
-        /// another device runs out by itself within an access token's lifetime.
+        /// Signs the caller out of every session of the account, on this device and every other.
         /// </summary>
+        /// <remarks>
+        /// There is no per-device sign-out: every refresh token of the account is revoked, the
+        /// access token presented stops at once, and access tokens held elsewhere are refused on
+        /// their next request. The browser's documentation cookie is cleared too; one on another
+        /// device runs out within an access token's lifetime. Audited with the number of refresh
+        /// tokens revoked. For the console's idle sign-out of one browser, see <c>session/end</c>.
+        /// </remarks>
         [Authorize]
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
         [HttpPost("logout")]
@@ -1294,18 +1348,18 @@ namespace ModularCA.API.Controllers.v1.Auth
         }
 
         /// <summary>
-        /// Ends this browser's session only, for the console's idle sign-out: revokes the refresh
-        /// token in the body, that row and no other (never its family, never the account's other
-        /// sessions). A session bound to a DPoP key is ended only with a valid proof from that key.
-        /// When a row was revoked, the presented access token's <c>jti</c> is revoked too while
-        /// bearer validation could still accept it (its expiry plus the clock skew), and the
-        /// browser's documentation ticket cookie is cleared. Anonymous, because the access token
-        /// may already have expired. An unknown, expired or already revoked token, or a bound one
-        /// without the right proof, changes nothing, and the answer is 204 either way. Not
-        /// audited: an idle sign-out is not an event the owner wants in the log. Rate limited per
-        /// address. <c>/auth/logout</c> is for a user who signs out, and ends every session of the
-        /// account.
+        /// Ends one session, the one the refresh token in the body belongs to, for an idle sign-out.
         /// </summary>
+        /// <remarks>
+        /// The console calls this when its idle timer runs out. No access token is needed, since
+        /// it may already have expired; when one is sent for the same account, it stops at once
+        /// too, and the browser's documentation cookie is cleared. Only that refresh token is
+        /// revoked: the account's other sessions go on. A session bound to a key at sign-in ends
+        /// only with a <c>DPoP</c> proof from that key. The answer is 204 whether or not anything
+        /// ended (an unknown, expired or already revoked token, or a missing proof, changes
+        /// nothing). Not audited. Limited to 120 requests in 5 minutes per address. To sign out
+        /// everywhere, use <c>logout</c>.
+        /// </remarks>
         [AllowAnonymous]
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
         [HttpPost("session/end")]
@@ -1350,15 +1404,26 @@ namespace ModularCA.API.Controllers.v1.Auth
         }
 
         /// <summary>
-        /// Client-certificate login. A client certificate is one factor and never opens a session on
-        /// its own (<see cref="SignInFactors"/>): with TOTP or WebAuthn enrolled it returns a
-        /// pending-MFA token recorded as certificate-first, which certificate completion refuses;
-        /// without either it is refused with 403 <c>requiresPasswordSignIn</c>, telling the holder to
-        /// sign in with their password. A credential whose certificate is revoked, on hold or no
-        /// longer on record is refused and audited. A certificate that fails chain validation counts
-        /// as a failed attempt, and one that locks the account sends the account-locked
-        /// notification, as at password sign-in.
+        /// Starts a sign-in with the client certificate on the connection and asks for a second factor.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The connection must present a client certificate enrolled as a sign-in credential, and
+        /// the request must carry the <c>X-CSRF-Token</c> header as for password sign-in. A client
+        /// certificate is one factor and never opens a session on its own: with an authenticator
+        /// app or a security key set up, the answer is <c>requiresMfa</c>, an <c>mfaToken</c> and
+        /// <c>availableMethods</c> (<c>totp</c>, <c>webauthn</c>; <c>method</c> when there is
+        /// one), completed as after a password. Without either, 403 with
+        /// <c>requiresPasswordSignIn</c>: sign in with the password instead.
+        /// </para>
+        /// <para>
+        /// 401 when no certificate is presented, none of the account's credentials matches it,
+        /// its certificate is revoked, on hold or no longer on record, or it does not chain to the
+        /// CA it was enrolled under (this last counts as a failed sign-in and can lock the
+        /// account); 403 when the account is disabled or locked. Refusals are audited. Limited to
+        /// 10 requests in 5 minutes per address.
+        /// </para>
+        /// </remarks>
         [AllowAnonymous]
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
         [HttpPost("cert-login")]

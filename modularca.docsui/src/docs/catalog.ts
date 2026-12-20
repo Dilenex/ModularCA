@@ -38,15 +38,28 @@ export const CONTENT_AUDIENCES = {
     // The reader itself: the layout, this catalog and the navigation labels. No page text.
     'reader': EVERYONE,
 
-    // Getting started
+    // Getting started. Three Quick Starts, one per kind of reader; /quick-start shows the first
+    // the account may read.
     'overview': EVERYONE,
-    'quick-start': OPERATOR_UP,
+    'quick-start': ADMINISTRATOR,
+    'quick-start-operator': OPERATOR_UP,
     'quick-start-self': EVERYONE,
+    'whats-new': ADMINISTRATOR,
 
-    // UI guides
-    'ui-admin': OPERATOR_UP,
+    // UI guides. The Management Console guide is in four parts, by who opens the console pages
+    // each describes (the console's navigation and route guards, modularca.adminui/src/nav.ts and
+    // gates.ts): the general sections and the pages every console reader opens (Dashboard, Leaf
+    // Certificates, Certificate Requests, Certificate Inventory, Post-Quantum Readiness, Expiry
+    // Calendar, My Account); the pages that need an operator's capabilities (Request Certificate:
+    // cert.request, Enrollment Credentials: cert.revoke, Ceremonies: ca.approve); Audit Logs
+    // (audit.view); and the pages only an administrator's capabilities open.
+    'ui-console': ARCHITECTURE,
+    'ui-console-operators': OPERATOR_UP,
+    'ui-console-auditors': AUDITOR_UP,
+    'ui-console-administrators': ADMINISTRATOR,
     'ui-user': EVERYONE,
-    'ui-public': ADMINISTRATOR,
+    // Nothing on the public pages is privileged, and an operator hands their address to relying parties.
+    'ui-public': OPERATOR_UP,
     'ui-setup': ADMINISTRATOR,
 
     // Architecture
@@ -110,9 +123,10 @@ export interface DocPage {
     /**
      * `page`: `content` lists alternatives, and the route shows the first one the account may
      * read. `api`: `content` lists the parts of one API reference page, and the route shows every
-     * part the account may read.
+     * part the account may read. `guide`: `content` lists the parts of one guide, and the route
+     * shows the sections of every part the account may read as one page, in their order.
      */
-    kind: 'page' | 'api';
+    kind: 'page' | 'api' | 'guide';
     content: readonly ContentId[];
     /** True for a page that is reachable by its address but not listed in the navigation. */
     hidden?: boolean;
@@ -120,11 +134,14 @@ export interface DocPage {
 
 export const PAGES: readonly DocPage[] = [
     { route: '/overview', label: 'Overview', section: 'getting-started', kind: 'page', content: ['overview'] },
-    // One address for both Quick Starts, because the console's tours link to it from both sides:
-    // an account that may read the administrator's sees that one, any other the self-service one.
-    { route: '/quick-start', label: 'Quick Start', section: 'getting-started', kind: 'page', content: ['quick-start', 'quick-start-self'] },
-    // Listed only for an account that sees the administrator's under "Quick Start"; see navigationFor.
+    // One address for the three Quick Starts, because the console's tours link to it from both
+    // sides: an administrator sees the administrator's, an operator the operator's, any other
+    // account the self-service one.
+    { route: '/quick-start', label: 'Quick Start', section: 'getting-started', kind: 'page', content: ['quick-start', 'quick-start-operator', 'quick-start-self'] },
+    // Listed only for an account that sees another Quick Start under "Quick Start"; see navigationFor.
+    { route: '/quick-start/operator', label: 'Quick Start: operator', section: 'getting-started', kind: 'page', content: ['quick-start-operator'] },
     { route: '/quick-start/self-service', label: 'Quick Start: self-service', section: 'getting-started', kind: 'page', content: ['quick-start-self'] },
+    { route: '/whats-new', label: "What's New in 0.5.0", section: 'getting-started', kind: 'page', content: ['whats-new'] },
 
     { route: '/api/authentication', label: 'Authentication', section: 'api', kind: 'api', content: ['api-authentication'] },
     { route: '/api/certificates', label: 'Certificates', section: 'api', kind: 'api', content: ['api-certificates-self', 'api-certificates-admin', 'api-certificates-admin-administrators'] },
@@ -141,16 +158,16 @@ export const PAGES: readonly DocPage[] = [
     { route: '/api/setup', label: 'Setup', section: 'api', kind: 'api', content: ['api-setup'] },
     { route: '/api/public', label: 'Public', section: 'api', kind: 'api', content: ['api-public'], hidden: true },
 
-    { route: '/ui/admin', label: 'Management Console', section: 'ui', kind: 'page', content: ['ui-admin'] },
-    { route: '/ui/user', label: 'User UI', section: 'ui', kind: 'page', content: ['ui-user'] },
-    { route: '/ui/public', label: 'Public UI', section: 'ui', kind: 'page', content: ['ui-public'] },
-    { route: '/ui/setup', label: 'Setup UI', section: 'ui', kind: 'page', content: ['ui-setup'] },
+    { route: '/ui/admin', label: 'Management Console', section: 'ui', kind: 'guide', content: ['ui-console', 'ui-console-operators', 'ui-console-auditors', 'ui-console-administrators'] },
+    { route: '/ui/user', label: 'Self-Service', section: 'ui', kind: 'page', content: ['ui-user'] },
+    { route: '/ui/public', label: 'Public Pages', section: 'ui', kind: 'page', content: ['ui-public'] },
+    { route: '/ui/setup', label: 'Setup Wizard', section: 'ui', kind: 'page', content: ['ui-setup'] },
 
-    { route: '/architecture/auth-flow', label: 'Auth Flow', section: 'architecture', kind: 'page', content: ['arch-auth-flow'] },
+    { route: '/architecture/auth-flow', label: 'Authentication Flow', section: 'architecture', kind: 'page', content: ['arch-auth-flow'] },
     { route: '/architecture/certificate-issuance', label: 'Certificate Issuance', section: 'architecture', kind: 'page', content: ['arch-certificate-issuance'] },
     { route: '/architecture/ca-hierarchy', label: 'CA Hierarchy', section: 'architecture', kind: 'page', content: ['arch-ca-hierarchy'] },
     { route: '/architecture/space-model', label: 'Space Model', section: 'architecture', kind: 'page', content: ['arch-space-model'] },
-    { route: '/architecture/config-lifecycle', label: 'Config Lifecycle', section: 'architecture', kind: 'page', content: ['arch-config-lifecycle'] },
+    { route: '/architecture/config-lifecycle', label: 'Configuration Lifecycle', section: 'architecture', kind: 'page', content: ['arch-config-lifecycle'] },
 ];
 
 /** Whether an account with `audiences` may read the unit `id`. */
@@ -160,7 +177,7 @@ export function mayRead(id: ContentId, audiences: readonly string[]): boolean {
 
 /**
  * The content units of `page` an account with `audiences` is shown: for a `page`, the first
- * alternative it may read; for an `api` page, every part it may read. Empty when it may read none,
+ * alternative it may read; for an `api` page or a `guide`, every part it may read. Empty when it may read none,
  * which is when the page is left out of the navigation and its address shows "not available".
  */
 export function readableContent(page: DocPage, audiences: readonly string[]): ContentId[] {
@@ -176,7 +193,7 @@ export interface NavSection {
 /**
  * The navigation for an account: the pages it may read, by section. A page that would show
  * content an earlier entry already shows is left out, so "Quick Start: self-service" is listed
- * only beside the administrator's Quick Start, never as a second link to the same page.
+ * only beside another Quick Start, never as a second link to the same page.
  */
 export function navigationFor(audiences: readonly string[]): NavSection[] {
     const shown = new Set<string>();

@@ -551,6 +551,30 @@ public class EnrollmentPipelineTests
     }
 
     /// <summary>
+    /// A validity refusal names the profile's limits and how to change the profile. MSAE hands a
+    /// refusal's message to the Windows client, so the client gets a fixed sentence; the audit row
+    /// keeps the detail.
+    /// </summary>
+    [Theory]
+    [InlineData(ModularCA.Shared.Errors.ErrorCodes.ValidityExceedsProfileMaximum)]
+    [InlineData(ModularCA.Shared.Errors.ErrorCodes.ValidityBelowProfileMinimum)]
+    [InlineData(ModularCA.Shared.Errors.ErrorCodes.IssuingCaExpiresTooSoon)]
+    public async Task A_validity_refusal_reaches_the_client_as_a_fixed_sentence_and_the_audit_row_as_it_was_said(string code)
+    {
+        var h = Build();
+        const string detail = "NotAfter date exceeds the certificate profile's maximum validity. Max allowed: P90D. Reduce the validity period or update the cert profile.";
+        h.Issuance.Throw = new ModularCA.Shared.Errors.ConfigurationValidationException(detail, code);
+
+        var refused = Assert.IsType<EnrollmentOutcome.Refused>(
+            await h.Pipeline.SubmitAsync(Submission(h) with { IssuanceRefusalIsRefusal = true }));
+
+        Assert.Equal(EnrollmentPipeline.ValidityRefusedMessage, refused.Message);
+        Assert.DoesNotContain("Max allowed", refused.Message);
+        Assert.Equal(detail, Assert.Single(h.Audit).Message);
+        Assert.Equal("Rejected", Assert.Single(await h.Db.CertificateRequests.ToListAsync()).Status);
+    }
+
+    /// <summary>
     /// A protocol that names neither end of the window gets the default one: a backdated start and,
     /// for a profile with no default validity, its maximum measured from it, as before 0.4.7.
     /// </summary>

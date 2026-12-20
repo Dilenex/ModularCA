@@ -65,10 +65,15 @@ describe('Spaces Policy and the space page', () => {
 
     it('pack the quota table left, with the pending columns written out and the CA names linked', () => {
         const page = source('pages/SpacesAndQuotas.tsx');
-        expect(page).toContain('<span>Pending</span><span>Max Pending</span>');
+        expect(page).toContain('<span>Pending</span><span title="Stored and shown; nothing refuses a request over it">Max Pending (not enforced)</span>');
         expect(page).not.toContain('<span>Pend</span>');
         expect(page).not.toContain('grid-cols-[1fr_');
         expect(page).toContain('<Link to={caPagePath(ca.id)}');
+    });
+
+    it('say the pending-request limit is not enforced, on the table and in the space page hint', () => {
+        expect(source('pages/SpacesAndQuotas.tsx')).toContain('Max Pending (not enforced)');
+        expect(source('pages/SpaceDetail.tsx')).toContain('Max Pending is stored and shown but not enforced');
     });
 
     it('name the page the breadcrumb leads back to as the page names itself', () => {

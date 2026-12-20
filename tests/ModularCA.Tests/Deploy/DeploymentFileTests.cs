@@ -191,6 +191,52 @@ public class DeploymentFileTests
         Assert.DoesNotContain("backups", loop.Groups[1].Value.Split(' ', StringSplitOptions.RemoveEmptyEntries));
     }
 
+    /// <summary>
+    /// The path-routing nginx example sends each path to the process the deployment guide's
+    /// routing table ("Three processes", step 3) names, every path in that table and no other.
+    /// </summary>
+    [Fact]
+    public void The_split_nginx_example_routes_exactly_the_guides_paths()
+    {
+        var guide = Read("packaging/README-DEPLOY.md").Replace("\r", "");
+        var expected = new Dictionary<string, SortedSet<string>>();
+        foreach (var role in new[] { "control", "enrollment", "validation" })
+        {
+            var row = Regex.Match(guide, $@"^\s*\| {role} \| (.+) \|$", RegexOptions.Multiline);
+            Assert.True(row.Success, $"the guide's routing table has no {role} row");
+            // A parenthesis explains a path ("it redirects to `/public/`"); it names no route.
+            var paths = Regex.Replace(row.Groups[1].Value, @"\([^)]*\)", "");
+            expected[role] = new SortedSet<string>(Regex.Matches(paths, "`(/[^`]*)`").Select(m => m.Groups[1].Value), StringComparer.Ordinal);
+        }
+
+        var routed = new Dictionary<string, SortedSet<string>>
+        {
+            ["control"] = new(StringComparer.Ordinal), ["enrollment"] = new(StringComparer.Ordinal), ["validation"] = new(StringComparer.Ordinal),
+        };
+        foreach (var line in CodeLines(Read("deploy/nginx-modularca-split.conf")))
+        {
+            var entry = Regex.Match(line, @"^\s*""~\*\^(?<path>/[^""(]*?)(\(/\|\$\)|\$)""\s+modularca_(?<role>[a-z]+);$");
+            if (entry.Success)
+                Assert.True(routed[entry.Groups["role"].Value].Add(entry.Groups["path"].Value.Replace(@"\.", ".")), $"{line} is listed twice");
+        }
+
+        foreach (var role in expected.Keys)
+            Assert.Equal(expected[role], routed[role]);
+    }
+
+    /// <summary>
+    /// The single-process nginx template sends the PROXY protocol on both servers, so the node
+    /// sees each client's own address, and names the node settings that read it.
+    /// </summary>
+    [Fact]
+    public void The_nginx_template_sends_the_proxy_protocol_on_both_servers()
+    {
+        var template = Read("deploy/nginx-modularca.conf");
+        Assert.Equal(2, CodeLines(template).Count(l => l.Trim() == "proxy_protocol on;"));
+        Assert.Contains("ProxyProtocolTrustedCidrs: \"127.0.0.1/32\"", template);
+        Assert.DoesNotContain("PROXY protocol is not usable", template);
+    }
+
     /// <summary>The non-blank, non-comment lines of a unit, trimmed.</summary>
     private static List<string> Directives(string relativePath) =>
         CodeLines(Read(relativePath)).Select(l => l.Trim()).ToList();

@@ -60,6 +60,19 @@ public class ApiReferenceTests
     /// </summary>
     internal static Dictionary<string, string[]> UnitAudiences()
     {
+        var units = ContentUnitAudiences(api: true);
+        Assert.True(units.Count >= 10, $"only {units.Count} API reference units were read from catalog.ts");
+        return units;
+    }
+
+    /// <summary>
+    /// The audiences of the catalog's content units (<c>src/docs/catalog.ts</c>): every unit, or with
+    /// <paramref name="api"/> only the API reference units. A unit line names one of the audience
+    /// lists declared above it, which the build writes into the manifest the server's gate reads.
+    /// </summary>
+    /// <param name="api">True for the API reference units alone.</param>
+    internal static Dictionary<string, string[]> ContentUnitAudiences(bool api = false)
+    {
         var source = File.ReadAllText(Docs("src", "docs", "catalog.ts"));
         var lists = new Dictionary<string, string[]>(StringComparer.Ordinal);
         foreach (Match m in Regex.Matches(source, @"const (\w+): readonly Audience\[\] = (\[[^\]]*\]|\w+);"))
@@ -71,10 +84,8 @@ public class ApiReferenceTests
         }
         var start = source.IndexOf("export const CONTENT_AUDIENCES", StringComparison.Ordinal);
         var block = source[start..source.IndexOf("} as const satisfies", start, StringComparison.Ordinal)];
-        var units = Regex.Matches(block, @"'(api-[a-z0-9-]+)': (\w+),")
+        return Regex.Matches(block, api ? @"'(api-[a-z0-9-]+)': (\w+)," : @"'([a-z0-9-]+)': (\w+),")
             .ToDictionary(m => m.Groups[1].Value, m => lists[m.Groups[2].Value], StringComparer.Ordinal);
-        Assert.True(units.Count >= 10, $"only {units.Count} API reference units were read from catalog.ts");
-        return units;
     }
 
     /// <summary>

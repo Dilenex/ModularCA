@@ -295,7 +295,7 @@ describe('refresh and the idle timeout', () => {
 
         expect(refreshBodies()).toHaveLength(1);
         expect(storage.getItem('refreshToken')).toBeNull();
-        expect(win.location.href).toBe('/login');
+        expect(win.location.href).toBe('/login?returnUrl=%2Fadmin%2Fdashboard');
         expect(readSignedOut(storage)).toEqual({ reason: 'idle', minutes: 30 });
     });
 
@@ -305,7 +305,7 @@ describe('refresh and the idle timeout', () => {
 
         await newClient({ basename: '/admin', loginPath: '/login' }).apiGet('/api/v1/a').catch(() => undefined);
 
-        expect(win.location.href).toBe('/login');
+        expect(win.location.href).toBe('/login?returnUrl=%2Fadmin%2Fdashboard');
         expect(storage.getItem(SIGNED_OUT_KEY)).toBeNull();
     });
 
@@ -336,6 +336,6 @@ describe('refresh and the idle timeout', () => {
         expect(win.location.href).toBe('/admin/dashboard');
 
         consoleTab({ key: SIGNED_OUT_KEY, newValue: '{"reason":"idle","minutes":30}' });
-        expect(win.location.href).toBe('/login');
+        expect(win.location.href).toBe('/login?returnUrl=%2Fadmin%2Fdashboard');
     });
 });

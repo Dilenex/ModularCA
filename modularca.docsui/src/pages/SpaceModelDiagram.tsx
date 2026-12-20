@@ -10,7 +10,7 @@ export default function SpaceModelDiagram() {
             </h1>
             <p className="text-lg text-ink-muted leading-relaxed mb-8">
                 A ModularCA deployment is one instance, run for one organization. The instance owns its own
-                infrastructure CAs (the System Signing CA and any SSH CAs) and the system groups; none of
+                infrastructure CAs (the system signing CA and any SSH CAs) and the system groups; none of
                 them belongs to a space. Spaces group the other CAs for delegated administration: a space
                 owns the CAs created in it, CAs have groups, and groups contain users with role-based
                 permissions. Bootstrap creates the first space, named after the organization, which owns
@@ -58,7 +58,7 @@ export default function SpaceModelDiagram() {
                     grant or role assignment with no space is at instance scope.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>The System Signing CA and SSH CAs are instance CAs: they have no space</li>
+                    <li>The system signing CA and SSH CAs are instance CAs: they have no space</li>
                     <li>The system groups (system-super, system-admin, system-operator, system-auditor) have no space</li>
                     <li>Instance CA policy lives on the <code className={code}>SecurityPolicy</code> row
                         (the Instance card of Spaces Policy): RequireKeyCeremony, CeremonyRequiredApprovals, MaxValidityDays and ValidityCeilingBehavior</li>
@@ -85,7 +85,7 @@ export default function SpaceModelDiagram() {
                     <li>Created by system administrators on the Spaces Policy page, or with POST /api/v1/admin/spaces</li>
                     <li>Own their CA hierarchy, profiles and ceilings; their administrators see only what the space holds</li>
                     <li>Are not counted, limited or licensed: one instance may have any number of spaces</li>
-                    <li>Can be enabled or disabled without affecting other spaces (disabled spaces cannot issue certificates)</li>
+                    <li>Can be enabled or disabled without affecting other spaces (the CAs of a disabled space stop issuing and the anonymous downloads of their certificates are refused, but they continue responding and revoking through the protocols they have enabled, CRLs and OCSP included)</li>
                     <li>Support soft-delete
                         (<code className={code}>IsDeleted</code>), hidden by the soft-delete query filter, which is the only global filter left; it filters no space</li>
                     <li>URL-safe <code className={code}>Slug</code> field, which the console's <code className={code}>?space=</code> scope names</li>
@@ -101,8 +101,12 @@ export default function SpaceModelDiagram() {
                     </thead>
                     <tbody className="text-ink">
                         <tr className="border-b border-line">
+                            <td className="py-2 pr-4 data-mono">IsEnabled</td>
+                            <td className="py-2">Whether the space is active. A disabled space cannot issue certificates</td>
+                        </tr>
+                        <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">RequireKeyCeremony</td>
-                            <td className="py-2">When true, creating, revoking or deleting one of this space's CAs requires a multi-party key ceremony (the instance has its own)</td>
+                            <td className="py-2">When true, creating, revoking, renewing or re-keying one of this space's CAs, retiring one of its keys or cross-certifying it requires a multi-party key ceremony (the instance has its own)</td>
                         </tr>
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">CeremonyRequiredApprovals</td>
@@ -110,7 +114,19 @@ export default function SpaceModelDiagram() {
                         </tr>
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">MaxValidityDays</td>
-                            <td className="py-2">Longest validity a leaf certificate of this space's CAs may carry (0 = unlimited). It is a ceiling, not a quota: <code className={code}>ValidityCeilingBehavior</code> says whether a longer console or API request is shortened to it or refused</td>
+                            <td className="py-2">Longest validity a leaf certificate of this space's CAs may carry (0 = unlimited). It is a ceiling, not a quota</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 data-mono">ValidityCeilingBehavior</td>
+                            <td className="py-2">Whether a longer console or API request is shortened to the ceiling (the default) or refused</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 data-mono">UserCeremonyRequiredApprovals</td>
+                            <td className="py-2">The user quorum: how many approvals a controlled-user ceremony (promoting, demoting or deleting a privileged user) on this space's CAs needs. Empty means 1. It is separate from <code className={code}>CeremonyRequiredApprovals</code></td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 data-mono">PqcOnlySince</td>
+                            <td className="py-2">When PQC Only was turned on for the space; empty while it is off. In the mode the space&apos;s CAs, and every certificate they sign, must be post-quantum. The instance&apos;s own PQC Only puts every space in the mode as well</td>
                         </tr>
                         <tr>
                             <td className="py-2 pr-4 data-mono">CanBeDeleted</td>
@@ -185,8 +201,8 @@ export default function SpaceModelDiagram() {
                 </p>
                 <div className="bg-sunken rounded p-4 data-mono mb-4">
                     acme_webserver-ca_admin&nbsp;&nbsp;&nbsp;&nbsp;-- Administrator: full control over this CA<br />
-                    acme_webserver-ca_operator&nbsp;-- Operator: issue and revoke certificates<br />
-                    acme_webserver-ca_auditor&nbsp;&nbsp;-- Auditor: read-only access to logs and certs<br />
+                    acme_webserver-ca_operator&nbsp;-- Operator: approve, issue and revoke certificates, approve this CA&apos;s ceremonies<br />
+                    acme_webserver-ca_auditor&nbsp;&nbsp;-- Auditor: read the audit trail, certificates, profiles and groups<br />
                     acme_webserver-ca_user&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;-- Requester: self-service certificate requests
                 </div>
 
@@ -199,7 +215,7 @@ export default function SpaceModelDiagram() {
                     system-super&nbsp;&nbsp;&nbsp;&nbsp;-- Full access to everything (superuser)<br />
                     system-admin&nbsp;&nbsp;&nbsp;&nbsp;-- Full platform administration<br />
                     system-operator -- Approve, issue and revoke certificates on all CAs, and approve their key ceremonies<br />
-                    system-auditor&nbsp;&nbsp;-- Read-only access to all audit data
+                    system-auditor&nbsp;&nbsp;-- Read the audit trail, certificates, profiles, CAs and groups of every CA
                 </div>
                 <div className="border-l-4 border-warn bg-warn-soft p-4 rounded-r mb-4">
                     <p className="text-ink text-sm">
@@ -208,39 +224,37 @@ export default function SpaceModelDiagram() {
                     </p>
                 </div>
 
-                <h3 className="text-lg font-semibold text-ink mb-2">Role Levels</h3>
+                <h3 className="text-lg font-semibold text-ink mb-2">Roles</h3>
                 <p className="text-ink leading-relaxed mb-3">
-                    Each generated group carries a role level that determines the permission tier. Lower numbers indicate
-                    higher privilege:
+                    A group&apos;s permissions come from its roles: its base role, which is its template, and any
+                    extra roles a system administrator gives a custom group. A role is a set of capabilities, and a
+                    member holds them where the group applies: on one CA, across one space, or on every CA for an
+                    instance group. Four roles are built in and cannot be changed; a system administrator can add
+                    roles of their own on the Roles page.
                 </p>
                 <table className="w-full border-collapse mb-4">
                     <thead>
                         <tr className="border-b border-line">
                             <th className="text-left py-2 pr-4 text-ink font-semibold">Role</th>
-                            <th className="text-left py-2 pr-4 text-ink font-semibold">Level</th>
-                            <th className="text-left py-2 text-ink font-semibold">Permissions</th>
+                            <th className="text-left py-2 text-ink font-semibold">What it allows</th>
                         </tr>
                     </thead>
                     <tbody className="text-ink">
                         <tr className="border-b border-line">
-                            <td className="py-2 pr-4 data-mono">Admin</td>
-                            <td className="py-2 pr-4 data-mono">0</td>
-                            <td className="py-2">Full control: create CAs, manage profiles, manage groups, issue/revoke certificates, view audit</td>
+                            <td className="py-2 pr-4 data-mono">Administrator</td>
+                            <td className="py-2">Every capability: create and manage CAs, profiles, groups and users, issue and revoke certificates, read the audit trail</td>
                         </tr>
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">Operator</td>
-                            <td className="py-2 pr-4 data-mono">1</td>
-                            <td className="py-2">Operational: approve, issue and revoke certificates, enrollment credentials; across a space or the instance, approve key ceremonies. No CA settings</td>
+                            <td className="py-2">Approves, issues, reissues and revokes certificates, manages enrollment credentials, and approves ceremonies about CA keys (ca.approve). It holds no ca.manage, so it changes no CA, profile or CA setting and starts no ceremony</td>
                         </tr>
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">Auditor</td>
-                            <td className="py-2 pr-4 data-mono">2</td>
-                            <td className="py-2">Read-only: view certificates, audit logs, compliance reports</td>
+                            <td className="py-2">Reads the audit trail, and views certificates, profiles, CAs and groups. It changes nothing</td>
                         </tr>
                         <tr>
-                            <td className="py-2 pr-4 data-mono">User</td>
-                            <td className="py-2 pr-4 data-mono">3</td>
-                            <td className="py-2">Self-service: request certificates, view own certificates</td>
+                            <td className="py-2 pr-4 data-mono">Requester</td>
+                            <td className="py-2">Requests certificates and views them</td>
                         </tr>
                     </tbody>
                 </table>
@@ -258,7 +272,10 @@ export default function SpaceModelDiagram() {
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>Creating a root, intermediate or SSH CA, deleting an SSH CA, revoking a CA, and changing the policy of a space or of the instance take the number its space, or the instance, sets (<code className={code}>CeremonyRequiredApprovals</code>, 2 by default)</li>
                     <li>Any other operation on an existing CA takes the quorum of that CA's administrator group, which is 1 by default</li>
-                    <li>Renewing a CA's certificate takes the larger of those two numbers</li>
+                    <li>Renewing a CA's certificate, re-keying the CA and retiring one of its keys take the larger of those two numbers</li>
+                    <li>Cross-certifying two roots takes the strictest of each root's scope number and each root's administrator group quorum</li>
+                    <li>Since 0.5.0 a ceremony about CA keys is approved by holders of ca.approve, administrators and operators, across the instance or the ceremony&apos;s space, or on the CA itself for a space&apos;s ceremony on one of its CAs. ca.manage alone starts a ceremony and approves none</li>
+                    <li>A controlled-user ceremony (promoting, demoting or deleting a privileged user) takes its own number, the user quorum: the system&apos;s and the instance&apos;s on Spaces Policy, a space&apos;s on its page. No operator approves one</li>
                     <li>The number is never less than 1, each person approves once, and nothing approves a ceremony automatically</li>
                     <li>A ceremony that could never get its approvals is refused when it is started: there must be at least as many people who could approve it, other than the one starting it, as it needs</li>
                     <li>Ceremonies are started, approved and executed on the Ceremonies page; the space's numbers are set on its page under Spaces Policy, the instance's in the Instance card of Spaces Policy</li>
@@ -319,7 +336,7 @@ export default function SpaceModelDiagram() {
                         </tr>
                         <tr>
                             <td className="py-2 pr-4">Max Pending Requests</td>
-                            <td className="py-2">The most requests that may wait for a decision at the CA at one time (set on the CA's admin group). It is stored and shown beside the number waiting; nothing refuses a request over it yet</td>
+                            <td className="py-2">The most requests that may wait for a decision at the CA at one time (set on the CA's admin group). It is stored and shown beside the number waiting but not enforced: nothing refuses a request over it</td>
                         </tr>
                     </tbody>
                 </table>

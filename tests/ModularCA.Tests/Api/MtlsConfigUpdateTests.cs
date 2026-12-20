@@ -46,7 +46,7 @@ public sealed class MtlsConfigUpdateTests
             config, null, new RecordingAuditService(), new CurrentUserStub(Guid.NewGuid()),
             new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions())),
             new RecordingAlertService(), null, null, null, null, null)!;
-        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { RequestServices = ModularCA.Tests.TestUtils.SettingsSaving.Writable(config) } };
         return controller;
     }
 

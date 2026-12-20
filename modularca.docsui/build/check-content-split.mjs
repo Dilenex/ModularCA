@@ -28,7 +28,7 @@ const KNOWN_STRINGS = [
     // The API reference (generated JSON), by its hand-kept part, which does not change with the API.
     'Readiness report: the overall status with the data of every health check.',
     'Quick Start: self-service',
-    'Config Lifecycle',
+    'Configuration Lifecycle',
     'Groups & Permissions',
 ];
 
@@ -193,7 +193,7 @@ export function checkContentSplit(dist, project = PROJECT) {
     if (share < 0.8) problems.push(`Only ${Math.round(share * 100)}% of the sentences taken from the sources were found under content/; expected most of them.`);
 
     for (const file of shell) {
-        if (file.name.replace(/\\/g, '/').startsWith('assets/') && /^(?:api-|arch-|ui-|quick-start|overview|reader)/.test(file.name.slice('assets/'.length))) {
+        if (file.name.replace(/\\/g, '/').startsWith('assets/') && /^(?:api-|arch-|ui-|quick-start|overview|whats-new|reader)/.test(file.name.slice('assets/'.length))) {
             problems.push(`${file.name} is named like a content unit but is outside content/.`);
         }
     }

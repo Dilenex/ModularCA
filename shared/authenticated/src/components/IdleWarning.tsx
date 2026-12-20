@@ -12,7 +12,9 @@ import { IDLE_WARNING_ATTRIBUTE } from '../api/activity';
  * hidden from assistive technology so it is not read out every second. "Stay signed in", or
  * Escape, keeps the session only from a real user event. Input inside the dialog is not counted by
  * the activity recorder (the attribute below), so moving between the buttons does not close it;
- * input anywhere else keeps the session and closes it, in every tab.
+ * input anywhere else keeps the session and closes it, in every tab. When a lower idle timeout
+ * reaches the tab with less than a minute left, it opens for the time that remains, so the
+ * message names no fixed span.
  */
 export default function IdleWarning({ client }: { client: AuthClient }) {
     const state = useSyncExternalStore(client.idle.subscribe, client.idle.state, client.idle.state);
@@ -70,7 +72,7 @@ export default function IdleWarning({ client }: { client: AuthClient }) {
                 <h3 id="idle-warning-title" className="text-lg font-semibold text-ink">Idle sign-out</h3>
                 <div className="bg-warn-soft border border-warn/40 rounded p-3 text-sm text-warn">
                     <p id="idle-warning-text">
-                        You will be signed out in 60 seconds because there has been no activity. Choose Stay signed in to continue working.
+                        You will be signed out in under a minute because there has been no activity. Choose Stay signed in to continue working.
                     </p>
                     <p className="mt-2 font-semibold tabular-nums" aria-hidden="true">{seconds} s</p>
                 </div>

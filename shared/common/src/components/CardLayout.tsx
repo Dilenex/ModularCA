@@ -22,6 +22,8 @@ export interface CardLayoutCard {
     table?: boolean;
     /** A medium or small card that comes first: beside the wide cards, or before them (CardSpec's `lead`). */
     lead?: boolean;
+    /** A wide card that keeps its listed place after the medium and small cards (CardSpec's `trailing`). */
+    trailing?: boolean;
     content: React.ReactNode;
 }
 
@@ -55,6 +57,13 @@ export interface CardLayoutProps {
 
 type View = { mode: 'flow' } | { mode: 'placed'; inputs: string; settlement: CardSettlement };
 
+/** Whether a node is inside a card wrapper that is stretched past its card's own height (it has a min-height). */
+function insideStretchedCard(node: Node): boolean {
+    const element = node instanceof Element ? node : node.parentElement;
+    const wrapper = element?.closest<HTMLElement>('[data-card-kind]');
+    return !!wrapper && wrapper.style.minHeight !== '';
+}
+
 /**
  * A container that places its cards with the Synergy rule.
  *
@@ -68,17 +77,18 @@ type View = { mode: 'flow' } | { mode: 'placed'; inputs: string; settlement: Car
  * first measurement and under the phone width it is in plain flow.
  * Settling runs in a layout effect, so the first paint is already placed. A card wrapper stretches
  * its card to a stretched height with `min-height`, so content that grows still grows it, which
- * the card observer sees. No animation.
+ * the card observer sees; content that changes inside a stretched card settles again too, since
+ * the wrapper does not shrink with it. No animation.
  */
 export function CardLayout({ cards, header, headerClassName = 'space-y-4 sm:space-y-6', className, mediumOrder, blockSets }: CardLayoutProps) {
-    const inputs = JSON.stringify(cards.map((c) => [c.id, c.ask, c.static ?? '', !!c.table, !!c.lead]));
-    const blockKey = blockSets ? JSON.stringify(blockSets.map((set) => set.map((c) => [c.id, c.ask, c.static ?? '', !!c.table, !!c.lead, c.height ?? 0]))) : '';
+    const inputs = JSON.stringify(cards.map((c) => [c.id, c.ask, c.static ?? '', !!c.table, !!c.lead, !!c.trailing]));
+    const blockKey = blockSets ? JSON.stringify(blockSets.map((set) => set.map((c) => [c.id, c.ask, c.static ?? '', !!c.table, !!c.lead, !!c.trailing, c.height ?? 0]))) : '';
     // Keyed on the declarations alone, like the cards.
-    const sets: CardSpec[][] | null = useMemo(() => (blockKey ? (JSON.parse(blockKey) as [string, number, string, boolean, boolean, number][][])
-        .map((set) => set.map(([id, ask, s, table, lead, height]) => ({ id, ask, static: (s || undefined) as CardStatic | undefined, table, lead, height }))) : null), [blockKey]);
+    const sets: CardSpec[][] | null = useMemo(() => (blockKey ? (JSON.parse(blockKey) as [string, number, string, boolean, boolean, boolean, number][][])
+        .map((set) => set.map(([id, ask, s, table, lead, trailing, height]) => ({ id, ask, static: (s || undefined) as CardStatic | undefined, table, lead, trailing, height }))) : null), [blockKey]);
     // Keyed on the inputs alone, so a new array holding the same cards does not re-settle.
-    const specs: CardSpec[] = useMemo(() => (JSON.parse(inputs) as [string, number, string, boolean, boolean][])
-        .map(([id, ask, s, table, lead]) => ({ id, ask, static: (s || undefined) as CardStatic | undefined, table, lead })), [inputs]);
+    const specs: CardSpec[] = useMemo(() => (JSON.parse(inputs) as [string, number, string, boolean, boolean, boolean][])
+        .map(([id, ask, s, table, lead, trailing]) => ({ id, ask, static: (s || undefined) as CardStatic | undefined, table, lead, trailing })), [inputs]);
     const [view, setView] = useState<View>({ mode: 'flow' });
     const container = useRef<HTMLDivElement>(null);
     const wrappers = useRef(new Map<string, HTMLDivElement>());
@@ -142,13 +152,21 @@ export function CardLayout({ cards, header, headerClassName = 'space-y-4 sm:spac
         };
         const outer = new ResizeObserver(schedule);
         const inner = new ResizeObserver(schedule);
-        if (container.current) outer.observe(container.current);
+        // A stretched card's wrapper keeps its min-height when the card's content shrinks (a table
+        // that finished loading), so the card observer never sees it: a change of content inside a
+        // stretched card settles again, which measures the card at its own height.
+        const content = new MutationObserver((records) => { if (records.some((r) => insideStretchedCard(r.target))) schedule(); });
+        if (container.current) {
+            outer.observe(container.current);
+            content.observe(container.current, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'hidden', 'open'] });
+        }
         for (const w of wrappers.current.values()) inner.observe(w);
         cardObserver.current = inner;
         return () => {
             if (frame) cancelAnimationFrame(frame);
             outer.disconnect();
             inner.disconnect();
+            content.disconnect();
             cardObserver.current = null;
         };
     }, []);

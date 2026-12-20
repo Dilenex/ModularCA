@@ -122,11 +122,9 @@ const CaInformation: React.FC = () => {
 
     const handleDownloadPem = async (cert: CaCertificate) => {
         try {
-            // The public CA endpoint serves every published CA certificate. The user-scoped
-            // /api/v1/user/authorities/{serial}/file route serves CA certificates too, but only
-            // those inside the caller's spaces. apiBlob still routes this through the shared
-            // client so the same base URL, refresh and error handling apply as for the chain below.
-            const resp = await apiBlob(`/api/v1/public/ca/${cert.serialNumber}`, {
+            // The signed-in route serves the CAs this page lists (those inside the caller's spaces)
+            // in every state; the public address refuses a disabled CA's certificate.
+            const resp = await apiBlob(`/api/v1/user/authorities/${cert.serialNumber}/file`, {
                 headers: { Accept: 'application/x-pem-file' }
             });
             const pem = await resp.text();
@@ -139,7 +137,7 @@ const CaInformation: React.FC = () => {
 
     const handleDownloadDer = async (cert: CaCertificate) => {
         try {
-            const resp = await apiBlob(`/api/v1/public/ca/${cert.serialNumber}`, {
+            const resp = await apiBlob(`/api/v1/user/authorities/${cert.serialNumber}/file`, {
                 headers: { Accept: 'application/pkix-cert' }
             });
             const blob = await resp.blob();

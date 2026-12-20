@@ -55,22 +55,42 @@ public class AcmeOrderController(
     private string GetBaseUrl() => _config.Https.GetPublicHttpsBaseUrl();
 
     /// <summary>
-    /// Create a new certificate order (RFC 8555 §7.4) at the CA the account is bound to, whose
-    /// label the order records. A CA that does not serve ACME
-    /// (<see cref="AcmeCaPolicy.RefusalAsync"/>) is refused. The order's URLs, the
-    /// <c>Location</c> header included, are under that CA's path.
-    /// <para>
-    /// A DNS identifier no DNS name can be, longer than 253 characters or with a label empty or
-    /// longer than 63 (<see cref="DnsIdentifierLengthProblem"/>), is refused with 400
-    /// <c>rejectedIdentifier</c> (RFC 8555 §6.7) before any order is created; such orders used to
-    /// be accepted, with authorizations no client could ever validate.
-    /// </para>
-    /// <para>
-    /// An order of more than <see cref="AcmeOrderService.MaxIdentifiersPerOrder"/> distinct
-    /// identifiers is refused with 400 <c>malformed</c>, a fault of the request as a whole rather
-    /// than of any one identifier (RFC 8555 §6.7), before any identifier is examined.
-    /// </para>
+    /// Places a certificate order for a set of DNS names at the CA the account is bound to (ACME
+    /// newOrder, RFC 8555 section 7.4).
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// No sign-in: the request is a JWS signed with the account's key, identified by its account
+    /// URL as <c>kid</c>. The payload carries <c>identifiers</c>, each <c>{ type: "dns", value }</c>,
+    /// and may carry <c>notBefore</c> and <c>notAfter</c>. Repeated names are merged, ignoring case
+    /// and a trailing dot; a wildcard and its base name stay apart. The order is placed at the CA
+    /// the account is bound to, on the label-less routes too, and its URLs are under that CA's
+    /// path. The answer is 201 with the order (<c>status</c> set to <c>pending</c>, <c>identifiers</c>,
+    /// <c>authorizations</c>, <c>finalize</c>; it expires after 24 hours) and its URL in
+    /// <c>Location</c>. Each name gets an authorization with the challenge types the CA's ACME
+    /// configuration allows, of <c>http-01</c> and <c>dns-01</c>; a wildcard name is offered
+    /// <c>dns-01</c> only, so none where the CA does not allow it. The order is written to the ACME audit tab as <c>OrderCreated</c>.
+    /// </para>
+    /// <para>
+    /// 400 <c>malformed</c> for no identifiers and for more than 100 distinct ones, checked
+    /// before any one is examined; 400 <c>unsupportedIdentifier</c> for an identifier that is
+    /// not <c>dns</c> or is empty; 400 <c>rejectedIdentifier</c> for a name no DNS name can be
+    /// (longer than 253 characters, or with a label empty or longer than 63). 400
+    /// <c>malformed</c> for a <c>notBefore</c> or <c>notAfter</c> the CA would refuse at finalize:
+    /// past its certificate profile's maximum validity, under its minimum, an expiry already past,
+    /// or one the issuing CA ends too soon for, checked by the code finalize runs. 429
+    /// <c>rateLimited</c>, with <c>Retry-After</c>, past 20 new orders an hour for the account.
+    /// Nothing is created when a request is refused.
+    /// </para>
+    /// <para>
+    /// 403 <c>unauthorized</c>, with the reason, when the account's CA does not serve ACME, when it
+    /// or its space is disabled (saying the CA is not issuing), for a request from a deactivated account, and at a
+    /// route whose label names another CA than the account's; a JWS that cannot be verified is 400, and another content type 415.
+    /// 503 in maintenance and DR mode, while ACME is switched off for the instance, and while the
+    /// signer is locked or unreachable.
+    /// </para>
+    /// </remarks>
+    /// <returns>The new order.</returns>
     [AcmeJws]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("new-order")]
@@ -106,13 +126,24 @@ public class AcmeOrderController(
 
         // Per-account new-order budget (default 20/hour).
         if (!await _acmeAccountLimiter.TryRecordNewOrderAsync(jws.AccountId.Value))
-            return AcmeError(429, "urn:ietf:params:acme:error:rateLimited",
+            return RateLimited(await _acmeAccountLimiter.NewOrderRetryAfterAsync(jws.AccountId.Value),
                 "Account has exceeded the new-order rate limit. Try again later.");
 
         var baseUrl = GetBaseUrl();
         // The filter addressed the account's bound CA, on the label-less routes too, so the order
         // records that CA's label and is finalized there whatever the default becomes.
-        var order = await _orderService.CreateAsync(jws.AccountId.Value, request, baseUrl, ca);
+        AcmeOrderDto order;
+        try
+        {
+            order = await _orderService.CreateAsync(jws.AccountId.Value, request, baseUrl, ca);
+        }
+        catch (RequestValidationException ex) when (ErrorCodes.IsValidityRefusal(ex.Code))
+        {
+            // The order's notBefore or notAfter is one finalize would refuse; checked by the same
+            // code finalize runs, so an order placed here does not fail finalize on its dates.
+            _logger.LogWarning(ex, "ACME new-order refused its validity period: {Reason}", ex.Message);
+            return AcmeError(AcmeProblems.Validity.Status, AcmeProblems.Validity.Type, AcmeProblems.Validity.Detail);
+        }
 
         // Record order creation on the ACME audit tab. Previously only finalize/issue/revoke
         // were logged, so the tab gave no visibility into orders that never completed.
@@ -133,6 +164,7 @@ public class AcmeOrderController(
     // Reads only (POST-as-GET): answered in every mode.
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("order/{id:guid}")]
+    [AcmeServedOutOfService]
     public async Task<IActionResult> GetOrder(Guid id)
     {
         var jws = GetJws();
@@ -152,17 +184,25 @@ public class AcmeOrderController(
     /// <summary>
     /// Finalize an order by submitting a CSR (RFC 8555 §7.4). Verifies account ownership, and
     /// finalizes at the CA the account is bound to, refusing an order placed at another CA.
-    /// Audit findings #28: emits an <see cref="AuditActionType.AcmeOrderFinalized"/> record
-    /// after the certificate is issued and the order status is updated, under that CA.
-    /// Audit findings #23: maps <see cref="InvalidOperationException"/> messages from the
-    /// service layer (auth-state mismatches, profile errors, internal lookup failures, an expired
-    /// order) to a fixed RFC 7807 detail string instead of leaking internal text to anonymous ACME
-    /// clients. The original exception is logged at warn level for operator diagnostics, and the
-    /// service has written the <c>FinalizeRefused</c> audit row. A certificate-policy refusal is
-    /// answered 400: <c>badPublicKey</c> for a key outside the key policy, <c>badCSR</c> otherwise
-    /// (RFC 8555 section 7.4), and so is a CSR that cannot be read, is not signed by its own key, or
-    /// asks to certify an ML-KEM key, which cannot sign (<c>badCSR</c>); the order is invalid each
-    /// time, as after any other finalize refusal.
+    /// An issued certificate is audited as an ACME order finalized, under that CA. A refusal is
+    /// answered with an RFC 8555 problem document and a fixed detail, not the server's own reason,
+    /// which is logged and audited as <c>FinalizeRefused</c>. Refusals a corrected CSR can get
+    /// past answer 400 and leave the order <c>ready</c>: <c>badCSR</c> (unreadable, not signed by
+    /// its key, names outside the order, a subject that is not one common name, a forbidden or
+    /// sunset algorithm, missing SANs),
+    /// <c>badPublicKey</c> (a key the key policy or the profile refuses, PQC Only's key refusal),
+    /// <c>badSignatureAlgorithm</c>, and <c>rejectedIdentifier</c> (a name outside the CA's name
+    /// constraints or its request profile). Refusals no CSR can get past leave it <c>invalid</c>:
+    /// 400 <c>malformed</c> for a validity period outside what the CA issues, 400
+    /// <c>rejectedIdentifier</c> for CAA, 403 <c>unauthorized</c> for an order placed at another
+    /// CA, an approval gate, PQC Only's chain refusal, a policy refusal of the profile's own (key
+    /// usages), a used-up quota or a CA that cannot issue,
+    /// and 500 <c>serverInternal</c> for a fault of the CA's configuration. 403
+    /// <c>orderNotReady</c> for an order that is not ready or has expired, and for any other
+    /// refusal, which is logged as an error and audited as <c>FinalizeFailed</c>. 429
+    /// <c>rateLimited</c>, with <c>Retry-After</c>, past 10 finalizes an hour for the account.
+    /// At a CA that is disabled, or in a disabled space, finalize is refused with 403
+    /// <c>unauthorized</c> saying the CA is not issuing.
     /// </summary>
     [AcmeJws]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
@@ -182,7 +222,7 @@ public class AcmeOrderController(
 
         // Per-account finalize budget (default 10/hour).
         if (!await _acmeAccountLimiter.TryRecordFinalizeAsync(jws.AccountId!.Value))
-            return AcmeError(429, "urn:ietf:params:acme:error:rateLimited",
+            return RateLimited(await _acmeAccountLimiter.FinalizeRetryAfterAsync(jws.AccountId.Value),
                 "Account has exceeded the finalize rate limit. Try again later.");
 
         if (AddressedCa() is not { } ca)
@@ -231,27 +271,17 @@ public class AcmeOrderController(
             Response.Headers["Location"] = $"{baseUrl}{AcmeCaPolicy.PathPrefix(ca.Label)}/order/{order.Id}";
             return Ok(order);
         }
-        catch (CertificatePolicyViolationException ex)
-        {
-            _logger.LogWarning(ex, "ACME finalize refused by certificate policy for order {OrderId}: {Reason}", id, ex.Message);
-            var (status, type, detail) = AnswerForPolicyRefusal(ex);
-            return AcmeError(status, type, detail);
-        }
-        catch (InvalidRequestException ex) when (AcmeOrderService.RefusesTheCsr(ex))
-        {
-            _logger.LogWarning(ex, "ACME finalize refused the CSR for order {OrderId}: {Reason}", id, ex.Message);
-            return AcmeError(400, "urn:ietf:params:acme:error:badCSR", ex.Code == ErrorCodes.CsrKeyCannotSign
-                ? "The CSR asks to certify an ML-KEM key, which cannot sign; ACME certifies signature keys only."
-                : "The CSR could not be read, or is not signed by the key it asks to have certified.");
-        }
         catch (Exception ex) when (ex is RequestValidationException or InvalidOperationException)
         {
-            // Audit findings #23: ACME service throws InvalidOperationException for many
-            // internal states (auth state mismatch, profile missing, CSR/identifier
-            // mismatch, CAA failure). The raw message must not flow to anonymous clients.
-            _logger.LogWarning(ex, "ACME finalize failed for order {OrderId}: {Reason}", id, ex.Message);
-            return AcmeError(403, "urn:ietf:params:acme:error:orderNotReady",
-                "Order cannot be finalized in its current state.");
+            // Audit findings #23: the service's own message names states, profiles and CAs and
+            // must not flow to anonymous clients. Each refusal is answered with the problem type
+            // and fixed detail AcmeProblems gives it, which also decided the order's state.
+            var problem = AcmeProblems.ForFinalize(ex);
+            if (problem.Unclassified)
+                _logger.LogError(ex, "ACME finalize of order {OrderId} failed with an exception that is no known refusal.", id);
+            else
+                _logger.LogWarning(ex, "ACME finalize refused for order {OrderId} ({Type}): {Reason}", id, problem.Type, ex.Message);
+            return AcmeError(problem.Status, problem.Type, problem.Detail);
         }
     }
 
@@ -262,6 +292,7 @@ public class AcmeOrderController(
     // Reads only (POST-as-GET): a certificate already issued is handed out in every mode.
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("cert/{id:guid}")]
+    [AcmeServedOutOfService]
     public async Task<IActionResult> DownloadCertificate(Guid id)
     {
         var jws = GetJws();
@@ -281,11 +312,9 @@ public class AcmeOrderController(
     /// <summary>
     /// Revoke a certificate (RFC 8555 §7.6). Verifies that the requesting account
     /// originally issued the certificate via ACME before allowing revocation.
-    /// Audit findings #23: the catch on <see cref="InvalidOperationException"/> now returns
-    /// a fixed RFC 7807 detail string instead of <c>ex.Message</c>; the underlying message
-    /// is logged at warn level so operators retain diagnostic information. The
-    /// <c>CertificateRevoked</c> protocol audit row names the CA by label and id; every refusal
-    /// writes a <c>RevokeRefused</c> row (see <see cref="AuditRevokeRefusedAsync"/>). A revocation
+    /// A refusal is answered with a fixed RFC 7807 detail, not the server's own reason, which is
+    /// logged. The <c>CertificateRevoked</c> protocol audit row names the CA by label and id;
+    /// every refusal writes a <c>RevokeRefused</c> row. A revocation
     /// the signer's journal does not record changes nothing and is answered 503
     /// <c>urn:ietf:params:acme:error:serverInternal</c> (RFC 8555 §6.7) with a Retry-After.
     /// </summary>
@@ -295,6 +324,7 @@ public class AcmeOrderController(
     [AcmeJws(AllowJwk = true)]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpPost("revoke-cert")]
+    [AcmeServedOutOfService]
     public async Task<IActionResult> RevokeCert()
     {
         var jws = GetJws();
@@ -429,43 +459,14 @@ public class AcmeOrderController(
         HttpContext.Items[AcmeJwsActionFilter.AddressedCaItem] as ModularCA.Shared.Entities.CertificateAuthorityEntity;
 
     /// <summary>
-    /// Whether a certificate-policy refusal is about the subject key: the system key policy, or
-    /// the configured minimum RSA key size. RFC 8555 section 7.4 answers those with
-    /// <c>badPublicKey</c> and other CSR refusals with <c>badCSR</c>.
-    /// </summary>
-    /// <param name="refusal">The refusal.</param>
-    internal static bool RefusesSubjectKey(CertificatePolicyViolationException refusal)
-        => refusal.Code == ErrorCodes.PqcOnlyKeyNotPostQuantum
-            || refusal.Violations.Any(v =>
-                v.StartsWith($"[{KeyAlgorithmPolicy.RuleName}]", StringComparison.Ordinal)
-                || v.StartsWith("[MinRsaKeySize]", StringComparison.Ordinal));
-
-    /// <summary>
-    /// The ACME problem a certificate-policy refusal at finalize is answered with: PQC Only's key
-    /// refusal is <c>badPublicKey</c> naming the keys the CA takes, and its chain refusal (the CA
-    /// issues nothing in the mode) <c>unauthorized</c> with 403; any other refusal of the subject key
-    /// is <c>badPublicKey</c> and the rest <c>badCSR</c>, a subject that is more than one common
-    /// name (<see cref="AcmeOrderService.CsrSubjectRuleName"/>) with a detail saying so. The detail
-    /// says nothing of the CA's configuration beyond that.
+    /// The ACME problem a certificate-policy refusal at finalize is answered with
+    /// (<see cref="AcmeProblems.ForPolicyRefusal"/>), as status, type and detail.
     /// </summary>
     /// <param name="refusal">The refusal.</param>
     internal static (int Status, string Type, string Detail) AnswerForPolicyRefusal(CertificatePolicyViolationException refusal)
     {
-        if (refusal.Code == ErrorCodes.PqcOnlyKeyNotPostQuantum)
-            return (400, "urn:ietf:params:acme:error:badPublicKey",
-                "This CA issues only post-quantum certificates (PQC Only), and the CSR's public key is not post-quantum. "
-                + "Send a CSR for an ML-DSA, SLH-DSA or Composite ML-DSA key.");
-        if (refusal.Code == ErrorCodes.PqcOnlyChainNotPostQuantum)
-            return (403, "urn:ietf:params:acme:error:unauthorized",
-                "This CA does not issue certificates now: its scope is PQC Only and the CA or a CA above it is not post-quantum. "
-                + "Use another CA's ACME directory.");
-        if (refusal.Violations.Any(v => v.StartsWith($"[{AcmeOrderService.CsrSubjectRuleName}]", StringComparison.Ordinal)))
-            return (400, "urn:ietf:params:acme:error:badCSR",
-                "The CSR's subject must be empty or a single common name; send the names to certify as DNS subject alternative names.");
-        return RefusesSubjectKey(refusal)
-            ? (400, "urn:ietf:params:acme:error:badPublicKey",
-                $"The CSR's public key is not permitted by the key policy. Allowed: {KeyAlgorithmPolicy.AllowedPublicKeysText}.")
-            : (400, "urn:ietf:params:acme:error:badCSR", "The CSR is not permitted by the certificate policy.");
+        var problem = AcmeProblems.ForPolicyRefusal(refusal);
+        return (problem.Status, problem.Type, problem.Detail);
     }
 
     /// <summary>
@@ -495,6 +496,19 @@ public class AcmeOrderController(
                 return $"DNS identifier '{shown}' has a label of {label.Length} characters; a DNS label is at most {maxLabel}.";
         }
         return null;
+    }
+
+    /// <summary>
+    /// A 429 <c>rateLimited</c> problem with a <c>Retry-After</c> header: the time until the
+    /// account's budget has room again, or the limiter's whole window when it cannot say.
+    /// </summary>
+    /// <param name="retryAfter">What the limiter says of the wait, or null.</param>
+    /// <param name="detail">The fixed detail.</param>
+    private ObjectResult RateLimited(TimeSpan? retryAfter, string detail)
+    {
+        var wait = retryAfter ?? AcmeAccountRateLimiter.Window;
+        Response.Headers.RetryAfter = Math.Max(1, (int)Math.Ceiling(wait.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return AcmeError(429, "urn:ietf:params:acme:error:rateLimited", detail);
     }
 
     private ObjectResult AcmeError(int status, string type, string detail)

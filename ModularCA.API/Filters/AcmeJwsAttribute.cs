@@ -45,6 +45,7 @@ public class AcmeJwsAttribute : Attribute, IFilterFactory
             serviceProvider.GetRequiredService<IAcmeNonceService>(),
             serviceProvider.GetRequiredService<IAcmeAccountService>(),
             serviceProvider.GetRequiredService<ICaResolverService>(),
+            serviceProvider.GetRequiredService<ModularCA.Database.ModularCADbContext>(),
             serviceProvider.GetRequiredService<SystemConfig>(),
             AllowNewAccount,
             AllowJwk);
@@ -52,17 +53,36 @@ public class AcmeJwsAttribute : Attribute, IFilterFactory
 }
 
 /// <summary>
+/// Marks an ACME action that a CA out of service (disabled, or in a disabled space) still answers:
+/// revocation, account upkeep, and reads of orders, authorizations and certificates that already
+/// exist. Every other ACME action (new-account, new-order, finalize, challenge responses) is
+/// refused there with 403 (<see cref="ModularCA.Core.Services.CaServiceRule"/>).
+/// </summary>
+[AttributeUsage(AttributeTargets.Method)]
+public sealed class AcmeServedOutOfServiceAttribute : Attribute
+{
+    /// <summary>
+    /// For new-account: served only when the payload sets <c>onlyReturnExisting</c>, which looks up
+    /// the account the key belongs to and creates nothing.
+    /// </summary>
+    public bool OnlyReturnExisting { get; set; }
+}
+
+/// <summary>
 /// Builds the expected JWS <c>url</c> from the trusted
 /// server-side <c>SystemConfig.Https.PublicDomain</c> rather than the
 /// proxy-rewritable <c>Host</c> header on the inbound request.
 /// Error responses now flow back through an <see cref="ObjectResult"/> with
-/// <c>application/problem+json</c> so strict ACME clients can parse §6.7 errors.
+/// <c>application/problem+json</c> so strict ACME clients can parse §6.7 errors. It refuses every
+/// request at a CA that does not serve ACME, and at a CA out of service every request but those
+/// marked <see cref="AcmeServedOutOfServiceAttribute"/> (<see cref="ModularCA.Core.Services.CaServiceRule"/>).
 /// </summary>
 public class AcmeJwsActionFilter(
     IAcmeJwsService jwsService,
     IAcmeNonceService nonceService,
     IAcmeAccountService accountService,
     ICaResolverService caResolver,
+    ModularCA.Database.ModularCADbContext db,
     SystemConfig config,
     bool allowNewAccount,
     bool allowJwk) : IAsyncActionFilter
@@ -83,6 +103,12 @@ public class AcmeJwsActionFilter(
     public const string AccountUnbound =
         "This account is not bound to a CA. Post new-account with the account key to the directory of the CA it "
         + "should use; that binds it.";
+
+    /// <summary>
+    /// The detail of the refusal, at a CA out of service (disabled, or in a disabled space), of a
+    /// request that would lead to issuance (new-account, new-order, finalize, a challenge response).
+    /// </summary>
+    public const string CaNotIssuing = ModularCA.Core.Services.CaServiceRule.NotIssuing;
 
     /// <summary>The detail of the refusal of a request signed by a deactivated or revoked account.</summary>
     public const string AccountNotValid =
@@ -243,13 +269,13 @@ public class AcmeJwsActionFilter(
                     context.Result = AcmeError(403, "urn:ietf:params:acme:error:unauthorized", AccountUnbound);
                     return;
                 }
-                addressedCa = await caResolver.ResolveCaEntityAsync(routeLabel);
+                addressedCa = await caResolver.ResolveCaEntityInAnyStateAsync(routeLabel);
             }
             else
             {
                 addressedCa = string.IsNullOrWhiteSpace(routeLabel)
                     ? await accountService.GetBoundCaAsync(accountId)
-                    : await caResolver.ResolveCaEntityAsync(routeLabel);
+                    : await caResolver.ResolveCaEntityInAnyStateAsync(routeLabel);
                 if (addressedCa == null || addressedCa.Id != boundCaId)
                 {
                     context.Result = AcmeError(403, "urn:ietf:params:acme:error:unauthorized", AccountBoundElsewhere);
@@ -259,7 +285,26 @@ public class AcmeJwsActionFilter(
         }
         else
         {
-            addressedCa = await caResolver.ResolveCaEntityAsync(routeLabel);
+            addressedCa = await caResolver.ResolveCaEntityInAnyStateAsync(routeLabel);
+        }
+
+        // ACME switched off for the CA stays off for every request. A CA out of service still
+        // answers revocation and reads of what exists (CaServiceRule); the label-less and labelled
+        // forms reach these checks alike.
+        if (addressedCa != null)
+        {
+            if (await ModularCA.Core.Services.Acme.AcmeCaPolicy.ServiceRefusalAsync(db, addressedCa) is { } notServed)
+            {
+                context.Result = AcmeError(403, "urn:ietf:params:acme:error:unauthorized", notServed);
+                return;
+            }
+            var served = context.ActionDescriptor.EndpointMetadata.OfType<AcmeServedOutOfServiceAttribute>().FirstOrDefault();
+            if (await caResolver.IsOutOfServiceAsync(addressedCa)
+                && (served == null || (served.OnlyReturnExisting && !AsksOnlyReturnExisting(jws.Payload))))
+            {
+                context.Result = AcmeError(403, "urn:ietf:params:acme:error:unauthorized", CaNotIssuing);
+                return;
+            }
         }
 
         // Store parsed JWS in HttpContext for controllers
@@ -270,6 +315,24 @@ public class AcmeJwsActionFilter(
         await AddReplayNonceAsync(context.HttpContext);
 
         await next();
+    }
+
+    /// <summary>Whether a new-account payload sets <c>onlyReturnExisting</c> to true.</summary>
+    private static bool AsksOnlyReturnExisting(string? payload)
+    {
+        if (string.IsNullOrWhiteSpace(payload))
+            return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(payload);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("onlyReturnExisting", out var value)
+                && value.ValueKind == JsonValueKind.True;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     /// <summary>Puts a fresh nonce on the response (RFC 8555 §6.5), not to be cached.</summary>

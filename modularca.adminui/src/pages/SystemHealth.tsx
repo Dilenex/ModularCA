@@ -6,7 +6,7 @@ import { DetailField } from '@shared/components/cards/DetailField';
 import { useServerVersion } from '../version';
 import type { CertificateLifecycleSummaryModel, ProtocolActivityModel } from '@shared/generated';
 import { Link, useLocation } from 'react-router-dom';
-import { OCSP_REFUSED_CONSEQUENCE, ocspRows, ocspStatus, type CaOcspRow } from './ocspReadiness';
+import { OCSP_REFUSED_CONSEQUENCE, OCSP_REFUSED_CONSEQUENCE_DISABLED, ocspRows, ocspStatus, type CaOcspRow } from './ocspReadiness';
 import { protocolFindings, systemProfileFindings } from './protocolAdvisories';
 import { sshKeyReadiness } from './sshKeyCustody';
 import { sshCaKeyPath } from './sshPlaces';
@@ -302,7 +302,8 @@ const OcspRespondersCard: React.FC<{ hierarchy: Fetched<any[]> | null }> = ({ hi
             {rows?.ok && rows.value.length === 0 && <div className="text-sm text-ink-muted">No certificate authority serves OCSP.</div>}
             {rows?.ok && rows.value.length > 0 && (
                 <div className="space-y-2">
-                    {refusing.length > 0 && <p className="text-xs text-crit max-w-3xl">{OCSP_REFUSED_CONSEQUENCE}</p>}
+                    {refusing.some((r) => r.caEnabled) && <p className="text-xs text-crit max-w-3xl">{OCSP_REFUSED_CONSEQUENCE}</p>}
+                    {refusing.some((r) => !r.caEnabled) && <p className="text-xs text-crit max-w-3xl">{OCSP_REFUSED_CONSEQUENCE_DISABLED}</p>}
                     {rows.value.map((r) => (
                         <div key={r.id} className="flex items-baseline gap-2 text-xs flex-wrap">
                             <StatusBadge {...ocspStatus(r)!} />

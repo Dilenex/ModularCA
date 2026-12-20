@@ -35,7 +35,7 @@ public class AdminPostQuantumReadinessController(
     /// as the certificate list is.
     /// </summary>
     /// <param name="caId">Only this CA, its certificates and its SSH CA keys.</param>
-    /// <param name="spaceId">Only the CAs of this space. The pre-0.4.0 <c>tenantId</c> is refused (400).</param>
+    /// <param name="spaceId">Only the CAs of this space. A <c>tenantId</c> parameter is refused (400).</param>
     /// <param name="outlives">
     /// A date, <c>YYYY-MM-DD</c>: the report counts the certificates still valid after it. Without
     /// one, the earliest sunset date of a classical algorithm is used when a sunset rule sets one.

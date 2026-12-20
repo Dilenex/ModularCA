@@ -47,7 +47,7 @@ public sealed class TrustedProxyConfigUpdateTests
             config, null, new RecordingAuditService(), new CurrentUserStub(Guid.NewGuid()),
             new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions())),
             new RecordingAlertService(), null, overlay, null, null, null)!;
-        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { RequestServices = ModularCA.Tests.TestUtils.SettingsSaving.Writable(config) } };
         return controller;
     }
 
@@ -118,6 +118,7 @@ public sealed class TrustedProxyConfigUpdateTests
     {
         var config = Configured(behindProxy: false, "");
         var controller = Controller(config);
+        ((ControllerBase)controller).HttpContext.RequestServices = new ServiceCollection().BuildServiceProvider();
         ((ControllerBase)controller).HttpContext.TraceIdentifier = "trace-42";
 
         var result = Assert.IsAssignableFrom<ObjectResult>(await PutHttp(controller, ""));
@@ -153,11 +154,14 @@ public sealed class TrustedProxyConfigUpdateTests
         var before = SharedConfigYaml();
         var config = Configured(behindProxy: false, "");
 
-        var result = Assert.IsAssignableFrom<ObjectResult>(
-            await PutHttp(Controller(config, new ModularCA.Shared.Utils.EnvVarConfigOverlay()), "10.9.8.0/24"));
+        var controller = Controller(config, new ModularCA.Shared.Utils.EnvVarConfigOverlay());
+        ((ControllerBase)controller).HttpContext.RequestServices = new ServiceCollection().BuildServiceProvider();
+        var result = Assert.IsAssignableFrom<ObjectResult>(await PutHttp(controller, "10.9.8.0/24"));
 
         Assert.Equal(500, result.StatusCode);
         Assert.Equal(before, SharedConfigYaml());
+        // The change is put back with the failed save.
+        Assert.Equal("", config.Http.TrustedProxyCidrs);
     }
 
     /// <summary>With the settings services the same request is saved, to the file they name and to no other.</summary>

@@ -5,7 +5,7 @@ import { CardLayout } from '@shared/components/CardLayout';
 import { errorNotice } from '@shared-auth/api/notices';
 import { isApiError } from '@shared-auth/api/problem';
 import { Link, useSearchParams } from 'react-router-dom';
-import { apiGet, apiPutWithMfa, apiPostWithMfa, getToken, forceRefresh, API_BASE } from '../api/client';
+import { apiGet, apiPutWithMfa, apiPostWithMfa, getToken, forceRefresh, API_BASE, authClient } from '../api/client';
 import { useStepUp } from '../components/StepUpMfaContext';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '@shared/context/ToastContext';
@@ -51,7 +51,7 @@ import {
     type PasswordPolicyGuidance,
 } from './tighterDefaults';
 import {
-    type ConfigSaveScope, type SecurityPolicyCard, changedRateLimits, configCardBody, configSaveScope, disablesCeremonyRequirement, rebaseConfig, rebaseFields,
+    type ConfigSaveScope, type SecurityPolicyCard, changedRateLimits, configCardBody, configSaveScope, disablesCeremonyRequirement, idleTimeoutToApply, rebaseConfig, rebaseFields,
     securityPolicyBody, securityPolicyCardDirty, SECURITY_POLICY_CARDS,
 } from './settingsCardSaves';
 import {
@@ -579,13 +579,14 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
             const result = await apiPutWithMfa<any>('/api/v1/admin/security-policy', body, requireStepUp, op);
             // 202 + ceremonyId: a non-super change to the instance's key-ceremony policy waits for
             // an InstancePolicyChange ceremony; the rest was saved. The answer carries the stored row.
-            const stored = result?.ceremonyId ? result?.policy : result;
-            if (stored && typeof stored === 'object') {
-                takeStoredSecurityPolicy(card, stored);
-            } else {
-                const fresh = await apiGet<any>('/api/v1/admin/security-policy');
-                takeStoredSecurityPolicy(card, fresh);
-            }
+            const answered = result?.ceremonyId ? result?.policy : result;
+            const stored = answered && typeof answered === 'object'
+                ? answered
+                : await apiGet<any>('/api/v1/admin/security-policy');
+            takeStoredSecurityPolicy(card, stored);
+            // This browser's tabs follow a changed idle timeout now, not at their next renewal.
+            const idleMinutes = idleTimeoutToApply(card, stored);
+            if (idleMinutes !== undefined) authClient.applyIdleTimeout(idleMinutes);
             if (result?.ceremonyId) showToast('info', `Instance policy change ceremony started. Approve it at ${ceremonyLink(result.ceremonyId)}`);
             else showToast('success', 'Security policy updated');
         } catch (err: any) {
@@ -1027,8 +1028,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                     <ConfigToggle label="Group Sync Enabled" checked={config.ldapAuth.groupSyncEnabled} path="ldapAuth.groupSyncEnabled" onChange={(v) => update('ldapAuth', 'groupSyncEnabled', v)}
                                         hint="The LdapGroupSync job periodically re-reads each LDAP user's groups and applies the mappings below, granting local group memberships to match. It revokes only memberships it granted itself; one from an administrator or the first-time setup is kept." />
                                     {/* LdapAuth.AutoProvisionUsers and GroupMemberAttribute have no input: nothing
-                                        acts on either. Save still sends config.ldapAuth whole, with both as the
-                                        GET returned them, because PUT /config/ldap-auth would reset a missing one. */}
+                                        acts on either. Save sends config.ldapAuth whole, with both as the GET returned them. */}
                                     <ConfigInput label="Group Search Base DN" value={config.ldapAuth.groupSearchBaseDn} path="ldapAuth.groupSearchBaseDn" onChange={(v) => update('ldapAuth', 'groupSearchBaseDn', v)} disabled={!user?.isSuper}
                                         hint="Subtree searched for groups during sync." />
                                     <ConfigInput label="Group Search Filter" value={config.ldapAuth.groupSearchFilter} path="ldapAuth.groupSearchFilter" onChange={(v) => update('ldapAuth', 'groupSearchFilter', v)} disabled={!user?.isSuper}
@@ -1279,7 +1279,8 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                                 <div className="bg-ok-soft border border-ok/40 rounded p-3 text-xs text-ok">
                                     Per-protocol, per-IP limits stored in the DB-backed
                                     <code className="bg-sunken px-1 mx-1 rounded">ProtocolRateLimits</code> table.
-                                    Protocols without a row fall back to middleware defaults. Step-up MFA required on save.
+                                    A short address without a row of its own (such as OCSP_SHORT) follows its long form&apos;s row;
+                                    any other protocol without a row uses its built-in default. Step-up MFA required on save.
                                     Each row means: one client IP may make at most <em>Max Requests</em> to that protocol within
                                     <em> Window Min</em> minutes; further requests get 429 until the window passes.
                                 </div>

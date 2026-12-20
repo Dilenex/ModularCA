@@ -102,6 +102,16 @@ public sealed class CeremonyQuorumGuard(ModularCADbContext db) : ICeremonyQuorum
             return new HashSet<Guid>();
 
         var holdings = await LiveHoldingsAsync(operationType == ControlledUserChange ? null : CeremonyApproverCapabilities);
+        return await ApproversAsync(rule, holdings, initiatorUserId);
+    }
+
+    /// <summary>
+    /// The live, active, unlocked, non-service accounts other than <paramref name="initiatorUserId"/>
+    /// whose tiers among <paramref name="holdings"/> satisfy <paramref name="rule"/>.
+    /// </summary>
+    private async Task<IReadOnlySet<Guid>> ApproversAsync(Func<Guid, IReadOnlyCollection<ControlledTier>, bool> rule,
+        IReadOnlyList<ControlledHolding> holdings, Guid initiatorUserId)
+    {
         var candidates = holdings
             .GroupBy(h => h.UserId)
             .Where(g => g.Key != initiatorUserId && rule(g.Key, g.Select(h => h.Tier).ToList()))
@@ -139,6 +149,18 @@ public sealed class CeremonyQuorumGuard(ModularCADbContext db) : ICeremonyQuorum
     /// </summary>
     public Task<IReadOnlySet<Guid>> SystemTierChangeApproversAsync(Guid excludeUserId)
         => EligibleApproversAsync(ControlledUserChange, null, SystemTierChangeParameters(), excludeUserId);
+
+    /// <summary>
+    /// <see cref="SystemTierChangeApproversAsync(Guid)"/> over holdings the caller has already
+    /// loaded, so a reader that needs them for something else loads them once.
+    /// <paramref name="holdings"/> must be <see cref="ControlledTierResolver.LoadHoldingsAsync"/>
+    /// for every account, with no exclusions, filter or capability list.
+    /// </summary>
+    public async Task<IReadOnlySet<Guid>> SystemTierChangeApproversAsync(Guid excludeUserId, IReadOnlyList<ControlledHolding> holdings)
+    {
+        var rule = RuleFor(ControlledUserChange, null, SystemTierChangeParameters())!;
+        return await ApproversAsync(rule, await LiveAsync(holdings), excludeUserId);
+    }
 
     /// <inheritdoc />
     public async Task EnsureReachableAsync(string operationType, Guid? spaceId, string? parametersJson, Guid initiatorUserId, int requiredApprovals, string? targetEntityId = null)
@@ -216,8 +238,11 @@ public sealed class CeremonyQuorumGuard(ModularCADbContext db) : ICeremonyQuorum
     /// only the tiers <paramref name="capabilities"/> confer when it is set.
     /// </summary>
     private async Task<List<ControlledHolding>> LiveHoldingsAsync(IReadOnlyCollection<string>? capabilities)
+        => await LiveAsync(await ControlledTierResolver.LoadHoldingsAsync(db, null, null, capabilities: capabilities));
+
+    /// <summary><paramref name="holdings"/> without those held through a soft-deleted CA or space.</summary>
+    private async Task<List<ControlledHolding>> LiveAsync(IReadOnlyList<ControlledHolding> holdings)
     {
-        var holdings = await ControlledTierResolver.LoadHoldingsAsync(db, null, null, capabilities: capabilities);
         var caIds = holdings.Where(h => h.Tier.CaId != null).Select(h => h.Tier.CaId!.Value).Distinct().ToList();
         var liveCas = caIds.Count == 0
             ? []

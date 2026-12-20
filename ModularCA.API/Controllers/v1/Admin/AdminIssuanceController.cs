@@ -63,7 +63,7 @@ namespace ModularCA.API.Controllers.v1.Admin
 
         /// <summary>
         /// Resolve the CA via CSR → SigningProfile → IssuerId → CA, then
-        /// enforce that the caller's <see cref="SpaceFence"/> admits the CA's space.
+        /// enforce that the caller's space fence admits the CA's space.
         /// Returns null on allow, an <see cref="IActionResult"/>
         /// (404) on deny. Collapses cross-space mismatches to 404 to avoid existence oracles.
         /// </summary>
@@ -105,7 +105,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// Null when the caller's cert.revoke <see cref="SpaceFence"/> admits the CA's space, else
+        /// Null when the caller's cert.revoke space fence admits the CA's space, else
         /// 404. A signing profile with no CA link is system-wide and admits only a system admin.
         /// </summary>
         private IActionResult? EnforceSpaceFence((Guid CaId, Guid? SpaceId)? info)
@@ -117,33 +117,35 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// Pre-flight: reports the longest validity a given signing profile / certificate profile
-        /// pairing could actually issue for, and which of the three layers — certificate profile,
-        /// space, issuing CA — is the one setting it.
+        /// Reports the longest validity a signing profile and certificate profile could issue for,
+        /// and which limit sets it.
         /// </summary>
         /// <remarks>
         /// <para>
-        /// This exists so that the clamp never fires for an operator at a keyboard. Until now
-        /// nothing told them about any ceiling: they picked profiles, typed a Not After, submitted,
-        /// and found out afterwards — from an <c>MCA-ISS-004</c> advisory attached to a certificate
-        /// that already exists and already has a serial — that they got something shorter. Fixing
-        /// that means revoke and reissue. Answering the same question before submission costs three
-        /// indexed reads.
+        /// Ask before issuing, so a certificate is not issued shorter than intended: three limits
+        /// apply, the certificate profile's maximum validity (one year when it sets none), the
+        /// space's ceiling, and the issuing CA's own expiry, and the narrowest one wins. The answer
+        /// names it, because the number alone does not say which setting to change.
         /// </para>
         /// <para>
-        /// It names the binding layer because the number alone is not actionable. "Max 730 days"
-        /// sends an operator to whichever screen they guess first, and the wrong guess costs a
-        /// profile edit, a reload, and the same 730 days.
+        /// The answer has <c>resolution</c>: <c>notBefore</c> (the start measured from),
+        /// <c>effectiveNotAfter</c> (the latest expiry issued unchanged), <c>effectiveMaxDays</c>
+        /// (whole days, rounded down), <c>boundBy</c> (<c>CertProfile</c>, <c>Space</c> or
+        /// <c>IssuingCa</c>) and where each limit alone would put the expiry
+        /// (<c>certProfileNotAfter</c>, <c>spaceNotAfter</c>, <c>issuingCaNotAfter</c>, null when
+        /// that limit does not apply). Beside it: the two profiles' names, the certificate
+        /// profile's maximum and default validity as written (ISO 8601, null when unset), the
+        /// issuing CA's name and expiry, the space's name, its ceiling in days
+        /// (<c>spaceMaxValidityDays</c>, 0 for none), <c>spaceBehavior</c> (<c>Shorten</c>: a
+        /// longer request is issued shorter with the <c>MCA-ISS-004</c> advisory; <c>Refuse</c>:
+        /// it is refused with <c>MCA-ISS-005</c>), and <c>spaceCeilingApplies</c>, false for a CA
+        /// profile, which the space ceiling never shortens.
         /// </para>
         /// <para>
-        /// Same space fence and the same <c>profile.use</c> checks as issuance: the answer reveals
-        /// a space's configured ceiling and a CA's expiry, so it must not be readable by someone
-        /// who could not have issued under those profiles anyway.
-        /// </para>
-        /// <para>
-        /// Returns <see cref="ValidityCeilingPreflight"/> unmapped. The shared-type generator emits
-        /// a matching TypeScript interface from that record, so a hand-written projection here
-        /// would be a second contract able to drift from the one the browser compiles against.
+        /// The checks are those of issuance: 404 when the signing profile's CA is outside the
+        /// spaces where the caller holds <c>cert.revoke</c> (a signing profile with no CA is open
+        /// to a system administrator only), 403 without <c>profile.use</c> on either profile, and
+        /// 404 for a profile that does not exist.
         /// </para>
         /// </remarks>
         /// <param name="signingProfileId">The signing profile, which determines the issuing CA and space.</param>
@@ -177,13 +179,32 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// Pre-flight: the keys the CA may generate for a request under a signing profile and
-        /// certificate profile, and the ones the pair refuses with the reason for each. Same
-        /// space fence and <c>profile.use</c> checks as <see cref="GetValidityCeiling"/>.
+        /// Lists the keys the CA may generate for a request under a signing profile and
+        /// certificate profile, and the ones the pair refuses.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// Each key is run through the checks a request with a server-generated key meets: the
+        /// system key policy, the two profiles, and PQC Only where the CA's scope has it on. The
+        /// answer has the two profiles' names; <c>options</c>, the accepted keys in the order a
+        /// form offers them, each with <c>algorithm</c>, <c>keySize</c> (the RSA size or ECDSA
+        /// curve, null otherwise) and the <c>signatureAlgorithm</c> the generated request is signed
+        /// with; <c>refused</c>, the other keys with the reason for each; <c>constraints</c>, what
+        /// the pair imposes on the certificate besides its key; <c>preferred</c>, the key a form
+        /// pre-selects; <c>defaultKeyFamily</c>, the instance's default key family
+        /// (<c>Classical</c> or <c>PostQuantum</c>, always <c>PostQuantum</c> under PQC Only); and
+        /// <c>pqcOnly</c>.
+        /// </para>
+        /// <para>
+        /// The checks are those of the validity-ceiling call: 404 when the signing profile's CA is
+        /// outside the caller's <c>cert.revoke</c> spaces, 403 without <c>profile.use</c> on either
+        /// profile, and 404 for a profile that does not exist or a certificate profile outside the
+        /// scope of the signing profile's CA.
+        /// </para>
+        /// </remarks>
         /// <param name="signingProfileId">The signing profile the request would name.</param>
         /// <param name="certProfileId">The certificate profile the request would name.</param>
-        /// <param name="keyOptions">Resolves the answer.</param>
+        /// <param name="keyOptions">Supplied by the server; not part of the request.</param>
         [HttpGet("key-options")]
         [Authorize(Policy = "CaOperator")]
         public async Task<IActionResult> GetKeyOptions(
@@ -212,16 +233,40 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// Issues a certificate from an approved CSR. Enforces space access and profile.use
-        /// capability checks before delegating to the issuance service. A person's request under a
-        /// certificate profile the system keeps for its own certificates is refused, whenever it
-        /// was made (<see cref="InfrastructureCertProfiles.EnsureRequestableAsync"/>, 400
-        /// <c>MCA-CFG-025</c>); a CA's own certificates are issued from its page instead. A request
-        /// the system wrote for one of its own certificates (flagged
-        /// <see cref="ModularCA.Shared.Entities.CertRequestEntity.IsInfrastructureCert"/>) is refused outright, 409
-        /// <c>MCA-RES-017</c> (<see cref="CaServiceCertificates.ServiceRequestRefusal"/>): the
-        /// paths that write such rows issue them through the issuance service, never through here.
+        /// Issues the certificate of a pending or approved certificate request.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The body names the request (<c>csrId</c>) and optionally the validity
+        /// (<c>notBefore</c>, <c>notAfter</c>); a date left out is the one recorded when the
+        /// request was submitted, and with neither the certificate profile's default applies. A
+        /// validity past the space's ceiling is refused with <c>MCA-ISS-005</c> where the space is
+        /// set to refuse, and shortened with the <c>MCA-ISS-004</c> advisory where it is set to
+        /// shorten; the validity-ceiling call tells beforehand. A validity longer than the
+        /// certificate profile's maximum is refused with 400 <c>MCA-ISS-006</c>, one shorter than
+        /// its minimum with 400 <c>MCA-ISS-007</c>, and one the issuing CA's own end would cut below
+        /// that minimum with 400 <c>MCA-CFG-008</c>.
+        /// </para>
+        /// <para>
+        /// Needs <c>cert.revoke</c> on the request's CA, and <c>profile.use</c> on its certificate
+        /// and signing profiles (403). 404 for an unknown request and for one whose CA is outside
+        /// the caller's spaces. A request the system wrote for one of its own certificates is
+        /// refused with 409 <c>MCA-RES-017</c>; those are issued from the CA's page. A request under
+        /// a certificate profile the system keeps for its own certificates is refused with 400
+        /// <c>MCA-CFG-025</c>. A request that is neither pending nor approved, or already has its
+        /// certificate, is refused with 409 <c>MCA-RES-005</c>. Refused with 503 while the signer
+        /// is locked, and unless the instance is in full or restricted mode.
+        /// </para>
+        /// <para>
+        /// The answer follows the <c>Accept</c> header: <c>application/pkix-cert</c>,
+        /// <c>application/x-x509-cert</c> or <c>application/octet-stream</c> return the DER
+        /// certificate as a <c>.cer</c> file; <c>application/x-pem-file</c> returns a <c>.pem</c>
+        /// file with the chain; anything else returns JSON with <c>pem</c>, <c>serialNumber</c>,
+        /// <c>certificateId</c>, <c>warnings</c> and <c>diagnostics</c>. The caller is given access
+        /// to the new certificate, and a <c>CertificateIssued</c> audit entry is written.
+        /// </para>
+        /// </remarks>
+        /// <param name="req">The request to issue, and optionally its validity.</param>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
         [HttpPost("issue")]
         [Authorize]
@@ -320,17 +365,38 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// Submits a certificate request with a server-generated key pair. Generates the key pair,
-        /// builds a PKCS#10 CSR server-side, uploads it through the standard CSR pipeline and holds
-        /// the private key on the request under Data Protection. The request is approved and
-        /// issued from the Requests page; the certificate and key are then downloaded together as
-        /// PKCS#12 from <c>POST /api/v1/admin/requests/{id}/pkcs12</c>, which deletes the held key.
-        /// For an ML-KEM key (<c>ML-KEM-512</c>, <c>ML-KEM-768</c>, <c>ML-KEM-1024</c>), which cannot
-        /// sign a CSR, the request holds the public key instead
-        /// (<see cref="ICsrService.GenerateKeyEstablishmentRequestAsync"/>) and <c>csr</c> is null.
+        /// Submits a certificate request for a key pair the server generates and holds.
         /// </summary>
-        /// <param name="req">The request body containing subject, SANs, key algorithm, profiles, and validity dates.</param>
-        /// <returns>The request id, the CSR, and whether the key is held.</returns>
+        /// <remarks>
+        /// <para>
+        /// The server generates the key pair, builds and signs a PKCS#10 request with it, and
+        /// submits that as a pending request, checked like any other; nothing is issued yet. The
+        /// private key is not in the answer: it is held, encrypted, on the request. Approve and
+        /// issue the request from the Requests page, then download the certificate and key
+        /// together as PKCS#12 with <c>POST /api/v1/admin/requests/{id}/pkcs12</c>, which deletes
+        /// the held key. An ML-KEM key (<c>ML-KEM-512</c>, <c>ML-KEM-768</c>, <c>ML-KEM-1024</c>)
+        /// cannot sign, so no PKCS#10 request is made for it: the request holds its public key
+        /// instead, and <c>csr</c> is null.
+        /// </para>
+        /// <para>
+        /// The body has <c>subject</c>, the subject fields by name (<c>CN</c>, <c>O</c>, <c>OU</c>,
+        /// <c>L</c>, <c>ST</c>, <c>C</c>; required); <c>sans</c>, each with a <c>type</c> and a
+        /// <c>value</c>; <c>keyAlgorithm</c> and <c>keySize</c> (the RSA size, or the ECDSA curve
+        /// such as <c>P-256</c>; defaults RSA 2048); <c>certProfileId</c>, <c>signingProfileId</c>
+        /// and <c>requestProfileId</c> (all three required); and optionally <c>notBefore</c> and
+        /// <c>notAfter</c>, kept on the request for its issuance. The request profile's rules apply
+        /// to the subject and SANs, and it fills in the fields it fixes or gives a default for.
+        /// </para>
+        /// <para>
+        /// 400 for a missing subject or profile, a subject with no fields, a key algorithm the
+        /// server cannot generate, or a request the profiles refuse. Needs <c>cert.revoke</c> on the
+        /// signing profile's CA and <c>profile.use</c> on both profiles (403); 404 when the CA is
+        /// outside the caller's spaces. Refused with 503 while the signer is locked, and unless the
+        /// instance is in full or restricted mode. Writes a <c>CsrSubmitted</c> audit entry.
+        /// </para>
+        /// </remarks>
+        /// <param name="req">The subject, names, key, profiles and validity of the request.</param>
+        /// <returns>The request's id (<c>requestId</c>), the PKCS#10 request (<c>csr</c>), <c>keyHeld: true</c>, <c>certificateIssued: false</c> and a <c>message</c>.</returns>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
         [HttpPost("issue-with-key")]
         [Authorize]
@@ -621,14 +687,48 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// Reissues the certificate named in the route. Emits a
-        /// <see cref="AuditActionType.CertificateReissued"/> record after the new cert is
-        /// persisted. Enforces space fence, profile.use capability, and step-up MFA before
-        /// delegating to the issuance service. A body <c>CertificateId</c> must be empty or
-        /// match the route: the route is what the CA-scoped policy authorized. A certificate under
-        /// a profile the system keeps for its own certificates is refused here, as on the serial
-        /// and request routes (<see cref="EnsureReissuableProfileAsync"/>, 400 <c>MCA-CFG-025</c>).
+        /// Reissues a certificate, named by its id: issues a replacement and revokes the original as
+        /// superseded.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The replacement is issued from the original's request, with the same key. The body may
+        /// set <c>notBefore</c> and <c>notAfter</c>, a new subject (<c>newSubjectDn</c>, for
+        /// example <c>CN=api.example.com,O=Example,C=US</c>) and new SANs (<c>newSans</c>, entries
+        /// such as <c>DNS:host.example.com</c> or <c>IP:10.0.0.1</c>; left out keeps the current
+        /// ones, an empty list removes them, refused with 400 where a certificate needs them);
+        /// both must still pass the request profile's rules. <c>certificateId</c> in the body may be
+        /// left out; if given it must match the route (400 otherwise).
+        /// </para>
+        /// <para>
+        /// The original is revoked as <c>Superseded</c> only once the replacement is stored, so a
+        /// refused reissue leaves it in service. An original already revoked must carry the reason
+        /// <c>Superseded</c> or <c>CessationOfOperation</c> (400 <c>MCA-CFG-010</c> otherwise:
+        /// after a key compromise, make a new request); an expired one is not revoked. 409
+        /// <c>MCA-RES-004</c> for a certificate already reissued, and <c>MCA-RES-017</c> for the
+        /// OCSP responder, timestamp or CMP signer certificate a CA still uses, which is replaced
+        /// from the CA's page; 400 <c>MCA-CFG-025</c>
+        /// for one under a certificate profile the system keeps for its own certificates. A
+        /// validity past the space's ceiling is refused or shortened as on issuance, and one outside
+        /// the certificate profile's maximum or minimum is refused with 400 as on issuance.
+        /// </para>
+        /// <para>
+        /// 404 for an unknown certificate, one with no request, and one whose CA is outside the
+        /// spaces where the caller holds <c>cert.revoke</c>; 403 without <c>profile.use</c> on the
+        /// request's profiles. Needs a step-up token for <c>reissue-cert</c>, issued for the
+        /// certificate's id, in the <c>X-MFA-Token</c> header (403 with <c>requiresStepUp: true</c>
+        /// without one). Refused with 503 while the signer is locked, and unless the instance is in
+        /// full or restricted mode.
+        /// </para>
+        /// <para>
+        /// The answer follows the <c>Accept</c> header as on issuance: a <c>.cer</c> or <c>.pem</c>
+        /// file, or JSON with <c>pem</c>, <c>warnings</c> and <c>diagnostics</c>. Writes a
+        /// <c>CertificateReissued</c> audit entry.
+        /// </para>
+        /// </remarks>
+        /// <param name="certId">The id of the certificate to reissue.</param>
+        /// <param name="request">The optional new validity, subject and SANs.</param>
+        /// <param name="mfaToken">The step-up token for <c>reissue-cert</c>, sent as the <c>X-MFA-Token</c> header.</param>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
         [HttpPost("{certId:guid}/reissue")]
         [Authorize(Policy = "CaOperator")]
@@ -659,7 +759,7 @@ namespace ModularCA.API.Controllers.v1.Admin
             await EnsureReissuableProfileAsync(request.CertificateId, null, null);
 
             if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.ReissueCert, request.CertificateId.ToString()))
-                return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+                return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
             // Interactive admin reissue: same reasoning as the issue path above — an operator who
             // can see the space ceiling is refused by it rather than handed a shorter certificate.
@@ -730,15 +830,22 @@ namespace ModularCA.API.Controllers.v1.Admin
             }
         }
         /// <summary>
-        /// Reissues a certificate identified by serial number. Emits a
-        /// <see cref="AuditActionType.CertificateReissued"/> record after the new cert is
-        /// persisted, mirroring <see cref="ReissueCertId"/>. Enforces space fence,
-        /// profile.use capability, and step-up MFA before delegating to the issuance service.
-        /// The body's <c>SerialNumber</c> must name the same number as the route's, which is
-        /// what the CA-scoped policy authorized; either may be in whole octets or in the minimal
-        /// form of 0.4.5 and earlier. The audit record's <c>OriginalSerial</c> is in the stored
-        /// form, however it was typed.
+        /// Reissues a certificate, named by its serial number: issues a replacement and revokes the
+        /// original as superseded.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The same operation as reissuing by id, with the same body, rules, answers and audit
+        /// entry, but the certificate is named by its serial. <c>serialNumber</c> in the body is
+        /// required and must be the same number as the route's (400 otherwise); either may be
+        /// written in whole octets or without leading zeros, and the audit entry records the serial
+        /// as stored, however it was typed. The step-up token for <c>reissue-cert</c> is issued for
+        /// the serial number.
+        /// </para>
+        /// </remarks>
+        /// <param name="serial">The serial number of the certificate to reissue, in hex.</param>
+        /// <param name="request">The serial number again, and the optional new validity, subject and SANs.</param>
+        /// <param name="mfaToken">The step-up token for <c>reissue-cert</c>, sent as the <c>X-MFA-Token</c> header.</param>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
         [HttpPost("serial/{serial}/reissue")]
         [Authorize(Policy = "CaOperator")]
@@ -767,7 +874,7 @@ namespace ModularCA.API.Controllers.v1.Admin
             await EnsureReissuableProfileAsync(null, request.SerialNumber, null);
 
             if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.ReissueCert, request.SerialNumber))
-                return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+                return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
             // Interactive admin reissue; see ReissueCertId.
             var reissueResult = await _certificateIssuanceService.ReissueCertificateAsync(
@@ -839,7 +946,7 @@ namespace ModularCA.API.Controllers.v1.Admin
 
         /// <summary>
         /// Reissues a certificate from an existing CSR. Emits a
-        /// <see cref="AuditActionType.CertificateReissued"/> record (target type
+        /// <c>CertificateReissued</c> record (target type
         /// <c>CertificateRequest</c>) after the new cert is persisted. Enforces space fence,
         /// profile.use capability, and step-up MFA before delegating to the issuance service.
         /// A body <c>CsrId</c> must be empty or match the route, which is what the CA-scoped
@@ -872,7 +979,7 @@ namespace ModularCA.API.Controllers.v1.Admin
             await EnsureReissuableProfileAsync(null, null, request.CsrId);
 
             if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.ReissueCert, request.CsrId.ToString()))
-                return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+                return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
             // Interactive admin reissue; see ReissueCertId.
             var reissueResult = await _certificateIssuanceService.ReissueCertificateAsync(

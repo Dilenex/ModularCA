@@ -17,7 +17,7 @@ namespace ModularCA.API.Controllers.v1.Admin;
 /// holds, a user's certificates, the certificate list across keys, and finding a certificate
 /// from what a host logged. Every route
 /// is fenced by the SSH CA key's certificate authority and its space: a route that names a key
-/// answers 404 when the key is outside the caller's <see cref="SpaceFence"/>, and a route that
+/// answers 404 when the key is outside the caller's space fence, and a route that
 /// names none answers only for the keys the caller holds the capability on. Changing grants
 /// needs ca.manage on the key's CA and step-up MFA; reading them needs cert.view. The rules,
 /// the audit entries and the revocations are <see cref="ISshLoginNameService"/>'s.
@@ -279,15 +279,30 @@ public class AdminSshLoginNameController(ISshLoginNameService loginNames, ICurre
     // ---- Listing certificates ----------------------------------------------------------------
 
     /// <summary>
-    /// Lists the issued SSH certificates of every SSH CA key the caller holds cert.view on, inside
-    /// the caller's <see cref="SpaceFence"/>, a page at a time, each described as the per-key list
-    /// describes it and carrying its key (<c>sshCaKey</c>). <c>page</c> (from 1), <c>pageSize</c>
-    /// (default 50, at most <see cref="ISshLoginNameService.MaxCertificatePageSize"/>) and
-    /// <c>sort</c> (<c>createdAt</c>, <c>keyId</c>, <c>validBefore</c>, descending with a leading
-    /// <c>-</c>) are those of the per-key list. <c>caKeyId</c> narrows the list to one key; a key
-    /// the caller may not view, or one that does not exist, gives an empty list, so the route
-    /// never answers for such a key.
+    /// Lists one page of the SSH certificates issued by the SSH CA keys the caller holds cert.view on.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The answer is a plain array, newest first unless <c>sort</c> says otherwise. Each
+    /// certificate has <c>id</c>, <c>sshCaKeyId</c>, <c>certificateType</c> (<c>user</c> or
+    /// <c>host</c>), <c>keyId</c> (the name hosts log), <c>serialNumber</c>, <c>principals</c>
+    /// (a JSON array written as a string), <c>validAfter</c>, <c>validBefore</c>,
+    /// <c>publicKey</c>, <c>signedCertificate</c>, <c>extensions</c>, <c>isRevoked</c>,
+    /// <c>revokedAt</c>, <c>status</c> (<c>active</c>, <c>expired</c> or <c>revoked</c>),
+    /// <c>sshCaKey</c> (the key that signed it), <c>keyFingerprint</c> (as <c>sshd</c> logs it),
+    /// <c>subject</c> (who it is for: a user, a service identity, a host, or unknown for a user
+    /// certificate made before login names), <c>issuedBy</c> (who asked and whether that was the
+    /// subject) and <c>loginNameGrounds</c> (why the subject held each login name).
+    /// </para>
+    /// <para>
+    /// A key the caller may not view, or one that does not exist, given as <c>caKeyId</c> gives an
+    /// empty list, so the route never tells whether such a key exists.
+    /// </para>
+    /// </remarks>
+    /// <param name="page">The 1-based page; below 1 is read as 1.</param>
+    /// <param name="pageSize">Certificates per page, 50 by default, held between 1 and 200.</param>
+    /// <param name="sort"><c>createdAt</c>, <c>keyId</c> or <c>validBefore</c>, descending with a leading <c>-</c>; <c>-createdAt</c> by default.</param>
+    /// <param name="caKeyId">Optional: only the certificates of this SSH CA key.</param>
     [HttpGet("certificates")]
     [Authorize(Policy = "CaAuditor")]
     public async Task<IActionResult> GetCertificates([FromQuery] int page = 1, [FromQuery] int pageSize = 50, [FromQuery] string? sort = null,

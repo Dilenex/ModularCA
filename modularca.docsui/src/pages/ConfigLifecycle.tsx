@@ -11,6 +11,14 @@ export default function ConfigLifecycle() {
                 The files hold what a host needs before it can reach the database and what differs from host
                 to host; the settings of the whole instance, and its secrets, are stored in the database.
             </p>
+            <div className="border-l-4 border-info bg-info-soft p-4 rounded-r mb-8">
+                <p className="text-ink text-sm">
+                    This page describes work on the host and on the whole instance: its files, the stored
+                    settings, host commands, upgrades and resets. Most of it needs a system administrator, or
+                    access to the host as the service account. An administrator of one space or one CA can read
+                    it but cannot do most of it.
+                </p>
+            </div>
 
             {/* Overview Diagram */}
             <section className="mb-10">
@@ -179,7 +187,7 @@ Backup:
                     <li>Also kept here: <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Roles</code>, the <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Signer</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Ingress</code> sections, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Mtls.TrustedCaCertPaths</code>, the <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">PolicySync</code> section, the Windows event log names, the audit archive path, the backup encryption mode and password file, and the schema wait times under <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Schema</code></li>
                     <li>A change to one of these on the Settings page is saved to this file, on the host that served the request. The page marks such a field <strong>This host</strong></li>
                     <li>An instance-wide setting typed into this file is ignored: the start logs a warning that names it, and the control role rewrites the file without it, keeping a copy of the file as it was</li>
-                    <li>The two single API keys, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">IntegrationApi.ApiKey</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">CertManager.ApiKey</code>, are not moved to the settings store</li>
+                    <li>The two single API keys, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">IntegrationApi.ApiKey</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">CertManager.ApiKey</code>, are secrets of the settings store, kept as hashes. Only the one-time move out of this file at the first start leaves them out</li>
                     <li>A setting that an environment variable supplies stays as the environment gave it</li>
                 </ul>
             </section>
@@ -260,6 +268,12 @@ Backup:
                     without any value, come from{' '}
                     <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">GET /api/v1/admin/settings</code>.
                 </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    <strong>Retired in 0.5.0:</strong> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">JWT.ExpirationMinutes</code> is
+                    no longer a setting. An access token lasts 7 minutes, fixed, and the console renews it from minute 5;
+                    the Session Idle Timeout is the number an administrator sets. A row an earlier build stored under the
+                    old key is cleared once at start, with a line in the log.
+                </p>
 
                 <h3 className="text-lg font-semibold text-ink mb-2">Secrets</h3>
                 <p className="text-ink leading-relaxed mb-3">
@@ -321,12 +335,15 @@ sudo -u modularca /opt/modularca/ModularCA.API --settings history IpWhitelist.En
                     <code className="text-sm bg-sunken px-1.5 py-0.5 rounded"> SecurityPolicy</code> table so they can be changed without
                     a restart and without writing a file. Manage via
                     <code className="text-sm bg-sunken px-1.5 py-0.5 rounded"> GET/PUT /api/v1/admin/security-policy</code>.
+                    The policy is a row of its own, apart from the settings store, so{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">--settings</code> on the host does not reach it.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink">
                     <li><span className="font-semibold">Session / lockout:</span> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MaxFailedLoginAttempts</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">LockoutMinutes</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SessionIdleTimeoutMinutes</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MaxConcurrentSessions</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MaxSessionLifetimeHours</code></li>
                     <li><span className="font-semibold">Login posture:</span> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">LoginResponseDelayMs</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">LoginBanner</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">LoginBannerTitle</code></li>
                     <li><span className="font-semibold">MFA / step-up:</span> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MfaSessionTtlSeconds</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">StepUpTokenTtlSeconds</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">StepUpFailureThreshold</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">StepUpFailureWindowSeconds</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">WebAuthnChallengeTtlSeconds</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">RequireWebAuthnUserVerification</code></li>
-                    <li><span className="font-semibold">OCSP responder:</span> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">AllowCaDirectSigning</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">RequireNoCheckExtension</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">RequireSignedRequests</code>, default <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">nextUpdate</code> TTLs</li>
+                    <li><span className="font-semibold">OCSP responder:</span> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">AllowCaDirectSigning</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">RequireNoCheckExtension</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">RequireSignedRequests</code>, the default <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">nextUpdate</code> TTLs <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">DefaultGoodResponseTtlMinutes</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">DefaultRevokedResponseTtlMinutes</code>, and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MaxSingleRequestsPerRequest</code></li>
+                    <li><span className="font-semibold">Quorum and PQC Only:</span> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">UserCeremonyRequiredApprovals</code> (the user quorum for changes on an instance CA) and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">PqcOnlySince</code> (when PQC Only was turned on for the instance; empty while it is off)</li>
                     <li><span className="font-semibold">Approval / mTLS:</span> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">AllowSystemSuperSelfApproval</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">RequireMtlsOcspCheck</code></li>
                     <li><span className="font-semibold">Keystore KDF:</span> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">KeystoreScryptN / R / P</code> — cost is upgraded in-place on next write; N must be a power of two from 2^14 to 2^20, r 1–32, p 1–16, and one derivation may need at most 1 GiB (128 × N × r bytes), or the save is refused</li>
                     <li><span className="font-semibold">In the console:</span> the Security tab of Settings (Login Protection, Sessions, Step-up and MFA, Login Banner, the revocation check under mTLS, Self-approval), the OCSP responder card on its Certificates tab, and the Instance card and user quorum on Spaces Policy (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">RequireKeyCeremony</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">CeremonyRequiredApprovals</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MaxValidityDays</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">ValidityCeilingBehavior</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">UserQuorum</code>)</li>
@@ -410,6 +427,9 @@ Administration:
   #           super-administrator may approve their own certificate requests.
   # Omitted, key ceremonies start on and self-approval off.
   MultipleAdministrators: true
+  # The first administrator gets no password: whoever holds the claim token sets one.
+  # The SHA-256 of the token, 64 hex digits, as --new-claim-token prints it.
+  # ClaimTokenSha256: "<64 hex digits>"
 
 Acme:
   # Will ACME clients be on a private network? Only read when Features.ACME is true.
@@ -421,15 +441,16 @@ Acme:
                 <p className="text-ink leading-relaxed mb-3">
                     <code>Administration.MultipleAdministrators</code> is the unattended form of the setup
                     wizard&apos;s question &ldquo;Will more than one person administer this CA?&rdquo;. A key
-                    ceremony makes a second administrator approve before a CA is created, revoked or deleted,
-                    and the person who starts one can never approve it, so a lone administrator could never
+                    ceremony makes a second person approve before a CA is created, revoked, renewed or
+                    re-keyed; since 0.5.0 that is a holder of ca.approve, an administrator or an operator. The
+                    person who starts one can never approve it, so a lone administrator could never
                     finish one. <code>false</code> therefore starts the requirement off, for the instance
                     policy and for the first space; <code>true</code>, or leaving the key out, starts it on.
                     <code>false</code> also lets a system super-administrator approve their own certificate
                     requests (Allow System Super Self-Approval), since nobody else could; that approval
                     completes the request and is recorded as self-approved. The choice is written to the audit log. Turn the requirement on later in the console,
-                    under Settings for the instance and on the space&apos;s page for a space, once a second
-                    administrator exists.
+                    on Spaces Policy, once a second administrator exists: on the first space&apos;s page for the CAs
+                    setup made, which live in that space, and on the Instance card for the instance&apos;s own CAs.
                 </p>
                 <p className="text-ink leading-relaxed mb-3">
                     <code>IssuingCA</code> is the unattended form of the wizard&apos;s Issuing CA step. A file
@@ -454,14 +475,15 @@ Acme:
                     instance by, with no scheme, port or path. Bootstrap writes it to{' '}
                     <code>Https.PublicDomain</code> in <code>config.yaml</code>, which the node will not
                     start without, and builds the ACME directory URLs, redirects, the passkey origin and
-                    the CRL, OCSP and AIA URLs in issued certificates from it. Left out, it is the first DNS
+                    the CRL, OCSP and AIA URLs in issued certificates from it. The first start moves it into
+                    the settings store; change it later on Settings, General, Public Domain. Left out, it is the first DNS
                     name under <code>SANs</code> that is not <code>localhost</code>, or{' '}
                     <code>localhost</code> when there is none, which only works from the host itself. A
                     name the SANs do not cover is added to the web certificate. Correcting the URLs later
                     also means renewing the Issuing CA, whose certificate carries the root&apos;s.
                 </p>
                 <p className="text-ink leading-relaxed mb-3">
-                    <code>CA.PqcOnly</code> (new in 0.4.7) is the unattended form of the wizard&apos;s
+                    <code>CA.PqcOnly</code> (new in 0.5.0) is the unattended form of the wizard&apos;s
                     &ldquo;PQC Only for the whole instance&rdquo;. <code>true</code> puts the whole instance in
                     PQC Only mode from the start: <code>SecurityPolicy.PqcOnlySince</code> is the time the
                     bootstrap began, before the root was made. <code>CA.DefaultKeyFamily</code> left out is
@@ -486,7 +508,7 @@ Acme:
                     (<code>MCA-POL-002</code>); left out, it follows the post-quantum root.
                 </p>
                 <p className="text-ink leading-relaxed mb-3">
-                    <code>HttpsApi.KeyAlgorithm</code> and <code>HttpsApi.KeySize</code> (new in 0.4.7) name
+                    <code>HttpsApi.KeyAlgorithm</code> and <code>HttpsApi.KeySize</code> (new in 0.5.0) name
                     the key of the console certificate the first start issues: ECDSA (256, 384 or 521),
                     RSA (2048 to 8192) or ML-DSA-44, ML-DSA-65 or ML-DSA-87, the keys a reissue may choose.
                     Another key is refused before anything is changed. Left out, the first start issues
@@ -832,7 +854,8 @@ sudo -u modularca /opt/modularca/ModularCA.API --bootstrap --wipe-audit`}</pre>
                     in a sliding window of minutes. The limits are rows of the{' '}
                     <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">ProtocolRateLimits</code> table, not settings
                     in <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config.yaml</code>. A protocol with no row
-                    uses its built-in default. In the console they are the <strong>Rate Limiting</strong> card
+                    uses its built-in default, except a short address, which first follows its long form&apos;s row
+                    (below). In the console they are the <strong>Rate Limiting</strong> card
                     on the Security tab of Settings, which edits the rows that exist; adding or removing a row
                     needs the API.
                 </p>
@@ -842,8 +865,8 @@ sudo -u modularca /opt/modularca/ModularCA.API --bootstrap --wipe-audit`}</pre>
                     DELETE /api/v1/admin/rate-limit-policy/&#123;protocol&#125;
                 </div>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>All three need a system operator. PUT and DELETE also need step-up MFA and are written to the audit log as <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">RateLimitPolicyUpdated</code></li>
-                    <li>A row carries <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MaxRequests</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">WindowMinutes</code>, each 1 or more. DELETE removes a row, which puts that protocol back on its default</li>
+                    <li>All three need ca.manage at system scope (the SystemOperator policy). The Settings page is a system administrator&apos;s, so anyone else with that capability changes the limits through the API only. PUT and DELETE also need step-up MFA and are written to the audit log as <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">RateLimitPolicyUpdated</code></li>
+                    <li>A row carries <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MaxRequests</code> and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">WindowMinutes</code>, each 1 or more. DELETE removes a row, which puts that name back on what it follows when it has no row (below)</li>
                     <li>PUT refuses a protocol name that has no limit of its own with 400 and changes nothing. The names are EST, EST_SHORT, EST_WELLKNOWN, SCEP, SCEP_SHORT, CMP, CMP_SHORT, MSAE, MSAE_SHORT, ACME, ACME_SHORT, PUBLIC_ENROLL, OCSP, OCSP_SHORT, TSA, TSA_SHORT, Integration, CRL, CRL_SHORT, CA, CA_SHORT and HEALTH</li>
                     <li>GET lists the rows in effect, one per name in that spelling. A row stored by an earlier build under another name, or a second row for a name in different case, is not listed and limits nothing. The log names such rows in one warning when the limits are first read, and DELETE removes one by its stored name, with the case it was stored in. Of two rows for one name, the one updated last applies</li>
                     <li>Setup writes six rows, each for a window of one minute: EST 100, SCEP 50, CMP 100, ACME 200, OCSP 1000 and TSA 500</li>
@@ -852,11 +875,16 @@ sudo -u modularca /opt/modularca/ModularCA.API --bootstrap --wipe-audit`}</pre>
                     <li>The client address is the address of the connection. Behind a reverse proxy it is the forwarded address only when the proxy is trusted (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Http.TrustedProxyCidrs</code>)</li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
-                    A row is named after one address prefix, and the short addresses clients use have rows of
-                    their own: a row named <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">EST</code> does not limit the
-                    short address <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/est/</code>, which
-                    is <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">EST_SHORT</code>. A name that is not in
-                    this table limits nothing, and PUT refuses it. The defaults are per minute:
+                    A row is named after one address prefix, and the short addresses clients use have rows and
+                    counts of their own: the short address <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/est/</code> is
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">EST_SHORT</code>. A short address with no row of its own
+                    follows its long form&apos;s row, limit and window (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">OCSP_SHORT</code> follows
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">OCSP</code>, and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">EST_SHORT</code> and
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">EST_WELLKNOWN</code> follow <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">EST</code>), but
+                    keeps its own count; the default below applies only when neither has a row. So on a new
+                    install, where setup writes a TSA row of 500, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/tsa</code> is also limited to
+                    500. A name that is not in this table limits nothing, and PUT refuses it. The defaults are
+                    per minute:
                 </p>
                 <table className="w-full border-collapse mb-4">
                     <thead>
@@ -871,8 +899,7 @@ sudo -u modularca /opt/modularca/ModularCA.API --bootstrap --wipe-audit`}</pre>
                         <tr className="border-b border-line"><td className="py-2 pr-4 data-mono">CMP, CMP_SHORT</td><td className="py-2">100</td></tr>
                         <tr className="border-b border-line"><td className="py-2 pr-4 data-mono">MSAE, MSAE_SHORT</td><td className="py-2">100</td></tr>
                         <tr className="border-b border-line"><td className="py-2 pr-4 data-mono">ACME, ACME_SHORT</td><td className="py-2">200</td></tr>
-                        <tr className="border-b border-line"><td className="py-2 pr-4 data-mono">OCSP</td><td className="py-2">1000</td></tr>
-                        <tr className="border-b border-line"><td className="py-2 pr-4 data-mono">OCSP_SHORT</td><td className="py-2">120</td></tr>
+                        <tr className="border-b border-line"><td className="py-2 pr-4 data-mono">OCSP, OCSP_SHORT</td><td className="py-2">1000</td></tr>
                         <tr className="border-b border-line"><td className="py-2 pr-4 data-mono">TSA</td><td className="py-2">500</td></tr>
                         <tr className="border-b border-line"><td className="py-2 pr-4 data-mono">TSA_SHORT, CRL, CRL_SHORT, CA, CA_SHORT, Integration</td><td className="py-2">60</td></tr>
                         <tr className="border-b border-line"><td className="py-2 pr-4 data-mono">HEALTH</td><td className="py-2">120</td></tr>
@@ -883,7 +910,7 @@ sudo -u modularca /opt/modularca/ModularCA.API --bootstrap --wipe-audit`}</pre>
                     Sign-in has limits of its own, which are not in this table:
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink">
-                    <li>Fixed limits per client address, which have no setting: for example 10 sign-ins per 5 minutes and 120 token refreshes per 5 minutes</li>
+                    <li>Fixed limits per client address, which have no setting: for example 10 sign-ins per 5 minutes and 300 token refreshes per 5 minutes</li>
                     <li>A limit per username: <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Security.MaxPerUsernameLoginFailures</code> (20) failed attempts in <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Security.PerUsernameLoginFailureWindowMinutes</code> (30) minutes. It counts the sign-in and password-change requests for the username whose password was wrong, an unknown username included. A right password is not counted, even when the account is then refused as locked or sent to change its password, and it does not clear earlier failures. 0 turns it off. Both are on the Login Protection card of the Security tab of Settings</li>
                 </ul>
             </section>
@@ -934,9 +961,11 @@ sudo -u modularca /opt/modularca/ModularCA.API --bootstrap --wipe-audit`}</pre>
                     </tbody>
                 </table>
                 <p className="text-ink leading-relaxed">
-                    State-changing API calls from the console also carry a CSRF token in the{' '}
+                    The setup wizard&apos;s calls under <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/api/v1/setup/</code>,
+                    sign-in, certificate sign-in and the password change before sign-in carry a CSRF token in the{' '}
                     <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">X-CSRF-Token</code> header, which must match the
-                    CSRF cookie.
+                    CSRF cookie. Calls made once signed in are not checked for it: they carry the access token in the
+                    Authorization header, which a browser never sends on its own.
                 </p>
             </section>
 
@@ -1025,7 +1054,7 @@ LdapAuth:
                     <li>Sync grants only a group that belongs to a space, and only in a space the user is already a member of. An account with no membership yet is placed in the one enabled space when the instance has exactly one</li>
                     <li>Sync also removes, but only what it gave: a membership records what wrote it, and a membership sync wrote in a CA&apos;s own group is taken away when the directory no longer gives that group. Memberships in system groups, controlled groups and groups you created yourself are left alone</li>
                     <li>A membership from anywhere else is kept whatever the directory says: one an administrator gave, one given when the account was created, one from the first-time setup. When the directory gives a group the user already has, that membership does not become sync&apos;s own</li>
-                    <li>The upgrade to 0.4.6 marks an existing membership as sync&apos;s own when nobody is recorded as having given it, the account&apos;s password source is <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Directory</code>, and the group is one sync removes from. Every other existing membership is kept from then on, including one sync wrote for an account with another password source; remove such a membership in the console</li>
+                    <li>The upgrade to 0.5.0 marks an existing membership as sync&apos;s own when nobody is recorded as having given it, the account&apos;s password source is <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Directory</code>, and the group is one sync removes from. Every other existing membership is kept from then on, including one sync wrote for an account with another password source; remove such a membership in the console</li>
                     <li>A user whose directory groups match no mapping is therefore given nothing, and loses the memberships sync gave them</li>
                     <li>When the directory cannot be asked, or does not know the user, nothing is changed</li>
                     <li>A removal revokes the SSH certificates that carried a login name only through that group</li>
@@ -1100,7 +1129,7 @@ Scheduler.JobTimeouts:                        # seconds, by job name
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">CertExpire</td>
                             <td className="py-2 pr-4 data-mono">CertPolicy.ExpireCheckSchedule<br />0 1 * * *</td>
-                            <td className="py-2">Notes the certificates that have passed their <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">NotAfter</code> in one audit record for each run. It does not revoke them: an expired certificate is not a revoked one</td>
+                            <td className="py-2">Notes the certificates that have passed their <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">NotAfter</code> in one audit record for each run. It does not revoke them: an expired certificate is not a revoked one. Switched by <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">CertPolicy.ExpireCheckEnabled</code>, which leaves the certificate policy enforced at issuance</td>
                         </tr>
                         <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">CertExpiryNotification</td>
@@ -1254,7 +1283,8 @@ PUT  /api/v1/admin/config/ldap-auth
             <section className="mb-10">
                 <h2 className="text-2xl font-bold text-ink mb-3">CLI Flags</h2>
                 <p className="text-ink leading-relaxed mb-3">
-                    The application binary supports several CLI flags for operational tasks:
+                    The application binary supports several CLI flags for operational tasks. The table is a
+                    selection of the host commands most often needed, not every flag.
                 </p>
                 <table className="w-full border-collapse mb-4">
                     <thead>
@@ -1296,9 +1326,49 @@ PUT  /api/v1/admin/config/ldap-auth
                             <td className="py-2 pr-4 data-mono">--verify-package {'{package.tar.gz}'} [--public-key {'{pem}'}]</td>
                             <td className="py-2">Check a release package&rsquo;s signature against the release key built into this binary, and that the archive is unchanged. Prints the signed version, platform and SHA-256. Exits 0 when verified, 2 when the file carries no signature, 3 when it is refused, 1 on a usage error. It reads only the named file, so any user may run it. See Software Update from the Console, above.</td>
                         </tr>
-                        <tr>
+                        <tr className="border-b border-line">
                             <td className="py-2 pr-4 data-mono">--backfill-keystore-pins [--write]</td>
                             <td className="py-2">Backfill SPKI SHA-256 pins for legacy keystore rows. Dry-run by default.</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 data-mono">--check-ready [--live]</td>
+                            <td className="py-2">For a container&rsquo;s health command. Asks the local node&rsquo;s health and exits 0 when every check passes, 1 when the node is not ready, and 7 when it serves but is degraded. With --live it asks only whether the process answers. With --role signer it checks that the local signer is listening.</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 data-mono">--unlock-user {'{username}'}</td>
+                            <td className="py-2">Unlock an account and end its sessions, as the console&rsquo;s unlock does, for when nobody left can unlock it. It does not enable a disabled account. Audited as UserUnlockedOnHost.</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 data-mono">--set-password-source {'{username}'} Inherit|Local|Directory</td>
+                            <td className="py-2">Set an account&rsquo;s password source, which nobody can change for themselves in the console. Ends the account&rsquo;s sessions. Audited as UserPasswordSourceSetOnHost.</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 data-mono">--new-claim-token, --issue-claim-token {'{username}'} [--claim-lifetime-hours {'{hours}'}]</td>
+                            <td className="py-2">--new-claim-token prints a claim token and the bootstrap.yaml line with its hash, and touches nothing. --issue-claim-token gives an existing account a new claim and prints the token once: the way in again when a bootstrap claim expired unused. Audited as UserClaimTokenIssuedOnHost, without the token.</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 data-mono">--role signer --journal-head | --journal-verify</td>
+                            <td className="py-2">Read the signer&rsquo;s journal from its files and exit: print its head as JSON, or verify the whole journal and report the first fault. They write nothing and need no signer, keystore or database.</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 data-mono">--role signer --rekey-identity prepare | promote | finish</td>
+                            <td className="py-2">Rotate the identity of the channel between the nodes and the signer, in three steps.</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 data-mono">--restore {'{archive}'} --restore-audit</td>
+                            <td className="py-2">With --restore: also replace this host&rsquo;s audit database with the archive&rsquo;s.</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 data-mono">--role signer --signer-dir {'{dir}'} --migrate-signer-dir</td>
+                            <td className="py-2">Move an existing split install&rsquo;s signer onto its own directory, copying only what the signer reads. It changes nothing under config/.</td>
+                        </tr>
+                        <tr className="border-b border-line">
+                            <td className="py-2 pr-4 data-mono">--setup-bind {'{address}'}</td>
+                            <td className="py-2">The address the setup wizard listens on, in place of every interface.</td>
+                        </tr>
+                        <tr>
+                            <td className="py-2 pr-4 data-mono">--verify-release {'{SHA256SUMS}'}</td>
+                            <td className="py-2">Check the ML-DSA-65 signature over a release&rsquo;s SHA256SUMS file with the release key built into this binary.</td>
                         </tr>
                     </tbody>
                 </table>
@@ -1334,6 +1404,15 @@ PUT  /api/v1/admin/config/ldap-auth
                 <div className="bg-sunken rounded p-4 data-mono">
                     <pre className="text-ink">{`sudo -u modularca /opt/modularca/ModularCA.API --bootstrap`}</pre>
                 </div>
+            </section>
+
+            {/* Upgrading to 0.5.0 */}
+            <section className="mb-10">
+                <h2 className="text-2xl font-bold text-ink mb-3">Upgrading to 0.5.0</h2>
+                <ul className="list-disc list-inside space-y-1 text-ink">
+                    <li>The Operator role no longer holds ca.manage and holds ca.approve in its place. An operator approves, issues, reissues and revokes certificates and approves ceremonies about CA keys, but no longer creates, renews or re-keys a CA, starts a ceremony, or changes profiles, protocol settings or a CA&apos;s settings. The upgrade makes the same change on the Operator role of an existing install. To give a group of operators some of that back, give a custom group a custom role that holds ca.manage</li>
+                    <li><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">JWT.ExpirationMinutes</code> is retired. An access token lasts 7 minutes, whatever was set; a stored value is cleared once at start, with a line in the log</li>
+                </ul>
             </section>
 
             {/* Upgrading to 0.4.2 */}

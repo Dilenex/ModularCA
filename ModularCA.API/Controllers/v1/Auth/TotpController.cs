@@ -80,12 +80,27 @@ public class TotpController : ControllerBase
     // ── Setup ────────────────────────────────────────────────────────
 
     /// <summary>
-    /// Generates a new TOTP secret and returns the base32-encoded secret along with
-    /// a provisioning URI suitable for QR code display. Requires an authenticated session.
-    /// If the user already has an unverified secret, it is replaced. With a security key enrolled,
-    /// step-up with it is required; without one this is a first enrollment
-    /// (<see cref="EnrollmentGate"/>), allowed only in a session opened with a password.
+    /// Starts setting up an authenticator app: generates a secret and returns it with the address for a QR code.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Optionally send <c>deviceName</c>, a name for the app. The answer is <c>secret</c> (the
+    /// secret in base32, for typing in by hand), <c>provisioningUri</c> (an
+    /// <c>otpauth://totp/</c> address with issuer ModularCA, SHA-1, 6 digits and 30-second
+    /// steps, to show as a QR code) and a <c>message</c>. The app is not active until a code from
+    /// it is confirmed at <c>verify-setup</c>; an earlier setup that was never confirmed is
+    /// replaced.
+    /// </para>
+    /// <para>
+    /// With a security key on the account, this needs step-up with it for <c>totp-setup</c> in the
+    /// <c>X-MFA-Token</c> header (403 with <c>requiresStepUp</c> without it). Without one this is
+    /// the account's first such factor, allowed only in a session opened with a password: 403
+    /// with <c>requiresPasswordSignIn</c> for a session that began with a client certificate. 409
+    /// when an authenticator app is already set up: remove it first.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">Optional: the device name.</param>
+    /// <param name="mfaToken">The step-up token for <c>totp-setup</c>, when the account has a security key.</param>
     [Authorize]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("setup")]
@@ -144,13 +159,28 @@ public class TotpController : ControllerBase
     }
 
     /// <summary>
-    /// Verifies the first TOTP code after setup to confirm the user has successfully
-    /// enrolled their authenticator app. Marks the secret as verified on success and returns ten
-    /// one-time recovery codes, stored only as per-user salted PBKDF2 hashes (<see cref="RecoveryCodeHash"/>).
-    /// The code's time step is claimed through <see cref="MfaSingleUse.TryClaimTotpStepAsync"/>, so
-    /// one code cannot complete two concurrent enrollments. Gated as <see cref="Setup"/> is
-    /// (<see cref="EnrollmentGate"/>).
+    /// Confirms a new authenticator app with a code from it, turns the app on and returns ten recovery codes.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Send <c>code</c>, the current 6-digit code from the app set up at <c>setup</c>. The answer
+    /// is a <c>message</c>, <c>recoveryCodes</c> (ten one-time codes such as
+    /// <c>ABCDE-FGHIJ</c>, each able to remove the app once through <c>recovery</c>) and a
+    /// <c>recoveryNotice</c>. The codes are shown only here: the server keeps salted hashes of
+    /// them, and any codes from an earlier setup stop working. Each code of the app is accepted
+    /// once, so one code cannot confirm two setups at the same time. The setup is audited.
+    /// </para>
+    /// <para>
+    /// The same rule as <c>setup</c> applies, with step-up for <c>totp-verify-setup</c> when the
+    /// account has a security key (403 with <c>requiresStepUp</c>), or a session opened with a
+    /// password when it has none (403 with <c>requiresPasswordSignIn</c>). 400 when the code is
+    /// missing, when no setup is waiting, and for a wrong or already used code ("That code was
+    /// not accepted"; the session is not affected). Limited to 5 requests in 5 minutes per address
+    /// (429).
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The code from the app.</param>
+    /// <param name="mfaToken">The step-up token for <c>totp-verify-setup</c>, when the account has a security key.</param>
     [Authorize]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("verify-setup")]
@@ -234,17 +264,24 @@ public class TotpController : ControllerBase
     }
 
     /// <summary>
-    /// Exchange a one-time recovery code for a TOTP reset. The caller
-    /// provides their username + a recovery code; on success, the user's TOTP secret is
-    /// removed and they must re-enroll via <c>/setup</c>. The recovery code is consumed
-    /// (marked <c>UsedAt</c>) to prevent replay, the security stamp rotates (old JWTs stop at once)
-    /// and every refresh token is revoked, in the transaction that consumes the code. Codes match in either stored form
-    /// (<see cref="RecoveryCodeHash"/>). A wrong code counts as a failed sign-in (counted
-    /// atomically), locks the account at the security policy's threshold and then notifies
-    /// administrators, as a wrong password does. An unknown, disabled or locked account costs the
-    /// same hashing and the same <see cref="SecurityPolicyEntity.LoginResponseDelayMs"/> budget as a
-    /// wrong code, so the response time does not tell them apart.
+    /// Trades a one-time recovery code for removing the account's authenticator app.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// For a user who has lost the device with the authenticator app. Send the username and one
+    /// of the recovery codes given when the app was set up; no sign-in is needed. On success the
+    /// code is spent, the authenticator app is removed from the account, and every session of the
+    /// account ends: access tokens already issued stop at once and every refresh token is revoked.
+    /// The answer says <c>requiresReenrollment</c>: sign in again and set up the app again.
+    /// </para>
+    /// <para>
+    /// 400 when the username or code is missing. Every refusal is the same 401 "Invalid recovery
+    /// code", whether the account does not exist, is disabled or locked, or the code is wrong or
+    /// already used, and takes about the same time. A wrong code counts as a failed sign-in and
+    /// locks the account at the security policy's threshold, as a wrong password does, with the
+    /// same notice to administrators.
+    /// </para>
+    /// </remarks>
     [AllowAnonymous]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("recovery")]
@@ -384,31 +421,33 @@ public class TotpController : ControllerBase
     // ── Login verification ──────────────────────────────────────────
 
     /// <summary>
-    /// Verifies a TOTP code during the login MFA flow. Accepts the temporary MFA token
-    /// issued by the login endpoint (no JWT required), whether the first factor was a password or
-    /// a client certificate. On success, issues a full JWT token, wearing the user's default
-    /// access badge when they have one.
-    /// <para>
-    /// Single-use under concurrency: the code's time step is claimed through
-    /// <see cref="MfaSingleUse.TryClaimTotpStepAsync"/> (a code already used, here or for step-up,
-    /// is refused as invalid), and the pending-MFA token is consumed with
-    /// <see cref="PendingMfaToken.ConsumeAsync"/>. Of concurrent verifications of one token, or of
-    /// one code, exactly one issues a session. The token is read without consuming it first, so a
-    /// mistyped code can be retried.
-    /// </para>
-    /// <para>
-    /// Brute force: each attempt takes one of <see cref="LoginAttemptLimit"/> per-account slots
-    /// (<see cref="SecondFactorAttempts"/>) before the code is checked, atomically and across
-    /// nodes; the slots run out by themselves after <see cref="LoginAttemptWindow"/>, and a new
-    /// <c>/auth/login</c> does not hand out more. A wrong or replayed code also counts as a failed
-    /// sign-in against the account (<see cref="SignInFailures"/>), which locks it at the security
-    /// policy's threshold; the count is cleared only when the second factor completes. The account
-    /// is refused while locked before the code is checked, and read again before the session is
-    /// issued, so a lock set by a concurrent guess applies.
-    /// The session records its factors (<see cref="SignInFactors"/>).
-    /// </para>
+    /// Completes a sign-in with an authenticator app code and returns the session's tokens.
     /// </summary>
-    /// <param name="request">The pending-MFA token and the TOTP code.</param>
+    /// <remarks>
+    /// <para>
+    /// The second step of a sign-in that answered <c>requiresMfa</c>: send the <c>mfaToken</c>
+    /// that sign-in returned (by password or by client certificate) with the current code. No
+    /// access token is needed. The answer is the same as a sign-in without a second factor:
+    /// <c>token</c> (the access token), <c>expiresAt</c>, <c>refreshToken</c> and
+    /// <c>idleTimeoutMinutes</c>. A session starts with the account's default badge when it has
+    /// one.
+    /// </para>
+    /// <para>
+    /// A mistyped code can be retried with the same <c>mfaToken</c> until it runs out (the
+    /// security policy's MFA session lifetime, 5 minutes unless changed). Each code works once:
+    /// one already used, here or for step-up, is refused. An account may try 5 codes in 5 minutes,
+    /// however many times it signs in again; after that, 429. A wrong or reused code also counts
+    /// as a failed sign-in, which locks the account at the security policy's threshold, as a
+    /// wrong password does; the count clears when the second factor succeeds.
+    /// </para>
+    /// <para>
+    /// 400 when the token or code is missing or the account has no authenticator app; 401 when
+    /// the <c>mfaToken</c> is unknown, expired or already used, or the code is wrong or reused;
+    /// 403 when the account is disabled or locked, checked before the code and again before the
+    /// session is issued.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The <c>mfaToken</c> from sign-in and the authenticator app code.</param>
     [AllowAnonymous]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("verify")]
@@ -478,7 +517,7 @@ public class TotpController : ControllerBase
         var replayed = valid && !await MfaSingleUse.TryClaimTotpStepAsync(_replayGuard, userId, timeStep);
         if (!valid || replayed)
         {
-            await SignInFailures.CountAsync(_db, user, _securityPolicy, _notifications, "authenticator app code", sourceIp);
+            var lockedOut = await SignInFailures.CountAsync(_db, user, _securityPolicy, _notifications, "authenticator app code", sourceIp);
 
             Log.Warning("TOTP verification failed for {Username} (failed sign-ins {FailCount}, serverUtc={ServerUtc})",
                 user.Username, user.FailedLoginAttempts, DateTimeOffset.UtcNow.ToString("O"));
@@ -493,6 +532,7 @@ public class TotpController : ControllerBase
                 actorUsername: user.Username,
                 targetEntityType: "User",
                 targetEntityId: userId.ToString(),
+                details: new { Flow = "totp-verify", Reason = replayed ? "replayed_code" : "invalid_code", user.FailedLoginAttempts, LockedOut = lockedOut },
                 sourceIp: sourceIp,
                 success: false,
                 errorMessage: replayed ? "TOTP code already used" : "Invalid TOTP code");
@@ -616,7 +656,7 @@ public class TotpController : ControllerBase
     /// Blocks removal if TOTP is the user's only remaining MFA method. Removes the secret and ends
     /// every session of the account (the current one included) in one save, as removing a WebAuthn
     /// or mTLS credential does, since a session does not record which factor opened it; the ending
-    /// is audited as <see cref="AuditActionType.UserSessionsEnded"/>.
+    /// is audited as <c>UserSessionsEnded</c>.
     /// </summary>
     [Authorize]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
@@ -829,7 +869,7 @@ public class TotpController : ControllerBase
 // ── Request models ──────────────────────────────────────────────────
 
 /// <summary>
-/// Request body for the TOTP setup endpoint.
+/// Request body for starting to set up an authenticator app.
 /// </summary>
 public class TotpSetupRequest
 {
@@ -838,7 +878,7 @@ public class TotpSetupRequest
 }
 
 /// <summary>
-/// Request body for TOTP code verification during setup (requires JWT).
+/// Request body for confirming a new authenticator app with a code from it.
 /// </summary>
 public class TotpCodeRequest
 {
@@ -847,25 +887,25 @@ public class TotpCodeRequest
 }
 
 /// <summary>
-/// Request body for TOTP verification during the login MFA flow (uses MFA token, no JWT required).
+/// Request body for completing a sign-in with an authenticator app code.
 /// </summary>
 public class TotpMfaVerifyRequest
 {
-    /// <summary>The temporary MFA token issued by the login endpoint after successful password verification.</summary>
+    /// <summary>The <c>mfaToken</c> the first step of the sign-in returned.</summary>
     public string MfaToken { get; set; } = string.Empty;
 
-    /// <summary>The 6-digit TOTP code from the authenticator app.</summary>
+    /// <summary>The current 6-digit code from the authenticator app.</summary>
     public string Code { get; set; } = string.Empty;
 }
 
 /// <summary>
-/// Request body for the one-time TOTP recovery code exchange.
+/// Request body for trading a recovery code for removing the authenticator app.
 /// </summary>
 public class TotpRecoveryRequest
 {
-    /// <summary>Username of the account whose TOTP is being recovered.</summary>
+    /// <summary>The username of the account.</summary>
     public string Username { get; set; } = string.Empty;
 
-    /// <summary>Plaintext recovery code issued at TOTP enrollment. Case- and dash-insensitive.</summary>
+    /// <summary>One of the recovery codes given when the authenticator app was set up. Case and dashes do not matter.</summary>
     public string RecoveryCode { get; set; } = string.Empty;
 }

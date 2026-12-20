@@ -52,11 +52,22 @@ public class AdminCtLogController(
         string.IsNullOrWhiteSpace(publicKey) ? null : CtSctVerifier.PublicKeyError(publicKey);
 
     /// <summary>
-    /// Adds a CT log; it is enabled unless the request says otherwise. A public key that is not an
-    /// ECDSA P-256 or RSA (2048 bits or more) SubjectPublicKeyInfo in base64 is refused with 400
-    /// (<see cref="PublicKeyError"/>). Without a key, the log's SCTs cannot be verified and are
-    /// discarded. Requires the <c>SystemOperator</c> policy and step-up MFA.
+    /// Adds a Certificate Transparency log that certificates can be submitted to.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The log is enabled unless <c>isEnabled</c> is false. A public key that is not an ECDSA
+    /// P-256 or RSA (2048 bits or more) SubjectPublicKeyInfo, in base64 or PEM, is refused with
+    /// 400. Without a key, the log's SCTs cannot be verified and are discarded.
+    /// </para>
+    /// <para>
+    /// Needs <c>ca.manage</c> at system scope, since one log serves every space, and a step-up
+    /// token for <c>create-ct-log</c> in the <c>X-MFA-Token</c> header (403 with
+    /// <c>requiresStepUp: true</c> without one). Refused with 503 unless the instance is in full
+    /// mode. The answer is the new log. Writes a <c>CtLogCreated</c> audit entry.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The log's name, URL, public key and whether it is enabled.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
     [RequireStepUp(StepUpOps.CreateCtLog)]
@@ -83,10 +94,23 @@ public class AdminCtLogController(
     }
 
     /// <summary>
-    /// Changes the fields the request sets on a CT log, or 404. A public key is checked as on
-    /// <see cref="Create"/> (400); an empty one removes the key. Requires the <c>SystemOperator</c>
-    /// policy and step-up MFA.
+    /// Changes a Certificate Transparency log.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Only the fields the body sets change. A public key is checked as when a log is added
+    /// (400); an empty one removes the key, after which the log's SCTs are discarded. 404 for an
+    /// unknown log.
+    /// </para>
+    /// <para>
+    /// Needs <c>ca.manage</c> at system scope and a step-up token for <c>update-ct-log</c>,
+    /// issued for the log's id, in the <c>X-MFA-Token</c> header (403 with
+    /// <c>requiresStepUp: true</c> without one). Refused with 503 unless the instance is in full
+    /// mode. The answer is the log as changed. Writes a <c>CtLogUpdated</c> audit entry.
+    /// </para>
+    /// </remarks>
+    /// <param name="id">The log's id.</param>
+    /// <param name="request">The fields to change.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id:guid}")]
     [RequireStepUp(StepUpOps.UpdateCtLog, "id")]

@@ -6,21 +6,13 @@ using ModularCA.API.Startup;
 namespace ModularCA.API.Controllers.v1.Public;
 
 /// <summary>
-/// Public CSP-report sink. The hardened
-/// <c>Content-Security-Policy</c> header emitted by
-/// <see cref="ModularCA.API.Middleware.SecurityHeadersMiddleware"/> points its
-/// <c>report-uri</c> directive at this endpoint. Browsers <c>POST</c> a
-/// JSON-encoded violation report whenever a policy directive is breached.
+/// Receives the Content Security Policy violation reports browsers send: the policy the
+/// instance sends names this address as its <c>report-uri</c>.
 /// <para>
-/// The controller deliberately does <b>no</b> persistence — violation reports
-/// are operator-attested truthful only to a point (they are untrusted input)
-/// and we do not want to give a hostile UA a write amplification vector. The
-/// body is truncated to a safe limit, logged at <c>Warning</c> via Serilog,
-/// and dropped. A SIEM scraping the log files can then alert on CSP drift.
-/// </para>
-/// <para>
-/// <see cref="ModularCA.API.Middleware.LoginRateLimitMiddleware"/> allows one address 60 reports
-/// in five minutes and answers 429 after that, so the sink cannot be used to fill the log.
+/// Nothing is stored, since a report is untrusted input: the first 8 KB are written to the
+/// server log as a warning and the rest is dropped, so a log monitor can notice a policy being
+/// broken. One address may send 60 reports in five minutes, and gets 429 after that, so the
+/// sink cannot be used to fill the log.
 /// </para>
 /// </summary>
 [ApiController]
@@ -32,10 +24,20 @@ public class CspReportController : ControllerBase
     private const int MaxBodyBytes = 8 * 1024; // 8 KB — plenty for a report-uri payload
 
     /// <summary>
-    /// Accepts a CSP violation report. Returns 204 whatever the body's shape, so a misbehaving
-    /// browser has nothing to retry on; past the per-address budget the rate limiter answers 429
-    /// before this action runs.
+    /// Receives a Content Security Policy violation report from a browser.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// No sign-in; allowed in every instance mode. The body is the report, as
+    /// <c>application/csp-report</c>, <c>application/json</c> or <c>application/reports+json</c>.
+    /// Nothing is stored: the first 8 KB of the report are written to the server log as a
+    /// warning, with the sender's address and user agent, and the rest is dropped.
+    /// </para>
+    /// <para>
+    /// The answer is 204 with no body whatever the report holds, so a misbehaving browser has
+    /// nothing to retry on. 429 once one address has sent 60 reports in five minutes.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost]
     [Consumes("application/csp-report", "application/json", "application/reports+json")]

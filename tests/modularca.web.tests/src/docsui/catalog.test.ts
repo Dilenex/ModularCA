@@ -96,10 +96,11 @@ describe('docs catalog: every content unit has an audience', () => {
         expect(new Set(PAGES.map((p) => p.route)).size).toBe(PAGES.length);
     });
 
-    it('keeps API parts and pages apart by kind', () => {
+    it('keeps API parts, guide parts and pages apart by kind', () => {
         for (const page of PAGES) {
             for (const id of page.content) {
                 expect(id.startsWith('api-'), `${page.route} ${id}`).toBe(page.kind === 'api');
+                expect(id.startsWith('ui-console'), `${page.route} ${id}`).toBe(page.kind === 'guide');
             }
         }
     });
@@ -176,7 +177,7 @@ describe('docs catalog: an administrator\'s part beside a page\'s other parts', 
     ];
 
     it('gives every "-administrators" part to administrators alone, on the page of the part it sits beside', () => {
-        const parts = catalogIds.filter((id) => id.endsWith('-administrators'));
+        const parts = catalogIds.filter((id) => id.startsWith('api-') && id.endsWith('-administrators'));
         expect(parts.sort()).toEqual(PAGES_WITH_ADMIN_PART.map(([, , , extra]) => extra[0]).sort());
         for (const id of parts) {
             expect([...CONTENT_AUDIENCES[id as ContentId]], id).toEqual(['administrator']);
@@ -213,17 +214,17 @@ describe('docs catalog: the navigation shows only what the account may read', ()
         expect(labels(REQUESTER)).toEqual([
             'Overview', 'Quick Start',
             'Authentication', 'Certificates', 'Certificate Requests',
-            'User UI',
+            'Self-Service',
             'Certificate Issuance',
         ]);
     });
 
-    it('adds the audit trail and the architecture for an auditor', () => {
+    it('adds the audit trail, the console guide and the architecture for an auditor', () => {
         expect(labels(AUDITOR)).toEqual([
             'Overview', 'Quick Start',
             'Authentication', 'Certificates', 'Certificate Requests', 'Audit & Compliance',
-            'User UI',
-            'Auth Flow', 'Certificate Issuance', 'CA Hierarchy', 'Space Model',
+            'Management Console', 'Self-Service',
+            'Authentication Flow', 'Certificate Issuance', 'CA Hierarchy', 'Space Model',
         ]);
     });
 
@@ -231,9 +232,17 @@ describe('docs catalog: the navigation shows only what the account may read', ()
         expect(labels(OPERATOR)).toEqual([
             'Overview', 'Quick Start', 'Quick Start: self-service',
             'Authentication', 'Certificates', 'Certificate Requests', 'CA Management', 'Profiles', 'Protocols',
-            'Management Console', 'User UI',
-            'Auth Flow', 'Certificate Issuance', 'CA Hierarchy', 'Space Model',
+            'Management Console', 'Self-Service', 'Public Pages',
+            'Authentication Flow', 'Certificate Issuance', 'CA Hierarchy', 'Space Model',
         ]);
+    });
+
+    it('keeps the administrators\' pages from an operator and an auditor', () => {
+        for (const audiences of [OPERATOR, AUDITOR]) {
+            for (const label of ["What's New in 0.5.0", 'Setup Wizard', 'Configuration Lifecycle', 'Quick Start: operator']) {
+                expect(labels(audiences), label).not.toContain(label);
+            }
+        }
     });
 
     it('keeps the audit trail from an operator, who cannot read the audit log', () => {
@@ -260,12 +269,17 @@ describe('docs catalog: the navigation shows only what the account may read', ()
     });
 });
 
-describe('docs catalog: one address for both Quick Starts', () => {
+describe('docs catalog: one address for the three Quick Starts', () => {
     const quickStart = pageAt('/quick-start')!;
 
-    it('shows the administrator\'s Quick Start to an account that may read it', () => {
-        expect(readableContent(quickStart, OPERATOR)).toEqual(['quick-start']);
+    it('shows the administrator\'s Quick Start to an administrator alone', () => {
         expect(readableContent(quickStart, ADMINISTRATOR)).toEqual(['quick-start']);
+        expect([...CONTENT_AUDIENCES['quick-start']]).toEqual(['administrator']);
+    });
+
+    it('shows the operator\'s Quick Start to an operator', () => {
+        expect(readableContent(quickStart, OPERATOR)).toEqual(['quick-start-operator']);
+        expect(readableContent(quickStart, ['operator', 'auditor', 'requester'])).toEqual(['quick-start-operator']);
     });
 
     it('shows the self-service one to every other account', () => {
@@ -273,10 +287,12 @@ describe('docs catalog: one address for both Quick Starts', () => {
         expect(readableContent(quickStart, AUDITOR)).toEqual(['quick-start-self']);
     });
 
-    it('lists the self-service one separately only beside the administrator\'s', () => {
+    it('lists the others separately only beside a different Quick Start', () => {
         expect(labels(REQUESTER).filter((l) => l.startsWith('Quick Start'))).toEqual(['Quick Start']);
-        expect(labels(ADMINISTRATOR).filter((l) => l.startsWith('Quick Start'))).toEqual(['Quick Start', 'Quick Start: self-service']);
+        expect(labels(OPERATOR).filter((l) => l.startsWith('Quick Start'))).toEqual(['Quick Start', 'Quick Start: self-service']);
+        expect(labels(ADMINISTRATOR).filter((l) => l.startsWith('Quick Start'))).toEqual(['Quick Start', 'Quick Start: operator', 'Quick Start: self-service']);
         expect(readableContent(pageAt('/quick-start/self-service')!, ADMINISTRATOR)).toEqual(['quick-start-self']);
+        expect(readableContent(pageAt('/quick-start/operator')!, ADMINISTRATOR)).toEqual(['quick-start-operator']);
     });
 
     it('is where the console\'s tours and its book icon point', () => {
@@ -286,6 +302,23 @@ describe('docs catalog: one address for both Quick Starts', () => {
         for (const link of links) expect(pageAt(link), link).toBeDefined();
         // The book icon opens /docs/, which the reader sends to the overview: a page for everyone.
         expect(readableContent(pageAt('/overview')!, REQUESTER)).toEqual(['overview']);
+    });
+});
+
+describe('docs catalog: the Management Console guide, in parts by audience', () => {
+    const guide = pageAt('/ui/admin')!;
+
+    it('is a guide of four parts', () => {
+        expect(guide.kind).toBe('guide');
+        expect(guide.content).toEqual(['ui-console', 'ui-console-operators', 'ui-console-auditors', 'ui-console-administrators']);
+    });
+
+    it('gives each audience the parts for the console pages it opens, and no other', () => {
+        expect(readableContent(guide, REQUESTER)).toEqual([]);
+        expect(readableContent(guide, AUDITOR)).toEqual(['ui-console', 'ui-console-auditors']);
+        expect(readableContent(guide, OPERATOR)).toEqual(['ui-console', 'ui-console-operators']);
+        expect(readableContent(guide, ['operator', 'auditor', 'requester'])).toEqual(['ui-console', 'ui-console-operators', 'ui-console-auditors']);
+        expect(readableContent(guide, ADMINISTRATOR)).toEqual(guide.content);
     });
 });
 

@@ -26,7 +26,7 @@ namespace ModularCA.API.Controllers.v1.Admin;
 /// checked explicitly because the target is a space rather than a CA. The instance's realms
 /// (no space; they serve instance CAs) are under <c>admin/instance/kerberos-realms</c> and need
 /// <c>ca.manage</c> at system scope. Every mutation needs step-up under
-/// <see cref="StepUpOps.ManageKerberosRealm"/>.
+/// <c>manage-kerberos-realm</c>.
 /// </remarks>
 [ApiController]
 [Route("api/v1/admin/spaces/{spaceId:guid}/kerberos-realms")]
@@ -83,11 +83,33 @@ public class AdminKerberosRealmController(
     }
 
     /// <summary>
-    /// Updates a binding's non-key fields, including enabling and disabling it. Changing the
-    /// enrollment identity or re-enabling the binding needs an identity that passes the rule of
-    /// <see cref="Create"/> (400 otherwise). A body without <c>isEnabled</c>, <c>allowMachines</c>
-    /// or <c>allowUsers</c> leaves that flag as it is.
+    /// Changes a Kerberos realm binding's fields other than its keys, including switching it on
+    /// or off.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The body is the whole binding: <c>realm</c>, <c>dnsDomain</c>, <c>servicePrincipal</c>,
+    /// <c>enrollmentUserId</c> and <c>notes</c> are written as sent. <c>isEnabled</c>,
+    /// <c>allowMachines</c> and <c>allowUsers</c> left out, or null, keep their values.
+    /// </para>
+    /// <para>
+    /// Each of these is 400: a realm that is not a DNS-style name, a new realm name while the
+    /// binding has keys or one another binding has, a service principal not shaped like
+    /// <c>HTTP/host.example.net</c>, and an enrollment user that does not exist. A new enrollment
+    /// identity, or switching the binding back on, also needs a service identity scoped to the
+    /// binding's space (any service identity for an instance realm), else 400.
+    /// </para>
+    /// <para>
+    /// The caller needs <c>ca.manage</c> across the space in the route, or at system scope for the
+    /// instance's realms (403 otherwise). A binding that does not exist, or belongs to another
+    /// space, is 404. Audited as <c>KerberosRealmDisabled</c> when the binding is switched off,
+    /// else <c>KerberosRealmUpdated</c>. The answer is the binding as the list shows it, with its
+    /// key versions and encryption types and never key material.
+    /// </para>
+    /// </remarks>
+    /// <param name="spaceId">The space, on the space route; absent on the instance route.</param>
+    /// <param name="id">The binding's id.</param>
+    /// <param name="request">The binding's fields.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id:guid}")]
     [RequireStepUp(StepUpOps.ManageKerberosRealm, "id")]
@@ -274,7 +296,7 @@ public class KerberosRealmRequest
     public bool? AllowUsers { get; set; }
     /// <summary>
     /// Whether tickets from this realm are accepted. Null, or left out: true on create, unchanged
-    /// on update. Up to 0.4.5 an update without it switched a disabled binding back on.
+    /// on update.
     /// </summary>
     public bool? IsEnabled { get; set; }
     /// <summary>Free-text operator notes, at most 1000 characters.</summary>
@@ -285,18 +307,18 @@ public class KerberosRealmRequest
         new(Realm, DnsDomain, ServicePrincipal, EnrollmentUserId, AllowMachines ?? allowMachines, AllowUsers ?? allowUsers, IsEnabled ?? isEnabled, Notes);
 }
 
-/// <summary>Body for adding key material. Exactly one path is used, chosen by <see cref="Source"/>.</summary>
+/// <summary>Body for adding key material. Exactly one path is used, chosen by <c>source</c>.</summary>
 public class KerberosKeyRequest
 {
     /// <summary>How the key is supplied: an uploaded keytab, the service account's password, or a password ModularCA generates and shows once.</summary>
     public KerberosKeySource Source { get; set; }
-    /// <summary>Base64 keytab file, for <see cref="KerberosKeySource.Keytab"/>.</summary>
+    /// <summary>Base64 keytab file, for source <c>Keytab</c>.</summary>
     public string? Keytab { get; set; }
     /// <summary>The account holding the SPN, for password and generated keys.</summary>
     public string? AccountName { get; set; }
     /// <summary>Whether the account holding the SPN is a user or a computer account; decides the salt for password-derived keys.</summary>
     public KerberosAccountKind AccountKind { get; set; } = KerberosAccountKind.User;
-    /// <summary>The account's password, for <see cref="KerberosKeySource.Password"/>. Used once.</summary>
+    /// <summary>The account's password, for source <c>Password</c>. Used once.</summary>
     public string? Password { get; set; }
     /// <summary>Key version; defaults to 1 for a new account.</summary>
     public int? Kvno { get; set; }

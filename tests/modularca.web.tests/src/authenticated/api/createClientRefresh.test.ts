@@ -197,7 +197,7 @@ describe('refresh failure handling', () => {
         expect(storage.getItem('refreshToken')).toBeNull();
         expect(storage.getItem('expiresAt')).toBeNull();
         expect(storage.getItem('mfaSetupRequired')).toBeNull();
-        expect(win.location.href).toBe('/login');
+        expect(win.location.href).toBe('/login?returnUrl=%2Fadmin%2Fdashboard');
     });
 });
 
@@ -437,7 +437,7 @@ describe('forceRefresh (server rejected a locally valid token)', () => {
         await expect(newClient().forceRefresh()).resolves.toBeNull();
 
         expect(storage.getItem('authToken')).toBeNull();
-        expect(win.location.href).toBe('/login');
+        expect(win.location.href).toBe('/login?returnUrl=%2Fadmin%2Fdashboard');
     });
 
     it('a transient failure throws SessionRefreshError and keeps the tokens', async () => {

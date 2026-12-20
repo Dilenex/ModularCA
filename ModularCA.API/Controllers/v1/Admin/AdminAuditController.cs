@@ -50,20 +50,28 @@ public class AdminAuditController : ControllerBase
     }
 
     /// <summary>
-    /// Every action name an audit record can carry, sorted, for the console's Action filter.
-    /// An action whose name was only respelled is listed once, under its current name:
-    /// <c>KeyCeremonyCanceled</c> is listed and <c>KeyCeremonyCancelled</c>, which records from
-    /// before 0.4.6 carry, is not. The <c>actionType</c> filter takes both.
+    /// Lists every action name an audit record can carry, sorted, for the console's Action filter.
     /// </summary>
+    /// <remarks>
+    /// An action whose name was only respelled is listed once, under its current name:
+    /// <c>KeyCeremonyCanceled</c> is listed and <c>KeyCeremonyCancelled</c>, which older records
+    /// carry, is not. The <c>actionType</c> filter of the audit list takes both.
+    /// </remarks>
     [HttpGet("action-types")]
     public IActionResult GetActionTypes() => Ok(AuditActionType.All);
 
     /// <summary>
-    /// The rules that make a row routine, as the list's <c>excludeRoutine</c> filter applies them
-    /// (<see cref="AuditRoutine.Rules"/>): each names an action and, where only some of its rows
-    /// are routine, the actor and target id. A row is routine when it succeeded and matches a
-    /// rule; a failed row never is.
+    /// Lists the rules that make an audit record routine, as the list's <c>excludeRoutine</c>
+    /// filter applies them.
     /// </summary>
+    /// <remarks>
+    /// Routine records are frequent ones written by a machine or by a read; the console's Hide
+    /// routine view leaves them out. Each rule has <c>actionType</c>, <c>actorUsername</c> and
+    /// <c>targetEntityId</c> (null when any actor or target matches) and <c>description</c>. A
+    /// record is routine when it succeeded and matches a rule; a failed record never is. Hiding
+    /// them changes only what a list returns: nothing is deleted, and nothing stops being
+    /// recorded.
+    /// </remarks>
     [HttpGet("routine")]
     public IActionResult GetRoutineRules() => Ok(AuditRoutine.Rules);
 
@@ -90,27 +98,80 @@ public class AdminAuditController : ControllerBase
         AuditActionType.RevokedSerialRecorded, AuditActionType.RevokedSerialsRecordedBatch,
     ];
 
+    /// <summary>The most records an audit list returns in one page; the console's export reads pages of this size.</summary>
+    internal const int MaxPageSize = 500;
+
     /// <summary>
-    /// Returns paginated general audit log entries, optionally filtered by date range, action type, actor, CA, outcome,
-    /// target, and space (records stamped with the space, its CAs, the space itself and its groups, or
-    /// records of its retired chain from before 0.4.0). Each entry carries its <c>SpaceId</c>.
-    /// System admins/auditors see all logs. CA-scoped auditors only see logs for their assigned CAs.
-    /// The pre-0.4.0 <c>tenantId</c> query key is refused (400) rather than ignored.
-    /// <c>actionType</c> matches an action under its current name and under the retired name its
-    /// older records carry, whichever of the two is asked for (<see cref="AuditActionType.Synonyms"/>);
-    /// each entry carries the name it was recorded with.
-    /// <c>revokedSerial</c> finds the records that name one serial among those that restored
-    /// revocations from the signer's journal or recorded serials with no certificate, whether
-    /// the record is for that serial alone or for a batch that carries it in its details.
-    /// <c>actorContains</c> and <c>targetContains</c> match part of the actor's username, or of the
-    /// target's id or type, ignoring case; the text is matched literally (see
-    /// <see cref="AuditTextSearch"/>), and over 255 characters it is refused (400). Neither column
-    /// has an index a partial match can use, so the scan is bounded only by the other filters,
-    /// the date range above all.
-    /// <c>excludeRoutine</c> leaves out the rows <see cref="AuditRoutine"/> calls routine, and the
-    /// answer's <c>routineHidden</c> says how many of the matching rows that was (null when the
-    /// filter is off). Paging and <c>total</c> count the rows returned.
+    /// The page and page size an audit list serves, held as the other lists hold theirs: a page
+    /// below 1 reads as 1 and a page size outside 1 to <see cref="MaxPageSize"/> as the nearer
+    /// bound. <c>Skip</c> is the number of records before the page, capped so a page far past the
+    /// end cannot overflow; such a page is empty.
     /// </summary>
+    internal static (int Page, int PageSize, int Skip) Paging(int page, int pageSize)
+    {
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 1, MaxPageSize);
+        return (page, pageSize, (int)Math.Min(int.MaxValue, (page - 1L) * pageSize));
+    }
+
+    /// <summary>
+    /// Lists the audit log, one page at a time, with filters.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The answer is <c>{ total, totalPages, page, pageSize, routineHidden, items }</c>. Each item
+    /// has <c>id</c>, <c>timestamp</c>, <c>actorUserId</c>, <c>actorUsername</c>,
+    /// <c>actionType</c> (the name the record was written with), <c>targetEntityType</c>,
+    /// <c>targetEntityId</c>, <c>success</c>, <c>errorMessage</c>, <c>sourceIp</c>,
+    /// <c>detailsJson</c> and <c>spaceId</c>. Paging and <c>total</c> count the records returned.
+    /// </para>
+    /// <para>
+    /// A holder of <c>audit.view</c> at system scope sees every record; anyone else sees only the
+    /// records of the CAs where they hold it, and none that belongs to no CA. The filters narrow
+    /// this and never widen it.
+    /// </para>
+    /// <para>
+    /// <c>actorContains</c> and <c>targetContains</c> match part of the actor's username, or of
+    /// the target's id or type, ignoring case; the text is matched literally (<c>%</c> and
+    /// <c>_</c> match only themselves), and over 255 characters it is 400. Neither column has an
+    /// index a partial match can use, so the search is bounded only by the other filters, the
+    /// date range above all.
+    /// </para>
+    /// <para>
+    /// 503 when no audit database is configured; 401 when the caller cannot be identified. A
+    /// <c>tenantId</c> query key is refused with 400.
+    /// </para>
+    /// </remarks>
+    /// <param name="from">Optional: the earliest record time, inclusive.</param>
+    /// <param name="to">Optional: the latest record time, inclusive.</param>
+    /// <param name="actionType">Optional: one action. An action that was renamed matches under
+    /// either name, whichever is asked for.</param>
+    /// <param name="actorUsername">Optional: the actor's username, exactly.</param>
+    /// <param name="caId">Optional: the records of this CA.</param>
+    /// <param name="page">The 1-based page. Defaults to 1; below 1 reads as 1.</param>
+    /// <param name="pageSize">Records per page. Defaults to 50, held between 1 and 500.</param>
+    /// <param name="spaceId">Optional: the records of this space: those stamped with it, those of
+    /// one of its CAs (deleted ones included), those about the space itself or one of its groups,
+    /// and those of the audit chain the space kept in older releases.</param>
+    /// <param name="sort">Optional: <c>timestamp</c> (the default, newest first),
+    /// <c>actionType</c>, <c>actorUsername</c> or <c>success</c>, with a leading <c>-</c> for
+    /// descending.</param>
+    /// <param name="targetEntityType">Optional: the target's type, such as <c>Certificate</c> or
+    /// <c>Space</c>.</param>
+    /// <param name="targetEntityId">Optional: the target's id. A value that may be a certificate
+    /// serial (hex of at most 20 octets, colons and spaces allowed) also matches the serial in
+    /// whole octets and without leading zeros.</param>
+    /// <param name="success">Optional: only the records that succeeded, or only those that
+    /// failed.</param>
+    /// <param name="revokedSerial">Optional: a serial in hex. Finds the records that restored
+    /// revocations from the signer's journal or recorded a revoked serial with no certificate,
+    /// whether for that serial alone or for a batch that names it. Anything but hex of at most 40
+    /// digits is 400.</param>
+    /// <param name="actorContains">Optional: part of the actor's username.</param>
+    /// <param name="targetContains">Optional: part of the target's id or type.</param>
+    /// <param name="excludeRoutine">Leaves out the routine records (see
+    /// <c>GET /api/v1/admin/audit/routine</c>); <c>routineHidden</c> then says how many matching
+    /// records that was, and is null otherwise.</param>
     [HttpGet]
     [RefuseQueryKey("tenantId", "spaceId")]
     public async Task<IActionResult> GetAuditLogs(
@@ -133,6 +194,8 @@ public class AdminAuditController : ControllerBase
     {
         if (_auditDb == null)
             return StatusCode(503, new { error = "Audit database is not configured" });
+        int skip;
+        (page, pageSize, skip) = Paging(page, pageSize);
         if (actorContains?.Length > AuditTextSearch.MaxLength)
             return BadRequest(new { error = $"actorContains must be {AuditTextSearch.MaxLength} characters or fewer." });
         if (targetContains?.Length > AuditTextSearch.MaxLength)
@@ -254,7 +317,7 @@ public class AdminAuditController : ControllerBase
         };
         // The id breaks ties, so that rows sharing a timestamp page without repeats or gaps.
         var items = await ordered.ThenBy(a => a.Id)
-            .Skip((page - 1) * pageSize)
+            .Skip(skip)
             .Take(pageSize)
             .Select(a => new
             {
@@ -278,13 +341,16 @@ public class AdminAuditController : ControllerBase
     }
 
     /// <summary>
-    /// Returns a single audit log entry by ID. Applies the same
-    /// CA-scope filter as <see cref="GetAuditLogs"/>. A CA-scoped auditor can only see
-    /// entries whose <c>CertificateAuthorityId</c> is in their accessible CA set;
-    /// system-wide entries (null <c>CertificateAuthorityId</c>) are rejected with 404.
-    /// Returning 404 on mismatch (instead of 403) avoids leaking row existence to
-    /// callers enumerating GUIDs.
+    /// Returns one audit log record.
     /// </summary>
+    /// <remarks>
+    /// The record has every field the audit log keeps, with <c>chainId</c>, the audit chain an
+    /// older record belongs to, and <c>spaceId</c>. A holder of <c>audit.view</c> at system scope
+    /// may read any record; anyone else only a record of a CA where they hold it. 404 for a record
+    /// that does not exist and for one the caller may not read, with the same answer, so ids
+    /// cannot be probed. 503 when no audit database is configured.
+    /// </remarks>
+    /// <param name="id">The record's id.</param>
     [HttpGet("{id:guid}")]
     public async Task<IActionResult> GetAuditLogById(Guid id)
     {
@@ -409,11 +475,34 @@ public class AdminAuditController : ControllerBase
         GetProtocolAuditByIdAsync(_auditDb?.AuditNetwork, id, a => a.CertificateAuthorityId, a => a.CaLabel);
 
     /// <summary>
-    /// Returns paginated EST audit entries, optionally filtered by date range and CA, and space
-    /// (<see cref="WhereSpace{T}"/>). Non-system users only see logs for CAs they have
-    /// auditor-level access to; the space narrows within that and never widens it.
-    /// The pre-0.4.0 <c>tenantId</c> query key is refused (400).
+    /// Lists the EST audit records, newest first, one page at a time.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Each record carries the fields the EST log keeps (among them <c>id</c>, <c>timestamp</c>,
+    /// <c>caLabel</c>, <c>certificateAuthorityId</c>, <c>sourceIp</c>, <c>success</c> and
+    /// <c>errorMessage</c>), and <c>spaceId</c>, the CA's space when the record was written. The
+    /// answer is <c>{ total, totalPages, page, pageSize, items }</c>.
+    /// </para>
+    /// <para>
+    /// A holder of <c>audit.view</c> at system scope sees every record; anyone else sees only the
+    /// records of the CAs where they hold it, matched by CA id or, for an older record written
+    /// without one, by the CA's label. Records of no CA are for system scope only. The filters
+    /// narrow this and never widen it: a space or CA the caller may not see answers with no
+    /// records.
+    /// </para>
+    /// <para>
+    /// 503 when no audit database is configured. A <c>tenantId</c> query key is refused with 400.
+    /// </para>
+    /// </remarks>
+    /// <param name="from">Optional: the earliest record time, inclusive.</param>
+    /// <param name="to">Optional: the latest record time, inclusive.</param>
+    /// <param name="caId">Optional: the records of this CA only.</param>
+    /// <param name="page">The 1-based page. Defaults to 1; below 1 reads as 1.</param>
+    /// <param name="pageSize">Records per page. Defaults to 50, held between 1 and 500.</param>
+    /// <param name="spaceId">Optional: the records of this space: those stamped with it, those of
+    /// one of its CAs (deleted ones included), and older records without a CA id that carry one
+    /// of its CAs' labels.</param>
     [HttpGet("est")]
     [RefuseQueryKey("tenantId", "spaceId")]
     public async Task<IActionResult> GetEstAudit(
@@ -424,6 +513,8 @@ public class AdminAuditController : ControllerBase
     {
         if (_auditDb == null)
             return StatusCode(503, new { error = "Audit database is not configured" });
+        int skip;
+        (page, pageSize, skip) = Paging(page, pageSize);
 
         var query = _auditDb.AuditEst.AsQueryable();
         if (from.HasValue) query = query.Where(a => a.Timestamp >= from.Value);
@@ -438,17 +529,40 @@ public class AdminAuditController : ControllerBase
 
         var total = await query.CountAsync();
         var items = (await query.OrderByDescending(a => a.Timestamp).ThenBy(a => a.Id)
-            .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync()).Select(a => Present(a));
+            .Skip(skip).Take(pageSize).ToListAsync()).Select(a => Present(a));
         var totalPages = (int)Math.Ceiling((double)total / pageSize);
         return Ok(new { total, totalPages, page, pageSize, items });
     }
 
     /// <summary>
-    /// Returns paginated MSAE (Windows autoenrollment) audit entries, optionally filtered by date
-    /// range, CA and space (<see cref="WhereSpace{T}"/>). Non-system users only see logs for CAs
-    /// they have auditor-level access to; the space narrows within that and never widens it.
-    /// The pre-0.4.0 <c>tenantId</c> query key is refused (400).
+    /// Lists the Windows autoenrollment (MSAE) audit records, newest first, one page at a time.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Each record carries the fields the MSAE log keeps (among them <c>id</c>, <c>timestamp</c>,
+    /// <c>caLabel</c>, <c>certificateAuthorityId</c>, <c>sourceIp</c>, <c>success</c> and
+    /// <c>errorMessage</c>), and <c>spaceId</c>, the CA's space when the record was written. The
+    /// answer is <c>{ total, totalPages, page, pageSize, items }</c>.
+    /// </para>
+    /// <para>
+    /// A holder of <c>audit.view</c> at system scope sees every record; anyone else sees only the
+    /// records of the CAs where they hold it, matched by CA id or, for an older record written
+    /// without one, by the CA's label. Records of no CA are for system scope only. The filters
+    /// narrow this and never widen it: a space or CA the caller may not see answers with no
+    /// records.
+    /// </para>
+    /// <para>
+    /// 503 when no audit database is configured. A <c>tenantId</c> query key is refused with 400.
+    /// </para>
+    /// </remarks>
+    /// <param name="from">Optional: the earliest record time, inclusive.</param>
+    /// <param name="to">Optional: the latest record time, inclusive.</param>
+    /// <param name="caId">Optional: the records of this CA only.</param>
+    /// <param name="page">The 1-based page. Defaults to 1; below 1 reads as 1.</param>
+    /// <param name="pageSize">Records per page. Defaults to 50, held between 1 and 500.</param>
+    /// <param name="spaceId">Optional: the records of this space: those stamped with it, those of
+    /// one of its CAs (deleted ones included), and older records without a CA id that carry one
+    /// of its CAs' labels.</param>
     [HttpGet("msae")]
     [RefuseQueryKey("tenantId", "spaceId")]
     public async Task<IActionResult> GetMsaeAudit(
@@ -459,6 +573,8 @@ public class AdminAuditController : ControllerBase
     {
         if (_auditDb == null)
             return StatusCode(503, new { error = "Audit database is not configured" });
+        int skip;
+        (page, pageSize, skip) = Paging(page, pageSize);
 
         var query = _auditDb.AuditMsae.AsQueryable();
         if (from.HasValue) query = query.Where(a => a.Timestamp >= from.Value);
@@ -473,17 +589,40 @@ public class AdminAuditController : ControllerBase
 
         var total = await query.CountAsync();
         var items = (await query.OrderByDescending(a => a.Timestamp).ThenBy(a => a.Id)
-            .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync()).Select(a => Present(a));
+            .Skip(skip).Take(pageSize).ToListAsync()).Select(a => Present(a));
         var totalPages = (int)Math.Ceiling((double)total / pageSize);
         return Ok(new { total, totalPages, page, pageSize, items });
     }
 
     /// <summary>
-    /// Returns paginated SCEP audit entries, optionally filtered by date range and CA, and space
-    /// (<see cref="WhereSpace{T}"/>). Non-system users only see logs for CAs they have
-    /// auditor-level access to; the space narrows within that and never widens it.
-    /// The pre-0.4.0 <c>tenantId</c> query key is refused (400).
+    /// Lists the SCEP audit records, newest first, one page at a time.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Each record carries the fields the SCEP log keeps (among them <c>id</c>, <c>timestamp</c>,
+    /// <c>caLabel</c>, <c>certificateAuthorityId</c>, <c>sourceIp</c>, <c>success</c> and
+    /// <c>errorMessage</c>), and <c>spaceId</c>, the CA's space when the record was written. The
+    /// answer is <c>{ total, totalPages, page, pageSize, items }</c>.
+    /// </para>
+    /// <para>
+    /// A holder of <c>audit.view</c> at system scope sees every record; anyone else sees only the
+    /// records of the CAs where they hold it, matched by CA id or, for an older record written
+    /// without one, by the CA's label. Records of no CA are for system scope only. The filters
+    /// narrow this and never widen it: a space or CA the caller may not see answers with no
+    /// records.
+    /// </para>
+    /// <para>
+    /// 503 when no audit database is configured. A <c>tenantId</c> query key is refused with 400.
+    /// </para>
+    /// </remarks>
+    /// <param name="from">Optional: the earliest record time, inclusive.</param>
+    /// <param name="to">Optional: the latest record time, inclusive.</param>
+    /// <param name="caId">Optional: the records of this CA only.</param>
+    /// <param name="page">The 1-based page. Defaults to 1; below 1 reads as 1.</param>
+    /// <param name="pageSize">Records per page. Defaults to 50, held between 1 and 500.</param>
+    /// <param name="spaceId">Optional: the records of this space: those stamped with it, those of
+    /// one of its CAs (deleted ones included), and older records without a CA id that carry one
+    /// of its CAs' labels.</param>
     [HttpGet("scep")]
     [RefuseQueryKey("tenantId", "spaceId")]
     public async Task<IActionResult> GetScepAudit(
@@ -494,6 +633,8 @@ public class AdminAuditController : ControllerBase
     {
         if (_auditDb == null)
             return StatusCode(503, new { error = "Audit database is not configured" });
+        int skip;
+        (page, pageSize, skip) = Paging(page, pageSize);
 
         var query = _auditDb.AuditScep.AsQueryable();
         if (from.HasValue) query = query.Where(a => a.Timestamp >= from.Value);
@@ -508,17 +649,40 @@ public class AdminAuditController : ControllerBase
 
         var total = await query.CountAsync();
         var items = (await query.OrderByDescending(a => a.Timestamp).ThenBy(a => a.Id)
-            .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync()).Select(a => Present(a));
+            .Skip(skip).Take(pageSize).ToListAsync()).Select(a => Present(a));
         var totalPages = (int)Math.Ceiling((double)total / pageSize);
         return Ok(new { total, totalPages, page, pageSize, items });
     }
 
     /// <summary>
-    /// Returns paginated CMP audit entries, optionally filtered by date range and CA, and space
-    /// (<see cref="WhereSpace{T}"/>). Non-system users only see logs for CAs they have
-    /// auditor-level access to; the space narrows within that and never widens it.
-    /// The pre-0.4.0 <c>tenantId</c> query key is refused (400).
+    /// Lists the CMP audit records, newest first, one page at a time.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Each record carries the fields the CMP log keeps (among them <c>id</c>, <c>timestamp</c>,
+    /// <c>caLabel</c>, <c>certificateAuthorityId</c>, <c>sourceIp</c>, <c>success</c> and
+    /// <c>errorMessage</c>), and <c>spaceId</c>, the CA's space when the record was written. The
+    /// answer is <c>{ total, totalPages, page, pageSize, items }</c>.
+    /// </para>
+    /// <para>
+    /// A holder of <c>audit.view</c> at system scope sees every record; anyone else sees only the
+    /// records of the CAs where they hold it, matched by CA id or, for an older record written
+    /// without one, by the CA's label. Records of no CA are for system scope only. The filters
+    /// narrow this and never widen it: a space or CA the caller may not see answers with no
+    /// records.
+    /// </para>
+    /// <para>
+    /// 503 when no audit database is configured. A <c>tenantId</c> query key is refused with 400.
+    /// </para>
+    /// </remarks>
+    /// <param name="from">Optional: the earliest record time, inclusive.</param>
+    /// <param name="to">Optional: the latest record time, inclusive.</param>
+    /// <param name="caId">Optional: the records of this CA only.</param>
+    /// <param name="page">The 1-based page. Defaults to 1; below 1 reads as 1.</param>
+    /// <param name="pageSize">Records per page. Defaults to 50, held between 1 and 500.</param>
+    /// <param name="spaceId">Optional: the records of this space: those stamped with it, those of
+    /// one of its CAs (deleted ones included), and older records without a CA id that carry one
+    /// of its CAs' labels.</param>
     [HttpGet("cmp")]
     [RefuseQueryKey("tenantId", "spaceId")]
     public async Task<IActionResult> GetCmpAudit(
@@ -529,6 +693,8 @@ public class AdminAuditController : ControllerBase
     {
         if (_auditDb == null)
             return StatusCode(503, new { error = "Audit database is not configured" });
+        int skip;
+        (page, pageSize, skip) = Paging(page, pageSize);
 
         var query = _auditDb.AuditCmp.AsQueryable();
         if (from.HasValue) query = query.Where(a => a.Timestamp >= from.Value);
@@ -543,17 +709,40 @@ public class AdminAuditController : ControllerBase
 
         var total = await query.CountAsync();
         var items = (await query.OrderByDescending(a => a.Timestamp).ThenBy(a => a.Id)
-            .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync()).Select(a => Present(a));
+            .Skip(skip).Take(pageSize).ToListAsync()).Select(a => Present(a));
         var totalPages = (int)Math.Ceiling((double)total / pageSize);
         return Ok(new { total, totalPages, page, pageSize, items });
     }
 
     /// <summary>
-    /// Returns paginated ACME audit entries, optionally filtered by date range and CA, and space
-    /// (<see cref="WhereSpace{T}"/>). Non-system users only see logs for CAs they have
-    /// auditor-level access to; the space narrows within that and never widens it.
-    /// The pre-0.4.0 <c>tenantId</c> query key is refused (400).
+    /// Lists the ACME audit records, newest first, one page at a time.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Each record carries the fields the ACME log keeps (among them <c>id</c>, <c>timestamp</c>,
+    /// <c>caLabel</c>, <c>certificateAuthorityId</c>, <c>sourceIp</c>, <c>success</c> and
+    /// <c>errorMessage</c>), and <c>spaceId</c>, the CA's space when the record was written. The
+    /// answer is <c>{ total, totalPages, page, pageSize, items }</c>.
+    /// </para>
+    /// <para>
+    /// A holder of <c>audit.view</c> at system scope sees every record; anyone else sees only the
+    /// records of the CAs where they hold it, matched by CA id or, for an older record written
+    /// without one, by the CA's label. Records of no CA are for system scope only. The filters
+    /// narrow this and never widen it: a space or CA the caller may not see answers with no
+    /// records.
+    /// </para>
+    /// <para>
+    /// 503 when no audit database is configured. A <c>tenantId</c> query key is refused with 400.
+    /// </para>
+    /// </remarks>
+    /// <param name="from">Optional: the earliest record time, inclusive.</param>
+    /// <param name="to">Optional: the latest record time, inclusive.</param>
+    /// <param name="caId">Optional: the records of this CA only.</param>
+    /// <param name="page">The 1-based page. Defaults to 1; below 1 reads as 1.</param>
+    /// <param name="pageSize">Records per page. Defaults to 50, held between 1 and 500.</param>
+    /// <param name="spaceId">Optional: the records of this space: those stamped with it, those of
+    /// one of its CAs (deleted ones included), and older records without a CA id that carry one
+    /// of its CAs' labels.</param>
     [HttpGet("acme")]
     [RefuseQueryKey("tenantId", "spaceId")]
     public async Task<IActionResult> GetAcmeAudit(
@@ -564,6 +753,8 @@ public class AdminAuditController : ControllerBase
     {
         if (_auditDb == null)
             return StatusCode(503, new { error = "Audit database is not configured" });
+        int skip;
+        (page, pageSize, skip) = Paging(page, pageSize);
 
         var query = _auditDb.AuditAcme.AsQueryable();
         if (from.HasValue) query = query.Where(a => a.Timestamp >= from.Value);
@@ -578,16 +769,43 @@ public class AdminAuditController : ControllerBase
 
         var total = await query.CountAsync();
         var items = (await query.OrderByDescending(a => a.Timestamp).ThenBy(a => a.Id)
-            .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync()).Select(a => Present(a));
+            .Skip(skip).Take(pageSize).ToListAsync()).Select(a => Present(a));
         var totalPages = (int)Math.Ceiling((double)total / pageSize);
         return Ok(new { total, totalPages, page, pageSize, items });
     }
 
     /// <summary>
-    /// Returns paginated network audit entries (IP whitelist 403 rejections), optionally filtered by date range, source IP, CA
-    /// and space (<see cref="WhereSpace{T}"/>). Non-system users only see logs for CAs they have auditor-level access to;
-    /// the space narrows within that and never widens it. The pre-0.4.0 <c>tenantId</c> query key is refused (400).
+    /// Lists the network audit records, the requests the IP access lists refused with 403, newest
+    /// first.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Each record carries <c>id</c>, <c>timestamp</c>, <c>sourceIp</c>, <c>httpMethod</c>,
+    /// <c>requestPath</c>, <c>protocol</c>, <c>caLabel</c>, <c>certificateAuthorityId</c>,
+    /// <c>reason</c>, <c>userAgent</c>, <c>statusCode</c>, <c>responseTimeMs</c>, <c>blocked</c>,
+    /// and <c>spaceId</c>, the CA's space when the record was written. The
+    /// answer is <c>{ total, totalPages, page, pageSize, items }</c>.
+    /// </para>
+    /// <para>
+    /// A holder of <c>audit.view</c> at system scope sees every record; anyone else sees only the
+    /// records of the CAs where they hold it, matched by CA id or, for an older record written
+    /// without one, by the CA's label. Records of no CA are for system scope only. The filters
+    /// narrow this and never widen it: a space or CA the caller may not see answers with no
+    /// records.
+    /// </para>
+    /// <para>
+    /// 503 when no audit database is configured. A <c>tenantId</c> query key is refused with 400.
+    /// </para>
+    /// </remarks>
+    /// <param name="from">Optional: the earliest record time, inclusive.</param>
+    /// <param name="to">Optional: the latest record time, inclusive.</param>
+    /// <param name="sourceIp">Optional: the records of this source address, exactly.</param>
+    /// <param name="caId">Optional: the records of this CA only.</param>
+    /// <param name="page">The 1-based page. Defaults to 1; below 1 reads as 1.</param>
+    /// <param name="pageSize">Records per page. Defaults to 50, held between 1 and 500.</param>
+    /// <param name="spaceId">Optional: the records of this space: those stamped with it, those of
+    /// one of its CAs (deleted ones included), and older records without a CA id that carry one
+    /// of its CAs' labels.</param>
     [HttpGet("network")]
     [RefuseQueryKey("tenantId", "spaceId")]
     public async Task<IActionResult> GetNetworkAudit(
@@ -599,6 +817,8 @@ public class AdminAuditController : ControllerBase
     {
         if (_auditDb == null)
             return StatusCode(503, new { error = "Audit database is not configured" });
+        int skip;
+        (page, pageSize, skip) = Paging(page, pageSize);
 
         var query = _auditDb.AuditNetwork.AsQueryable();
         if (from.HasValue) query = query.Where(a => a.Timestamp >= from.Value);
@@ -614,7 +834,7 @@ public class AdminAuditController : ControllerBase
 
         var total = await query.CountAsync();
         var items = (await query.OrderByDescending(a => a.Timestamp).ThenBy(a => a.Id)
-            .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync()).Select(a => Present(a));
+            .Skip(skip).Take(pageSize).ToListAsync()).Select(a => Present(a));
         var totalPages = (int)Math.Ceiling((double)total / pageSize);
         return Ok(new { total, totalPages, page, pageSize, items });
     }
@@ -632,17 +852,19 @@ public class AdminAuditController : ControllerBase
     }
 
     /// <summary>
-    /// Counts the enrollment protocol audit records (EST, SCEP, CMP, ACME, MSAE) written in the
-    /// last <paramref name="hours"/> hours, per protocol, for System Health. Each count is fenced
-    /// as the protocol's list endpoint is (<see cref="ResolveProtocolAuditFenceAsync"/>), so a
-    /// CA-scoped auditor counts only the records of their CAs and a request with no caller counts
-    /// nothing. With <paramref name="spaceId"/> only the records of that space are counted
-    /// (<see cref="WhereSpace{T}"/>), within the same fence. Returns 400 when
-    /// <paramref name="hours"/> is outside 1 to 720, and 503 when no audit database is configured.
-    /// The pre-0.4.0 <c>tenantId</c> query key is refused (400).
+    /// Counts the enrollment protocol audit records of a recent period, per protocol, for System
+    /// Health.
     /// </summary>
+    /// <remarks>
+    /// The answer has <c>since</c> (the start of the period, UTC), <c>hours</c>, and the counts
+    /// <c>est</c>, <c>scep</c>, <c>cmp</c>, <c>acme</c> and <c>msae</c>. Each count covers what
+    /// the protocol's list would show the caller: every record for a holder of
+    /// <c>audit.view</c> at system scope, else the records of the CAs where they hold it, and
+    /// nothing when the caller cannot be identified. 400 when <c>hours</c> is outside 1 to 720;
+    /// 503 when no audit database is configured. A <c>tenantId</c> query key is refused with 400.
+    /// </remarks>
     /// <param name="hours">The period counted, in hours back from now: 1 to 720, default 24.</param>
-    /// <param name="spaceId">The space whose records are counted; none counts every space the caller may see.</param>
+    /// <param name="spaceId">Optional: count only the records of this space, as the protocol lists' space filter reads it; none counts every space the caller may see.</param>
     [HttpGet("protocol-activity")]
     [RefuseQueryKey("tenantId", "spaceId")]
     public async Task<IActionResult> GetProtocolActivity([FromQuery] int hours = 24, [FromQuery] Guid? spaceId = null)
@@ -801,7 +1023,7 @@ public class AdminAuditController : ControllerBase
     /// walk reads at most that many records; one that stopped before the end of the chain reports
     /// <c>PartiallyChecked</c> and the count it did not examine, never <c>Valid</c>. A limit below
     /// 1 is refused (400). The walk stops when the request is aborted.
-    /// The pre-0.4.0 <c>tenantId</c> query key is refused (400) rather than read as the instance chain.
+    /// A <c>tenantId</c> query key is refused (400) rather than read as the instance chain.
     /// A <paramref name="chainId"/> naming no chain that ever existed (no record of it, and no
     /// succession record naming it) is 404, never an empty chain reported <c>Valid</c>.
     /// </summary>
@@ -917,9 +1139,9 @@ public class AdminAuditController : ControllerBase
     }
 
     /// <summary>
-    /// Begins a new epoch of the instance audit chain. A space's chain is retired and sealed from
-    /// 0.4.0 on, so restarting one is refused (409): a record after its seal is a break. The
-    /// pre-0.4.0 <c>tenantId</c> query key is refused (400), so a stale call naming a retired chain
+    /// Begins a new epoch of the instance audit chain. A space's chain is retired and sealed, so
+    /// restarting one is refused (409): a record after its seal is a break. A <c>tenantId</c>
+    /// query key is refused (400), so a stale call naming a retired chain
     /// never restarts the instance chain.
     /// <para>
     /// Every record after the marker verifies fully and the report says so from one moment. The

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 // @ts-expect-error A plain .mjs with no types, shared with scripts/generate-api-reference.mjs.
-import { assignUnits, buildReference, categoryOf, cleanText, serializeUnit } from '../../../../modularca.docsui/build/apiReference.mjs';
+import { BRITISH_SPELLINGS, assignUnits, britishSpellingsIn, buildReference, categoryOf, cleanText, serializeUnit } from '../../../../modularca.docsui/build/apiReference.mjs';
 import {
     accessLabel, categoriesOf, declaresSuccessShape, firstSentence, matches, mergeUnits, typeLabel,
     type ApiOperation,
@@ -107,6 +107,22 @@ describe('API reference generation: every operation in exactly one unit', () => 
         const namespaces = new Set(['ModularCA.Shared.Enums']);
         expect(cleanText('See ModularCA.Shared.Enums.StepUpOps.UpdateConfig and M:Foo.Bar.Baz(System.Int32).', namespaces))
             .toBe('See StepUpOps.UpdateConfig and Baz.');
+    });
+
+    it('fails a British spelling in a summary, a parameter or a schema field, but not in a quoted value', () => {
+        const british = JSON.parse(JSON.stringify(doc));
+        british.paths['/api/v1/admin/widgets'].get.summary = 'Lists widgets by organisation.';
+        british.paths['/api/v1/admin/widgets'].get.parameters = [{ name: 'state', in: 'query', description: 'Only widgets in this state; `Cancelled` and "Cancelled" are stored values.' }];
+        british.components.schemas.WidgetRequest.properties.name.description = 'The name, as labelled.';
+        const { problems } = buildReference(british, mapping, noManual, units);
+        expect(problems).toEqual([
+            'GET /api/v1/admin/widgets says "organisation": write "organization" (the reference uses American spelling).',
+            'the schema WidgetRequest says "labelled": write "labeled" (the reference uses American spelling).',
+        ]);
+        expect(britishSpellingsIn('Cancelled at the Centre; KeyCeremonyCancelled is an identifier.')).toEqual([['Cancelled', 'canceled'], ['Centre', 'center']]);
+        for (const [british, american] of Object.entries(BRITISH_SPELLINGS)) {
+            expect(britishSpellingsIn(american as string), `${british} -> ${american}`).toEqual([]);
+        }
     });
 
     it('keeps the checked-in map and the hand-kept list readable as JSON', () => {

@@ -141,10 +141,14 @@ describe('the tracks of a whole table', () => {
  * column. Every column has a width of its own, the table packs left, wide columns may grow a
  * little, and the spare width is left after the last column. A flexible column takes only what
  * the others leave, and in a narrow place that is nothing: four tables once showed a subject of
- * five characters for it.
+ * five characters for it. The one exception is Post-Quantum Readiness, whose tables span cards of
+ * one width: there each table's main column takes the room past the others, and its least width
+ * is the width it had as a fixed column, so it is never narrower than it was.
  */
-describe('no table in the consoles has a flexible column', () => {
-    it('no column is declared with flex: true', () => {
+describe('no table in the consoles has a flexible column, but Post-Quantum Readiness\'s main columns', () => {
+    it('no column is declared with flex: true elsewhere, and there each declares a least width of its own', () => {
+        const pq = readFileSync(fileURLToPath(new URL('../../../../modularca.adminui/src/pages/PostQuantumReadiness.tsx', import.meta.url)), 'utf8');
+        for (const line of pq.split('\n').filter((l) => /\bflex: true\b/.test(l))) expect(Number(line.match(/minWidth: (\d+)/)?.[1] ?? 0), line).toBeGreaterThanOrEqual(200);
         const root = fileURLToPath(new URL('../../../../', import.meta.url));
         const declaring: string[] = [];
         const walk = (dir: string) => {
@@ -158,7 +162,7 @@ describe('no table in the consoles has a flexible column', () => {
         };
         for (const tree of ['modularca.adminui/src', 'modularca.publicui/src', 'modularca.setupui/src', 'modularca.docsui/src'])
             walk(`${root}${tree}`.replace(/\\/g, '/'));
-        expect(declaring).toEqual([]);
+        expect(declaring).toEqual(['modularca.adminui/src/pages/PostQuantumReadiness.tsx']);
     });
 
     it('a table of fixed columns packs left: each keeps at least its default and the spacer takes the rest', () => {

@@ -12,6 +12,7 @@ import { DataTable, type DataTableColumn } from '@shared/components/DataTable';
 import { Capabilities } from '@shared/generated';
 import { StatusBadge, Tag } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
+import { PUBLIC_ADDRESS_UNAVAILABLE, publicCaAddressServed } from './disableWarnings';
 import { CopyValue } from '../components/CopyValue';
 import { COMPOSITE_EXPERIMENTAL_LABEL, algorithmDisplay, isCompositeMlDsa } from '@shared/compositeMlDsa';
 import { DetailPage, DetailSection } from '../components/DetailPage';
@@ -240,7 +241,14 @@ const CaDetail: React.FC = () => {
                     <>
                         <DetailField label="CDP" value={`${ca.serviceUrls.publicBaseUrl}/crl/${ca.label || ca.certificate?.serialNumber || ''}`} mono />
                         <DetailField label="OCSP" value={`${ca.serviceUrls.publicBaseUrl}/ocsp`} mono />
-                        <DetailField label="CA Issuer" value={`${ca.serviceUrls.publicBaseUrl}/ca/${ca.label || ca.certificate?.serialNumber || ''}`} mono />
+                        {publicCaAddressServed(ca)
+                            ? <DetailField label="CA Issuer" value={`${ca.serviceUrls.publicBaseUrl}/ca/${ca.label || ca.certificate?.serialNumber || ''}`} mono />
+                            : <DetailField label="CA Issuer" value={
+                                <span>
+                                    <span className="data-mono break-all">{`${ca.serviceUrls.publicBaseUrl}/ca/${ca.label || ca.certificate?.serialNumber || ''}`}</span>
+                                    {' '}<span className="text-xs text-warn" title={PUBLIC_ADDRESS_UNAVAILABLE}>unavailable while disabled</span>
+                                </span>
+                            } />}
                     </>
                 )}
             </DetailSection>

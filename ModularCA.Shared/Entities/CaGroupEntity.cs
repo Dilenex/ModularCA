@@ -69,7 +69,7 @@ public class CaGroupEntity
     /// <summary>Maximum certificates that can be issued through this group's CA. 0 = unlimited.</summary>
     public int MaxCertificates { get; set; } = 0;
 
-    /// <summary>Maximum pending CSRs allowed. 0 = unlimited.</summary>
+    /// <summary>A limit on pending certificate requests, stored and shown but not enforced: nothing refuses a request over it. 0 = none.</summary>
     public int MaxPendingRequests { get; set; } = 0;
 
     /// <summary>Timestamp when this group was created.</summary>

@@ -54,6 +54,17 @@ public class AcmeAccountRateLimiter(IDistributedCache? cache = null) : IAcmeAcco
     public Task<TimeSpan?> FailedValidationRetryAfterAsync(Guid accountId)
         => RetryAfterAsync($"acme-acct:{accountId}:failed-validation", FailedValidationLimit.max, FailedValidationLimit.window);
 
+    /// <inheritdoc />
+    public Task<TimeSpan?> NewOrderRetryAfterAsync(Guid accountId)
+        => RetryAfterAsync($"acme-acct:{accountId}:new-order", NewOrderLimit.max, NewOrderLimit.window);
+
+    /// <inheritdoc />
+    public Task<TimeSpan?> FinalizeRetryAfterAsync(Guid accountId)
+        => RetryAfterAsync($"acme-acct:{accountId}:finalize", FinalizeLimit.max, FinalizeLimit.window);
+
+    /// <summary>The window the new-order and finalize budgets are counted over, for a Retry-After the limiter cannot place.</summary>
+    public static TimeSpan Window => NewOrderLimit.window;
+
     /// <summary>
     /// Null while bucket <paramref name="key"/> holds fewer than <paramref name="max"/> entries
     /// inside <paramref name="window"/>; otherwise the time until the oldest of them leaves the

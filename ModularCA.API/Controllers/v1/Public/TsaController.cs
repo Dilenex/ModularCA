@@ -7,8 +7,7 @@ using ModularCA.API.Startup;
 namespace ModularCA.API.Controllers.v1.Public;
 
 /// <summary>
-/// RFC 3161 Time-Stamp Authority endpoint.
-/// Accepts DER-encoded TimeStampRequest and returns DER-encoded TimeStampResponse.
+/// The timestamp service (RFC 3161): signs a timestamp token over a hash the caller sends.
 /// </summary>
 [ApiController]
 [Route("api/v1/public/tsa")]
@@ -18,13 +17,29 @@ namespace ModularCA.API.Controllers.v1.Public;
 public class TsaController(ITimestampService timestampService) : ControllerBase
 {
     /// <summary>
-    /// Answers a DER RFC 3161 TimeStampReq (<c>application/timestamp-query</c>, at most 16 KB) with a
-    /// DER TimeStampResp signed by the TSA certificate of the CA named by <paramref name="caLabel"/>,
-    /// or of the default CA when it is omitted. Open to anonymous callers. An empty body is 400; a
-    /// request the TSA cannot serve gets a TimeStampResp with status rejection rather than an HTTP
-    /// error.
+    /// Answers an RFC 3161 timestamp request with a timestamp token signed by a CA's timestamp
+    /// certificate.
     /// </summary>
-    /// <param name="caLabel">Label of the CA whose TSA signs; null for the default CA.</param>
+    /// <remarks>
+    /// <para>
+    /// No sign-in, over plain HTTP as well as HTTPS. The body is a DER timestamp request
+    /// (<c>application/timestamp-query</c>, at most 16 KB); an empty body is answered 400, and
+    /// another content type 415. The
+    /// answer is a DER timestamp response, <c>application/timestamp-reply</c>. With a CA label in
+    /// the path that CA's timestamp service answers, if the CA is enabled; without one the
+    /// default CA's, and with no CA marked default the request is rejected.
+    /// </para>
+    /// <para>
+    /// The token names the instance's TSA policy (Policy OID under Time-Stamp Authority on the
+    /// Settings page, by default <c>1.3.6.1.4.1.66874.1.5.1</c>). A request the service cannot serve gets a response with
+    /// status rejection, not an HTTP error: failInfo <c>badAlg</c> when the message imprint is not
+    /// SHA-256, SHA-384 or SHA-512; <c>unacceptedPolicy</c> when the request names another policy;
+    /// <c>systemFailure</c> for a request that cannot be decoded, a CA with no usable timestamp
+    /// certificate, and a CA whose timestamp key is Ed448, which cannot sign a timestamp token on
+    /// this server (use a CA with an RSA, ECDSA or Ed25519 key). In DR mode the route answers 503.
+    /// </para>
+    /// </remarks>
+    /// <param name="caLabel">The label of the CA whose timestamp service answers; omitted for the default CA.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
     [HttpPost]
     [Consumes("application/timestamp-query")]
@@ -48,11 +63,16 @@ public class TsaController(ITimestampService timestampService) : ControllerBase
     }
 
     /// <summary>
-    /// POST /tsa and /tsa/{caLabel}: the root-level alias, moved here from the distribution
-    /// short-URL controller because timestamping is a signing protocol of the enrollment role.
-    /// Accepts any content type, as the alias always has. The 16 KB cap protects the
-    /// unauthenticated endpoint from memory-pressure DoS via oversized requests.
+    /// Answers a timestamp request at the short address.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The short form of <c>POST /api/v1/public/tsa</c> and <c>POST /api/v1/public/tsa/{caLabel}</c>,
+    /// answered the same way, with a body of at most 16 KB. Unlike the long form it reads any
+    /// content type, and an empty body is answered with a rejection response rather than 400.
+    /// </para>
+    /// </remarks>
+    /// <param name="caLabel">The label of the CA whose timestamp service answers; omitted for the default CA.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
     [HttpPost("/tsa")]
     [HttpPost("/tsa/{caLabel}")]

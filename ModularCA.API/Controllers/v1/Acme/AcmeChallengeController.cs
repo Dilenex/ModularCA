@@ -52,6 +52,7 @@ public class AcmeChallengeController(
     // Reads only (POST-as-GET): answered in every mode.
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("authz/{id:guid}")]
+    [AcmeServedOutOfService]
     public async Task<IActionResult> GetAuthorization(Guid id)
     {
         var jws = HttpContext.Items["AcmeJws"] as AcmeJwsPayload
@@ -72,13 +73,11 @@ public class AcmeChallengeController(
     /// <summary>
     /// Respond to a challenge (RFC 8555 §7.5.1). Verifies account ownership.
     /// Client POSTs an empty JSON object {} to indicate readiness.
-    /// Audit findings #23: maps service-layer <see cref="InvalidOperationException"/>
-    /// messages (auth state mismatch, thumbprint mismatch, internal lookups) to a fixed
-    /// RFC 7807 detail string so anonymous ACME clients cannot use the response as an
-    /// internal-state oracle. Underlying messages are logged at warn level, and written as an
-    /// unsuccessful <c>ChallengeRefused</c> row on the ACME tab, which only reached the log file.
+    /// A refusal is answered with a fixed RFC 7807 detail, not the server's own reason, which is
+    /// logged and written as an unsuccessful <c>ChallengeRefused</c> row on the ACME audit tab.
     /// An account that has spent its failed-validation budget is answered 429 <c>rateLimited</c>
-    /// with <c>Retry-After</c> (RFC 8555 §6.6), and the challenge stays pending.
+    /// with <c>Retry-After</c> (RFC 8555 §6.6), and the challenge stays pending. At a CA that is
+    /// disabled, or in a disabled space, it is refused with 403 <c>unauthorized</c> saying the CA is not issuing.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("challenge/{id:guid}")]

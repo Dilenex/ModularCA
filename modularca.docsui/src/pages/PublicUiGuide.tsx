@@ -1,18 +1,36 @@
+import { Link } from 'react-router-dom';
+import { proseLinkClass } from '../components/DocBlocks';
+
+/** Where a section's hand-kept endpoint list used to be: the API reference page that holds those calls. */
+function ApiPointer() {
+    return (
+        <p className="text-sm text-ink-muted">
+            The calls behind this page are on the <Link to="/api/public" className={proseLinkClass}>Public</Link> page
+            of the API Reference.
+        </p>
+    );
+}
+
 export default function PublicUiGuide() {
     return (
         <div className="max-w-4xl mx-auto">
             <h1 className="text-2xl font-semibold text-ink mb-4">
-                Public UI Guide
+                Public Pages Guide
             </h1>
             <p className="text-lg text-ink-muted leading-relaxed mb-8">
-                The Public UI is served at <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/public</code> and
+                The public pages are served at <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/public</code> and
                 gives anyone, without signing in, what a relying party needs to trust and check certificates:
                 the CA certificates, the CRLs, and the addresses clients check revocation at. It says nothing
                 else about the instance. The top navigation bar has 3 items: Home, CA Certificates, and CRL
                 Downloads. The header also has a dark mode toggle and a Sign in link to the self-service
-                portal (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/user/</code>), and stays at
+                side of the console (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/user/</code>), and stays at
                 the top of the screen while the page scrolls. On a small screen the navigation is behind a
-                menu button. Each browser tab is titled with the page heading.
+                menu button. Each browser tab is titled with the page heading followed by whose CA this is
+                (see the landing page below); the landing page&apos;s tab carries that name alone.
+            </p>
+            <p className="text-ink leading-relaxed mb-8">
+                This is the address to give relying parties: the people and systems that must trust and check
+                the certificates the instance issues. Nothing on these pages needs a sign-in.
             </p>
 
             {/* Landing */}
@@ -60,10 +78,7 @@ export default function PublicUiGuide() {
                     <li>Download a CA certificate in PEM or DER format</li>
                     <li>Windows, iPhone, iPad and Android install the DER file; most Linux tools and servers expect PEM</li>
                 </ul>
-                <div className="bg-sunken rounded p-4 data-mono">
-                    GET /api/v1/public/ca<br />
-                    GET /api/v1/public/ca/&#123;serial&#125;
-                </div>
+                <ApiPointer />
             </section>
 
             {/* CRL Downloads */}
@@ -82,10 +97,7 @@ export default function PublicUiGuide() {
                     <li>Download the full CRL, or the delta CRL where the CA has a current one</li>
                     <li>The CRL distribution point the CA writes into its certificates, and its OCSP responder where it answers OCSP, each with Copy</li>
                 </ul>
-                <div className="bg-sunken rounded p-4 data-mono">
-                    GET /api/v1/public/crl/&#123;serial&#125;<br />
-                    GET /api/v1/public/crl/&#123;serial&#125;/delta
-                </div>
+                <ApiPointer />
             </section>
 
             {/* What the anonymous endpoints say */}
@@ -97,12 +109,9 @@ export default function PublicUiGuide() {
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>The instance information: the public domain, the HTTPS base URL, and the source code link and license</li>
-                    <li>The CA list: names, serial, subject, issuer, validity, algorithms, SHA-256 fingerprint, the number and dates of the current CRL, whether it is past due, whether a current delta CRL exists, and the CDP, OCSP and CA issuer URLs that every issued certificate carries</li>
+                    <li>The CA list: names, serial, subject, issuer, validity, algorithms, SHA-256 fingerprint, the number and dates of the current CRL, whether it is past due, whether a current delta CRL exists, and the CDP, OCSP and CA issuer URLs that every issued certificate carries. A disabled CA, or a CA in a disabled space, is not listed and its certificate downloads answer 503 until it is enabled again: &quot;A disabled CA stops issuing, but continues responding and revoking through the protocols it has enabled.&quot; Its CRLs stay available, and it answers OCSP while its OCSP is on</li>
                 </ul>
-                <div className="bg-sunken rounded p-4 data-mono">
-                    GET /api/v1/public/info<br />
-                    GET /api/v1/public/ca
-                </div>
+                <ApiPointer />
             </section>
         </div>
     );

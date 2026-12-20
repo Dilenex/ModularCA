@@ -372,30 +372,25 @@ public sealed class PublicDisclosureEndpointTests
     }
 
     [Fact]
-    public async Task The_anonymous_ca_list_says_nothing_of_the_crl_of_a_ca_whose_crl_download_is_off()
+    public async Task The_anonymous_ca_list_ignores_a_stale_per_ca_crl_row()
     {
         using var db = InMemoryDbContextFactory.Create();
         var now = DateTime.UtcNow;
         var (served, _) = SeedCa(db, "Served", "served", space: null, acme: null);
-        var (offByCa, _) = SeedCa(db, "Off By Ca", "off-by-ca", space: null, acme: null);
-        var (offByCert, _) = SeedCa(db, "Off By Cert", "off-by-cert", space: null, acme: null);
-        var (certWins, _) = SeedCa(db, "Cert Row Wins", "cert-row-wins", space: null, acme: null);
-        foreach (var ca in new[] { served, offByCa, offByCert, certWins })
+        var (staleRow, _) = SeedCa(db, "Stale Row", "stale-row", space: null, acme: null);
+        foreach (var ca in new[] { served, staleRow })
         {
             SeedCrls(db, ca, 20, now.AddMinutes(-10), now.AddHours(1), deltaNextUpdate: now.AddMinutes(20));
             db.CrlConfigurations.First(c => c.CaCertificateId == ca.CertificateId && !c.IsDelta).UpdateInterval = "*/30 * * * *";
             db.Crls.First(c => c.Task!.CaCertificateId == ca.CertificateId && !c.IsDelta && c.CrlNumber == 20).RawData = SignedCrl(3);
         }
-        // The download's rule: a CRL row under the certificate's id wins over one under the CA's.
-        db.CaProtocolConfigs.Add(new CaProtocolConfigEntity { CaId = offByCa.Id, Protocol = "CRL", IsEnabled = false });
-        db.CaProtocolConfigs.Add(new CaProtocolConfigEntity { CaId = offByCert.CertificateId!.Value, Protocol = "CRL", IsEnabled = false });
-        db.CaProtocolConfigs.Add(new CaProtocolConfigEntity { CaId = certWins.Id, Protocol = "CRL", IsEnabled = false });
-        db.CaProtocolConfigs.Add(new CaProtocolConfigEntity { CaId = certWins.CertificateId!.Value, Protocol = "CRL", IsEnabled = true });
+        // No console page or API call sets this row any more, and nothing reads it.
+        db.CaProtocolConfigs.Add(new CaProtocolConfigEntity { CaId = staleRow.Id, Protocol = "CRL", IsEnabled = false });
         db.SaveChanges();
 
         var list = await PublicCaListAsync(db);
 
-        foreach (var name in new[] { "Served", "Cert Row Wins" })
+        foreach (var name in new[] { "Served", "Stale Row" })
         {
             var on = Row(list, name);
             Assert.Equal(20, on.GetProperty("crlNumber").GetInt64());
@@ -403,14 +398,23 @@ public sealed class PublicDisclosureEndpointTests
             Assert.Equal(30, on.GetProperty("crlIntervalMinutes").GetInt32());
             Assert.True(on.GetProperty("deltaCrlAvailable").GetBoolean());
         }
-        foreach (var name in new[] { "Off By Ca", "Off By Cert" })
-        {
-            var off = Row(list, name);
-            foreach (var field in new[] { "crlNumber", "crlEntryCount", "crlIntervalMinutes", "crlThisUpdate", "crlNextUpdate", "lastCrlGenerated" })
-                Assert.True(off.GetProperty(field).ValueKind == JsonValueKind.Null, $"{name} gave {field}");
-            Assert.False(off.GetProperty("crlStale").GetBoolean());
-            Assert.False(off.GetProperty("deltaCrlAvailable").GetBoolean());
-        }
+    }
+
+    [Fact]
+    public async Task The_anonymous_ca_list_leaves_out_a_ca_in_a_disabled_space()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var off = new SpaceEntity { Id = Guid.NewGuid(), Name = "Off", Slug = "off", IsEnabled = false };
+        var on = new SpaceEntity { Id = Guid.NewGuid(), Name = "On", Slug = "on", IsEnabled = true };
+        db.Spaces.AddRange(off, on);
+        db.SaveChanges();
+        SeedCa(db, "In Off Space", "in-off", space: off.Id, acme: null);
+        SeedCa(db, "In On Space", "in-on", space: on.Id, acme: null);
+        SeedCa(db, "Instance", "instance", space: null, acme: null);
+
+        var names = (await PublicCaListAsync(db)).EnumerateArray().Select(r => r.GetProperty("name").GetString()!).Order(StringComparer.Ordinal).ToArray();
+
+        Assert.Equal(["In On Space", "Instance"], names);
     }
 
     // ---- /api/v1/user/acme -----------------------------------------------------------------

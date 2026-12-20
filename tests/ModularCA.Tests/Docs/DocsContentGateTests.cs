@@ -355,6 +355,67 @@ public sealed class DocsContentGateTests : IDisposable
         Assert.True((await Send($"/docs/content/{file}", Ticket(DocsAudiences.Administrator, DocsAudiences.Requester))).Passed);
     }
 
+    /// <summary>Every content unit of the catalog, the guide parts and the Quick Starts included.</summary>
+    public static TheoryData<string> CatalogUnits()
+    {
+        var data = new TheoryData<string>();
+        foreach (var unit in ApiReferenceTests.ContentUnitAudiences().Keys.Order(StringComparer.Ordinal))
+            data.Add(unit);
+        return data;
+    }
+
+    /// <summary>
+    /// Each content unit, with the audiences the catalog gives it (and the build writes into the
+    /// manifest): a ticket holding one of them opens its file, and a ticket holding only the other
+    /// audiences is refused. This covers a unit the day it is added to the catalog, such as the parts
+    /// of the Management Console guide, which keep an auditor from the operators' and administrators'
+    /// sections and an operator from the auditors' and administrators'.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(CatalogUnits))]
+    public async Task A_content_unit_opens_to_its_audiences_and_to_no_other(string unit)
+    {
+        var audiences = ApiReferenceTests.ContentUnitAudiences()[unit];
+        Assert.NotEmpty(audiences);
+        Assert.All(audiences, a => Assert.True(DocsAudiences.IsKnown(a), $"{unit}: {a}"));
+        var file = $"{unit}-ABCD1234.js";
+        File.WriteAllText(_manifestPath, System.Text.Json.JsonSerializer.Serialize(new
+        {
+            version = 1,
+            files = new Dictionary<string, object> { [file] = new { id = unit, audiences } },
+        }));
+
+        foreach (var audience in audiences)
+            Assert.True((await Send($"/docs/content/{file}", Ticket(audience))).Passed, $"{unit} for {audience}");
+
+        var others = DocsAudiences.All.Except(audiences, StringComparer.Ordinal).ToArray();
+        if (others.Length > 0)
+        {
+            var refused = await Send($"/docs/content/{file}", Ticket(others));
+            Assert.False(refused.Passed, $"{unit} for {string.Join(",", others)}");
+            Assert.Equal(StatusCodes.Status403Forbidden, refused.Status);
+        }
+    }
+
+    /// <summary>
+    /// The Management Console guide's parts have the audiences of the console pages they describe:
+    /// the general part every console reader, the operators', auditors' and administrators' parts
+    /// those readers (and administrators), and none a requester alone.
+    /// </summary>
+    [Fact]
+    public void The_console_guide_parts_have_the_audiences_of_their_pages()
+    {
+        var units = ApiReferenceTests.ContentUnitAudiences();
+        string[] Of(string unit) => [.. units[unit].Order(StringComparer.Ordinal)];
+        Assert.Equal([DocsAudiences.Administrator, DocsAudiences.Auditor, DocsAudiences.Operator], Of("ui-console"));
+        Assert.Equal([DocsAudiences.Administrator, DocsAudiences.Operator], Of("ui-console-operators"));
+        Assert.Equal([DocsAudiences.Administrator, DocsAudiences.Auditor], Of("ui-console-auditors"));
+        Assert.Equal([DocsAudiences.Administrator], Of("ui-console-administrators"));
+        Assert.Equal([DocsAudiences.Administrator], Of("quick-start"));
+        Assert.Equal([DocsAudiences.Administrator, DocsAudiences.Operator], Of("quick-start-operator"));
+        Assert.Equal([DocsAudiences.Administrator], Of("whats-new"));
+    }
+
     [Fact]
     public async Task An_expired_ticket_is_refused()
     {

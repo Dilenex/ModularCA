@@ -38,7 +38,7 @@ public class AccountBadgesController(
     /// <summary>
     /// The refusal of an edit that widens the session making it without step-up MFA, or null
     /// when the edit does not widen it or the step-up token (<c>X-MFA-Token</c>, operation
-    /// <see cref="StepUpOps.SwitchBadge"/>) is valid. The worn badge is read live on every
+    /// <c>switch-badge</c>) is valid. The worn badge is read live on every
     /// request, so without this a stolen access token wearing a narrow badge could edit or
     /// delete that badge and undo its own narrowing.
     /// </summary>
@@ -60,7 +60,7 @@ public class AccountBadgesController(
             return null;
         return StatusCode(403, new
         {
-            error = "This change widens what this session may do and needs MFA re-verification. Call /api/v1/auth/mfa/verify-stepup first.",
+            error = "This change widens what this session may do and needs MFA re-verification. " + ModularCA.API.Filters.StepUpRefusal.Instruction,
             requiresStepUp = true,
             operation = StepUpOps.SwitchBadge,
         });

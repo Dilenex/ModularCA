@@ -257,7 +257,19 @@ public static class AuditActionType
     public const string ProtocolCleanupCompleted = "ProtocolCleanupCompleted";
     /// <summary>A periodic SSH login name sweep revoked at least one certificate; the details count them per reason.</summary>
     public const string SshLoginNameSweepCompleted = "SshLoginNameSweepCompleted";
-    public const string ExpiredCertificatesRevoked = "ExpiredCertificatesRevoked";
+    /// <summary>
+    /// The expired-certificate count found certificates past their end that are not revoked; the
+    /// details give the count. It revokes nothing. Rows recorded before 0.5.0 carry
+    /// <see cref="RetiredExpiredCertificatesRevoked"/>; an audit search for either name finds both.
+    /// </summary>
+    public const string ExpiredCertificatesCounted = "ExpiredCertificatesCounted";
+    /// <summary>
+    /// Retired in 0.5.0: the name <see cref="ExpiredCertificatesCounted"/> had until then, though
+    /// the job never revoked anything. Recorded rows keep it, because the action name is part of
+    /// each record's hash. It is never written; it stays in <see cref="All"/> so older records can be
+    /// filtered for, and <see cref="Synonyms"/> pairs it with the current name.
+    /// </summary>
+    public const string RetiredExpiredCertificatesRevoked = "ExpiredCertificatesRevoked";
     // Emitted by SchedulerService.RunJobAsync when a scheduled
     // job's outer catch fires. Distinct from the individual job's own audit event
     // (e.g. CrlExported) so SIEM can alert on "scheduler dispatch crashed" without
@@ -686,6 +698,7 @@ public static class AuditActionType
         [SpaceDisabled] = TenantDisabled,
         [SpacePolicyChangeApplied] = TenantPolicyChangeApplied,
         [KeyCeremonyCanceled] = RetiredKeyCeremonyCancelled,
+        [ExpiredCertificatesCounted] = RetiredExpiredCertificatesRevoked,
     };
 
     /// <summary>
@@ -715,8 +728,9 @@ public static class AuditActionType
     /// The action types an audit search for <paramref name="actionType"/> matches: the type itself,
     /// plus the retired name recorded rows carry for the same action, or the current name when
     /// <paramref name="actionType"/> is the retired one. That pairs each space event with the
-    /// name it had before 0.4.0, and <see cref="KeyCeremonyCanceled"/> with
-    /// <see cref="RetiredKeyCeremonyCancelled"/>.
+    /// name it had before 0.4.0, <see cref="KeyCeremonyCanceled"/> with
+    /// <see cref="RetiredKeyCeremonyCancelled"/>, and <see cref="ExpiredCertificatesCounted"/> with
+    /// <see cref="RetiredExpiredCertificatesRevoked"/>.
     /// </summary>
     public static IReadOnlyList<string> Synonyms(string actionType)
     {

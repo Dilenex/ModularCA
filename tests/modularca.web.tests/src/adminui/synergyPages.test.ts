@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { cardBlock, cardCenterOffset, cardSteps, placeCardLayout, planCardLayout, tablePageCards, type CardPlan, type CardSpec } from '@shared/cardLayout';
 import {
-    ATTENTION_FOOTER_PX, ATTENTION_ROW_PX, CARD_HEADER_PX, DASHBOARD_ASKS, LIST_ROW_PX, RESERVED_ROWS, TILE_IDS, dashboardCards, reservedBodyPx,
+    ATTENTION_FOOTER_PX, ATTENTION_ROW_PX, CARD_FRAME_PX, CARD_HEADER_PX, DASHBOARD_ASKS, LIST_ROW_PX, RESERVED_ROWS, TILE_IDS, dashboardCards, reservedBodyPx,
 } from '@adminui/pages/dashboardLayout';
 import { SSH_TABLE_ASK, X509_TABLE_ASK, certificatesBlockSets, sshCards, x509Cards } from '@adminui/pages/certificatesLayout';
 import { HEALTH_ASKS, systemHealthCards } from '@adminui/pages/systemHealthLayout';
@@ -41,12 +41,12 @@ describe('the Dashboard', () => {
         expect(all.filter((c) => c.static === 'top').map((c) => c.id)).toEqual(['offer', 'start', 'outgrown', 'administrators', 'health']);
         expect(all.filter((c) => c.id.startsWith('tile-')).every((c) => c.ask === DASHBOARD_ASKS.tile && c.ask <= 330 && c.height === all[5].height)).toBe(true);
         expect(all.filter((c) => !c.static && !c.id.startsWith('tile-')).map((c) => [c.id, c.ask, c.rows])).toEqual([
-            ['attention', 560, 4], ['activity', 560, 8], ['cas', 440, 5], ['certificates', 440, 5], ['requests', 480, 5],
+            ['attention', 560, 4], ['activity', 560, 8], ['cas', 440, 3], ['certificates', 440, 3], ['requests', 480, 4],
         ]);
         expect(reservedBodyPx('activity')).toBe(8 * LIST_ROW_PX);
         expect(reservedBodyPx('attention')).toBe(4 * ATTENTION_ROW_PX + ATTENTION_FOOTER_PX);
-        expect(all.find((c) => c.id === 'activity')!.height).toBe(CARD_HEADER_PX + 8 * LIST_ROW_PX);
-        expect(RESERVED_ROWS).toEqual({ activity: 8, attention: 4, cas: 5, certificates: 5, requests: 5 });
+        expect(all.find((c) => c.id === 'activity')!.height).toBe(CARD_FRAME_PX + CARD_HEADER_PX + 8 * LIST_ROW_PX);
+        expect(RESERVED_ROWS).toEqual({ activity: 8, attention: 4, cas: 3, certificates: 3, requests: 4 });
     });
 
     it('at 752: the tiles two across, then each list card full width, tallest first', () => {
@@ -61,12 +61,12 @@ describe('the Dashboard', () => {
         checkAsks(cards, p);
     });
 
-    it('at 1296: six tiles left of Recent Activity, the seventh under them, CA Overview left and Needs attention and Recent Certificates right', () => {
+    it('at 1296: six tiles left of Recent Activity, the seventh under them, CA Overview and Recent Certificates left and Needs attention right', () => {
         const C = 1296;
         const p = plan(cards, C);
         expect(shape(p)).toEqual([
             'top: health',
-            'mixed: tile-expiring+tile-expired, tile-pending+tile-total, tile-active+tile-revoked, tile-groups, cas | activity, attention, certificates',
+            'mixed: tile-expiring+tile-expired, tile-pending+tile-total, tile-active+tile-revoked, tile-groups, cas, certificates | activity, attention',
         ]);
         const S = cardSteps(C);
         expect(widthOf(p, 'tile-groups')).toBe(S.quarter);
@@ -101,10 +101,12 @@ describe('the Dashboard', () => {
         expect(shape(p)[2]).toBe('mixed: activity | attention | cas, certificates');
         expect(widthOf(p, 'activity')).toBeCloseTo(cardSteps(2288).third, 6);
         checkAsks(cards, p);
-        // With the reserved heights the third column (546) ends 149 px past Recent Activity (397) and 240 past Needs
-        // attention (306); their allowances (30% of their height: 119 and 92) do not cover that, so they are not squared off.
+        // With the reserved heights Recent Activity (399) is the longest column; Needs attention (308) ends 91 px short,
+        // within its allowance (30% of its height, 92), and the third column (374) 25 px short: all three end together.
         const placed = placeCardLayout(p, Object.fromEntries(cards.map((c) => [c.id, c.height])));
         expect(placed.cards.find((c) => c.id === 'activity')!.height).toBeUndefined();
+        const ends = placed.sections[2].columns.map((col) => { const last = col.lines[col.lines.length - 1]; return last.y + last.height; });
+        expect(Math.max(...ends) - Math.min(...ends)).toBeLessThan(0.01);
     });
 
     it('keeps the listed order of its cards in one column on a phone', () => {

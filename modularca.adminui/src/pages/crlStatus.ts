@@ -78,12 +78,11 @@ const late = (row: CaCrlRow, now: Date) => !!row.nextRunUtc && now.getTime() - n
 const expired = (row: CaCrlRow, now: Date) => !!row.nextUpdate && new Date(row.nextUpdate).getTime() <= now.getTime();
 
 /**
- * Whether System Health looks after this row's CRL. Not for a CA whose CRL protocol is switched
- * off, or one whose certificate has expired: nothing it issued is still valid. A disabled CA counts:
- * what it issued is still relied on. A retired key never has a row: its last CRL is final.
+ * Whether System Health looks after this row's CRL. Not for a CA whose certificate has expired:
+ * nothing it issued is still valid. A disabled CA counts: what it issued is still relied on. A
+ * retired key never has a row: its last CRL is final.
  */
 export function crlWatched(row: CaCrlRow, now: Date = new Date()): boolean {
-    if (row.crlServed === false) return false;
     return !row.caCertificateNotAfter || new Date(row.caCertificateNotAfter).getTime() > now.getTime();
 }
 

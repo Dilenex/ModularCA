@@ -1,6 +1,7 @@
 # ModularCA — Linux x64 distribution
 
-Self-contained `linux-x64` build. No .NET runtime is required on the target.
+Self-contained `linux-x64` build. No .NET runtime is required on the target. For the Windows
+zip, see `packaging/README-WINDOWS.md` in the source repository.
 
     sudo ./install.sh
 
@@ -10,10 +11,12 @@ Self-contained `linux-x64` build. No .NET runtime is required on the target.
 |---|---|
 | `ModularCA.API` | The service. Native ELF apphost; the systemd unit runs it directly. |
 | `ModularCA.Keystore.Unlocker` | Break-glass keystore CLI. Separate binary on purpose — it exists for when the service will not start, so it must not depend on the service's hosting or configuration. |
-| `wwwroot/` | The five built SPAs: admin, user, public, setup, docs. |
+| `modularca-migrate` | Copies a ModularCA 0.3.0 MariaDB database into a new PostgreSQL one, once. `install.sh` links it onto the PATH as `/usr/local/bin/modularca-migrate`. |
+| `wwwroot/` | The four built apps: the console (`/admin` and `/user`), the public pages, the setup wizard and the documentation. |
+| `README-DEPLOY.md` | This guide. It stays in the extracted archive: `install.sh` does not copy it into `/opt/modularca`. |
 | `password-blocklist/bundled-blocklist.txt` | The password blocklist shipped with the product: a starter list of the most common passwords, checked when the password policy has "Check the bundled blocklist" on. A program file: installed root-owned into `/opt/modularca` and replaced by every upgrade. See "The password blocklist". |
 | `config/*.example` | Templates. `install.sh` copies them in only on a first install and never over a real config. |
-| `deploy/` | systemd units, per-role unit drop-ins (`dropins/`), plus nginx and nftables templates. `install.sh` installs the units in `/etc/systemd/system/` (`modularca-signer.service` is not enabled; `modularca-update.path` is, unless you turned it off); the rest are examples to apply by hand from the extracted archive. |
+| `deploy/` | systemd units, per-role unit drop-ins (`dropins/`), plus nginx and nftables templates. `install.sh` installs the units in `/etc/systemd/system/` (`modularca-signer.service` is not enabled; `modularca-update.path` is, unless you turned it off); the rest are examples to apply by hand from the extracted archive. `nginx-modularca.conf` passes TLS through to one process and sends the PROXY protocol, which the node must be set to read first (its header says how, and "Behind a passthrough proxy: the PROXY protocol"); without it the node sees every client as `127.0.0.1`, which the internal-only IP access rules admit. `nginx-modularca-split.conf` routes by path for the three-process layout ("Three processes", step 3). |
 | `share/sql/adopt-ownership.sql` | The one-time schema-ownership repair for installs made before 0.4.0, run as the PostgreSQL superuser. `install.sh` installs it root-owned to `/usr/share/modularca/sql/`, never into `/opt/modularca`. |
 | `VERSION` | The version of this build. `install.sh` installs it root-owned as `/opt/modularca/VERSION`; the update helper compares a new package's version with it. |
 | `share/update/modularca-apply-update.sh` | The host update helper, which installs a signed package: the one the console staged, or one you name. `install.sh` installs it root-owned to `/usr/local/sbin/`, with its units `deploy/modularca-update.path` and `deploy/modularca-update.service`; see "Upgrading from the console". |
@@ -61,8 +64,9 @@ flags. `install.sh` sets them explicitly (the `.deb`'s `postinst` sets the same)
 If you point `Backup.OutputPath`, `AuditRetention.ArchivePath` or
 `Logging.FilePath` at a directory outside these five, create it owned by `modularca` and add it to
 `ReadWritePaths=` in a drop-in (`/etc/systemd/system/modularca.service.d/paths.conf`). Where the
-unit in place does not list `updates/`, as on a host upgraded from a build before 0.4.7-dev.1.5,
-`install.sh` adds the drop-in `10-modularca-updates.conf` for it itself. `install.sh`
+unit in place does not list `updates/`, as on a host upgraded from 0.4.5 or earlier with a unit
+it kept, `install.sh` adds the drop-in `10-modularca-updates.conf` for it itself ("The systemd
+unit a tarball upgrade keeps", below). `install.sh`
 warns about any top-level entry in `/opt/modularca` that `modularca` owns and the build does not
 ship, and leaves it as it is. The command-line `--backup` writes its archive to `Backup.OutputPath`
 (`backups/` by default), as the console and the scheduler do; a path given on the command line
@@ -79,7 +83,7 @@ non-executable apphost and world-readable secrets. Use the installer.
 A release carries `SHA256SUMS`, the SHA-256 of each archive, and `SHA256SUMS.sig`, a signature
 over that list made with the ModularCA release key. The key is ML-DSA-65. Its public half is
 `packaging/release-signing/modularca-release-2026.pub.pem` in the source repository and is built
-into every binary from 0.4.7. The SHA-256 of its DER SubjectPublicKeyInfo is:
+into every binary from 0.5.0. The SHA-256 of its DER SubjectPublicKeyInfo is:
 
     265629edf89e602c55fb4e9c5d6cf6d61d0001fb409bec306204323c06079610
 
@@ -90,7 +94,7 @@ Check an archive before you extract it, in either way:
       openssl pkeyutl -verify -pubin -inkey modularca-release-2026.pub.pem -in SHA256SUMS -sigfile SHA256SUMS.sig
       sha256sum -c SHA256SUMS --ignore-missing
 
-- **With a ModularCA binary already installed** (0.4.7 or later), which needs no OpenSSL and
+- **With a ModularCA binary already installed** (0.5.0 or later), which needs no OpenSSL and
   checks the signature and the archive in one step:
 
       /opt/modularca/ModularCA.API --verify-release SHA256SUMS modularca-<version>-linux-x64.tar.gz
@@ -106,7 +110,7 @@ If the release key is ever replaced, a binary from before knows only the old one
 `--verify-release ... --public-key <pem>` checks against a key file you name, and then you vouch
 for that file.
 
-From 0.4.7, the Linux archive is also a **signed package**: it carries its own
+From 0.5.0, the Linux archive is also a **signed package**: it carries its own
 signature at its end, in a second gzip member that `tar` and `gzip` ignore, so it still opens
 with `tar -xzf`. The signature is the release key's, over the archive's length, SHA-256, version
 and platform. An installed build checks it with:
@@ -197,12 +201,11 @@ before anything is unpacked:
 - **From an unpacked archive**: `tar -xzf` it and run its `install.sh`. This checks **no
   signature**: once the archive is unpacked there is no package left to check. Verify the file
   first with `--verify-package` (or with `SHA256SUMS`, as in "Checking a download"), or use one of
-  the two ways above. A first install, and an upgrade from 0.4.6 or earlier, which has no helper
-  yet, are done this way.
+  the two ways above. A first install, and an upgrade from 0.4.5 or earlier, which has no helper
+  and no `--verify-package` yet, are done this way.
 
 Whichever way, `install.sh` does the same: it stops `modularca` and `modularca-signer` if they are
-running, then runs It stops `modularca` and `modularca-signer` if they are running, then runs
-the **new** build's `--upgrade-check` (below) as the service account against the installed
+running, then runs the **new** build's `--upgrade-check` (below) as the service account against the installed
 `config/`, before it replaces anything. If the check does not pass, it prints the check's report
 and "the upgrade would be refused; nothing was changed", starts again the units it stopped, on
 the build still installed, and exits with the check's status (3 refused, 75 a database could not
@@ -224,6 +227,90 @@ then exits 3 on the new build, and going back means reinstalling the previous ta
 
 Take a backup first — the CA private keys are the part you cannot recreate. Dump both databases
 too (`pg_dump -Fc`); the dump is how you go back if a migration cannot be completed.
+
+### The systemd unit a tarball upgrade keeps
+
+`install.sh` installs `modularca.service` and `modularca-signer.service` in
+`/etc/systemd/system/`. What it does with a unit it finds there:
+
+- **A unit it recognizes is replaced** with this release's: one that is byte for byte the packaged
+  unit, or the unit an earlier release shipped, unedited. The installer keeps the SHA-256 of every
+  unit a release has shipped and says which it found:
+  `<path> is the unit ModularCA <release> shipped, unedited; replacing it with the packaged one`.
+- **A unit you edited is left in place.** The installer says so and names the packaged copy, so
+  that you can compare the two.
+- **A drop-in fills the gaps it knows about.** Where the `modularca.service` in force does not let
+  the service write `/opt/modularca/updates` (the console's update staging) or
+  `/opt/modularca/signer/journal` (the signer's issuance journal, where one process holds the
+  keys), the installer adds a drop-in under `/etc/systemd/system/modularca.service.d/` that adds
+  the path to `ReadWritePaths=`: `10-modularca-updates.conf` and `10-modularca-journal.conf`. It
+  says `the unit in place (<unit>) does not let the service write <path>; adding <drop-in>`, and
+  removes a drop-in again once the unit lists the path itself. On a split install the journal is
+  the signer's: the node's unit gets no journal drop-in, and an edited `modularca-signer.service`
+  that cannot write `journal/` under its `--signer-dir` gets
+  `modularca-signer.service.d/10-modularca-journal.conf`.
+- **A drop-in adds the exit statuses that must not be retried.** Where the files in force do not
+  list them in `RestartPreventExitStatus=` (`3 4` for `modularca.service`, `3` for
+  `modularca-signer.service`), the installer adds `10-modularca-restart.conf` with the packaged
+  unit's list and says `the unit in place (<unit>) does not list <statuses> in
+  RestartPreventExitStatus=, so it restarts a start only an operator can fix; adding <drop-in>`.
+  The setting is a list, so the drop-in only adds to yours. Status 3 is a refusal only an operator
+  can fix (with an HSM, each restart tries its PIN again); status 4 is the same after a migration
+  was applied. The node's units before 0.4.0 list neither, those of 0.4.0 to 0.4.3 only `3`; the
+  signer's units of 0.3.x list neither. If one of your files clears the list with an empty
+  `RestartPreventExitStatus=`, that is taken as your choice: no drop-in, and a warning instead.
+- **It warns about what a drop-in should not decide for you.** A value in a drop-in would
+  override one you set in the unit later, so for these the install ends with a warning naming the
+  setting, why it matters and the line to add, and changes nothing:
+
+  | Setting | Missing from | Warning |
+  |---|---|---|
+  | `UMask=0077` | the node's and the signer's units before 0.4.3 | `<unit> sets no UMask=, so the files it creates (keys, configuration, backups, logs) can be readable by other accounts.` |
+  | `Restart=always` | the node's unit of 0.1.0-rc4 (`on-failure`) | `<unit> has Restart=<value>, not always, so it stays stopped after the setup wizard or the console's Restart stops it cleanly.` |
+  | `StartLimitIntervalSec=300`, `StartLimitBurst=5` under `[Unit]` | the node's unit of 0.1.0-rc4 (under `[Service]`, where systemd ignores them) | `<unit> has no start limit under [Unit] (systemd ignores one under [Service]), so a start that fails on its configuration is retried every few seconds without end.` |
+  | `--signer-dir` in the signer's `ExecStart=` (split install only) | the signer's units before 0.4.0 | `modularca-signer.service runs without --signer-dir, so the signer reads its settings and keystore.yaml from config/, which the node's account can change.` |
+  | `After=modularca.service`, not `Before=` (split install only) | the signer's units of 0.3.x | `modularca-signer.service is ordered before modularca.service, so on an upgrade the node's start waits for a signer that waits for the node's migrations.` |
+
+  Each is followed by its fix, for example `fix: systemctl edit modularca, add [Service] and
+  UMask=0077, then systemctl restart modularca`. A value you set yourself, such as `UMask=0027`
+  for a log reader, is yours and is not warned about. The signer's unit is checked only on a split
+  install, where it runs.
+- **It warns when the journal still cannot be written.** If, after all that, the unit in force
+  does not allow the journal's home, the install ends with
+  `WARNING: modularca.service cannot write the signer's journal at /opt/modularca/signer/journal,
+  so this instance issues no certificates until it can.` and the fix. A journal directory set
+  elsewhere with `Signer.Journal.Directory` is not seen by the installer: add that path yourself.
+
+Other differences between an old unit and today's need nothing: `After=` naming
+`mysql.service` (before 0.3.2) is ordering only, and the start waits for the database itself;
+`ReadWritePaths=/opt/modularca` (before 0.4.0) already covers every runtime directory, and the
+program files under it are root's.
+
+After every tarball upgrade, see what is in force, the unit and every drop-in in the order systemd
+reads them, and read the install's closing warnings:
+
+    systemctl cat modularca
+    systemctl cat modularca-signer
+
+Check, in a unit you edited:
+
+- **`ExecStart=`** still runs the roles you chose: a role drop-in (`role.conf`) is yours and is
+  kept.
+- **Anything you added for a path outside `/opt/modularca`** (a `Backup.OutputPath`, a log path)
+  is still in `ReadWritePaths=`.
+
+**If the journal cannot be written**, the signer issues nothing: certificate and CRL requests are
+refused with the reason in the answer and in the log, a revocation, hold or release is refused
+with 503 (`MCA-SGN-001`), `/health/ready` answers 503 with `checks.journal.status`
+`unavailable`, `--check-ready` exits 7, and the dashboard lists it under Needs attention. Add the
+path with a drop-in of your own, then restart:
+
+    sudo mkdir -p /etc/systemd/system/modularca.service.d
+    printf '[Service]\nReadWritePaths=-/opt/modularca/signer/journal\n' \
+        | sudo tee /etc/systemd/system/modularca.service.d/journal.conf
+    sudo systemctl daemon-reload && sudo systemctl restart modularca
+
+A `ReadWritePaths=` line in a drop-in adds to the unit's list; it does not replace it.
 
 ### Upgrading from the console
 
@@ -269,8 +356,9 @@ A later `install.sh` leaves it off (it notes the first time it turned the unit o
 `sudo systemctl enable --now modularca-update.path`. The page says when the helper is off and shows
 the command to run instead.
 
-The console cannot install on an install from the `.deb` (upgrade with the release's `.deb`), in a
-container (replace the image), or where the service does not run from `/opt/modularca` under
+The console cannot install on an install from a `.deb` (upgrade it with a `.deb` built from the
+new release's tarball: `scripts/build-deb.sh --from-tarball` in a checkout of that release, with
+the tarball in its `dist/`; no release publishes a `.deb`), in a container (replace the image), or where the service does not run from `/opt/modularca` under
 systemd as `install.sh` sets it up; there it still verifies and stages a package, and the page
 shows the host commands. On a split install the signer's host is upgraded on that host: the
 console updates only the node it runs on, and staging is that node's alone.
@@ -386,7 +474,7 @@ operator sees:
 | A pending migration refuses in the dry run | **3** | nothing applied to either database; the journal lists every refusal of both databases, each with its migration and message |
 | Schema newer than this build, tables without history, wrong password, `pg_hba.conf` refusal, TLS failure, tables the runtime role does not own, a migration that failed for good, PostgreSQL older than 14 | **3** | not retried (`RestartPreventExitStatus=3`); the journal says why and prints the fix |
 | The start stopped for good after it had applied a migration: one failed during the apply, or the check afterwards did not match | **4** | not retried (`RestartPreventExitStatus=3 4`). The databases are no longer as the previous release left them: fix the cause and start this release again, or restore both databases before running the previous one. Status 3 from the schema check promises that it applied nothing |
-| `Hsm.Enabled: true` and the HSM cannot be initialised (module, slot, PIN or token) | **3** | not retried, so a wrong PIN is not tried again until the token locks |
+| `Hsm.Enabled: true` and the HSM cannot be initialized (module, slot, PIN or token) | **3** | not retried, so a wrong PIN is not tried again until the token locks |
 | Another setting that cannot work (see "Some settings stop the start") | **1** | retried every 5 s until the unit's start limit (5 starts in 300 s) |
 
 The control role applies nothing it has not rehearsed. Before the first migration it runs every
@@ -411,85 +499,124 @@ To check schema ownership read-only at any time, as the service user and never a
 
 It exits 0 when both databases are sound and 3 when not, and prints what it found and the repair.
 
-### Upgrading to 0.4.7
+### Upgrading from 0.4.5 to 0.5.0
 
-0.4.7 adds fourteen migrations: `StoredKeyWrapMarker`, `BulkReissue`, `RequestSubjectPublicKey`,
-`PqcOnlyMode`, `CaKeyGenerations`, `RekeyLinkCertificates`, `SystemKeyNextPin`,
-`CrossCertificates`, `CertificatesRestoredFromJournal`, `PostMigrationStepRecords`,
-`PostMigrationStepAttempts`, `IpAccessAreasKeptOpen`, `ComplianceFindingAcceptance` and
-`RestartFlagsAndAccessRuleWording`. Only `IpAccessAreasKeptOpen` and
-`RestartFlagsAndAccessRuleWording` change existing rows. From
-0.4.7 an IP access area (admin console, sign-in, setup wizard, public portal) with no enabled rule
-falls back to the Default rule (Everything else); before, it let every address in. So that nothing
-closes on upgrade, `IpAccessAreasKeptOpen` gives each such area an enabled rule that admits every
-address, and the IP Access Lists page marks an open admin, setup or Everything else rule in amber.
-Review those rules after the upgrade. `RestartFlagsAndAccessRuleWording` marks the syslog, Event
-Log and metrics feature flags as taking effect at the next start, renames the built-in catch-all
-rule from `System Default` to `Default`, and shortens the descriptions of the built-in IP access
-rules; a name or description an administrator changed is kept. At the first start, in the background,
-stored private keys wrapped with RSA-OAEP are moved to the passphrase-derived wrap, and the
-instance's sealed secrets are resealed in a form that needs the keystore's secondary passphrase as
-well as the system key. 0.4.6 cannot read the new seal, so going back means restoring a 0.4.6
-backup: take it first.
+0.4.5 is the release before 0.5.0. The work in 0.5.0 went to test hosts in two parts, first as
+0.4.6 test builds and then as 0.4.7 ones; neither was released, so an upgrade to 0.5.0 starts
+from 0.4.5 or earlier and brings the changes of both. Both lists of notes below apply. From a
+release before 0.4.5, read the notes of every release from yours onward too ("Upgrading to
+0.4.5" and the sections after it); the service applies all the pending migrations at one start.
+What the release adds, for the people who run the instance, is the documentation's What's New
+in 0.5.0 (`/docs/whats-new`); this section is what the upgrade does.
 
-**Going back to 0.4.6.** 0.4.7 refuses to restore a 0.4.6 archive, with nothing changed: the
-restore's own steps after the database read it through 0.4.7's model. Restore it with 0.4.6, onto
-an empty application database:
+**How.** 0.4.5 has no update helper and no `--verify-package`, so this upgrade is made from an
+unpacked archive. Check the download first, with OpenSSL 3.5 or later or on another machine
+("Checking a download"), then:
 
-1. Stop the units.
-2. Install the 0.4.6 tarball with `sudo ./install.sh --skip-upgrade-check` (the check refuses a
-   database newer than the build).
-3. As the PostgreSQL superuser, drop the application database and create it again, empty and
-   owned by its runtime role, as at install (`config/db.yaml` names both). Keep the audit
-   database: 0.4.7 adds no audit migration.
-4. Move `config/config.yaml` aside. Without it the 0.4.6 restore does not compare the archive's
-   schema with the empty database. If `Backup.EncryptionKeyPath` pointed somewhere other than
-   `config/backup.key`, give the key with `--key-file`.
-5. Run the 0.4.6 `--restore` of the 0.4.6 archive, then start the units.
+    tar -xzf modularca-0.5.0-linux-x64.tar.gz
+    cd modularca-0.5.0-linux-x64
+    sudo ./install.sh
 
-1. **Algorithm policy.** A forbidden entry now matches key algorithms as well as signature
+`install.sh` stops the units, runs the new build's upgrade check and installs only when it passes
+("Upgrading", above). From 0.5.0 on, later releases can be installed from the console or with the
+update helper.
+
+#### The migrations
+
+The application database gets 25 migrations, the first five from the first part. The audit
+database gets none. Nine change data on an upgraded install; the rest add tables, columns or
+indexes, and a new column is empty or holds its default.
+
+| Migration | What it does to existing data |
+|---|---|
+| `SerialNumbersInWholeOctets` | Rewrites every X.509 serial number in the application database in whole octets (`2C06F` becomes `02C06F`). It refuses, writing nothing, when one serial is recorded twice in different text under the same issuer, and names the table and the rows (note 1 of the first part's list). |
+| `GroupMemberOrigin` | Marks as LDAP sync's own the memberships of directory accounts in groups sync manages that nobody is recorded as giving. Sync from now on removes only those (note 5 of the first part's list). |
+| `ProtocolDefaults` | Adds the table of protocol defaults for new CAs, empty. |
+| `RemoveBootstrapCaKeyCopies` | Clears the unused copy of the Root and System Signing CA keys from their `Certificates` rows. The first start then rewrites the table once (note 13 of the first part's list). |
+| `KeystoreEntryCount` | Adds a column. The signer fills it, and rewrites each keystore's pin MAC, at its first start. |
+| `StoredKeyWrapMarker`, `BulkReissue`, `RequestSubjectPublicKey`, `PqcOnlyMode`, `CaKeyGenerations`, `RekeyLinkCertificates`, `SystemKeyNextPin`, `CrossCertificates`, `CertificatesRestoredFromJournal`, `PostMigrationStepAttempts`, `ComplianceFindingAcceptance`, `ProtocolDefaultRequestProfile`, `EnrollmentCredentialTargets` | Schema only. |
+| `PostMigrationStepRecords` | Adds the record of once-only maintenance. On a database with no certificate it records the table rewrite above as done; on an upgraded install it writes nothing. |
+| `IpAccessAreasKeptOpen` | Gives each IP access area (admin console, sign-in, setup wizard, public portal) that has no enabled rule one that admits every address, as it did before (note 2 of the second part's list). |
+| `RestartFlagsAndAccessRuleWording` | Marks the syslog, Event Log and metrics feature flags as taking effect at the next start, renames the built-in catch-all IP access rule from `System Default` to `Default`, and shortens the descriptions of the built-in rules. A name or description an administrator changed is kept. |
+| `AcmeEabKeySealAndCa` | Erases the key of every ACME external account binding key that has been used; an unused key keeps working and is sealed by the signer at the first start (note 13 of the second part's list). |
+| `OperatorApprovesWithoutManaging` | Gives `cert.approve` wherever `cert.revoke` is held, deletes a `cert.approve` held without it, gives `ca.approve` wherever `ca.manage` is held, then takes `ca.manage` from the built-in Operator role and from every group made from the Operator template (note 1 of the second part's list). |
+| `BuiltInGroupsHoldTheirRole` | Gives each built-in group whose grants are exactly its template role's capabilities that role, as a role assignment. Nothing is taken from a group. |
+| `TlsServerAndClientAndDefaultValidity` | Adds the certificate profile TLS Server and Client, unless a profile of that name exists, and a default-validity column that is empty on every profile (note 11 of the second part's list). |
+
+Going back to 0.4.5 means restoring the 0.4.5 backup taken before the upgrade ("Going back to
+0.4.5", below).
+
+#### Before and after
+
+1. **Back up with 0.4.5, and dump both databases** (`pg_dump -Fc`). Copy the archive, the backup
+   key and `keystore.yaml` off the host.
+2. **Run the upgrade check with the new build** and read its notes, not only its last line
+   ("Checking an upgrade before installing it"). `install.sh` runs the same check and stops on a
+   refusal.
+3. **Split installs: upgrade the signer first.** A signer older than 0.5.0 cannot seal ACME
+   account keys, refuses a CA re-key ("Upgrade the signer first") and reports a PQC Only refusal
+   as a permission error.
+4. **After it starts,** check the units in force ("The systemd unit a tarball upgrade keeps"),
+   then that `/health/ready` shows `checks.journal.status` `ok`. In the background the first
+   start moves stored private keys wrapped with RSA-OAEP to the passphrase-derived wrap, and
+   reseals the instance's sealed secrets in a form that needs the keystore's secondary passphrase
+   as well as the system key. 0.4.5 cannot read either.
+
+#### What changes in 0.5.0: the second part
+
+1. **The Operator role no longer manages CAs.** The built-in Operator role loses `ca.manage` and
+   gains `ca.approve`: it approves, rejects and executes ceremonies about CA keys, and keeps
+   requests, revocation, enrollment credentials and Ceremonies. It no longer sees Compliance,
+   Authorities, Profiles, CA Distribution, Protocol Config, Windows Autoenrollment, ACME or
+   Notifications. Approving or rejecting a certificate request needs `cert.approve` on the
+   request's CA; the migration gives it to exactly those who held `cert.revoke`. A grant of
+   `ca.manage` that operators approved before the upgrade expires when it is executed and must be
+   opened again. Roles are held through groups only, and a built-in group's roles are fixed.
+   **Before the upgrade, list who works through an Operator group** and must keep changing CAs,
+   profiles, protocol settings or CRL schedules: give them a custom role that holds `ca.manage`,
+   through a custom group.
+2. **IP access areas fall back to the Default rule.** An area (admin console, sign-in, setup
+   wizard, public portal) with no enabled rule of its own now falls back to the Default rule
+   (Everything else); before, it let every address in. So that nothing closes on upgrade,
+   `IpAccessAreasKeptOpen` gives each such area an enabled rule that admits every address, and
+   the IP Access Lists page marks an open admin, setup or Everything else rule in amber. Review
+   those rules after the upgrade. If a change shuts you out, see "Locked out by the IP access
+   lists" under "Break-glass".
+3. **Algorithm policy.** A forbidden entry now matches key algorithms as well as signature
    algorithms, and a new root or a key ceremony for one is held to the policy. Read the policy
    before the upgrade if it forbids an algorithm a CA still uses.
-2. **Post-quantum chains** are validated in managed code on every platform. A TLS handshake
+4. **Post-quantum chains** are validated in managed code on every platform. A TLS handshake
    that presents a certificate signed with ML-DSA, SLH-DSA or a composite still depends on the
    platform's TLS library, which may not accept it.
-3. **After the upgrade, read Post-Quantum Readiness** in the console: it lists what on the
+5. **After the upgrade, read Post-Quantum Readiness** in the console: it lists what on the
    instance is still classical.
-4. **Split installs: upgrade the signer first.** The signer gains a refusal reason for PQC Only
-   that an older node reports as a permission error.
-5. **The console certificate may have an ML-DSA key.** Only some browsers open the console over
+6. **The console certificate may have an ML-DSA key.** Only some browsers open the console over
    one. If a reissue leaves no browser able to open it, move `config/api-tls.pfx` aside on the
    host and restart: the instance issues an ECDSA replacement (HTTPS mode SelfIssued only).
-6. **PQC Only is off after an upgrade.** Turning it on, for the instance or a space, is under
+7. **PQC Only is off after an upgrade.** Turning it on, for the instance or a space, is under
    Settings; read its preview first, since classical CAs in scope stop issuing.
-7. **A revocation waits for the signer's journal.** A revocation, hold or release someone asks
+8. **A CA can be re-keyed, and two roots can be cross-certified.** See "Re-keying a CA" below.
+   Neither happens by itself.
+9. **A CRL is valid past its next scheduled run by the schedule's overlap.** The overlap was
+   stored and not applied before; it now sets how long the CA can be down before clients that
+   insist on a current CRL fail ("While the CA is down").
+10. **A revocation waits for the signer's journal.** A revocation, hold or release someone asks
    for takes effect only once the journal has recorded it; while the journal cannot, it is
    refused with 503 (`MCA-SGN-001`) and nothing changes. A script that revokes should retry
    after `Retry-After`. A new journal status, `revocations_waiting`, makes `--check-ready` exit 7
    ("A full volume stops issuance").
-8. **Some settings moved in the console.** Nothing stored changes. The instance mode is set at the
-   top of System Health. Key ceremonies, the maximum validity of instance CAs and the user quorum
-   are on Spaces Policy, formerly Spaces & Quotas. The ACME policies are on the ACME page, the
-   backup settings on Backup & Restore, CA Lifecycle Notices and the OCSP responder rules on the
-   Certificates tab of Settings. Settings leaves a pointer where each one was.
-9. **New installs get an Issuing CA; existing ones do not change.** The upgrade adds no CA and
-   moves no default. A script or orchestrator that sets up new instances gets the root and an
-   Issuing CA unless its `bootstrap.yaml` says `IssuingCA: Create: false` (see "The Issuing CA"
-   under "First install"); one that enrolls at the root's ACME or EST label must change its path.
-   The console's certificate is now sent with its intermediate CA certificates, so an instance
-   whose console certificate was reissued under an intermediate starts sending that intermediate.
-10. **TLS Server and Client is added; a profile can name a default validity.** Migration
+11. **TLS Server and Client is added; a profile can name a default validity.** Migration
    `TlsServerAndClientAndDefaultValidity` adds the certificate profile TLS Server and Client
    (server and client authentication, with TLS Server's validity, key and signature limits),
    unless a profile of that name exists. Nothing points at it: no request profile, protocol
    configuration, protocol default, enrollment token or Windows template changes. An upgraded
-   install therefore keeps the 0.4.7-dev.1.12 limitation that an EST certificate allows server
+   install therefore keeps the limitation that an EST certificate allows server
    authentication only and cannot re-enroll its device (`simplereenroll`): to lift it, set the
    default of the request profile Enterprise Server (EST), or a CA's EST certificate profile, to
    TLS Server and Client. A certificate profile's new default validity is empty after the
    upgrade, so no certificate is issued for longer than before; a new install sets 365 days on
    each built-in end-entity profile that allows it.
-11. **Access tokens last 7 minutes; the idle timeout is the one session setting.** The access
+12. **Access tokens last 7 minutes; the idle timeout is the one session setting.** The access
    token's lifetime (`JWT.ExpirationMinutes`) is no longer a setting: a stored value is cleared at
    the control role's first start, which logs "JWT.ExpirationMinutes is no longer a setting;
    access tokens last 7 minutes.", and a leftover key in `config.yaml` is ignored. The console
@@ -501,21 +628,32 @@ an empty application database:
    the sign-in paths; it ends a session bound to a DPoP key only with a proof from that key. A
    refresh answered again inside its 30-second second chance is logged at Information level
    ("Refresh second chance granted").
+13. **ACME account keys (EAB) are sealed by the signer** and erased once they have registered an
+   account. A new key is bound to one CA and can expire; keys made before the upgrade stay
+   accepted at every CA, and the ACME page marks them "Any CA".
+14. **Some settings moved in the console.** Nothing stored changes. The instance mode is set at the
+   top of System Health. Key ceremonies, the maximum validity of instance CAs and the user quorum
+   are on Spaces Policy, formerly Spaces & Quotas. The ACME policies are on the ACME page, the
+   backup settings on Backup & Restore, CA Lifecycle Notices and the OCSP responder rules on the
+   Certificates tab of Settings. Settings leaves a pointer where each one was.
+15. **New installs get an Issuing CA; existing ones do not change.** The upgrade adds no CA and
+   moves no default. A script or orchestrator that sets up new instances gets the root and an
+   Issuing CA unless its `bootstrap.yaml` says `IssuingCA: Create: false` (see "The Issuing CA"
+   under "First install"); one that enrolls at the root's ACME or EST label must change its path.
+   The console's certificate is now sent with its intermediate CA certificates, so an instance
+   whose console certificate was reissued under an intermediate starts sending that intermediate.
+16. **Software update from the console.** `install.sh` installs the host update helper and turns
+   `modularca-update.path` on ("Upgrading from the console"); turn it off if you install only
+   from the host. The service stages packages in `updates/`, which the installer makes writable.
 
 The changelog lists the rest.
 
-### Upgrading to 0.4.6
+#### What changes in 0.5.0: the first part
 
-0.4.6 adds five migrations: `SerialNumbersInWholeOctets`, `GroupMemberOrigin`,
-`ProtocolDefaults`, `RemoveBootstrapCaKeyCopies` and `KeystoreEntryCount`. The first rewrites how
-every serial number is stored, and the signer reseals each keystore row in a form 0.4.5 cannot
-read, so going back to 0.4.5 means restoring the backup: take it first.
-
-1. **Run the upgrade check with the new build** and read its notes (see "Checking an upgrade
-   before installing it" above). It refuses when one serial number is recorded twice in
-   different text, for example `2C06F` and `02C06F`, and names the table and the row ids. The
-   migration refuses the same way and writes nothing. Remove or correct the extra row, then run
-   the check again.
+1. **Serial numbers recorded twice.** The upgrade check and the migration refuse when one serial
+   number is recorded twice in different text, for example `2C06F` and `02C06F`, and name the
+   table and the row ids. Nothing is written. Remove or correct the extra row, then run the check
+   again.
 2. **Serial numbers come back in whole octets,** upper-case hex, as `openssl x509 -serial`
    prints them. About one in sixteen gains a leading `0`. A script that compares serials as
    text must compare this form; every input still takes the old one.
@@ -523,7 +661,8 @@ read, so going back to 0.4.5 means restoring the backup: take it first.
    `KeyCeremonyCanceled`, which is what new rows carry.
 4. **Clients.** A DPoP proof older than 60 seconds is refused (it was 300), so keep client
    clocks in step. `GET /api/v1/public/templates` is gone. An enrollment token can be made for
-   QR and SCEP only. A Web TLS reissue takes RSA and ECDSA keys only.
+   QR and SCEP only. A Web TLS reissue takes RSA, ECDSA and ML-DSA keys (note 6
+   of the second part, above).
 5. **LDAP group sync** from now on removes only memberships it wrote. Check the members of the
    groups it manages after the first sync: a membership it wrote for an account that does not
    sign in through the directory is no longer removed by it.
@@ -532,7 +671,7 @@ read, so going back to 0.4.5 means restoring the backup: take it first.
 7. **After the upgrade, read the Enrollment Protocols card on System Health.** A CA created
    after setup by 0.4.5 or earlier issues over its protocols under the CMP Signer Certificate
    Profile. The upgrade rewrites nothing: for each CA listed, choose a profile for end-entity
-   certificates under Protocol Configuration and save.
+   certificates under Protocol Config and save.
 8. **Anonymous readers.** `GET /api/v1/public/info` no longer returns `enabledProtocols`, a CA
    in `GET /api/v1/public/ca` no longer carries `protocols`, and the documentation needs
    sign-in.
@@ -580,7 +719,32 @@ read, so going back to 0.4.5 means restoring the backup: take it first.
     - Backups, WAL archives and replicas made before the upgrade still hold the copy: protect or
       retire them.
 
-The changelog lists the rest.
+#### Going back to 0.4.5
+
+0.5.0 refuses to restore a 0.4.5 archive, with nothing changed: an archive whose migrations are
+not this build's is refused. 0.4.5 refuses to start on a database 0.5.0 has migrated, and cannot
+read the reseal, the key wrap or the pin MACs 0.5.0 writes. Going back means restoring the 0.4.5
+archive taken before the upgrade, with 0.4.5, onto an empty application database:
+
+1. Stop the units: `sudo systemctl stop modularca modularca-signer`.
+2. Install the 0.4.5 tarball with `sudo ./install.sh --skip-upgrade-check` from its unpacked
+   archive (0.4.5's check refuses a database newer than the build).
+3. As the PostgreSQL superuser, drop the application database and create it again, empty and
+   owned by its runtime role, as at install (`config/db.yaml` names both). Keep the audit
+   database: 0.5.0 adds no audit migration.
+4. Move `config/config.yaml` aside. With it in place, 0.4.5's restore compares the archive's
+   schema with the empty database and refuses; without it, it skips that comparison, as on a new
+   host. If `Backup.EncryptionKeyPath` pointed somewhere other than `config/backup.key`, give the
+   key with `--key-file`.
+5. Run 0.4.5's restore of the 0.4.5 archive, then start the units. On one process:
+   `sudo -u modularca /opt/modularca/ModularCA.API --restore /opt/modularca/backups/<archive>.enc`.
+
+As after any restore, what was issued, revoked or changed after the archive was taken is lost
+("What a restore brings back, and what it does not"). Leave `signer/journal/` where it is.
+0.4.5's installer leaves 0.5.0's update helper and its units, `updates/` and
+`/opt/modularca/VERSION` in place, and 0.4.5 uses none of them; to return to 0.5.0, install from
+the unpacked archive again. These steps follow what the 0.4.5 restore checks; they have not been
+run on a real machine.
 
 ### Upgrading to 0.4.5
 
@@ -591,8 +755,10 @@ hours), so going back to 0.4.4 means restoring the backup: take it first.
    "Checking an upgrade before installing it" above). `install.sh` runs the same check and stops
    on a refusal.
 2. **The signer's journal needs a directory it can write, with disk space.** The installer and
-   the `.deb` make `/opt/modularca/signer/journal`. A unit file of your own needs
-   `-/opt/modularca/signer/journal` in `ReadWritePaths=`; a pod or a compose file needs a volume
+   the `.deb` make `/opt/modularca/signer/journal`. The unit in force needs
+   `-/opt/modularca/signer/journal` in `ReadWritePaths=`: check a tarball install's with
+   `systemctl cat modularca`, since a unit first installed by 0.4.4 or earlier lacks it ("The
+   systemd unit a tarball upgrade keeps"); a pod or a compose file needs a volume
    there on the signer only. The signer issues nothing while the journal cannot be written.
    **Split installs** upgrade the signer first, and a signer that still reads the node's
    `config/` is moved onto its own directory first ("Two units").
@@ -641,7 +807,7 @@ out, and no password that worked before is refused at sign-in.
   certificate itself already had). It also says when an end-entity certificate profile allows a
   validity longer than its own certificate has left by a tenth of the profile's maximum or more,
   in which case issued certificates are shortened to end with it, as they always were. (A request
-  that names no validity gets the maximum, or from 0.4.7 the profile's default validity when it
+  that names no validity gets the maximum, or from 0.5.0 the profile's default validity when it
   has one; without the tenth, a 10-year profile on
   a 10-year CA would raise the notice on the CA's first day. The CA's own OCSP responder,
   timestamp and CMP signer profiles never raise it.) A notice is shown in blue, a warning in
@@ -674,9 +840,11 @@ out, and no password that worked before is refused at sign-in.
   - **The installer makes the journal's home.** Where one process holds the keys, `install.sh`
     and the `.deb` create `/opt/modularca/signer/journal` for `modularca`, mode `0700`, in a
     `signer/` that is root's, and the packaged `modularca.service` lists it in
-    `ReadWritePaths=`. **If you keep your own copy of the unit file, add
-    `-/opt/modularca/signer/journal` to its `ReadWritePaths=`**: without it the journal cannot
-    be written and the instance issues nothing.
+    `ReadWritePaths=`. **The unit in force must list `-/opt/modularca/signer/journal`**:
+    without it the journal cannot be written and the instance issues nothing. A tarball install
+    first made with 0.4.0 to 0.4.4 keeps the unit of that release, which does not list it, and so
+    does a unit you edited: check with `systemctl cat modularca` ("The systemd unit a tarball
+    upgrade keeps").
   - **On a split install the journal is in the signer's own directory**,
     `/opt/modularca/signer/journal`, which the signer makes itself. **A split install whose
     signer still reads the shared `config/` (no `/opt/modularca/signer` yet) must be moved onto
@@ -689,13 +857,14 @@ out, and no password that worked before is refused at sign-in.
   - **On a split install, upgrade the signer first**, as for any release that adds to its
     contract. A signer that cannot create its journal starts, and refuses to issue until it
     can.
-  - **In a pod or under compose, add the journal's volume**: `modularca-journal` mounted on
-    `/opt/modularca/signer/journal` in the signer's container (the shipped
-    `modularca-pod.yaml` and `compose.yaml` have it). Without it the journal is lost with the
+  - **In a pod or under compose, add the journal's volume**, mounted on
+    `/opt/modularca/signer/journal` in the container that holds the keys: the shipped
+    `modularca-pod.yaml` names the claim `modularca-journal`, and `compose.yaml` the volume
+    `journal`, which Compose creates as `modularca_journal`. Without it the journal is lost with the
     container.
   - **After a restore or a roll-back, revocations come back by themselves.** The node makes
     again the revocations the journal holds and the database has lost, and says so in a notice
-    ("After a database went back: the merge"). From 0.4.7 it writes back the certificates the
+    ("After a database went back: the merge"). From 0.5.0 it writes back the certificates the
     journal holds and the database has lost too.
   - **A hub must speak contract `1.2` only if it wants what `1.2` adds**; a hub that states
     `1.0` or `1.1` is served as before.
@@ -923,9 +1092,9 @@ you run now, and can be run before the tarball is even copied to the host. An in
        sudo grep -nE '^\s*(TenantId|AllowMultipleOrganizations)\s*:' /opt/modularca/config/config.yaml
        sudo grep -n 'org-' /opt/modularca/config/config.yaml
 
-   Leave a `TenantId` under `IntegrationApi` or `CertManager` that names an organisation tenant
+   Leave a `TenantId` under `IntegrationApi` or `CertManager` that names an organization tenant
    as it is until after the upgrade: the build you run now ignores `SpaceId`, so renaming it first
-   would leave that API key unscoped. 0.4.0 reads it as `SpaceId`, and the organisation keeps its
+   would leave that API key unscoped. 0.4.0 reads it as `SpaceId`, and the organization keeps its
    id as a space.
 
    A `TenantId` that names the **system tenant** is different. 0.4.0 folds the system tenant into
@@ -999,7 +1168,7 @@ you run now, and can be run before the tarball is even copied to the host. An in
 7. **Tidy the configuration**, on every host, then restart that host's units. Rename
    `IntegrationApi.TenantId` and `CertManager.TenantId` to `SpaceId`, delete
    `Features.AllowMultipleOrganizations` and `Ingress.RouteRefreshSeconds`, and change each
-   mapping to an organisation's `org-<slug>-*` group to its `space-<slug>-*` name. There is no
+   mapping to an organization's `org-<slug>-*` group to its `space-<slug>-*` name. There is no
    `space-system-*` group, and the slug `system` is reserved, so no space can have one: a mapping
    to an `org-system-*` group was removed or repointed before the upgrade (step 2), and one still
    there maps to nothing. On the control host, saving the
@@ -1085,7 +1254,7 @@ you run now, and can be run before the tarball is even copied to the host. An in
 - **The system tenant is folded into the instance.** The `FoldSystemTenant` migration moves the
   system signing CA, SSH CAs, the system groups and those CAs' groups to the instance (no space),
   copies the system tenant's CA policy to the security policy as it is, and deletes the tenant and
-  its four tenant-wide `org-system-*` groups. Every organisation tenant becomes a space, however
+  its four tenant-wide `org-system-*` groups. Every organization tenant becomes a space, however
   many there are, with its CAs, groups, profiles and policy as they were. It changes nothing and
   stops the service (status 3, the journal names the precondition and what it found) unless all of
   these hold (checks b and d to j; there is no check c):
@@ -1143,9 +1312,9 @@ you run now, and can be run before the tarball is even copied to the host. An in
 
   After the upgrade, the instance's policy (the Instance card of Spaces Policy) governs
   the instance CAs only and each space keeps its own; nothing is merged. Pre-releases of 0.4.0
-  also refused an instance with more than one organisation tenant. That refusal was dropped: with
+  also refused an instance with more than one organization tenant. That refusal was dropped: with
   independent scopes and several spaces per instance it guarded nothing, and staging had two
-  organisations. At its first start
+  organizations. At its first start
   the control role seals each per-tenant audit chain and anchors its final hash in the instance
   chain, where every new record now goes; `GET /api/v1/admin/audit/verify/chains` reports them.
   Bookmarks with `?tenant=system` no longer resolve. There is no downgrade: to go back, restore the
@@ -1196,8 +1365,8 @@ you run now, and can be run before the tarball is even copied to the host. An in
   no other group name is guessed.
 - **Configuration keys say space.** `IntegrationApi.TenantId` and `CertManager.TenantId` are
   `IntegrationApi.SpaceId` and `CertManager.SpaceId`. The old key is read as the new one, with a
-  warning naming the file, so an integration API key scoped to an organisation keeps its scope:
-  the organisation is a space with the same id. A key scoped to the system tenant does not, since
+  warning naming the file, so an integration API key scoped to an organization keeps its scope:
+  the organization is a space with the same id. A key scoped to the system tenant does not, since
   that tenant is deleted: set it to `instance`, which scopes the key to the instance's CAs, where
   the system tenant's CAs go (step 2). `--upgrade-check`, and so `install.sh`, refuses while one is
   configured, naming the key; the `.deb` has no such check, so run it by hand (above). `SpaceId`
@@ -1237,7 +1406,7 @@ passphrase in `keystore.yaml`, so whoever can read the database, `keystore.yaml`
 files can open the keystores; the two passphrases are not two independent secrets. Protect `keystore.yaml` (on a split install, the signer's directory) as you would
 the keys themselves. Copy each new archive off
 the host as it is made. Nothing does this for you; `backups/` is on the same disk as everything
-else. The console's Backup page can download an encrypted archive (with step-up MFA) as one way
+else. The console's Backup & Restore page can download an encrypted archive (with step-up MFA) as one way
 to do it.
 
 An archive holds both databases, the keystores, `config/` and the secrets that protect stored
@@ -1248,7 +1417,7 @@ data. It does not hold its own key, the keystore passphrases, the database crede
 
 The node takes one every day at 02:00 UTC and keeps the last ten (`Backup.Schedule`,
 `Backup.RetentionCount`), never deleting one younger than `Backup.MinimumRetentionDays` (3). The
-console's Backup page takes one on demand and prunes by the same rule; a backup a hub asks for
+console's Backup & Restore page takes one on demand and prunes by the same rule; a backup a hub asks for
 over its local connection does not prune, and the hub's `backup.prune` request does, by the same
 rule again. From the command line:
 
@@ -1296,16 +1465,24 @@ A restored CA is the CA as it was when the archive was taken.
 
 How much you lose is set by how often you back up and how quickly the archive leaves the host.
 
-**While the CA is down** nothing is issued or revoked and OCSP does not answer. The last CRL
-stays valid only until its next scheduled publication, 30 minutes away at most with the default
-schedule: the schedule's overlap setting is stored but not applied yet. After that, clients that
-insist on a current CRL fail until the CA is back. A longer CRL interval buys a longer outage at
-the price of slower revocation.
+**While the CA is down** nothing is issued or revoked and OCSP does not answer. Each CRL is valid
+until its schedule's next run plus the schedule's overlap (CA Distribution, the CRL schedule,
+Overlap); an overlap under 10 minutes counts as 10 minutes, and the longest is 30 days. After that,
+clients that insist on a current CRL fail until the CA is back. With the defaults:
+
+| CA | Schedule | Overlap | The last CRL stays valid for |
+|---|---|---|---|
+| Made by setup (the root, the Issuing CA) | every 30 minutes | 1 hour | 1 to 1.5 hours after the CA stops, depending on when the last run was |
+| Created later | every 6 hours | 1 hour | 1 to 7 hours |
+
+A longer overlap buys a longer outage without slowing revocation for clients that fetch each new
+CRL: they get a new one at every run as before. A client that caches a CRL until its
+`nextUpdate` learns of a revocation that much later.
 
 ### Restoring onto the same host
 
 `--restore` puts back the application database, the keystores and `config/` from an archive;
-the console's Backup page does the same for an archive in `backups/`, including one uploaded from
+the console's Backup & Restore page does the same for an archive in `backups/`, including one uploaded from
 the page, which keeps it as `modularca-upload-<stem>.enc` (at most 2 GiB; retention never deletes
 it). A restore from the console pauses its own node; stop any other node first. From the command
 line, with the service stopped:
@@ -1316,7 +1493,7 @@ line, with the service stopped:
 
 **The audit database is kept.** Audit history survives a restore as it survives a reset: the
 live audit database is left as it is, and the restore is recorded in it. To replace it with the
-archive's audit trail instead, add `--restore-audit` (on the Backup page, tick *Also replace the
+archive's audit trail instead, add `--restore-audit` (on the Backup & Restore page, tick *Also replace the
 audit history with the backup's*). Every audit record made since the backup was taken is then
 lost, so do that only when this host's own audit history is empty or gone.
 
@@ -1393,7 +1570,7 @@ Stopping the service first is no longer only an instruction. From 0.4.5:
   restore, waits up to `Schema.RestoreWaitSeconds` (60 s by default, in `config.yaml`; `0` does
   not wait; it is read from `config.yaml` only, not from the environment, and a restore puts
   `config.yaml` back from the archive, so a value changed by hand does not outlive one), and starts when the restore has finished. If the restore is still running it exits
-  with status **75**, the status that already means "try again", so `Restart=on-failure` brings
+  with status **75**, the status that already means "try again", so `Restart=always` brings
   it back and it starts once the restore is done. A signer-only process (`--role signer`) does
   the same.
 - **The console's restore** runs inside the node and is not stopped by that node. It is refused,
@@ -1432,11 +1609,32 @@ instance, stays stopped until you start it. The windows that remain are listed i
 `docs/architecture/restore-exclusion.md`.
 
 **The databases are this host's.** A restore writes into the databases this host's own
-`config/db.yaml` names, with its credentials and any `MODULARCA__DB__*` overrides in the
-service's environment. No archive carries `db.yaml`, and the restore ignores a `DB:` section in
+`config/db.yaml` names, with its credentials and any of the four overrides the service reads
+from its environment (`MODULARCA__DB__APP__PASSWORD`, `MODULARCA__DB__AUDIT__PASSWORD`,
+`MODULARCA__DB__APP__SSLMODE`, `MODULARCA__DB__AUDIT__SSLMODE`). No archive carries `db.yaml`, and the restore ignores a `DB:` section in
 the archived `config.yaml`: archives taken by earlier builds can have one, and it names the host
 the backup was taken on, which may still be running. The restored `config.yaml` is written
 without it. A host with no `db.yaml` is refused before anything changes.
+
+#### On a split install
+
+With the signer apart, no one account on the host can do everything a command-line restore does:
+it reads `keystore.yaml` in the signer's directory and writes `keystores/`, which are
+`modularca-signer`'s, and it writes `config/` and the snapshot in `backups/`, which are
+`modularca`'s. Run as either account it is refused, or fails part way.
+
+**Restore from the console.** On Backup & Restore, choose an archive in `backups/` or upload one,
+with the node and the signer both running. The node takes the restore lock and leaves the signer's
+alone, because it restores the keystores through the running signer, which holds them and the
+keystore passphrases; it writes `config/` and the snapshot itself. Stop any other node first. When
+it is done the node exits 75 and systemd starts it on the restored state; then restart the signer:
+
+    sudo systemctl restart modularca-signer
+
+The console's restore needs a node that starts. For a node that cannot start, the guide has no
+command-line procedure on one host: it would need one account that can do all of the above, and
+the steps in "Two units" set up none. A restore on a split install has not been run on a real
+machine.
 
 ### Restoring onto a new host
 
@@ -1473,8 +1671,8 @@ The restore refuses an archive whose migrations are not this build's, newer or o
 nothing changed; where the host has a `config.yaml` (after the wizard), it also compares the
 archive's schema with the database's and refuses a difference. That is why step 1 asks for the
 same build. Upgrade after the restore, not before. To restore an archive from an older build,
-install that build, restore, then upgrade; going back from 0.4.7 to 0.4.6 is under "Upgrading to
-0.4.7".
+install that build, restore, then upgrade; going back from 0.5.0 to 0.4.5 is under "Upgrading
+from 0.4.5 to 0.5.0".
 
 With compose, step 2 is `docker compose up -d` and the wizard, and the rest is:
 
@@ -1482,10 +1680,16 @@ With compose, step 2 is `docker compose up -d` and the wizard, and the rest is:
     docker compose cp keystore.yaml modularca:/opt/modularca/config/keystore.yaml
     docker compose cp backup.key modularca:/opt/modularca/config/backup.key
     docker compose cp <archive>.enc modularca:/opt/modularca/backups/
+    docker compose run --rm --user root --entrypoint chown modularca modularca:modularca \
+        /opt/modularca/config/keystore.yaml /opt/modularca/config/backup.key /opt/modularca/backups/<archive>.enc
+    docker compose run --rm --user root --entrypoint chmod modularca 0600 \
+        /opt/modularca/config/keystore.yaml /opt/modularca/config/backup.key /opt/modularca/backups/<archive>.enc
     docker compose run --rm modularca --restore /opt/modularca/backups/<archive>.enc
     docker compose up -d modularca
 
-The host procedure is what the test runs. The compose commands have not been run yet.
+`docker compose cp` writes the files as `root`, and the image runs as `modularca`, so the two
+`run` lines give them to the image's account before the restore reads them. The host procedure
+is what the test runs. The compose commands have not been run yet.
 
 ### Restoring with nobody at the instance (for an orchestrator)
 
@@ -1634,8 +1838,9 @@ ignored. The archive says in its header which kind of key it needs, so one `--ke
 serves both. The database password is handed to `pg_restore` in a temporary `pgpass` file only
 this account can read, deleted when the tool exits, never on its command line.
 
-`MODULARCA__DB__*` variables in the environment still override `db.yaml`, as they do for the
-service. A runner that wants no secret in an environment sets none and mounts `db.yaml`.
+Four variables in the environment still override `db.yaml`, as they do for the service:
+`MODULARCA__DB__APP__PASSWORD`, `MODULARCA__DB__AUDIT__PASSWORD`, `MODULARCA__DB__APP__SSLMODE`
+and `MODULARCA__DB__AUDIT__SSLMODE`. The host, port, database and user come from `db.yaml` only. A runner that wants no secret in an environment sets none and mounts `db.yaml`.
 
 #### Where the restore writes
 
@@ -1808,7 +2013,7 @@ The design is in `docs/architecture/ca-certificate-renewal.md`.
 - **An intermediate.** Its parent signs the new certificate, which cannot end after the
   parent's: renew the parent first when it is the one running out. Nothing has to be
   redistributed to those who trust the root.
-- **Afterwards.** Reissue the CA's OCSP responder, TSA and CMP certificates (Infrastructure
+- **Afterwards.** Reissue the CA's OCSP responder, TSA and CMP certificates (Service
   Certificates on the CA's page): they were issued to end no later than the earlier certificate.
   The instance's own TLS certificate keeps the chain it was issued with until it next renews.
 - **Revoking a renewed CA.** Revoking a CA certificate revokes every certificate that CA has over
@@ -1838,8 +2043,78 @@ The design is in `docs/architecture/ca-certificate-renewal.md`.
   dialogs say so when you go beyond that, without refusing. Renewing a CA whose key is RSA under
   3072 bits to past 2030 needs an acknowledgment, because NIST SP 800-57 accepts such keys only
   through 2030. These are notices of practice, not a claim of compliance with any standard.
-- **Not in this version.** A new key for an existing CA (create a new CA instead), a changed
-  subject, cross-certificates, renewal by a CA outside this instance, and renewal on a schedule.
+- **Not in this version.** A changed subject, renewal by a CA outside this instance, and renewal
+  on a schedule. A new key for an existing CA is a re-key (next section).
+
+### Re-keying a CA, and cross-certification
+
+From 0.5.0 a CA can be given a new key without becoming a new CA: same name, same label, a new
+key and certificate. It is done on the CA's page, under **Keys**, or with
+`POST /api/v1/admin/authorities/{caId}/rekey` and the calls after it. The design is in
+`docs/plans/ca-rekey-design.md`.
+
+- **Who and how.** The same as a renewal: a system administrator for a root or an instance CA,
+  `ca.manage` in the space for an intermediate there, each step with step-up, and only in full
+  mode. Where the CA's scope requires a key ceremony, staging opens one, and the key is staged
+  when the approved ceremony is executed; activation needs no second ceremony. Warnings the
+  console shows (SCEP stops for a key that is not RSA, post-quantum client certificates, a
+  restart for sign-in certificates) must be acknowledged before it goes on.
+- **First:** the CA needs a public base URL (its service URLs), because after a re-key each key has
+  a CRL of its own under the one issuer name, and only the CRL address tells them apart. On a
+  split install, upgrade the signer first: an older one refuses ("Upgrade the signer first").
+- **Steps.**
+  1. **Stage a new key.** The signer generates it, the parent signs its certificate (a root signs
+     its own), and the signer keeps it. The CA goes on issuing with its current key. For a root,
+     the console also offers link certificates (the new key signed by the old one, and optionally
+     the reverse) and a rollover bundle to download.
+  2. **Give relying parties what they need** while the key is staged (below).
+  3. **Activate the new key.** The console's own words: "The new key becomes the CA's active key.
+     The earlier key then signs only CRLs and OCSP answers for what it issued. This is not
+     undone." The CA, its signing profiles, CRL schedules and service URLs move to the new key,
+     which gets its own OCSP responder, timestamp and CMP signer certificates, and both keys sign
+     a CRL.
+  4. **For a root, re-certify each subordinate CA** (Re-certify on the subordinate's page). Until
+     then they chain to the earlier root key.
+  5. **Retire the earlier key** once nothing depends on it. This is permanent: every certificate it
+     issued that is still valid is revoked, its link certificates are withdrawn, it signs one last
+     CRL, valid until the latest of their expiry dates, and the signer then refuses it for
+     everything. The system signing CA's earlier key cannot be retired.
+- **Abandon** a staged key before activation: it signs nothing, its certificate is revoked, and it
+  stays in the keystore. **Reconcile** completes a re-key that stopped part way (the node also does
+  this at start); it changes nothing when there is nothing to complete.
+- **CRLs per key.** The first key keeps its CRL at `/crl/<label>`; a later key's is
+  `/crl/<label>.g<N>`. An earlier key signs its CRL until it is retired, and its last CRL stays
+  served. Each key has its own OCSP responder. After a database went back in time, the journal
+  merge restores each key's revocations under that key ("After a database went back: the merge").
+- **Back up before and after.** Staging writes the new private key into
+  `keystores/ca-certs.keystore` and its certificate into `ca-trust.keystore`. An archive taken
+  before staging does not have the new key: restoring it sets the key aside and brings the CA back
+  to its earlier key. Take a backup once the key is staged, and again after activation, and copy
+  them off the host. For the **system signing CA**, every keystore file and the journal move to
+  the new key at the signer's next restart, which must follow activation; the console says "Back
+  up first, and restart soon after activation", and an archive from before that restart puts the
+  earlier key back.
+- **Relying parties.**
+  - **A root:** "Give the new root certificate to relying parties before activation, then
+    withdraw the links once they have it" (the console's notice). Clients that trust only one of
+    the root's keys accept what the other signed through the link certificates; under PQC Only with
+    a classical earlier key no links are issued, so the new root must reach them before
+    activation.
+  - **An intermediate:** its new certificate is signed by its parent, so clients that trust the
+    root need nothing new; servers that send the chain must send the new intermediate certificate.
+  - **Either:** SCEP stops at activation when the new key is not RSA. A CA that signs sign-in
+    certificates needs the node restarted after activation, because the sign-in handshake reads
+    its trust anchors at start.
+
+**Cross-certification** joins two roots of this instance: the other root's active key signs a CA
+certificate over this root's key, valid 1 to 10 years and never past either root certificate, in
+one direction or both. A system administrator does it on the root's page, under
+Cross-certificates (`POST /api/v1/admin/authorities/{caId}/cross-certify`), with step-up and a
+ceremony where either scope requires one. The console warns: "Cross-certification joins two roots:
+clients that trust the other root will accept everything this root and its CAs issue, within the
+path length. Withdraw it at once if either root is compromised." A cross-certificate is served in
+EST `cacerts` and at `/ca/<serial>`; enrollment chains carry it only once that is turned on.
+Withdrawing it revokes it on the signing root's CRL and stops serving it; nothing else is revoked.
 
 ### Revoking a certificate the CA does not hold
 
@@ -1931,7 +2206,7 @@ flush to disk. When the directory is missing, unwritable or full:
 
 - issuance and CRL signing are refused, with the reason in the answer and in the signer's log;
 - OCSP, timestamps, SCEP and CMP protection, sign-in and the console go on;
-- from 0.4.7, a revocation, hold or release someone asks for is refused (503, code
+- from 0.5.0, a revocation, hold or release someone asks for is refused (503, code
   `MCA-SGN-001`) and nothing changes: it takes effect only once the journal has recorded it. Ask
   again once the journal is writable. A revocation the product makes by itself (a certificate
   superseded by its renewal) is made, and its record waits in a queue in the database until the
@@ -1946,7 +2221,7 @@ space on its volume and the age of its last checkpoint. The dashboard shows an e
 | `low_space` | less free space than `Signer.Journal.LowSpaceMiB`: 1024 (1 GiB) by default | stays ready |
 | `critical_space` | less than `Signer.Journal.CriticalSpaceMiB`: 128 by default | stays ready |
 | `unavailable` | a record could not be written | degraded: `/health/ready` answers 503 |
-| `revocations_waiting` | a revocation or a release has waited more than 5 minutes in the queue for the journal (0.4.7) | degraded: `/health/ready` answers 503 |
+| `revocations_waiting` | a revocation or a release has waited more than 5 minutes in the queue for the journal (0.5.0) | degraded: `/health/ready` answers 503 |
 
 - **The two levels warn and do nothing else.** At `critical_space` the signer goes on issuing
   until a write to the journal actually fails. 0 turns a warning off. They are settings of the
@@ -1982,7 +2257,7 @@ CRL already published stays in force until its `nextUpdate`; no new one is signe
 
 **What to do.**
 
-1. Open the CA's page in the console (Certificate Authorities, the CA, "Certificates This CA
+1. Open the CA's page in the console (Authorities, the CA, "Certificates This CA
    Does Not Hold"; the dashboard's entry links to it, and its address is
    `/admin/authorities/manage/{caId}#missing-from-crl`). While the signer refuses the CA's CRL
    it lists every missing serial with its reason and date. The same list is
@@ -2036,7 +2311,7 @@ nothing asks for a second factor.
   CRL. If the signer does not vouch for one key's CRL, nothing is taken for that key and the CA
   shows `not_trusted` naming the key generation; the other keys are restored all the same. A
   key the database does not know is not asked about: after going back to before a re-key, the
-  later key's revocations are not restored. A signer older than 0.4.7 answers for the current
+  later key's revocations are not restored. A signer older than 0.5.0 answers for the current
   key only; the other keys are restored once the signer is upgraded, and the status says which
   were not asked.
 - **What does not.** A hold that was released, a certificate that has expired, and everything
@@ -2225,7 +2500,7 @@ the journal; fix the named setting in that host's `config/config.yaml` and start
 - `Http.TrustedProxyCidrs` with an entry that is not `address/prefix`, or with bits set after the
   prefix (`10.0.1.5/24`; write `10.0.1.0/24`, or `10.0.1.5/32` for one proxy).
 - `Security.BehindReverseProxy: true` with no `Http.TrustedProxyCidrs`. Forwarded headers would
-  be honoured from loopback only, every request would appear to come from the proxy, and an
+  be honored from loopback only, every request would appear to come from the proxy, and an
   internal proxy address would pass the internal-only IP access list rules. Name the proxy (for a
   proxy on the same host, `TrustedProxyCidrs: "127.0.0.1/32,::1/128"`), or set
   `BehindReverseProxy: false` if nothing is in front of the host.
@@ -2233,7 +2508,7 @@ the journal; fix the named setting in that host's `config/config.yaml` and start
   entry there that does not parse or trusts every address (`/0`). See "Behind a passthrough
   proxy: the PROXY protocol".
 
-An enabled HSM that cannot be initialised stops the start with status **3** instead, which systemd
+An enabled HSM that cannot be initialized stops the start with status **3** instead, which systemd
 does not retry: each restart would try the PIN again, and a token locks after a few wrong ones.
 That is `Hsm.Enabled: true` with a module, slot, PIN or token that does not work, or with no
 `Hsm.ModulePath`. Earlier releases fell back to the software keystore. On a split install the
@@ -2477,8 +2752,9 @@ install run them on the signer host as the signer's user, with `--role signer --
 `signer/audit-journal/`, and the node writes a `BackupCreated` or `BackupRestored` audit row by
 `system-signer` when it next reads the journal. On one host that user can neither
 read the node's backup key (`config/backup.key` or `config/backup-password.key`) nor write
-`backups/`, so there the scheduled or console backup is the one that works as installed. The
-node's client certificate lives one year; reissue it with `--issue-node-identity` and replace the
+`backups/`, so there the scheduled or console backup is the one that works as installed, and
+the console's restore is the one restore that does ("On a split install" under "Restoring onto
+the same host"). The node's client certificate lives one year; reissue it with `--issue-node-identity` and replace the
 file and the pin, or rotate the whole identity as the next section describes.
 
 ### Rotating the channel identity
@@ -2564,9 +2840,9 @@ the signer says so in a warning at every start. The packaged unit already names
    against what you set.
 
 3. Point the unit at the directory. A `.deb` install has the flag once upgraded to this build
-   (`systemctl cat modularca-signer` shows it). A tarball install keeps the unit it already has,
-   since `install.sh` never replaces a unit that differs from the packaged one; give it the flag
-   with a drop-in, which is harmless where the flag is already there:
+   (`systemctl cat modularca-signer` shows it). A tarball install keeps a unit you edited ("The systemd
+   unit a tarball upgrade keeps"); give it the flag with a drop-in, which is harmless where the
+   flag is already there:
 
        sudo mkdir -p /etc/systemd/system/modularca-signer.service.d
        printf '[Service]\nExecStart=\nExecStart=/opt/modularca/ModularCA.API --role signer --signer-dir /opt/modularca/signer\nReadWritePaths=-/opt/modularca/signer\n' \
@@ -2601,10 +2877,10 @@ files and the group read of step 1 above as they were.
 | `/opt/modularca` and the program files | `root:root` | `0755` / `0644` | neither account can replace a binary |
 | `keystores/` and its files | `modularca-signer` | `0700` / `0600` | the node cannot read them |
 | `signer/` and everything in it | `modularca-signer` | `0700` / `0600` | the signer's settings, identity and logs; the node can neither read nor write them |
-| `config/`, `logs/`, `backups/` and their files | `modularca` | `0700`, `0750`, `0700`, owner-only | the node's alone, as for a single process |
+| `config/`, `logs/`, `backups/`, `updates/` and their files | `modularca` | `0700`, `0750`, `0700`, `0700`, owner-only | the node's alone, as for a single process |
 
 `install.sh` and the `.deb` keep all of it on every run: they give the program files to root and
-never change the ownership, mode or contents of `config/`, `keystores/`, `logs/` or `backups/` once
+never change the ownership, mode or contents of `config/`, `keystores/`, `logs/`, `backups/` or `updates/` once
 they exist. They never create, copy into, chown or chmod `signer/`, and warn when it belongs to
 anyone but `modularca-signer`. Each says so when it finds `keystores/` owned by `modularca-signer`.
 An install upgraded by a 0.4.0 pre-release installer before this was fixed had all of it handed
@@ -2719,8 +2995,10 @@ scheduled writes happen. Validation can be scaled on its own for CRL and OCSP lo
 needs only the database and the signer.
 
 Every node process reads the same `config.yaml` shape, so each host gets its own install with
-the same database, the same `JWT.Secret` (a token the console issued must verify on every
-host's `/health/ready`), and a `Signer:` section pointing at the signer. Two
+the same database, which holds the wrapped `JWT.Secret` (a token the console issued must verify
+on every host's `/health/ready`; `MODULARCA__JWT__SECRET` in one host's environment overrides it
+there, so set it on no host or the same on every host), and a `Signer:` section pointing at the
+signer. Two
 node processes cannot share one install directory on one host: they would bind the same
 ports. The signer's `Signer.Listen` (in `signer/signer.yaml`) must then be reachable from the enrollment and validation
 hosts (not loopback), and each of them needs its own client certificate from
@@ -2746,17 +3024,22 @@ hosts (not loopback), and each of them needs its own client certificate from
    `role-enrollment.conf` and `role-validation.conf` are there for a host that runs one of
    the two alone.
 
-3. Route by path in front of them, or by name with the ingress role (next section): `/admin`, `/user`, `/login`,
-   `/setup`, `/docs`, `/public`, `/api/v1/admin`, `/api/v1/auth`, `/api/v1/user`,
-   `/api/v1/account`, `/api/v1/me`, `/api/v1/setup`, `/api/v1/version`,
-   `/api/v1/public/info`, `/api/v1/public/csp-report` to the control host;
-   `/acme`, `/.well-known/est`, `/scep`, `/cmp`, `/msae`, `/tsa`, `/api/v1/acme`,
-   `/api/v1/scep`, `/api/v1/cmp`, `/api/v1/msae`, `/api/v1/public/enroll`,
-   `/api/v1/public/tsa`, `/api/v1/integration` to the enrollment
-   host; `/ca`, `/crl`, `/ocsp`, `/ssh`, `/api/v1/public/ca`, `/api/v1/public/crl`,
-   `/api/v1/public/ocsp`, `/api/v1/public/ssh` to the validation host. The CDP and AIA URLs
-   already in issued certificates point at the public domain, so the validation host is the
-   one that must answer there on plain HTTP.
+3. Route by path in front of them, or by name with the ingress role (next section).
+   `deploy/nginx-modularca-split.conf` is an nginx example of this table; it ends TLS, so read
+   its header for what that means for client certificates and the nodes' trusted proxies.
+
+   | Host | Path prefixes |
+   |---|---|
+   | control | `/` (it redirects to `/public/`), `/admin`, `/user`, `/public`, `/docs`, `/setup`; the console's sign-in pages `/login`, `/banner`, `/claim`, `/mfa-setup`, `/mfa-verify`, `/mfa-callback`; `/auth` (sign-in, refresh, step-up, TOTP, passkeys and mTLS sign-in, which the console calls without `/api/v1`); `/api/v1/auth`, `/api/v1/admin`, `/api/v1/user`, `/api/v1/account`, `/api/v1/me`, `/api/v1/setup`, `/api/v1/version`, `/api/v1/public/info`, `/api/v1/public/csp-report` |
+   | enrollment | `/acme`, `/est`, `/.well-known/est`, `/scep`, `/cmp`, `/msae`, `/tsa`, `/api/v1/acme`, `/api/v1/est`, `/api/v1/scep`, `/api/v1/cmp`, `/api/v1/msae`, `/api/v1/public/enroll`, `/api/v1/public/tsa`, `/api/v1/integration` |
+   | validation | `/ca`, `/crl`, `/ocsp`, `/ssh`, `/api/v1/public/ca`, `/api/v1/public/crl`, `/api/v1/public/ocsp`, `/api/v1/public/ssh` |
+
+   `/health` and `/metrics` are on every process: route them to the one you mean to ask. A
+   path sent to a process that does not run its role answers 404. The CDP and AIA URLs already
+   in issued certificates point at the public domain, so the validation host is the one that
+   must answer there on plain HTTP. The mTLS sign-in name and the EST client-certificate name
+   are served by the process that hosts control and enrollment ("The ingress in front of nodes"
+   says why).
 
 `/health` on any process lists the roles it runs; `/health/ready` reports, per role, what it
 needs and whether it has it: validation the signer reachable, enrollment the signer unlocked,
@@ -2793,8 +3076,15 @@ in `compose.yaml` brings it back each time; wait a few seconds and reload the pa
 
 Things to know:
 
-- **The instance is the five named volumes**: `db`, `config`, `keystores`, `logs` and `backups`.
-  `docker compose down` keeps them. `docker compose down -v` deletes the CA.
+- **The instance is the six named volumes**: `db`, `config`, `keystores`, `logs`, `backups` and
+  `journal`, which Compose creates as `modularca_db` and so on. `docker compose down` keeps them.
+  `docker compose down -v` deletes the CA. `journal` is the signer's issuance journal, mounted on
+  `/opt/modularca/signer/journal`: copy it off on its own, and never put it back with the others
+  when you put the database back ("The signer's issuance journal").
+- **Which build runs** is `MODULARCA_IMAGE` in `.env`. Unset, it is the release `compose.yaml`
+  is written for, `ghcr.io/dilenex/modularca:<version>`, whose healthcheck and volumes the file
+  matches; not `latest`. Only a tagged release publishes an image. Set
+  `MODULARCA_IMAGE=ghcr.io/dilenex/modularca:<version>` to run another.
 - **Backups land in the `backups` volume**, on the same host as everything else. Copy them off
   it. A restore on another host also needs the backup key or password and the keystore's
   secondary passphrase, both of which live in the `config` volume: keep a copy of those too, or
@@ -2808,7 +3098,7 @@ Things to know:
   private addresses by default, and a request for one fails with "Refusing to validate challenge
   against private address". The wizard asks when you tick ACME: answer "Yes, on a private
   network". Unattended, set `Acme.AllowPrivateAddressValidation: true` in `bootstrap.yaml`.
-  Afterwards, and for any CA created later, open the CA's ACME cell on the Protocol Configuration
+  Afterwards, and for any CA created later, open the CA's ACME cell on the Protocol Config
   page of the console (`/admin/authorities/protocols`) and turn on "Allow Private Address Validation
   (HTTP-01)". Leave it off for a CA that validates names on the public internet: with it on,
   whoever can request a certificate can make the server fetch from addresses inside your network.
@@ -2821,10 +3111,17 @@ Things to know:
   Set `HttpsApi.PublicDomain` in `bootstrap.yaml` to the name clients will use. Left out, it is
   the first DNS name under `HttpsApi.SANs` that is not `localhost`, and `localhost` when there
   is none, which only works from the host itself.
-- **To upgrade**, change the image tag and `docker compose up -d`. Migrations run when the new
-  version starts. Take a backup first; going back means restoring it. To see whether the new
-  version would refuse the upgrade before committing to it, run its check, which changes
-  nothing: `docker compose run --rm modularca --upgrade-check`.
+- **To upgrade**, take a backup first; going back means restoring it. Set `MODULARCA_IMAGE` in
+  `.env` to the new version, then run the new version's check with the node stopped, since its
+  dry run holds the migrations' locks; it changes nothing:
+
+      docker compose stop modularca
+      docker compose run --rm modularca --upgrade-check
+
+  If it ends `UPGRADE CHECK: PASS`, `docker compose up -d`: migrations run when the new version
+  starts. If it refuses, set `MODULARCA_IMAGE` back and `docker compose up -d` the old version.
+  `docker compose run --rm modularca --upgrade-check --read-only` runs beside the serving node
+  and does not rehearse ("Checking beside a running service").
 - **`docker compose ps` says whether the node is up.** The `modularca` service has a healthcheck,
   the node's own exec check (the image has no `curl`): `--role node --check-ready --live`, every
   30 seconds with a 10 second timeout, three failures to "unhealthy", and a 16 minute start
@@ -2854,6 +3151,13 @@ manifest that Podman runs directly:
 
 The same file is a plain Pod on Kubernetes, or the template of a one-replica Deployment: the
 signer is a sidecar and scales with the node, not apart from it.
+
+**Check the image first.** Every container in the file names the release the file is written
+for, `ghcr.io/dilenex/modularca:<version>`, the release of the tree or archive you took it from.
+Only a tagged release publishes an image; a development or release-candidate build has none, and
+its copy of the file names the release it leads to. To run another version, change every
+`image:` line to it, the same for all, before the first `podman kube play`, and again for each
+upgrade.
 
 Before the first start, put into the `modularca-config` volume what a headless bootstrap needs:
 `bootstrap.yaml` and `setup-database.yaml` (each has an `.example` under `config/`). Nothing
@@ -3123,7 +3427,7 @@ with `--role node`, the signer as a separate unit, and a route per name naming i
     signer (--role signer)           127.0.0.1:8446   one client certificate per node
 
 Every node is its own install directory (two node processes cannot share one: they would
-bind the same ports), each with the same database, the same `JWT.Secret`, and a `Signer:`
+bind the same ports), each with the same database, which holds `JWT.Secret`, and a `Signer:`
 section naming the signer with its own client certificate from `--issue-node-identity`. The
 ingress is one more install directory on the same or another host; it needs the database
 (the startup schema check and the listener's trust anchors read it) and the web TLS
@@ -3206,7 +3510,7 @@ client cannot choose it. The node accepts it on the listeners you mark, in `conf
     Http:
       Port: 8080
       ProxyProtocol: true                       # the plain-HTTP listener (CRL, OCSP, ACME http-01)
-      ProxyProtocolTrustedCidrs: "10.100.105.22/32"   # the proxy, as this node sees it
+      ProxyProtocolTrustedCidrs: "192.0.2.22/32"      # the proxy, as this node sees it
 
 All three are per host and take effect at the next restart. A standalone install leaves them
 off and nothing changes.
@@ -3286,7 +3590,8 @@ HAProxy sends version 2 with `send-proxy-v2` on the server line:
         mode tcp
         server node 127.0.0.1:18080 send-proxy-v2 check
 
-nginx's `stream` module sends version 1, which the node also accepts:
+nginx's `stream` module sends version 1, which the node also accepts. The template shipped in
+`deploy/nginx-modularca.conf` sends it on both servers; set the node as above before using it:
 
     stream {
         server {
@@ -3455,8 +3760,9 @@ without systemd, run it from cron with the same variables or with `--url`, `--de
 It opens `ca-certs.keystore`, `ca-trust.keystore`, `ssh-ca.keystore` (only on an install that has
 an SSH CA) and `journal.keystore`, each under its own file name. It verifies the keystore's file
 signature and each entry's signature against the pinned signing CA, then prints the entries as
-PEM. `--insecure-no-verify` skips those signature checks; it is also required before the tool will
-write decrypted keys to disk, and a redirected standard output counts as a write.
+PEM. `--output <file>` writes them to a file instead. `--insecure-no-verify` skips those
+signature checks; it is also required before the tool will write decrypted keys to disk, with
+`--output` or a redirected standard output, which counts as a write.
 
 The tool asks for no passphrase. It needs two things besides the file:
 
@@ -3475,6 +3781,18 @@ restore the latest backup with `--restore` (which needs the backup key or passwo
 `keystore.yaml`), or restore its database dump into a scratch PostgreSQL and pass
 `--db-config <dir>`, a directory holding a `config.yaml` and a `db.yaml` that names the scratch
 database. A copy of the keystore files is only as good as the database dump taken with them.
+
+**On a split install** `keystores/` and `keystore.yaml` are the signer's, and the signer's
+directory holds `signer.yaml`, not the `config.yaml` the tool looks for beside `db.yaml`. Run it
+as `modularca-signer`, name the passphrase file, and give it a directory with the two files:
+
+    cd /opt/modularca
+    d=$(sudo -u modularca-signer mktemp -d)
+    sudo -u modularca-signer cp signer/signer.yaml "$d/config.yaml"
+    sudo -u modularca-signer cp signer/db.yaml "$d/db.yaml"
+    sudo -u modularca-signer ./ModularCA.Keystore.Unlocker \
+        --keystore keystores/ca-certs.keystore --yaml signer/keystore.yaml --db-config "$d" --print
+    sudo rm -rf "$d"
 
 `ssh-ca.keystore` and its `Keystores` row exist together. A restore keeps them together: an archive
 without an SSH keystore moves the live file aside as `ssh-ca.keystore.bak.<timestamp>`, and a reset
@@ -3497,3 +3815,32 @@ Each use is logged to `logs/modularca-bootstrap-<date>.log` and written to the a
 audit credentials in `db.yaml`, as `UserUnlockedOnHost` by `host:break-glass`. If the audit
 database cannot be reached the account is still unlocked, and the command prints a warning that
 no audit record was written: record that use by hand.
+
+### Locked out by the IP access lists
+
+The IP Access Lists page refuses a change that would shut out your own address from the console
+or sign-in (409, `IP_ACCESS_SELF_LOCKOUT`) unless you acknowledge it. A lockout can still come
+from a change made from another address, an address that changed, or a proxy: without the proxy
+in `Http.TrustedProxyCidrs`, every caller appears as the proxy's address, and loopback is always
+trusted to forward. A refused request gets a plain-text 403.
+
+The access lists are instance settings in the database, not `config.yaml`, so editing that file
+does nothing. The way back in is the host's `--settings` command, which connects with
+`config/db.yaml` as the service account:
+
+    sudo -u modularca /opt/modularca/ModularCA.API --settings set IpWhitelist.Enabled false --reason "locked out by the IP access lists"
+    sudo systemctl restart modularca
+
+With the switch off every address is let in, so do this only for as long as the repair takes. A
+running process reads the switch at its next start, so restart every node process of the
+instance, on every host. Then sign in, correct the rules on IP Access Lists, turn the switch back
+on, and restart again:
+
+    sudo -u modularca /opt/modularca/ModularCA.API --settings set IpWhitelist.Enabled true --reason "rules corrected"
+    sudo systemctl restart modularca
+
+Both changes are recorded in the audit trail as `ConfigUpdated`, by `host:<machine>:<user>`.
+
+Loopback is not let in by the code itself: the built-in rules admit `127.0.0.0/8` and `::1/128`
+among the private ranges, so an SSH tunnel to the node's HTTPS port gets in only while the rule
+that decides still lists loopback. No environment variable turns the access lists off.

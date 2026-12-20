@@ -153,12 +153,32 @@ public class WebAuthnController : ControllerBase
     }
 
     /// <summary>
-    /// Completes security key registration by verifying the authenticator response
-    /// and storing the credential in the database. With an authenticator app or another security
-    /// key enrolled, step-up with one of them is required; without, this is a first enrollment,
-    /// allowed only in a session opened with a password (<see cref="EnrollmentGate"/>). A client
-    /// certificate counts for neither.
+    /// Completes registering a security key or passkey with the browser's answer to the creation options.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The second of two steps, after <c>register-options</c>. Send as the body the credential
+    /// the browser's <c>navigator.credentials.create()</c> returned, as JSON with its binary fields
+    /// in base64url, within the security policy's WebAuthn challenge lifetime (30 to 600
+    /// seconds); optionally name the key with the <c>deviceName</c> query parameter. The answer is
+    /// <c>credentialId</c>, the id of the new key on the account, and a <c>message</c>; the
+    /// registration is audited.
+    /// </para>
+    /// <para>
+    /// With an authenticator app or another security key on the account, this needs step-up with
+    /// one of them for <c>webauthn-register</c> in the <c>X-MFA-Token</c> header (403 with
+    /// <c>requiresStepUp</c> without it). Without one this is the account's first such factor,
+    /// allowed only in a session opened with a password: 403 with <c>requiresPasswordSignIn</c>
+    /// for a session that began with a client certificate, which counts for neither.
+    /// </para>
+    /// <para>
+    /// 400 when WebAuthn is not enabled, when the body is missing or malformed, when the options
+    /// expired or were never asked for, and when the key's answer does not verify against them
+    /// (a key already registered to any account included).
+    /// </para>
+    /// </remarks>
+    /// <param name="deviceName">Optional: a name to tell the key apart.</param>
+    /// <param name="mfaToken">The step-up token for <c>webauthn-register</c>, when the account has another factor.</param>
     [Authorize]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("register")]
@@ -261,9 +281,25 @@ public class WebAuthnController : ControllerBase
     // ── Assertion (login 2FA) ────────────────────────────────────────
 
     /// <summary>
-    /// Returns assertion options (challenge) for second-factor verification during login.
-    /// Requires a valid MFA token issued after a password or client-certificate first factor.
+    /// Starts the security key step of a sign-in and returns the options for the browser's WebAuthn call.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Send the <c>mfaToken</c> the first step of the sign-in returned (by password or by client
+    /// certificate); no access token is needed. The answer is the WebAuthn request options (a
+    /// challenge and the account's registered keys), as the browser's
+    /// <c>navigator.credentials.get</c> takes them. Sign the challenge with one of the keys and
+    /// send the result to <c>webauthn/assertion</c> before the security policy's challenge
+    /// lifetime runs out (120 seconds unless changed, held between 30 and 600). The options ask
+    /// for user verification (the key's PIN or biometric) unless the security policy turns that
+    /// requirement off. When a security key is the only second factor sign-in offers, sign-in
+    /// already returns these options as <c>assertionOptions</c>.
+    /// </para>
+    /// <para>
+    /// 400 when WebAuthn is not enabled, the token is missing, or the account has no security
+    /// key; 401 when the <c>mfaToken</c> is unknown or expired.
+    /// </para>
+    /// </remarks>
     [AllowAnonymous]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("assertion-options")]
@@ -319,31 +355,34 @@ public class WebAuthnController : ControllerBase
     }
 
     /// <summary>
-    /// Verifies the WebAuthn assertion response using a valid MFA token from the login flow.
-    /// On success, issues a JWT token completing the two-factor login flow. Accepts tokens from
-    /// either first factor (password or client certificate).
-    /// Username-only resolution removed — MFA token is now mandatory to prevent
-    /// assertion without prior password authentication.
-    /// AUTH-009: Per-user failure counter added to match TOTP brute-force protection.
-    /// The issued session wears the user's default access badge when they have one.
-    /// <para>
-    /// Single-use under concurrency: once the assertion verifies, its challenge is claimed through
-    /// <see cref="MfaSingleUse.TryClaimWebAuthnChallengeAsync"/> and the pending-MFA token is
-    /// consumed with <see cref="PendingMfaToken.ConsumeAsync"/>. Of concurrent requests carrying the
-    /// same assertion, or completing the same token, exactly one issues a session. A failed
-    /// assertion claims nothing, so the user can retry against the same options.
-    /// </para>
-    /// <para>
-    /// Brute force: each attempt takes one of the security policy's <c>StepUpFailureThreshold</c>
-    /// per-account slots (<see cref="SecondFactorAttempts"/>) before the assertion is checked; the
-    /// slots run out by themselves after <see cref="LoginAttemptWindow"/>, and a new
-    /// <c>/auth/login</c> does not hand out more. A failed assertion or an unknown credential also
-    /// counts as a failed sign-in (<see cref="SignInFailures"/>), which locks the account at the
-    /// policy's threshold and is cleared only when the second factor completes. A locked account is
-    /// refused before the assertion is checked, and read again before the session is issued. The
-    /// session records its factors (<see cref="SignInFactors"/>).
-    /// </para>
+    /// Completes a sign-in with a security key and returns the session's tokens.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Send the <c>mfaToken</c> from the first step of the sign-in with the browser's answer to
+    /// the challenge from <c>webauthn/assertion-options</c> (or from sign-in's
+    /// <c>assertionOptions</c>) as <c>assertionResponse</c>. No access token is needed. The answer
+    /// is the same as a sign-in without a second factor: <c>token</c>, <c>expiresAt</c>,
+    /// <c>refreshToken</c> and <c>idleTimeoutMinutes</c>. A session starts with the account's
+    /// default badge when it has one.
+    /// </para>
+    /// <para>
+    /// A failed attempt can be retried against the same options; one signed challenge completes
+    /// one sign-in. An account may make as many attempts in 15 minutes as the security policy's
+    /// step-up failure count allows (5 unless changed), however many times it signs in again;
+    /// after that, 429. A key not registered to the account or a signature that does not verify
+    /// also counts as a failed sign-in, which locks the account at the security policy's
+    /// threshold, as a wrong password does; the count clears when the second factor succeeds.
+    /// </para>
+    /// <para>
+    /// 400 when WebAuthn is not enabled, the body or token is missing or malformed, the options
+    /// have run out (ask for new ones), or the sign-in was started without the user verification
+    /// the security policy requires (sign in again); 401 when the <c>mfaToken</c> is unknown,
+    /// expired or already used, the key is not the account's, the signature does not verify, or
+    /// the challenge was already used; 403 when the account is disabled or locked, checked before
+    /// the signature and again before the session is issued.
+    /// </para>
+    /// </remarks>
     [AllowAnonymous]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("assertion")]
@@ -635,10 +674,10 @@ public class WebAuthnController : ControllerBase
     /// Blocks removal if this is the user's only remaining MFA method. Removes the credential and
     /// ends every session of the account (the current one included) in one save, as revoking an
     /// mTLS credential does, since a session does not record which credential opened it; the
-    /// ending is audited as <see cref="AuditActionType.UserSessionsEnded"/>.
+    /// ending is audited as <c>UserSessionsEnded</c>.
     /// </summary>
     /// <param name="id">The credential to remove; it must belong to the caller.</param>
-    /// <param name="mfaToken">The step-up token for <see cref="StepUpOps.WebAuthnDelete"/> on this credential.</param>
+    /// <param name="mfaToken">The step-up token for <c>webauthn-delete</c> on this credential.</param>
     [Authorize]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpDelete("credentials/{id:guid}")]
@@ -650,7 +689,7 @@ public class WebAuthnController : ControllerBase
 
         // Require step-up MFA verification
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.WebAuthnDelete, id.ToString()))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         var credential = await _db.Fido2Credentials
             .FirstOrDefaultAsync(c => c.Id == id && c.UserId == userId.Value);
@@ -703,24 +742,22 @@ public class WebAuthnController : ControllerBase
 }
 
 /// <summary>
-/// Request body for the assertion-options endpoint. Requires an MFA token
-/// to identify the user without exposing usernames.
+/// Request body for starting the security key step of a sign-in.
 /// </summary>
 public class WebAuthnAssertionOptionsRequest
 {
-    /// <summary>The temporary MFA token issued by the login endpoint after successful password verification.</summary>
+    /// <summary>The <c>mfaToken</c> the first step of the sign-in returned.</summary>
     public string MfaToken { get; set; } = string.Empty;
 }
 
 /// <summary>
-/// Request body for the assertion verification endpoint.
-/// Username field removed — MFA token is now the only way to identify the user.
+/// Request body for completing a sign-in with a security key.
 /// </summary>
 public class WebAuthnAssertionRequest
 {
-    /// <summary>The temporary MFA token issued by the login endpoint after successful password verification.</summary>
+    /// <summary>The <c>mfaToken</c> the first step of the sign-in returned.</summary>
     public string? MfaToken { get; set; }
 
-    /// <summary>The raw authenticator assertion response from the browser.</summary>
+    /// <summary>What the browser's WebAuthn call returned for the sign-in's challenge.</summary>
     public AuthenticatorAssertionRawResponse AssertionResponse { get; set; } = default!;
 }

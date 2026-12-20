@@ -75,7 +75,8 @@ describe('Certificate Inventory', () => {
             expect(widthOf(plan(cards, C), 'recently-issued')).toBe(C);
             expect(widthOf(plan(cards, C), 'recently-revoked')).toBe(C);
         }
-        expect(s[2288]).toEqual(['wide: recently-issued, recently-revoked | per-ca, algorithms, key-sizes', 'mixed: health']);
+        // Health Scores would be alone under the tables: it goes last in the shorter column, the side column.
+        expect(s[2288]).toEqual(['wide: recently-issued, recently-revoked | per-ca, algorithms, key-sizes, health']);
     });
 
     it('puts the counts at the top with the title, one grid as wide as the header, as Compliance and the Expiry Calendar do', () => {

@@ -16,9 +16,23 @@ public class CaResolverService(ModularCADbContext db) : ICaResolverService
     /// from the given label and protocol identifier. A configuration without both profiles, or whose
     /// signing profile issues from another CA, is refused, by the rules of <see cref="ProtocolRunnability"/>.
     /// </summary>
-    public async Task<ResolvedCaContext> ResolveAsync(string? caLabel, string protocol)
+    public Task<ResolvedCaContext> ResolveAsync(string? caLabel, string protocol)
+        => ResolveCoreAsync(caLabel, protocol, anyState: false);
+
+    /// <inheritdoc />
+    public Task<ResolvedCaContext> ResolveInAnyStateAsync(string? caLabel, string protocol)
+        => ResolveCoreAsync(caLabel, protocol, anyState: true);
+
+    /// <summary>
+    /// <see cref="ResolveAsync"/>'s rules; with <paramref name="anyState"/> a CA out of service
+    /// (<see cref="CaServiceRule"/>) still resolves, for revocation and status requests.
+    /// </summary>
+    private async Task<ResolvedCaContext> ResolveCoreAsync(string? caLabel, string protocol, bool anyState)
     {
-        var ca = await ResolveCaEntityAsync(caLabel)
+        var ca = await FindAddressedCaInAnyStateAsync(db, caLabel);
+        if (!anyState && ca != null && await CaServiceRule.OutOfServiceAsync(db, ca))
+            throw new InvalidOperationException(CaServiceRule.NotIssuing);
+        ca = ca
             ?? throw new InvalidOperationException(
                 caLabel != null
                     ? $"CA with label '{caLabel}' not found or disabled."
@@ -74,9 +88,9 @@ public class CaResolverService(ModularCADbContext db) : ICaResolverService
             throw new InvalidOperationException(
                 $"Certificate template '{templateName}' is disabled.");
 
-        if (template.Ca == null || !template.Ca.IsEnabled)
+        if (template.Ca == null || await CaServiceRule.OutOfServiceAsync(db, template.Ca))
             throw new InvalidOperationException(
-                $"CA for template '{templateName}' is not found or disabled.");
+                $"CA for template '{templateName}' is not found or not issuing.");
 
         await EnsureSigningProfileIssuesFromAsync(template.SigningProfileId, template.Ca,
             $"Certificate template '{templateName}' on CA '{template.Ca.Name}'",
@@ -111,21 +125,44 @@ public class CaResolverService(ModularCADbContext db) : ICaResolverService
     /// <inheritdoc />
     public Task<CertificateAuthorityEntity?> ResolveCaEntityAsync(string? caLabel) => FindAddressedCaAsync(db, caLabel);
 
+    /// <inheritdoc />
+    public Task<CertificateAuthorityEntity?> ResolveCaEntityInAnyStateAsync(string? caLabel) => FindAddressedCaInAnyStateAsync(db, caLabel);
+
+    /// <inheritdoc />
+    public Task<bool> IsOutOfServiceAsync(CertificateAuthorityEntity ca) => CaServiceRule.OutOfServiceAsync(db, ca);
+
     /// <summary>
-    /// The enabled CA a protocol request addresses: the one with <paramref name="caLabel"/>, or,
-    /// with no label, the first of <see cref="DefaultCandidates"/>. Static so that paths holding
-    /// only a context (the ACME EAB and challenge-type policy) resolve exactly as issuance does.
+    /// The CA a protocol request that may issue addresses, as
+    /// <see cref="FindAddressedCaInAnyStateAsync"/> finds it; null when that CA is out of service
+    /// (<see cref="CaServiceRule"/>). The state is checked after the choice, so a request that names
+    /// no CA while the default CA is out of service finds no CA rather than another one. Static so
+    /// that paths holding only a context (the ACME EAB and challenge-type policy) resolve exactly as
+    /// issuance does.
     /// </summary>
     public static async Task<CertificateAuthorityEntity?> FindAddressedCaAsync(ModularCADbContext db, string? caLabel)
     {
-        if (!string.IsNullOrWhiteSpace(caLabel))
-        {
-            return await db.CertificateAuthorities
-                .AsNoTracking()
-                .FirstOrDefaultAsync(c => c.Label == caLabel && c.IsEnabled);
-        }
+        var ca = await FindAddressedCaInAnyStateAsync(db, caLabel);
+        return ca != null && await CaServiceRule.OutOfServiceAsync(db, ca) ? null : ca;
+    }
 
-        return await DefaultCandidates(db.CertificateAuthorities.AsNoTracking()).FirstOrDefaultAsync();
+    /// <summary>
+    /// The CA a protocol request addresses, whether or not it is in service: the CA with
+    /// <paramref name="caLabel"/>, disabled or not; with no label, the default CA whatever its state
+    /// (an enabled one first where an old install has several), so a request that names no CA is
+    /// answered by the default CA, which refuses to issue while it is out of service, and never moves
+    /// to another CA. With no default, the first of <see cref="DefaultCandidates"/>.
+    /// </summary>
+    public static async Task<CertificateAuthorityEntity?> FindAddressedCaInAnyStateAsync(ModularCADbContext db, string? caLabel)
+    {
+        if (!string.IsNullOrWhiteSpace(caLabel))
+            return await db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(c => c.Label == caLabel);
+        return await db.CertificateAuthorities.AsNoTracking()
+                .Where(c => c.IsDefault && !c.IsSshCa && (c.Label == null || !c.Label.StartsWith("system-")))
+                .OrderByDescending(c => c.IsEnabled)
+                .ThenBy(c => c.Name)
+                .ThenBy(c => c.Id)
+                .FirstOrDefaultAsync()
+            ?? await DefaultCandidates(db.CertificateAuthorities.AsNoTracking()).FirstOrDefaultAsync();
     }
 
     /// <summary>

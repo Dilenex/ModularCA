@@ -98,12 +98,31 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         public async Task<IActionResult> GetDeletedUsers() => Ok(await _userService.GetRetainedAccounts());
 
         /// <summary>
-        /// Retrieves a single user account by ID. Read-only; accessible to auditors. Besides the
-        /// list's fields it carries the account's sign-in facts (<see cref="UserSignInFactsDto"/>),
-        /// for a caller who may administer the account or the account itself only, and what the
-        /// caller may do to it (<see cref="UserAccountActionsDto"/>), decided by the same rules the
-        /// account routes apply, so the page offers only what the server would take.
+        /// Returns one user account, with what the caller may do to it.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The account has the fields of the user list, and its <c>groups</c> narrowed to those the
+        /// caller may view. Besides them it carries <c>signIn</c>: <c>authenticatorApps</c>,
+        /// <c>securityKeys</c>, <c>clientCertificates</c> (those that can still sign in),
+        /// <c>activeSessions</c> and <c>passwordChangedAt</c>. <c>signIn</c>,
+        /// <c>lockoutEndUtc</c>, <c>failedLoginAttempts</c> and <c>mfaEnrolledAt</c> are given only
+        /// to a caller who may administer the account, or to the account itself, which
+        /// <c>signInFactsShown</c> says; otherwise they are null.
+        /// </para>
+        /// <para>
+        /// <c>actions</c> says what the caller may do to the account, by the rules the account routes
+        /// apply, so the console offers only what the server would take: <c>edit</c>,
+        /// <c>disable</c>, <c>enable</c>, <c>unlock</c>, <c>resetPassword</c>, <c>resetMfa</c> and
+        /// <c>delete</c>, each with <c>allowed</c>, <c>reason</c> (why not) and
+        /// <c>opensCeremony</c> (whether it opens a controlled-user ceremony instead of applying).
+        /// </para>
+        /// <para>
+        /// 404 for an account that does not exist and for one the caller may not see in the user
+        /// directory, with the same answer.
+        /// </para>
+        /// </remarks>
+        /// <param name="id">The account's id.</param>
         [HttpGet("{id:guid}")]
         [Authorize(Policy = "CaDirectoryViewer")]
         public async Task<IActionResult> GetUserById(Guid id)
@@ -333,15 +352,36 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         }
 
         /// <summary>
-        /// Creates a new user account. Requires user.manage at some scope (the <c>UserAdministrator</c>
-        /// gate, which an operator does not hold) and step-up MFA verification via X-MFA-Token header.
-        /// Each requested group needs the right on that group's own scope
-        /// (<see cref="AuthorizeGroupAssignmentAsync"/>, 403 otherwise), and a group that confers a
-        /// controlled tier is refused (403) unless the caller is system-super. An administrator below
-        /// system scope must name at least one group (400): an account in no group belongs to no
-        /// scope, and nobody below system scope could administer it afterwards, its creator included.
-        /// A system administrator may create one with no groups.
+        /// Creates a user account with a password, optionally in some groups.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The body has <c>username</c> (required, at most 64 characters: letters, digits,
+        /// <c>.</c>, <c>_</c> and <c>-</c>), <c>email</c> (required, at most 254 characters),
+        /// <c>password</c> (held to the password policy), <c>firstName</c> and <c>lastName</c> (at
+        /// most 100 characters each), <c>displayName</c> (made from the names when left out),
+        /// <c>groupIds</c>, and the flags <c>isActive</c> (default true), <c>isLocked</c>,
+        /// <c>passwordNeverExpires</c> and <c>passwordChangeOnNextLogon</c> (default false). A
+        /// field that breaks these rules, a username or email another account has, a username a
+        /// deleted account kept, and a password the policy refuses are 400.
+        /// </para>
+        /// <para>
+        /// The caller needs <c>user.manage</c> at some scope and a step-up for <c>create-user</c> in
+        /// the <c>X-MFA-Token</c> header (403 otherwise). For each of <c>groupIds</c>: a group that
+        /// does not exist or lies outside the spaces where the caller holds <c>group.view</c> is
+        /// 404, the caller needs <c>group.manage</c> on the group's own scope (403), and a privileged
+        /// group is refused (403) unless the caller is a system super-administrator: add that
+        /// membership afterwards, through a controlled-user ceremony. An administrator below system
+        /// scope must name at least one group (400): an account in no group belongs to no scope, and
+        /// nobody below system scope could administer it afterwards.
+        /// </para>
+        /// <para>
+        /// The answer is <c>message</c> and the new account's <c>id</c>; audited as
+        /// <c>UserCreated</c>. 401 when the caller's account cannot be loaded.
+        /// </para>
+        /// </remarks>
+        /// <param name="request">The new account.</param>
+        /// <param name="mfaToken">The step-up token for <c>create-user</c>.</param>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpPost]
         [Authorize(Policy = "UserAdministrator")]
@@ -356,7 +396,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
                 && !await UserAdministrationAccess.HoldsAtSomeScopeAsync(_groupAuth, _currentUser.User.Id, Capabilities.UserManage))
                 return StatusCode(403, new { error = "You need user.manage to create a user." });
             if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.CreateUser))
-                return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+                return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
             // Shape-validate username/email/name before touching the service.
             // Normalize identity fields to NFC so the DB row matches the form the login path will see.
@@ -424,7 +464,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         /// count. An identity-altering change to another account with a pending promotion is
         /// refused (409) unless the caller is system-super. Nobody changes their own password
         /// source (400). A password source change that applies is audited as
-        /// <see cref="AuditActionType.UserPasswordSourceChanged"/> with the old and new value.
+        /// <c>UserPasswordSourceChanged</c> with the old and new value.
         /// </summary>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
         [HttpPut("{id:guid}")]
@@ -435,7 +475,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
             await _currentUser.EnsureLoadedAsync();
             if (_currentUser.User == null) return Unauthorized();
             if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.UpdateUser, id.ToString()))
-                return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+                return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
             // Shape-validate any username/email that the caller is changing.
             request.Username = UserFieldValidators.NormalizeIdentity(request.Username);
@@ -552,7 +592,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
             await _currentUser.EnsureLoadedAsync();
             if (_currentUser.User == null) return Unauthorized();
             if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.DeleteUser, id.ToString()))
-                return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+                return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
             if (_currentUser.User?.Id == id)
                 return BadRequest(new { error = "You cannot delete your own account" });
@@ -643,7 +683,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
             if (_currentUser.User == null)
                 return Unauthorized();
             if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.ResetPassword, id.ToString()))
-                return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+                return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
             if (await AuthorizeAccountAdministrationAsync(id) is { } denied)
                 return denied;
@@ -705,7 +745,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
             if (_currentUser.User == null)
                 return Unauthorized();
             if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.ResetMfa, id.ToString()))
-                return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+                return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
             if (await AuthorizeAccountAdministrationAsync(id, systemScopeOnly: true) is { } denied)
                 return denied;
@@ -878,14 +918,30 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
                 HttpContext, _currentUser.User!);
 
         /// <summary>
-        /// Adds a user to a CA group by group ID, by the rule of
-        /// <see cref="ModularCA.API.Controllers.v1.Admin.GroupMembershipDoor"/>, which
-        /// <c>POST /api/v1/admin/groups/{id}/members</c> applies too. Requires group.manage at some
-        /// scope (the <c>GroupMembershipAdministrator</c> gate) and step-up MFA verification; then
-        /// group.manage on the group's own scope (403). A group or account the caller cannot see is
-        /// 404. A controlled membership added by a non-super opens a ceremony (202); 409 when the
-        /// caller reset the user's password or MFA in the last 30 days.
+        /// Adds a user to a group, from the user's side.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// Needs a step-up for <c>add-group-member</c>, bound to the user's id, in the
+        /// <c>X-MFA-Token</c> header (403 with <c>requiresStepUp</c> otherwise). Then the same rule as
+        /// <c>POST /api/v1/admin/groups/{id}/members</c>, with the same answers: nobody changes their
+        /// own membership (400); an account the caller may not see, or a group that does not exist
+        /// or lies outside the spaces where the caller holds <c>group.view</c>, is 404; the caller
+        /// needs <c>group.manage</c> on the group's own scope (403); a service identity never joins a
+        /// system group (400); an existing member is 409.
+        /// </para>
+        /// <para>
+        /// Adding to a privileged group, by anyone but a system super-administrator, opens a
+        /// controlled-user ceremony instead: 202 with <c>ceremonyId</c>, <c>requiresCeremony</c> and
+        /// <c>message</c>. It is refused with 409 when the caller reset this user's password or MFA in
+        /// the last 30 days, and when it could never reach its quorum (<c>MCA-CFG-020</c> or
+        /// <c>MCA-CFG-021</c>). Otherwise the user is added at once (200, <c>message</c>), audited as
+        /// <c>GroupMemberAdded</c>. 401 when the caller's account cannot be loaded.
+        /// </para>
+        /// </remarks>
+        /// <param name="id">The user's id.</param>
+        /// <param name="groupId">The group.</param>
+        /// <param name="mfaToken">The step-up token for <c>add-group-member</c>.</param>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpPost("{id:guid}/groups/{groupId:guid}")]
         [Authorize(Policy = "GroupMembershipAdministrator")]
@@ -895,21 +951,37 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
             await _currentUser.EnsureLoadedAsync();
             if (_currentUser.User == null) return Unauthorized();
             if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.AddGroupMember, id.ToString()))
-                return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+                return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
             return ModularCA.API.Controllers.v1.Admin.GroupMembershipDoor.Respond(await Door().AddAsync(groupId, id, bulk: false), adding: true);
         }
 
         /// <summary>
-        /// Removes a user from a CA group by group ID, by the rule of
-        /// <see cref="ModularCA.API.Controllers.v1.Admin.GroupMembershipDoor"/>, which
-        /// <c>DELETE /api/v1/admin/groups/{id}/members/{userId}</c> applies too. Requires group.manage
-        /// at some scope (the <c>GroupMembershipAdministrator</c> gate) and step-up MFA verification;
-        /// then on the group's own scope (403). A group or account the caller cannot see, or a
-        /// non-member, is 404; an administrator below system scope may not remove an account's last
-        /// holding (409); the last controlled user of the scope is refused (400); a controlled
-        /// membership removed by a non-super opens a ceremony (202).
+        /// Removes a user from a group, from the user's side.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// Needs a step-up for <c>remove-group-member</c>, bound to the user's id, in the
+        /// <c>X-MFA-Token</c> header (403 with <c>requiresStepUp</c> otherwise). Then the same rule as
+        /// <c>DELETE /api/v1/admin/groups/{id}/members/{userId}</c>, with the same answers: nobody
+        /// changes their own membership (400); an account the caller may not see, a group that does
+        /// not exist or lies outside the spaces where the caller holds <c>group.view</c>, and a user
+        /// who is not a member are 404; the caller needs <c>group.manage</c> on the group's own scope
+        /// (403); an administrator below system scope may not remove the last thing an account holds
+        /// (409); removing the last controlled user of the group's scope is refused (400).
+        /// </para>
+        /// <para>
+        /// Removing from a privileged group, by anyone but a system super-administrator, opens a
+        /// controlled-user ceremony instead: 202 with <c>ceremonyId</c>, <c>requiresCeremony</c> and
+        /// <c>message</c>; 409 when it could never reach its quorum. Otherwise the user is removed at
+        /// once (200, <c>message</c>), audited as <c>GroupMemberRemoved</c>, and the user's SSH
+        /// certificates that depended on the group are revoked. 401 when the caller's account cannot
+        /// be loaded.
+        /// </para>
+        /// </remarks>
+        /// <param name="id">The user's id.</param>
+        /// <param name="groupId">The group.</param>
+        /// <param name="mfaToken">The step-up token for <c>remove-group-member</c>.</param>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpDelete("{id:guid}/groups/{groupId:guid}")]
         [Authorize(Policy = "GroupMembershipAdministrator")]
@@ -919,25 +991,39 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
             await _currentUser.EnsureLoadedAsync();
             if (_currentUser.User == null) return Unauthorized();
             if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.RemoveGroupMember, id.ToString()))
-                return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+                return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
             return ModularCA.API.Controllers.v1.Admin.GroupMembershipDoor.Respond(await Door().RemoveAsync(groupId, id, bulk: false), adding: false);
         }
 
         /// <summary>
-        /// Bulk add/remove a user's group memberships in one step-up-gated batch. ONE
-        /// <see cref="StepUpOps.UpdateUserGroups"/> token authorizes the whole change (adds + removes),
-        /// but each group is decided on its own by the rule of
-        /// <see cref="ModularCA.API.Controllers.v1.Admin.GroupMembershipDoor"/>, the single routes'
-        /// rule; a privileged add or remove opens its own ceremony. Never aborts on one group's
-        /// failure. Status per group: <c>added</c> or <c>removed</c>, <c>ceremony</c>,
-        /// <c>already_member</c>, <c>not_found</c> (no such group, one outside the caller's view, or
-        /// not a member), <c>denied</c>, <c>last_user</c>, or <c>refused</c> with <c>error</c>. At
-        /// most <see cref="ModularCA.API.Controllers.v1.Admin.GroupMembershipDoor.BatchLimit"/>
-        /// groups each to add and to remove (400 otherwise). Requires group.manage at some scope (the
-        /// <c>GroupMembershipAdministrator</c> gate); an account the caller cannot see answers 404,
-        /// as a missing one does.
+        /// Adds a user to several groups and removes them from others, in one request with one
+        /// step-up.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// One <c>update-user-groups</c> step-up, bound to the user's id, in the <c>X-MFA-Token</c>
+        /// header covers the whole change (403 with <c>requiresStepUp</c> otherwise). The body has
+        /// <c>addGroupIds</c> and <c>removeGroupIds</c>, at most 200 each (400 otherwise); duplicate
+        /// ids count once. An account that does not exist, or that the caller may not see, is 404.
+        /// </para>
+        /// <para>
+        /// Each group is decided on its own by the rule of the single routes, adds first, and each
+        /// change to a privileged group opens its own controlled-user ceremony; one group's refusal
+        /// never stops the others. The answer has the counts <c>added</c>, <c>removed</c>,
+        /// <c>ceremonies</c> and <c>skipped</c>, and <c>results</c>, one line per group with
+        /// <c>groupId</c>, <c>action</c> (<c>add</c> or <c>remove</c>), <c>status</c>,
+        /// <c>ceremonyId</c> and <c>error</c>. <c>status</c> is <c>added</c> or <c>removed</c>,
+        /// <c>ceremony</c>, <c>already_member</c>, <c>not_found</c> (no such group, one outside the
+        /// caller's view, or not a member), <c>denied</c> (the caller's own account, or no
+        /// <c>group.manage</c> on the group's scope), <c>last_user</c> (the last controlled user of
+        /// the scope), or <c>refused</c> with <c>error</c>. 401 when the caller's account cannot be
+        /// loaded.
+        /// </para>
+        /// </remarks>
+        /// <param name="id">The user's id.</param>
+        /// <param name="request">The groups to add and to remove.</param>
+        /// <param name="mfaToken">The step-up token for <c>update-user-groups</c>.</param>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpPost("{id:guid}/groups/bulk")]
         [Authorize(Policy = "GroupMembershipAdministrator")]
@@ -949,7 +1035,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
 
             // ONE token authorizes the whole add+remove batch.
             if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.UpdateUserGroups, id.ToString()))
-                return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+                return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
             var user = await _dbContext.Users.FindAsync(id);
             if (user == null || (id != _currentUser.User.Id && !await IsVisibleToCallerAsync(id)))

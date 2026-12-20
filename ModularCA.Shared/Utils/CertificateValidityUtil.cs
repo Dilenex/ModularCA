@@ -354,7 +354,7 @@ public static class CertificateValidityUtil
     /// is already expired when it is handed over; seen live when a profile chain resolved to zero.
     /// Every clamp upstream only ever shortens, so a window that has collapsed means the
     /// configuration resolves to a certificate that would be dead on arrival; refusing is better
-    /// than issuing it.
+    /// than issuing it. The refusal carries <c>MCA-ISS-008</c>.
     /// </summary>
     public static void EnsureUsableWindow(DateTime validFrom, DateTime validTo, DateTime? now = null)
     {
@@ -363,6 +363,7 @@ public static class CertificateValidityUtil
         if (validTo - from < MinimumValidity)
             throw new ModularCA.Shared.Errors.InvalidRequestException(
                 $"The resolved validity window runs from {validFrom:O} to {validTo:O}, leaving under the {MinimumValidity.TotalMinutes:0} minute minimum from now; " +
-                "the certificate would be expired at issuance. Check the certificate profile's maximum validity, the signing profile and the space ceiling.");
+                "the certificate would be expired at issuance. Check the certificate profile's maximum validity, the signing profile and the space ceiling.",
+                ModularCA.Shared.Errors.ErrorCodes.ValidityWindowUnusable);
     }
 }

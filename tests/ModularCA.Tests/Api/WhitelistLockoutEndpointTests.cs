@@ -67,7 +67,7 @@ public sealed class WhitelistLockoutEndpointTests
                 User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", Actor.ToString()), new Claim(ClaimTypes.NameIdentifier, Actor.ToString())], "test")),
             };
             http.Connection.RemoteIpAddress = IPAddress.Parse(caller);
-            http.RequestServices = new ServiceCollection().AddSingleton<ModularCA.Shared.Interfaces.IWhitelistService>(Service).BuildServiceProvider();
+            http.RequestServices = ModularCA.Tests.TestUtils.SettingsSaving.AddWritable(new ServiceCollection().AddSingleton<ModularCA.Shared.Interfaces.IWhitelistService>(Service), Config).BuildServiceProvider();
             SpaceFence.Store(http, SpaceFence.Of([], instanceScope: true, isSystemAdmin: true));
             return http;
         }

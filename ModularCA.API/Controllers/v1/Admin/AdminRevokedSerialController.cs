@@ -86,17 +86,40 @@ public class AdminRevokedSerialController(
     public static string MissingFromCrlConsolePath(Guid caId) => $"/admin/authorities/manage/{caId:D}#missing-from-crl";
 
     /// <summary>
-    /// Records several serials as revoked for the CA with no certificate row, under one note and
-    /// one step-up, and regenerates the CA's CRL once: the "revoke a serial number alone" action
-    /// for every serial a refused CRL left out. Each serial is recorded, audited and alerted as
-    /// <see cref="Record"/> does one. A serial the CA holds a certificate for, one already
-    /// recorded, and one that is not a serial are answered in <c>refused</c> with the reason and
-    /// do not stop the others; 400 for a missing note. The audit record of a refused serial names
-    /// it in its stored form (<see cref="CertificateUtil.SerialForAudit"/>), or as typed when it
-    /// is not a serial. A serial the signer's journal does not record stops the request: it and
-    /// the serials after it are refused with <c>journalRefused</c> true, <c>journalRefusal</c>
-    /// gives the refusal and <c>journalRefusalCode</c> its code; what was recorded before it stays.
+    /// Records several serial numbers as revoked for a CA that holds no certificate for them,
+    /// under one note and one step-up.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The console uses it for the serials selected from those a refused CRL left out. The body
+    /// gives <c>serials</c>, each with a <c>serialNumber</c> in hex and a <c>reason</c> (an RFC
+    /// 5280 reason; <c>CertificateHold</c> is refused), at most 5,000, and a <c>note</c> saying
+    /// why (400 without one). Each serial is recorded, audited and alerted as recording one
+    /// serial does, and the CA's CRL is regenerated once, after the last. A serial the CA holds a
+    /// certificate for, one already recorded, and one that is not a serial are answered in
+    /// <c>refused</c> with the reason and do not stop the others. A serial the signer's journal
+    /// does not record stops the request: it and the serials after it are refused with
+    /// <c>journalRefused</c> true, <c>journalRefusal</c> gives the refusal and
+    /// <c>journalRefusalCode</c> its code (<c>MCA-SGN-001</c>); what was recorded before it
+    /// stays.
+    /// </para>
+    /// <para>
+    /// A request that names every missing serial the CA has no certificate for, when there are
+    /// more than one, is refused with 409: revoking all of them is the separate revoke-all call,
+    /// with its own confirmation and step-up.
+    /// </para>
+    /// <para>
+    /// Needs <c>cert.revoke</c> on the CA and a step-up token for <c>revoke-serial</c>, issued
+    /// for the CA's id, in the <c>X-MFA-Token</c> header (403 with <c>requiresStepUp: true</c>
+    /// without one). Refused with 503 in DR mode. The answer gives a <c>message</c>,
+    /// <c>recorded</c> (each with <c>serialNumber</c>, <c>reason</c>, <c>listedUntil</c>),
+    /// <c>refused</c> and <c>crlNumber</c>. Each serial gets a <c>RevokedSerialRecorded</c> audit
+    /// entry, a refused one marked as failed and named as stored, or as typed when it is not a
+    /// serial.
+    /// </para>
+    /// </remarks>
+    /// <param name="caId">The CA.</param>
+    /// <param name="request">The serials with their reasons, and the note.</param>
     [HttpPost("revoked-serials/bulk")]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [RequireCaCapability(Capabilities.CertRevoke, CaTarget.Ca, "caId")]
@@ -171,42 +194,51 @@ public class AdminRevokedSerialController(
 
     /// <summary>
     /// Up to and including this many serials, a revoke-all audits each with a record of its own
-    /// (<see cref="AuditActionType.RevokedSerialRecorded"/>); above it, each saved set with one
-    /// <see cref="AuditActionType.RevokedSerialsRecordedBatch"/> record that carries its
+    /// (<c>RevokedSerialRecorded</c>); above it, each saved set with one
+    /// <c>RevokedSerialsRecordedBatch</c> record that carries its
     /// serials. The same limit and the same reason as the merge's
     /// (<see cref="ModularCA.Core.Services.Journal.JournalRevocationMerge.DefaultIndividualAuditLimit"/>).
     /// </summary>
     public const int IndividualAuditLimit = ModularCA.Core.Services.Journal.JournalRevocationMerge.DefaultIndividualAuditLimit;
 
     /// <summary>
-    /// Revokes, in one act, every serial the signer reports missing from the CA's refused CRL
-    /// that the CA holds no certificate for: each is recorded as revoked with no certificate,
-    /// with the reason the journaled CRL gives, and the CA's CRL is regenerated once. The
-    /// request names no serial. It carries what the administrator confirmed
-    /// (<c>confirmedCount</c>, <c>journaledCrlNumber</c>) and a note; the server works the
-    /// list out again and refuses when it no longer matches.
+    /// Revokes, in one act, every serial missing from the CA's refused CRL that the CA holds no
+    /// certificate for.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// It has its own step-up operation, <c>revoke-all-missing-serials</c>: a token for
-    /// revoking one serial or the selected ones does not reach it, and
-    /// <c>revoked-serials/bulk</c> refuses a request that names the whole list.
+    /// Each such serial is recorded as revoked with no certificate, with the reason the journaled
+    /// CRL gives (unspecified for a hold), and the CA's CRL is regenerated once. The request
+    /// names no serial: it carries what the administrator was shown and confirmed
+    /// (<c>confirmedCount</c>, the number of serials; <c>journaledCrlNumber</c>, from the
+    /// missing-from-CRL list) and a <c>note</c> (400 without one). The server works the list out
+    /// again and refuses with 409 when either figure differs from it now, saying both, so nobody
+    /// revokes a list that changed after they read it. 409 also when no refused CRL stands, and
+    /// when the CA holds a certificate for every missing serial.
     /// </para>
     /// <para>
-    /// Refusals: 409 when no refusal stands or every missing serial has a certificate here;
-    /// 409 when the count or the CRL number confirmed is not the current one (the answer says
-    /// both); 400 for a missing note. A list of any length is recorded by the server,
-    /// <see cref="RevokedSerialService.SetSize"/> at a time. A set the signer's journal does not
-    /// record is not saved, and it and the sets after it are refused with <c>journalRefused</c>
-    /// true and the refusal in <c>journalRefusal</c>; the sets before it stay recorded.
+    /// The serials are recorded 500 at a time. A set the signer's journal does not record is not
+    /// saved, and it and the sets after it are refused with <c>journalRefused</c> true and the
+    /// refusal in <c>journalRefusal</c> (<c>MCA-SGN-001</c>); the sets before it stay recorded.
     /// </para>
     /// <para>
-    /// Audited as one act (<see cref="AuditActionType.AllMissingSerialsRevoked"/>), and each
-    /// serial beside it: with a <see cref="AuditActionType.RevokedSerialRecorded"/> record of
-    /// its own up to <see cref="IndividualAuditLimit"/> serials, above that with one
-    /// <see cref="AuditActionType.RevokedSerialsRecordedBatch"/> record for each set.
+    /// It has its own step-up operation, <c>revoke-all-missing-serials</c>, issued for the CA's
+    /// id, in the <c>X-MFA-Token</c> header (403 with <c>requiresStepUp: true</c> without one): a
+    /// token for revoking one serial or the selected ones does not reach it. Needs
+    /// <c>cert.revoke</c> on the CA. Refused with 503 in DR mode.
+    /// </para>
+    /// <para>
+    /// The answer gives a <c>message</c>, <c>recorded</c> (the count), <c>refused</c> (at most
+    /// 200, each with <c>serialNumber</c>, <c>reason</c>, <c>journalRefused</c>),
+    /// <c>refusedCount</c>, <c>crlNumber</c>, <c>auditForm</c> (<c>individual</c> or
+    /// <c>batch</c>), <c>journalRefusal</c> and <c>journalRefusalCode</c>. Audited as one act
+    /// (<c>AllMissingSerialsRevoked</c>), and each serial beside it: with a
+    /// <c>RevokedSerialRecorded</c> entry of its own up to 1,000 serials, above that with one
+    /// <c>RevokedSerialsRecordedBatch</c> entry for each set of 500.
     /// </para>
     /// </remarks>
+    /// <param name="caId">The CA.</param>
+    /// <param name="request">The confirmed count and CRL number, and the note.</param>
     [HttpPost("revoked-serials/missing-from-crl/revoke-all")]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [RequireCaCapability(Capabilities.CertRevoke, CaTarget.Ca, "caId")]
@@ -363,14 +395,37 @@ public class AdminRevokedSerialController(
     }
 
     /// <summary>
-    /// Records a serial as revoked for the CA with no certificate row. The CA's CRL is
-    /// regenerated to list it, and OCSP answers for it with the recorded date and reason. The
-    /// entry stays on the CRL until the longest validity the CA's profiles allow has passed.
-    /// Refused with 409 when the CA holds a certificate with that serial (revoke the certificate)
-    /// or the serial is already recorded; 400 for a serial that is not hexadecimal, a hold, or a
-    /// missing note. A refusal is audited with <c>success=false</c>, naming the serial in its
-    /// stored form (<see cref="CertificateUtil.SerialForAudit"/>), or as typed when it is not a serial.
+    /// Records a serial number as revoked for a CA that holds no certificate for it.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// For a certificate known only from outside, such as one issued in time a database restore
+    /// took away. The body gives <c>serialNumber</c> (hex; separators and leading zeros are
+    /// ignored), <c>reason</c> (an RFC 5280 reason), optionally <c>invalidityDate</c>, and a
+    /// <c>note</c> saying why. The revocation date is now. The CA's CRL is regenerated to list
+    /// the serial, and OCSP answers for it with the recorded date and reason. The entry stays on
+    /// the CRL until the longest validity the CA's profiles allow has passed.
+    /// </para>
+    /// <para>
+    /// 409 when the CA holds a certificate with that serial, under its current or an earlier key
+    /// (revoke the certificate instead; <c>MCA-RES-015</c> when that key is retired), and when the
+    /// serial is already recorded; 400 for a serial that is not hexadecimal,
+    /// <c>CertificateHold</c> (an entry like this cannot be released), or a missing note; 404 for
+    /// a CA that does not exist or has no certificate; 503 with <c>MCA-SGN-001</c> when the
+    /// signer's journal does not record the revocation.
+    /// </para>
+    /// <para>
+    /// Needs <c>cert.revoke</c> on the CA and a step-up token for <c>revoke-serial</c>, issued
+    /// for the CA's id, in the <c>X-MFA-Token</c> header (403 with <c>requiresStepUp: true</c>
+    /// without one). Refused with 503 in DR mode. The answer gives a <c>message</c>, <c>id</c>,
+    /// <c>serialNumber</c>, <c>reason</c>, <c>revocationDate</c>, <c>listedUntil</c> and
+    /// <c>crlNumber</c>. Writes a <c>RevokedSerialRecorded</c> audit entry and raises an alert; a
+    /// refusal is audited as failed, naming the serial as stored, or as typed when it is not a
+    /// serial.
+    /// </para>
+    /// </remarks>
+    /// <param name="caId">The CA.</param>
+    /// <param name="request">The serial, its reason, an optional invalidity date and the note.</param>
     [HttpPost("revoked-serials")]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [RequireCaCapability(Capabilities.CertRevoke, CaTarget.Ca, "caId")]

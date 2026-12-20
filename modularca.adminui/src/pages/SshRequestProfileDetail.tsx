@@ -12,7 +12,9 @@ import ConfirmModal from '../components/ConfirmModal';
 import { DetailPage, DetailSection, detailCards } from '../components/DetailPage';
 import { profileCards } from './detailPageLayout';
 import { parseJsonArray, caRowId, SubmitBlockedHint } from './profileHelpers';
-import { StepUpOps } from '@shared/generated';
+import { Capabilities, StepUpOps } from '@shared/generated';
+import { useAuth } from '../context/AuthContext';
+import { isUnboundRequestProfile, mayChangeProfile, SSH_UNBOUND_READ_ONLY } from './profiles/instanceWide';
 import { SshRequestProfileForm } from './profiles/SshRequestProfileForm';
 import { emptyForm, formFromProfile, formToCreateBody, formToUpdateBody, validate } from './profiles/sshRequestProfile';
 import { PROFILE_TYPES, profileBreadcrumbs, profileDetailPath } from './profiles/profileRoutes';
@@ -33,6 +35,7 @@ const SshRequestProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false 
     const navigate = useNavigate();
     const { requireStepUp } = useStepUp();
     const { showToast } = useToast();
+    const { can } = useAuth();
 
     const [profile, setProfile] = useState<any | null>(null);
     const [signingProfiles, setSigningProfiles] = useState<any[]>([]);
@@ -131,6 +134,8 @@ const SshRequestProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false 
     );
 
     const p = profile ?? {};
+    // A profile bound to no CA is read-only without CaManage at system scope, as the server requires.
+    const readOnly = !isNew && !mayChangeProfile(isUnboundRequestProfile(p), can(Capabilities.CaManage));
     const title = isNew ? 'New SSH request profile' : p.name;
 
     return (
@@ -138,16 +143,16 @@ const SshRequestProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false 
             breadcrumbs={profileBreadcrumbs('ssh-request', title)}
             title={title}
             status={!isNew && p.requireApproval ? <Tag label="Approval" /> : undefined}
-            subtitle={isNew ? undefined : `${hoursText(p.maxValidityHours)} at most`}
+            subtitle={isNew ? undefined : <>{hoursText(p.maxValidityHours)} at most{readOnly && <span className="block text-xs">{SSH_UNBOUND_READ_ONLY}</span>}</>}
             backTo={SSH_REQUEST_TAB}
-            editable
+            editable={!readOnly}
             initialMode={isNew ? 'edit' : 'view'}
             modeToggle={!isNew}
             saveLabel={isNew ? 'Create' : 'Save'}
             onSave={handleSave}
             onCancel={handleCancel}
             saveDisabled={blockedReasons.length > 0 || (!isNew && !dirty)}
-            actions={isNew ? undefined : <ProfileDeleteButton usage={usage} loading={usageLoading} deleting={deleting} onClick={() => setConfirmDelete(true)} />}
+            actions={isNew || readOnly ? undefined : <ProfileDeleteButton usage={usage} loading={usageLoading} deleting={deleting} onClick={() => setConfirmDelete(true)} />}
         >
             {(viewMode) => ({
                 cards: detailCards(profileCards({ kind: 'ssh-request', mode: viewMode }), {

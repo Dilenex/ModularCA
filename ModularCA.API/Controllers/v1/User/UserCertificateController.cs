@@ -1,3 +1,4 @@
+using ModularCA.Core;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -64,16 +65,27 @@ public class UserCertificateController(
     ];
 
     /// <summary>
-    /// Lists certificates the authenticated user has access to, filtered by space scope and access control, with pagination.
-    /// With <paramref name="mine"/>, only the caller's own: those issued from a request the caller
-    /// made, and those an access entry names the caller on. Without it the list is everything the
-    /// caller may view, which for an operator or administrator is every certificate of their CAs;
-    /// the self-service pages showed that under "My Certificates".
+    /// Lists the end-entity certificates the caller may view, newest first, one page at a time.
     /// </summary>
-    /// <param name="page">Page number (1-based). Defaults to 1.</param>
-    /// <param name="pageSize">Number of items per page. Defaults to 25, clamped to 1-100.</param>
+    /// <remarks>
+    /// <para>
+    /// Without <c>mine</c> the list is every certificate the caller may view, which for an
+    /// operator or administrator is every certificate of their CAs, inside the spaces they work
+    /// in. With <c>mine=true</c> it is only the caller's own: those issued from a request the
+    /// caller made, and those a certificate access entry names the caller on. CA certificates are
+    /// never listed.
+    /// </para>
+    /// <para>
+    /// Answers <c>{ total, page, pageSize, totalPages, items }</c>. Each item carries the
+    /// certificate's subject, serial, validity and status, and is marked <c>replaced</c> when a
+    /// newer certificate has taken its place, with <c>replacedBySerial</c> when the caller may
+    /// view that one too.
+    /// </para>
+    /// </remarks>
+    /// <param name="page">Page number, from 1. Defaults to 1.</param>
+    /// <param name="pageSize">Certificates per page, 1 to 100. Defaults to 25.</param>
     /// <param name="mine">True to list only the caller's own certificates. Defaults to false.</param>
-    /// <returns>A paginated result containing accessible certificates and total count metadata.</returns>
+    /// <returns>A page of the certificates the caller may view.</returns>
     [HttpGet]
     public async Task<IActionResult> ListCertificates(
         [FromQuery] int page = 1,
@@ -85,10 +97,9 @@ public class UserCertificateController(
         if (!_currentUser.IsAuthenticated || _currentUser.User == null)
             return Unauthorized();
 
-        // Clamp pagination parameters
-        if (page < 1) page = 1;
-        if (pageSize < 1) pageSize = 1;
-        if (pageSize > 100) pageSize = 100;
+        var window = ListPage.Of(page, pageSize);
+        page = window.Page;
+        pageSize = window.PageSize;
 
         var certs = await _certStore.ListAsync();
 
@@ -151,10 +162,7 @@ public class UserCertificateController(
 
         // Apply pagination after access control filtering
         var total = ordered.Count;
-        var pagedItems = ordered
-            .Skip((page - 1) * pageSize)
-            .Take(pageSize)
-            .ToList();
+        var pagedItems = window.Apply(ordered).ToList();
         await AnnotateReplacementsAsync(pagedItems, _currentUser.User.Id);
 
         return Ok(new
@@ -162,17 +170,25 @@ public class UserCertificateController(
             total,
             page,
             pageSize,
-            totalPages = (int)Math.Ceiling((double)total / pageSize),
+            totalPages = window.TotalPages(total),
             items = pagedItems
         });
     }
 
     /// <summary>
-    /// Details of an end-entity certificate the caller may view (through a CA-scoped role or an ACL
-    /// entry), marked when it has been replaced, with the successor's serial when the caller may view
-    /// that too. Requires the <c>CaUser</c> policy. CA certificates, the System Signing CA and
-    /// certificates the caller may not view all answer 404.
+    /// Returns the details of an end-entity certificate the caller may view.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The caller may view a certificate through a role on its CA or through a certificate access
+    /// entry. The answer is marked <c>replaced</c> when a newer certificate has taken its place,
+    /// with <c>replacedBySerial</c> when the caller may view that one too.
+    /// </para>
+    /// <para>
+    /// 404 for an unknown serial, a CA certificate, the instance's own signing certificate, and a
+    /// certificate the caller may not view, so the answer does not tell them apart.
+    /// </para>
+    /// </remarks>
     /// <param name="serial">Serial number of the certificate.</param>
     [HttpGet("{serial}")]
     public async Task<ActionResult<CertificateInfoModel>> GetCertificateInfo(string serial)
@@ -219,11 +235,19 @@ public class UserCertificateController(
     }
 
     /// <summary>
-    /// Downloads an end-entity certificate the caller may view: PEM when <c>Accept</c> names
-    /// <c>application/x-pem-file</c>, DER (<c>application/pkix-cert</c>) otherwise. Requires the
-    /// <c>CaUser</c> policy. CA certificates, the System Signing CA and certificates the caller may not
-    /// view all answer 404.
+    /// Downloads an end-entity certificate the caller may view, as PEM or DER.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// PEM (<c>application/x-pem-file</c>, a <c>.pem</c> file) when the <c>Accept</c> header names
+    /// <c>application/x-pem-file</c>; DER (<c>application/pkix-cert</c>, a <c>.cer</c> file)
+    /// otherwise. The file is named after the certificate's common name.
+    /// </para>
+    /// <para>
+    /// 404 for an unknown serial, a CA certificate, the instance's own signing certificate, and a
+    /// certificate the caller may not view.
+    /// </para>
+    /// </remarks>
     /// <param name="serial">Serial number of the certificate.</param>
     [HttpGet("{serial}/file")]
     public async Task<IActionResult> GetCertificate(string serial)
@@ -256,14 +280,33 @@ public class UserCertificateController(
     }
 
     /// <summary>
-    /// Exports a user-accessible certificate as a PKCS#12 (PFX) file with the private key.
-    /// Requires Manage-level access and step-up MFA verification since the export includes the private key.
-    /// The audit record names the serial in its stored form, however it was typed.
+    /// Exports a certificate the caller manages, with the private key the CA holds for it, as a password-protected PKCS#12 (PFX) file.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Needs a step-up token for <c>export-cert</c>, issued for this serial, in the
+    /// <c>X-MFA-Token</c> header (403 with <c>requiresStepUp: true</c> without one), and manage
+    /// access to the certificate (404 otherwise, as for an unknown serial or a CA certificate).
+    /// 400 when the password is empty.
+    /// </para>
+    /// <para>
+    /// Only keys the CA stored for a certificate can be exported. A key the CA generates for a
+    /// request is delivered from that request instead; when the CA holds no key for the
+    /// certificate the answer is 409 with a sentence that says where the key went. 403 when the
+    /// signer refuses the export, with its reason in <c>detail</c>.
+    /// </para>
+    /// <para>
+    /// The file holds the certificate and its issuer, and the root only when the root is the
+    /// direct issuer. Its protection follows the key: an ML-DSA, SLH-DSA, ML-KEM or Composite ML-DSA key
+    /// is written with PBES2 (PBKDF2 with HMAC-SHA-256, AES-256-CBC) and an HMAC-SHA-256 MAC,
+    /// 200,000 iterations each; any other key with 3DES for the key, 40-bit RC2 for the
+    /// certificates and a SHA-1 MAC, for readers that take nothing newer. The export is audited.
+    /// </para>
+    /// </remarks>
     /// <param name="serial">The serial number of the certificate to export.</param>
-    /// <param name="request">Export request containing the password to protect the PFX file.</param>
-    /// <param name="mfaToken">Step-up MFA token from X-MFA-Token header.</param>
-    /// <returns>The PKCS#12 file as a download, or an error if the certificate is not found or not exportable.</returns>
+    /// <param name="request">The password that protects the file.</param>
+    /// <param name="mfaToken">The step-up token for <c>export-cert</c>, sent as the <c>X-MFA-Token</c> header.</param>
+    /// <returns>The PKCS#12 file.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
     [HttpPost("{serial}/export")]
     public async Task<IActionResult> ExportCertificate(string serial, [FromBody] UserCertExportRequest request,
@@ -274,7 +317,7 @@ public class UserCertificateController(
             return Unauthorized();
 
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.ExportCert, serial))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         var cert = await _certStore.GetCertificateInfoAsync(serial);
         if (cert == null)
@@ -317,12 +360,16 @@ public class UserCertificateController(
     }
 
     /// <summary>
-    /// Downloads the PEM trust chain for an end-entity certificate, including the leaf and
-    /// all intermediate CA certificates. The self-signed root is excluded per RFC 8446 best
-    /// practice unless it is the direct issuer.
+    /// Downloads an end-entity certificate the caller may view together with its issuing CAs, as one PEM file.
     /// </summary>
+    /// <remarks>
+    /// The file (<c>&lt;common name&gt;-fullchain.pem</c>) starts with the certificate and follows
+    /// it with its issuing CA certificates, nearest first; the root is left out unless it is the
+    /// direct issuer. 404 for an unknown serial, a CA certificate, the
+    /// instance's own signing certificate, and a certificate the caller may not view.
+    /// </remarks>
     /// <param name="serial">The serial number of the certificate.</param>
-    /// <returns>A PEM bundle containing the certificate and its issuer chain.</returns>
+    /// <returns>A PEM bundle holding the certificate and its issuers.</returns>
     [HttpGet("{serial}/chain")]
     public async Task<IActionResult> GetCertificateChain(string serial)
     {
@@ -367,12 +414,23 @@ public class UserCertificateController(
     }
 
     /// <summary>
-    /// Initiates renewal of an existing certificate by creating a new CSR request
-    /// pre-filled with the same subject, SANs, cert profile, and signing profile.
-    /// The user must own the certificate and it must not be revoked. A certificate under a
-    /// profile the system keeps for its own certificates is refused before any request is written
-    /// (<see cref="ModularCA.Core.Services.InfrastructureCertProfiles.EnsureRequestableAsync"/>, 400 <c>MCA-CFG-025</c>).
+    /// Submits a renewal request for a certificate the caller manages, with the same subject, alternative names, key and profiles.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The new request reuses the original request's key, so no new CSR is needed. It starts as
+    /// <c>PendingApproval</c> when its request profile requires approval and <c>Pending</c>
+    /// otherwise, and is issued like any other request. Answers <c>{ requestId, message }</c>.
+    /// </para>
+    /// <para>
+    /// 404 when the certificate is unknown or the caller does not manage it; 400 when it is
+    /// revoked, when its certificate or signing profile cannot be found, or when it was issued
+    /// under a certificate profile the system keeps for its own certificates (code
+    /// <c>MCA-CFG-025</c>, such as a CA's OCSP responder or timestamp certificate); 409 with
+    /// code <c>MCA-RES-008</c> when it has been retired. Refused with 503 while the instance is in
+    /// maintenance or DR mode.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("{serial}/renew")]
     public async Task<IActionResult> RenewCertificate(string serial)
@@ -461,30 +519,39 @@ public class UserCertificateController(
     }
 
     /// <summary>
-    /// Revokes an end-entity certificate the authenticated user owns (Manage-level access).
-    /// Requires step-up MFA. The revocation is permanent and triggers a best-effort CRL
-    /// regeneration. CA certificates, the System signing cert, and CA-level revocation reasons
-    /// are not permitted through this self-service path.
-    /// <para>
-    /// A certificate an administrator has put on hold can be revoked permanently here, under the
-    /// same rules as the admin revoke (RFC 5280 §5.3.1, <see cref="ICertificateRevocationService.RevokeCertificateAsync(Guid?, string?, RevocationReason, DateTime?)"/>):
-    /// the reason changes in place and the response carries <c>previousReason</c> =
-    /// <c>CertificateHold</c>. A certificate already revoked permanently answers 409 with
-    /// <see cref="ModularCA.Shared.Errors.ErrorCodes.CertificateRevocationState"/>.
-    /// </para>
-    /// A certificate that disappears between the ownership check and the revoke answers 404, as a
-    /// missing one does; the revocation service's not-found refusal used to come back as a 400.
-    /// The audit record names the serial in its stored form, however it was typed.
-    /// <para>
-    /// A revocation the signer's journal does not record changes nothing and answers 503 with
-    /// <see cref="ModularCA.Shared.Errors.ErrorCodes.RevocationNotJournaled"/>; the attempt is
-    /// audited with <c>success=false</c>.
-    /// </para>
+    /// Revokes, permanently, an end-entity certificate the caller manages.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Needs a step-up token for <c>revoke-self-cert</c>, issued for the serial as written in the
+    /// path, in the <c>X-MFA-Token</c> header (403 with <c>requiresStepUp: true</c> without one),
+    /// and manage access to the certificate. The reason must be <c>Unspecified</c>,
+    /// <c>KeyCompromise</c>, <c>AffiliationChanged</c>, <c>Superseded</c>,
+    /// <c>CessationOfOperation</c> or <c>PrivilegeWithdrawn</c>; any other is refused with 400,
+    /// since CA-level reasons and holds are an administrator's decision.
+    /// </para>
+    /// <para>
+    /// A certificate an administrator has put on hold can be revoked permanently here: the reason
+    /// changes in place and the answer carries <c>previousReason</c> set to <c>CertificateHold</c>. 409
+    /// with code <c>MCA-RES-009</c> when the certificate is already revoked permanently. 404 for
+    /// an unknown serial, a CA certificate, the instance's own signing certificate, and a
+    /// certificate the caller does not manage.
+    /// </para>
+    /// <para>
+    /// The revocation takes effect only once the signer's journal has recorded it. When it cannot,
+    /// nothing changes, the attempt is audited as unsuccessful, and the answer is 503 with code
+    /// <c>MCA-SGN-001</c> and <c>Retry-After: 30</c>. Refused with 503 while the instance is in
+    /// DR mode.
+    /// </para>
+    /// <para>
+    /// Answers <c>{ serialNumber, status, reason, previousReason, revocationDate, crlNumber }</c>.
+    /// The revocation is audited.
+    /// </para>
+    /// </remarks>
     /// <param name="serial">The serial number of the certificate to revoke.</param>
-    /// <param name="request">Revocation request containing the reason and optional invalidity date.</param>
-    /// <param name="mfaToken">Step-up MFA token from the X-MFA-Token header.</param>
-    /// <returns>The revocation result, or an error if the certificate is not found or not revocable by this user.</returns>
+    /// <param name="request">The reason, and when the key is believed to have been compromised.</param>
+    /// <param name="mfaToken">The step-up token for <c>revoke-self-cert</c>, sent as the <c>X-MFA-Token</c> header.</param>
+    /// <returns>The revocation's outcome.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpPost("{serial}/revoke")]
     public async Task<IActionResult> RevokeOwnCertificate(string serial, [FromBody] UserCertRevokeRequest request,
@@ -495,7 +562,7 @@ public class UserCertificateController(
             return Unauthorized();
 
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.RevokeSelfCert, serial))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         if (!SelfRevokeAllowedReasons.Contains(request.Reason))
             return BadRequest(new { error = "The selected revocation reason is not permitted for self-service revocation." });
@@ -575,30 +642,31 @@ public class UserCertificateController(
 }
 
 /// <summary>
-/// Request model for user-level PKCS#12 certificate export.
+/// The body of a self-service PKCS#12 export.
 /// </summary>
 public class UserCertExportRequest
 {
     /// <summary>
-    /// The password used to protect the exported PFX file. Must not be empty.
+    /// The password that protects the exported file. Must not be empty.
     /// </summary>
     public string Password { get; set; } = string.Empty;
 }
 
 /// <summary>
-/// Request model for user self-service certificate revocation.
+/// The body of a self-service revocation.
 /// </summary>
 public class UserCertRevokeRequest
 {
     /// <summary>
-    /// The reason for revocation. Restricted to subscriber-permissible reasons; CA-level
-    /// reasons and the administrative hold state are rejected server-side.
+    /// Why the certificate is revoked: <c>Unspecified</c> (the default), <c>KeyCompromise</c>,
+    /// <c>AffiliationChanged</c>, <c>Superseded</c>, <c>CessationOfOperation</c> or
+    /// <c>PrivilegeWithdrawn</c>. Any other reason is refused.
     /// </summary>
     public RevocationReason Reason { get; set; } = RevocationReason.Unspecified;
 
     /// <summary>
-    /// Optional RFC 5280 §5.3.2 invalidity date — when the compromise is believed to have
-    /// actually occurred. May precede the revocation date.
+    /// Optional: when the key is believed to have been compromised (the invalidity date of
+    /// RFC 5280, section 5.3.2). May be earlier than the revocation.
     /// </summary>
     public DateTime? InvalidityDate { get; set; }
 }

@@ -16,7 +16,7 @@ namespace ModularCA.API.Startup;
 /// console's unlock does, so no session from before the lock carries on once the account is
 /// usable again. It does not re-enable a disabled account or touch passwords or MFA. Each unlock
 /// is written to the hash-chained audit trail as
-/// <see cref="AuditActionType.UserUnlockedOnHost"/> by <see cref="Actor"/>.
+/// <c>UserUnlockedOnHost</c> by <see cref="Actor"/>.
 /// </summary>
 public static class UnlockUserCommand
 {

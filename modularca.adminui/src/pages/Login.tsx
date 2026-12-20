@@ -8,8 +8,8 @@ import { apiLogin, apiChangePassword, apiGet } from '../api/client';
 import type { ClaimedState } from './Claim';
 import { setMfaSetupRequired } from '../components/auth';
 import { useAuth } from '../context/AuthContext';
-import { rememberReturnUrl, consumeReturnUrl, homeFor, type PortalUser } from '../portal';
-import { CERTIFICATE_PICKER_HINT, loginErrorMessage, passwordChangeCopy, withLoginError } from './loginErrors';
+import { rememberReturnUrlOnSignInLoad, consumeReturnUrl, homeFor, signInPathKeepingReturn, type PortalUser } from '../portal';
+import { CERTIFICATE_PICKER_HINT, loginErrorMessage, passwordChangeCopy } from './loginErrors';
 
 const Login: React.FC = () => {
     const navigate = useNavigate();
@@ -43,9 +43,11 @@ const Login: React.FC = () => {
 
     useEffect(() => {
         // A portal page that found no session sends the browser here with returnUrl. Keep it
-        // for the end of the flow, which may pass through MFA pages that drop the query.
+        // for the end of the flow, which may pass through MFA pages that drop the query; a load
+        // without one forgets what an earlier visit kept (a shared workstation), unless it is a
+        // failed certificate sign-in coming back.
+        rememberReturnUrlOnSignInLoad(window.location.search);
         const params = new URLSearchParams(window.location.search);
-        rememberReturnUrl(params.get('returnUrl'));
         // A failed certificate sign-in comes back with ?error=<code>. Show its message, then drop
         // the code from the address bar so a reload does not show it again.
         const errorCode = params.get('error');
@@ -63,7 +65,7 @@ const Login: React.FC = () => {
         apiGet<{ banner: string | null; title: string | null }>('/auth/login-banner')
             .then(d => {
                 if (d.banner && sessionStorage.getItem('loginBannerAcknowledged') !== '1') {
-                    navigate(withLoginError('/banner', redirectError ? errorCode : null), { replace: true });
+                    navigate(signInPathKeepingReturn('/banner', redirectError ? errorCode : null), { replace: true });
                 }
             })
             .catch(() => { /* no banner configured or endpoint unreachable — fall through */ });

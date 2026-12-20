@@ -63,13 +63,32 @@ public class AdminUserGrantController(
     }
 
     /// <summary>
-    /// Creates a direct capability grant for a user. The capability must be a known value
-    /// from <see cref="Capabilities.All"/>. Requires step-up MFA because direct grants bypass
-    /// the role/group catalog and immediately expand the target user's effective authorization.
-    /// A controlled grant by a non-super opens a ceremony (202); 409 when the caller reset the
-    /// grantee's password or MFA in the last 30 days. 401, with nothing changed, when the caller's
-    /// account cannot be loaded (deleted or disabled while the request was in flight).
+    /// Grants one capability to a user directly, outside any group or role.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>capability</c> must be one of the values the capability catalog lists (400 otherwise).
+    /// <c>spaceId</c> and <c>certificateAuthorityId</c> narrow where it applies, and with neither
+    /// it applies at system scope; <c>resourceType</c> and <c>resourceId</c> limit it to one
+    /// profile. A user that does not exist is 404; a space or CA that does not exist, or a CA
+    /// outside the named space, is 400. A user may hold at most 1000 direct grants (400).
+    /// </para>
+    /// <para>
+    /// A grant that makes the user privileged, made by anyone but a system super-administrator,
+    /// opens a controlled-user ceremony instead and answers 202 with <c>ceremonyId</c>,
+    /// <c>requiresCeremony</c> and <c>message</c>. A caller may not grant above their own
+    /// privilege (403). The ceremony is refused with 409 when the caller reset the user's password
+    /// or MFA in the last 30 days, and when it could never reach its quorum (<c>MCA-CFG-020</c> or
+    /// <c>MCA-CFG-021</c>).
+    /// </para>
+    /// <para>
+    /// Otherwise the grant is made at once: 201 with <c>id</c>, <c>userId</c>, <c>capability</c>,
+    /// <c>spaceId</c>, <c>certificateAuthorityId</c>, <c>resourceType</c>, <c>resourceId</c> and
+    /// <c>grantedAt</c>, audited as <c>ConfigUpdated</c>. 401, with nothing changed, when the
+    /// caller's account cannot be loaded.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The user, the capability, and where it applies.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
     [RequireStepUp(StepUpOps.GrantUserCapability)]
@@ -370,8 +389,8 @@ public class AdminUserGrantController(
 }
 
 /// <summary>
-/// Request body for creating a direct user capability grant. An unknown member (a pre-0.4.0
-/// <c>tenantId</c>) is refused with 400, never read as no space.
+/// Request body for creating a direct user capability grant. An unknown field (such as
+/// <c>tenantId</c>) is refused with 400.
 /// </summary>
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
 public class CreateUserGrantRequest
@@ -379,18 +398,18 @@ public class CreateUserGrantRequest
     /// <summary>The user to grant the capability to.</summary>
     public Guid UserId { get; set; }
 
-    /// <summary>The capability to grant (must be a value from <see cref="Capabilities.All"/>).</summary>
+    /// <summary>The capability to grant, one the capability catalog lists.</summary>
     public string Capability { get; set; } = string.Empty;
 
-    /// <summary>Optional space scope. Null for global.</summary>
+    /// <summary>Optional: the space where the grant applies. With neither this nor a CA, it applies at system scope.</summary>
     public Guid? SpaceId { get; set; }
 
-    /// <summary>Optional CA scope. Null for all CAs in scope.</summary>
+    /// <summary>Optional: the CA where the grant applies.</summary>
     public Guid? CertificateAuthorityId { get; set; }
 
-    /// <summary>Optional resource type for resource-scoped grants (e.g. "CertProfile").</summary>
+    /// <summary>For a grant limited to one profile: <c>CertProfile</c>, <c>SigningProfile</c> or <c>RequestProfile</c>.</summary>
     public string? ResourceType { get; set; }
 
-    /// <summary>Optional resource ID for resource-scoped grants.</summary>
+    /// <summary>For a grant limited to one profile: the profile's id.</summary>
     public Guid? ResourceId { get; set; }
 }

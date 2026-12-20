@@ -8,7 +8,7 @@
  */
 import type { CertificateLifecycleSummaryModel, InstanceModeStatus, ProtocolActivityModel } from '@shared/generated';
 import { listDate } from './listDisplay';
-import { ocspRows } from './ocspReadiness';
+import { ocspRefusingText, ocspRows } from './ocspReadiness';
 import {
     PROTOCOL_CANNOT_RUN, PROTOCOL_MISCONFIGURED, cmpSignerFindings, profileNotAllowedFindings, protocolFindings, systemProfileFindings,
 } from './protocolAdvisories';
@@ -100,6 +100,18 @@ const CARD_INPUTS: Record<HealthCardId, (keyof HealthInputs)[]> = {
     schedules: ['crlSchedules', 'features'],
 };
 
+/**
+ * The finding for a certificate policy that is switched off (`checks.certificatePolicy.enabled`
+ * false): an instance that turned the expired-certificate count off before 0.4.7, or a backup of
+ * one, comes up with it off, and the Settings card header was the only other sign.
+ */
+export const CERTIFICATE_POLICY_OFF = {
+    text: 'Certificate policy is switched off',
+    detail: 'Issuance does not enforce the minimum RSA key size, required SANs, forbidden algorithms or algorithm sunset rules. Turn it back on in the Certificate Policy card of Settings.',
+    to: '/settings?tab=Certificates',
+    linkText: 'Certificate Policy in Settings',
+} as const;
+
 /** Why CMP without a signer needs attention, as the CMP settings say it. */
 const CMP_SIGNER_DETAIL = 'Its responses are signed with the CA certificate, which OpenSSL-based clients reject; shared-secret clients are unaffected. Issue a CMP signer on the CA page.';
 
@@ -187,6 +199,9 @@ function readinessItems(health: any): AttentionItem[] {
     if (journal && (journal.tone === 'crit' || journal.tone === 'warn'))
         items.push({ key: 'journal', tone: journal.tone, text: `Signer journal: ${journal.label}`, ...card });
 
+    if (checks.certificatePolicy?.enabled === false)
+        items.push({ key: 'certificate-policy-off', tone: 'warn', card: 'checks', ...CERTIFICATE_POLICY_OFF });
+
     const ssh = sshKeyReadiness(checks.signer?.sshKeys);
     for (const k of ssh?.notHeld ?? [])
         items.push({ key: `ssh-not-held-${k.id}`, tone: 'crit', card: 'checks', text: `SSH CA key ${k.name} is not held by the signer`, to: sshCaKeyPath(k.id), linkText: 'SSH CA key' });
@@ -220,7 +235,7 @@ export function attentionItems(inputs: HealthInputs): AttentionItem[] {
     if (inputs.hierarchy?.ok) {
         const hierarchy = inputs.hierarchy.value;
         for (const r of ocspRows(hierarchy).filter((row) => row.problem))
-            items.push({ key: `ocsp-${r.id}`, tone: 'crit', card: 'ocsp', text: `OCSP for ${r.name} refuses every request`, to: `/authorities/manage/${encodeURIComponent(r.id)}`, linkText: 'CA page' });
+            items.push({ key: `ocsp-${r.id}`, tone: 'crit', card: 'ocsp', text: ocspRefusingText(r), to: `/authorities/manage/${encodeURIComponent(r.id)}`, linkText: 'CA page' });
         for (const f of protocolFindings(hierarchy))
             items.push({ key: `protocol-${f.caId}-${f.protocol}-${f.advisory.reason}`, tone: PROTOCOL_CANNOT_RUN.tone, card: 'protocols', text: `${f.protocol} on ${f.caName} refuses every client`, detail: f.advisory.message || undefined, to: '/authorities/protocols', linkText: 'Protocol Configuration' });
         for (const f of systemProfileFindings(hierarchy))
@@ -379,7 +394,7 @@ export interface CrlLine {
 /**
  * How many CAs publish a current CRL on a schedule that is on, and since when every one of them
  * has: the oldest thisUpdate, so a CRL that stopped being published is not hidden by a newer one.
- * A CA whose CRL protocol is off and a retired key are not counted.
+ * A CA whose certificate has expired and a retired key are not counted.
  */
 export function crlLine(rows: readonly CaCrlRow[], now: Date = new Date(), mode: string = 'full'): CrlLine {
     const watched = rows.filter((r) => crlWatched(r, now));

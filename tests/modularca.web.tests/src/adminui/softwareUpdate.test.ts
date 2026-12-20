@@ -220,8 +220,8 @@ describe('results in plain words', () => {
 
     it('lists earlier updates as a table with who ran them, and explains the release key in one paragraph', () => {
         const page = readFileSync(fileURLToPath(new URL('../../../../modularca.adminui/src/pages/SoftwareUpdate.tsx', import.meta.url)), 'utf8');
-        for (const header of ['Outcome', 'Versions', 'Finished', 'Signature', 'Run by'])
-            expect(page).toContain(`<th scope="col" className="py-1.5 pr-4 font-semibold">${header}</th>`);
+        for (const [header, key] of [['Outcome', 'outcome'], ['Versions', 'versions'], ['Finished', 'finished'], ['Signature', 'signature'], ['Run by', 'runBy']])
+            expect(page).toContain(`<th scope="col" className="py-1.5 pr-4 font-semibold" style={{ minWidth: EARLIER_UPDATE_COLUMNS.${key} }}>${header}</th>`);
         expect(page).toContain('runsFromAudit(runAudit, result ?? null)');
         expect(page).not.toContain('<FieldHint>The SHA-256 of the release key');
         expect(page).not.toContain('{run.reason && <Row label="Result">');

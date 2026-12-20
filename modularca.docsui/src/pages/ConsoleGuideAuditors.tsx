@@ -1,0 +1,55 @@
+// The Management Console guide, the part for administrators and auditors: the audit trail.
+// Content unit "ui-console-auditors"; its audiences are in ../docs/catalog.ts. The reader merges the parts an
+// account may read into one page, in the order of the console's menu (see GuideSection.order).
+import type { GuideSection } from '../components/consoleGuide';
+
+function AuditLogs() {
+    return (
+        <section className="mb-10">
+            <h2 className="text-2xl font-bold text-ink mb-3">Audit Logs</h2>
+            <div className="bg-sunken rounded p-4 data-mono mb-3">
+                Route: /admin/audit
+            </div>
+            <p className="text-ink leading-relaxed mb-3">
+                The audit records, in seven tabs: General, EST, SCEP, CMP, ACME, MSAE and Request audit.
+            </p>
+            <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                <li><strong>Integrity line</strong> (system administrators): above the tabs, the state of the audit hash chain. <strong>Verify now (high compute)</strong> reads every record of every chain and recomputes its hash; the page never runs it on its own, and closing the tab stops it. The line says verified through the last record (cyan) or a break (red), and Details lists each chain with up to ten of its breaks. The result is kept until the browser tab closes. Behind the ingress the verification may run up to 30 minutes before the request is cut</li>
+                <li><strong>General:</strong> what people and the system did. Each record has a Timestamp, Status, Actor, Action, Target and Source IP. Action shows the plain name (Signed in) with the code name beside it (UserLogin), which is what exports and log collectors use. The actor links to the account for someone who can manage users; the system never links. A long id in Target (a GUID or a long hex value) is shortened, with the whole value on hover and in the record. A settings change says which settings it changed, by name (Settings: email.smtpHost, email.fromAddress), never their secret values</li>
+                <li><strong>EST, SCEP, CMP, ACME and MSAE:</strong> one tab for each enrollment protocol, with the Operation, the subject, the Serial and the CA</li>
+                <li><strong>Request audit:</strong> the requests the instance received, with Source IP, Method, Request Path, Protocol and CA. What is recorded here is set under Settings, Logging, Request audit (links still say <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">tab=Network</code>)</li>
+                <li>Timestamps are in your browser&apos;s time zone, to the second; hovering one shows it in UTC</li>
+                <li>The filter bar holds Range (last hour, 24 hours, 7 days, 30 days) and, on General, Action (grouped by area; type part of the plain or the code name to narrow) and User (part of a username, any case). <strong>More filters</strong> holds the rest, and its button counts those set there: CA, From and To with a time of day (a To time includes the minute it names), and on General Outcome, Target contains (part of a target id or type; a serial is found with or without separators), Revoked serial and Hide routine</li>
+                <li>A space chosen in the top bar narrows every tab to that space, the protocol and request tabs included, within the CAs whose records you may read</li>
+                <li><strong>Hide routine</strong> (General, under More filters, on by default, remembered per browser): leaves out successful rows of scheduled CRL publishing, ACME clean-up, the hub&apos;s reads, session refreshes and backup listings. A failure is never hidden. The table header and a line above it say how many rows are hidden. It changes the view only: the rows stay recorded and in the chain</li>
+                <li>On General, <strong>Export CSV</strong> saves every row of the current view, across pages and with the filters and Hide routine applied; <strong>Export everything</strong> ignores them and saves every General row the scope can see. Both stop at 50,000 rows and say so. On the other tabs Export CSV saves the rows on the page, or the rows you ticked</li>
+                <li>A row opens the record, with its Outcome as OK or Failed, and the record has a page of its own</li>
+                <li>A canceled key ceremony is recorded as <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">KeyCeremonyCanceled</code>; records from before 0.5.0 say <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">KeyCeremonyCancelled</code>. The Action filter lists the new name and returns both. A rule in a log collector has to match both</li>
+                <li>The scheduler&apos;s count of expired certificates is recorded as <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">ExpiredCertificatesCounted</code>; records from before 0.5.0 say <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">ExpiredCertificatesRevoked</code>, though the job never revoked anything. Both are labeled &quot;Expired certificates counted&quot;, the older one marked as an older record; the Action filter lists both, and either returns both. A rule in a log collector has to match both</li>
+                <li>In a record&apos;s details, a value whose name suggests a secret (password, token, key and the like) is stored as <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">***</code>. From 0.5.0 the values that only describe a key are kept: its algorithm, size, type and usages, and a profile&apos;s allowed lists. Records written before stay as they were</li>
+                <li>
+                    <span className="font-semibold">Revoked serial</span> (General tab): finds the records that restored a revocation from the
+                    signer&apos;s journal or recorded a serial with no certificate, by the serial. When more than 1,000 revocations
+                    are made at once (a large merge after a database was taken back, or Revoke all), they are not written one
+                    record each: one record carries up to 500 serials in its details
+                    (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">RevocationsMergedFromJournalBatch</code>, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">RevokedSerialsRecordedBatch</code>),
+                    and its target is the certificate authority. This filter finds such a record by a serial inside it; the
+                    row&apos;s drawer shows the first fifty serials and the raw JSON holds them all. On a CA&apos;s page,
+                    &ldquo;Recorded by&rdquo; beside a serial recorded without its certificate opens this search for that serial.
+                </li>
+            </ul>
+            <div className="bg-sunken rounded p-4 data-mono">
+                GET /api/v1/admin/audit<br />
+                GET /api/v1/admin/audit/action-types<br />
+                GET /api/v1/admin/audit/routine<br />
+                GET /api/v1/admin/audit/verify/chains<br />
+                GET /api/v1/admin/audit/network<br />
+                GET /api/v1/admin/audit/est
+            </div>
+        </section>
+    );
+}
+
+export const sections: GuideSection[] = [
+    { order: 280, Section: AuditLogs },
+];

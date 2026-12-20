@@ -63,21 +63,41 @@ public class AdminWebTlsController(
     internal string BaseDirectory { get; set; } = AppContext.BaseDirectory;
 
     /// <summary>
-    /// Returns the current Web TLS certificate's parsed details for the admin UI to pre-populate
-    /// a reissue form. The response is built primarily from the in-memory <see cref="X509Certificate2"/>
-    /// held by <see cref="ApiCertificateProvider"/>, its subject fields read from the encoded subject
-    /// (<see cref="SubjectDnText.FieldsOf"/>); when a matching <see cref="CertificateEntity"/>
-    /// row exists in the database the <c>SubjectAlternativeNamesJson</c> column is preferred over
-    /// the X509 SAN extension so the response stays in sync with the canonical issuance record.
-    /// It names the issuer (<see cref="IssuerOfAsync"/>): its common name, and the CA of this
-    /// instance that issued it, when one did, and whether that CA is a root.
-    /// It also carries the certificate's SHA-256 fingerprint, its whole days to expiry, and whether
-    /// and when the scheduled renewal renews it, as <see cref="ModularCA.Core.Services.SchedulerJobs.TlsRenewalJob.Outlook"/>
-    /// reads the HTTPS settings and the record.
-    /// No step-up MFA is required because this endpoint is strictly read-only.
+    /// Returns the Web TLS certificate in service, the console's own HTTPS certificate, with what
+    /// a reissue form needs.
     /// </summary>
-    /// <returns>200 OK with a <see cref="WebTlsCertStatusResponse"/>, or 404 if no Web TLS cert
-    /// is currently loaded into the provider (e.g., bootstrap incomplete).</returns>
+    /// <remarks>
+    /// <para>
+    /// Read from the certificate this node serves. The answer has <c>serialNumber</c> (upper-case
+    /// hex, no separators), the subject fields <c>commonName</c>, <c>organization</c>,
+    /// <c>organizationalUnit</c>, <c>locality</c>, <c>state</c> and <c>country</c>, <c>sans</c>
+    /// (as <c>DNS:name</c> or <c>IP:address</c>, from the certificate's record when it has one),
+    /// <c>notBefore</c>, <c>notAfter</c>, <c>daysUntilExpiry</c> (whole days, negative once
+    /// expired), <c>isExpired</c>, <c>sha256Fingerprint</c>, <c>httpsPort</c>, and the
+    /// <c>signingProfileId</c>, <c>signingProfileName</c>, <c>keyAlgorithm</c> and <c>keySize</c>
+    /// it was requested with.
+    /// </para>
+    /// <para>
+    /// <c>issuerName</c> is the issuer's common name (its whole DN when it has none);
+    /// <c>issuerCaId</c> and <c>issuerIsRoot</c> name the CA of this instance that issued it, null
+    /// when none did or the certificate has no record. <c>certificateId</c> is null when the
+    /// certificate has no record, and then it cannot be reissued or renewed here.
+    /// </para>
+    /// <para>
+    /// The renewal fields: <c>httpsMode</c> (<c>SelfIssued</c>, <c>Custom</c> or
+    /// <c>Pending</c>), <c>renewalWindow</c> (an ISO 8601 duration), <c>renewalCheckSchedule</c>
+    /// (cron), and <c>renewalState</c>: <c>Scheduled</c> (renewed by the first check on or after
+    /// its renewal date), <c>Due</c> (renewed by the next check), <c>NotSelfIssued</c>,
+    /// <c>NoRecord</c>, <c>ScheduleOff</c>, <c>ScheduleInvalid</c> or <c>WindowInvalid</c>. For
+    /// <c>Scheduled</c> and <c>Due</c>, <c>renewalDueAt</c> is <c>notAfter</c> minus the window
+    /// and <c>renewalNextCheckAt</c> the check that renews it.
+    /// </para>
+    /// <para>
+    /// 404 when no Web TLS certificate is loaded (setup not finished). Reading changes nothing
+    /// and needs no step-up.
+    /// </para>
+    /// </remarks>
+    /// <returns>The certificate in service and its renewal outlook.</returns>
     [HttpGet]
     public async Task<IActionResult> GetStatus()
     {
@@ -196,76 +216,62 @@ public class AdminWebTlsController(
     }
 
     /// <summary>
-    /// Reissues the running Web TLS certificate with operator-supplied subject-DN and SAN
-    /// overrides. The override fields are written into a new subject DN string, each value escaped
-    /// (<see cref="SubjectDnText"/>) so an organization such as "Example, Inc." or "#1 Cleaners"
-    /// reaches the certificate as typed, and a value the subject parser cannot carry (a common name
-    /// over 64 characters) is a 400 naming the field; with no field given, the subject of the
-    /// certificate in service is kept, in its own order. A new key and
-    /// request are made with <see cref="ICsrService"/>'s <c>GenerateInfrastructureCsrAsync</c>
-    /// and issued with <see cref="ICertificateIssuanceService"/>'s <c>IssueWebTlsCertificateAsync</c>,
-    /// which carries the one named PQC Only exemption (decision D4), under the certificate profile of the certificate in service and the signing profile the
-    /// request names (or that certificate's). On success the new
-    /// certificate is written to <c>config/api-tls.pfx</c> and hot-swapped into
-    /// <see cref="ApiCertificateProvider"/>: new TLS connections are served with it at once and no
-    /// restart is needed (see remarks below). A certificate that was issued and then does not
-    /// load, or cannot be saved, is a 500 with no file changed. Requires step-up
-    /// MFA verification via the <c>X-MFA-Token</c> header, scoped to the <c>reissue-cert</c>
-    /// operation with target <c>webtls</c>. Emits a
-    /// <see cref="AuditActionType.CertificateReissued"/> record on both the success and failure
-    /// branches so SIEM can correlate Web TLS reissue attempts regardless of outcome. A SAN that
-    /// is not <c>DNS:</c> or <c>IP:</c> is a 400: the infrastructure CSR builder would drop it.
-    /// A key that is not RSA, ECDSA or ML-DSA (<see cref="WebTlsKeyPolicy"/>) is a 400 too, before
-    /// anything is generated: SLH-DSA and Composite ML-DSA have not been tested in any browser,
-    /// and EdDSA is refused by browsers and the server. An ML-DSA key is issued under its
-    /// parameter set name; only some browsers can open the console over it, which the console
-    /// warns about before the request is sent.
+    /// Issues a new Web TLS certificate with a new key and puts it in service at once, with no
+    /// restart.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// What the request is checked against. Here: SANs are DNS or IP, and the key is RSA, ECDSA or ML-DSA.
-    /// When the request is made: the system key policy, the signing profile's allowed key
-    /// algorithms, and the certificate profile's allowed key sizes and signature algorithms. At
-    /// issuance: the same key checks again, the certificate profile's maximum validity and its
-    /// usages, the signing profile's allowed extended key usages, the issuing CA's state and name
-    /// constraints, and the certificate policy. As an infrastructure request it is exempt from
-    /// the quota, the profile's minimum validity and the space's validity ceiling.
+    /// The body: the subject fields <c>commonName</c>, <c>organization</c>,
+    /// <c>organizationalUnit</c>, <c>locality</c>, <c>state</c> and <c>country</c>, each written
+    /// into the new subject as typed (commas and other special characters included) and left out
+    /// when blank, and with none given the subject in service is kept; <c>sans</c>, as
+    /// <c>DNS:name</c> or <c>IP:address</c>; <c>validityDays</c> (397 by default, capped by the
+    /// certificate profile); <c>signingProfileId</c>, to issue from another signing profile and so
+    /// another CA (by default the one in service); and <c>keyAlgorithm</c> and <c>keySize</c>
+    /// (ECDSA with a 256-bit key by default).
     /// </para>
     /// <para>
-    /// No request profile is loaded, here or at issuance: an infrastructure request records none,
-    /// and issuance enforces a request profile only on a request that records one. This summary
-    /// said the subject and SANs were validated against the seeded "Web TLS (Internal)" request
-    /// profile and forwarded to <c>ReissueCertificateAsync</c>, and the console said "Web Server
-    /// (ACME)"; the code has done neither in any commit of this repository's history. Setup does
-    /// apply "Web TLS (Internal)", to the names typed in the wizard.
+    /// The key must be ECDSA (256, 384 or 521), RSA (2048, 3072, 4096, 7680 or 8192) or an ML-DSA
+    /// parameter set (<c>ML-DSA-44</c>, <c>ML-DSA-65</c>, <c>ML-DSA-87</c>): SLH-DSA and Composite
+    /// ML-DSA have not been tested in any browser and EdDSA is refused by browsers and the server,
+    /// so a certificate with one could lock every administrator out of the console. Only some
+    /// browsers can open the console over an ML-DSA certificate; the console warns before it sends
+    /// such a request.
     /// </para>
     /// <para>
-    /// The key pair is generated here, by <see cref="ICsrService"/>'s <c>GenerateInfrastructureCsrAsync</c>,
-    /// so the PKCS#12 file is built from the key in memory. It is built, loaded from those bytes
-    /// and checked (it is the issued certificate, it has its private key, the key signs, the
-    /// certificate chains to its issuing CA, and, for a post-quantum key or chain, this server's
-    /// TLS stack can present it, in a test handshake over loopback for an ML-DSA key) before
-    /// anything is written
-    /// (<see cref="WebTlsCertificateFile.Prepare"/>). Only then is it written to a temporary file
-    /// beside <c>api-tls.pfx</c> and renamed over it, and passed to
-    /// <see cref="ApiCertificateProvider.SetCertificate(System.Security.Cryptography.X509Certificates.X509Certificate2, System.Net.Security.SslStreamCertificateContext?)"/>, which the HTTPS listener reads for each
-    /// new connection; the response says <c>restartRequired = false</c>
-    /// (<see cref="WebTlsCertificateFile.ReplaceAsync"/>, which the scheduled renewal and the
-    /// provisioning at start share). The file keeps its password when the one in place opens with
-    /// the configured password, so <c>config.yaml</c> is not written; otherwise a new random
-    /// password is saved there, and if that fails the earlier file is put back. On any failure
-    /// the certificate file, the configuration and the certificate in service are as they were,
-    /// and the answer is a 500. The certificate replaced is then revoked as Superseded, and the
-    /// file replaced is kept as <c>api-tls.pfx.bak</c>.
+    /// The request is checked against the certificate profile of the certificate in service and
+    /// the chosen signing profile: the system key policy, the allowed key algorithms, sizes and
+    /// signature algorithms, the profile's maximum validity and usages, the allowed extended key
+    /// usages, the issuing CA's state and name constraints, and the certificate policy. No request
+    /// profile applies, and the quota, the profile's minimum validity and the space's validity
+    /// ceiling do not either. Under PQC Only it is the one certificate that may keep an RSA or
+    /// ECDSA key; with an ML-DSA key it is judged like any other.
+    /// </para>
+    /// <para>
+    /// Before anything is written, the new certificate and its key are built into a PKCS#12 file
+    /// and checked: it loads, has its key, the key signs, it chains to its issuing CA, and a
+    /// post-quantum certificate can be presented by this server, tested in a handshake for an
+    /// ML-DSA key. Only then is the file replaced in one step and the certificate put in service
+    /// for every new TLS connection; the earlier file is kept as <c>api-tls.pfx.bak</c>. The
+    /// certificate it replaces is then revoked as <c>Superseded</c>; a failure to revoke it does
+    /// not undo the reissue.
+    /// </para>
+    /// <para>
+    /// Needs a step-up token for <c>reissue-cert</c>, issued for the target <c>webtls</c>, in the
+    /// <c>X-MFA-Token</c> header (403 with <c>requiresStepUp: true</c> without one). 400 for a
+    /// subject value the certificate cannot carry (a common name over 64 characters, for one), a
+    /// SAN of another type, a refused key, an unknown signing profile, a certificate in service
+    /// whose original request is missing, and a request the checks refuse. 404 when no Web TLS
+    /// certificate is loaded. 500 when the certificate in service has no record, and when the new
+    /// certificate fails its checks or cannot be saved: then the file, the configuration and the
+    /// certificate in service are as they were. 409, with nothing issued, when another settings
+    /// save kept this node's settings for 15 seconds. 503 in maintenance and DR mode. Every attempt
+    /// writes a <c>CertificateReissued</c> audit record, successful or not.
     /// </para>
     /// </remarks>
-    /// <param name="request">Override fields for the reissued certificate.</param>
-    /// <param name="mfaToken">Step-up MFA token from the <c>X-MFA-Token</c> header.</param>
-    /// <returns>200 OK with the new serial number and validity window, 400 on validation
-    /// failure, 403 if step-up MFA is missing or invalid, 404 if no Web TLS cert is loaded,
-    /// or 500 if the running cert has no database record (cannot be reissued) or the new
-    /// certificate could not be loaded or saved. The 200 body's
-    /// <c>restartRequired</c> is always false.</returns>
+    /// <param name="request">The new certificate's subject, names, validity, signing profile and key.</param>
+    /// <param name="mfaToken">The step-up token for <c>reissue-cert</c>, sent as the <c>X-MFA-Token</c> header.</param>
+    /// <returns><c>{ message, previousSerialNumber, newSerialNumber, validTo, restartRequired }</c>; <c>restartRequired</c> is always false.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("reissue")]
     public async Task<IActionResult> ReissueWebTls(
@@ -280,7 +286,7 @@ public class AdminWebTlsController(
         var username = _currentUser.User.Username;
 
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.ReissueCert, "webtls"))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         var current = _certProvider.GetCertificate();
         if (current == null)
@@ -359,6 +365,12 @@ public class AdminWebTlsController(
         if (WebTlsKeyPolicy.MlDsaParameterSet(keyAlgorithm, keySize) is { } parameterSet)
             keyAlgorithm = parameterSet;
 
+        // The new certificate's settings are written under the settings gate, taken before anything
+        // is issued so that a busy gate (409) leaves nothing issued.
+        var (settingsHold, settingsBusy) = await ConfigSave.HoldAsync(HttpContext);
+        if (settingsBusy != null)
+            return settingsBusy;
+        await using var heldGate = settingsHold;
         try
         {
             // Generate a fresh CSR + key pair through the infrastructure pipeline
@@ -625,7 +637,7 @@ public class WebTlsCertStatusResponse
     /// <summary>True when the certificate's <c>NotAfter</c> is in the past.</summary>
     public bool IsExpired { get; set; }
 
-    /// <summary>The HTTPS listen port the management API serves on (read from <see cref="HttpsConfig.Port"/>).</summary>
+    /// <summary>The HTTPS port the console and the API are served on.</summary>
     public int HttpsPort { get; set; }
 
     /// <summary>The signing profile ID currently used for this cert.</summary>
@@ -646,7 +658,7 @@ public class WebTlsCertStatusResponse
     /// <summary>The CA of this instance that issued the certificate, or null when none did or the certificate has no record.</summary>
     public Guid? IssuerCaId { get; set; }
 
-    /// <summary>Whether <see cref="IssuerCaId"/> is a root CA; null when there is no such CA.</summary>
+    /// <summary>Whether the CA named by <c>issuerCaId</c> is a root CA; null when there is no such CA.</summary>
     public bool? IssuerIsRoot { get; set; }
 
     /// <summary>The certificate's database id, or null when it has no record (then it cannot be downloaded by serial, reissued or renewed).</summary>
@@ -655,22 +667,22 @@ public class WebTlsCertStatusResponse
     /// <summary>SHA-256 of the certificate's DER encoding, upper-case hex with no separators.</summary>
     public string Sha256Fingerprint { get; set; } = string.Empty;
 
-    /// <summary>The configured HTTPS mode (<see cref="HttpsConfig.Mode"/>): <c>SelfIssued</c>, <c>Custom</c> or <c>Pending</c>.</summary>
+    /// <summary>The configured HTTPS mode: <c>SelfIssued</c>, <c>Custom</c> or <c>Pending</c>.</summary>
     public string HttpsMode { get; set; } = string.Empty;
 
-    /// <summary>The renewal window, an ISO 8601 duration (<see cref="HttpsConfig.RenewalWindow"/>).</summary>
+    /// <summary>The renewal window, an ISO 8601 duration.</summary>
     public string RenewalWindow { get; set; } = string.Empty;
 
-    /// <summary>The cron expression of the renewal check (<see cref="HttpsConfig.RenewalCheckSchedule"/>).</summary>
+    /// <summary>The cron expression of the renewal check.</summary>
     public string RenewalCheckSchedule { get; set; } = string.Empty;
 
-    /// <summary>Whether the scheduled renewal renews this certificate, or why not (<see cref="ModularCA.Core.Services.SchedulerJobs.TlsRenewalJob.Outlook"/>).</summary>
+    /// <summary>Whether the scheduled renewal renews this certificate, or why not.</summary>
     public ModularCA.Core.Services.SchedulerJobs.WebTlsRenewalState RenewalState { get; set; }
 
     /// <summary>For <c>Scheduled</c> and <c>Due</c>: <c>notAfter</c> minus the renewal window, from when a check renews it (UTC).</summary>
     public DateTime? RenewalDueAt { get; set; }
 
-    /// <summary>For <c>Scheduled</c> and <c>Due</c>: the first scheduled check at or after <see cref="RenewalDueAt"/>, or after now once that has passed (UTC).</summary>
+    /// <summary>For <c>Scheduled</c> and <c>Due</c>: the first scheduled check at or after <c>renewalDueAt</c>, or after now once that has passed (UTC).</summary>
     public DateTime? RenewalNextCheckAt { get; set; }
 }
 
@@ -707,10 +719,8 @@ public class ReissueWebTlsRequest
     public List<string>? Sans { get; set; }
 
     /// <summary>
-    /// Optional explicit validity period in days; 397 when null. The certificate profile's
-    /// <c>ValidityPeriodMax</c> is the ceiling, applied inside the issuance service. (The
-    /// "Web TLS (Internal)" request profile carried a <c>MaxValidityPeriod</c> of its own until it
-    /// was removed: it duplicated that ceiling and, unlike it, was read by nothing.)
+    /// Optional validity period in days; 397 when null. The certificate profile's maximum
+    /// validity is the ceiling.
     /// </summary>
     public int? ValidityDays { get; set; }
 
@@ -723,7 +733,7 @@ public class ReissueWebTlsRequest
     /// <summary>
     /// Key algorithm for the new key pair: <c>ECDSA</c>, <c>RSA</c>, or an ML-DSA parameter set
     /// (<c>ML-DSA-44</c>, <c>ML-DSA-65</c>, <c>ML-DSA-87</c>). Default: ECDSA. Any other, SLH-DSA,
-    /// Composite ML-DSA and EdDSA included, is refused with a 400 (<see cref="WebTlsKeyPolicy"/>).
+    /// Composite ML-DSA and EdDSA included, is refused with a 400.
     /// </summary>
     public string KeyAlgorithm { get; set; } = "ECDSA";
 

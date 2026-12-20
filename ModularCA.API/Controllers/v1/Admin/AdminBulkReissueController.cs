@@ -50,16 +50,36 @@ public class AdminBulkReissueController(
         => Ok(new { items = await bulk.ListAsync(caId, take, HttpContext.RequestAborted) });
 
     /// <summary>
-    /// Asks for a plan: which of this CA's live certificates would be reissued, under which CA,
-    /// and which would not and why. Nothing is issued. The plan is computed in the background;
-    /// the answer is 202 with the plan in state <c>Planning</c>, and <see cref="Get"/> says when
-    /// it is <c>Planned</c>. The target is this CA unless <c>targetCaId</c> names another CA of
-    /// the same space, on which the caller also needs <c>ca.manage</c>. Certificates under a
-    /// profile the caller does not hold <c>profile.use</c> on are refused in the plan. 400 for
-    /// a target that cannot be used (<c>MCA-CFG-026</c>) or is in another space
-    /// (<c>MCA-CFG-027</c>); 409 while another plan of this CA is being computed
-    /// (<c>MCA-RES-012</c>).
+    /// Asks for a bulk reissue plan: which of this CA's live certificates would be reissued, under
+    /// which CA, and which would not and why.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Nothing is issued: the plan is a dry run, computed in the background and kept certificate
+    /// by certificate. The answer is 202 with the plan in state <c>Planning</c>; reading the plan
+    /// says when it is <c>Planned</c>, and starting its run reissues what it lists.
+    /// </para>
+    /// <para>
+    /// The body gives <c>targetCaId</c>, the CA that signs the replacements (left out: this CA,
+    /// each certificate under its own signing profile; another CA must be of the same space, and
+    /// the caller needs <c>ca.manage</c> on it too, 403 otherwise), <c>targetSigningProfileId</c>
+    /// (needed only when that other CA has more than one signing profile), <c>filters</c>
+    /// (<c>certProfileIds</c>, <c>expiresBefore</c>, <c>expiresAfter</c>, <c>keyFamily</c>:
+    /// <c>classical</c>, <c>postQuantum</c> or <c>composite</c>, and <c>keyAlgorithm</c>),
+    /// <c>revokeSuperseded</c> (revoke each replaced certificate as superseded once its
+    /// replacement is issued), <c>notifyHolders</c> (a notification for each certificate
+    /// reissued, and an e-mail to its holder), and <c>certificatesPerMinute</c>, the run's pace
+    /// (1 to 6000, default 600). Certificates under a profile the caller does not hold
+    /// <c>profile.use</c> on are refused in the plan.
+    /// </para>
+    /// <para>
+    /// 400 for a pace out of range, an <c>expiresAfter</c> not earlier than
+    /// <c>expiresBefore</c>, a target that cannot be used (<c>MCA-CFG-026</c>) or is in another
+    /// space (<c>MCA-CFG-027</c>); 409 while another plan of this CA is being computed
+    /// (<c>MCA-RES-012</c>). Needs <c>ca.manage</c> on this CA. Refused with 503 unless the
+    /// instance is in full or restricted mode.
+    /// </para>
+    /// </remarks>
     /// <param name="caId">The CA whose certificates are reissued.</param>
     /// <param name="request">The target, the filters and the options.</param>
     [ModeGate(ModeOperation.Issue)]
@@ -192,7 +212,7 @@ public class AdminBulkReissueController(
         }
 
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(cache, HttpContext, mfaToken, StepUpOps.BulkReissue, planId.ToString()))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true, operation = StepUpOps.BulkReissue });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true, operation = StepUpOps.BulkReissue });
 
         await bulk.StartRunAsync(planId, Actor(), HttpContext.RequestAborted);
         signal.Raise();

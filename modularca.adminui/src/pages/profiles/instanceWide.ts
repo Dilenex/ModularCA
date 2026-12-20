@@ -22,6 +22,10 @@ export const isUnboundRequestProfile = (p: { certificateAuthorityId?: string | n
 export const mayChangeProfile = (instanceWide: boolean, holdsAtSystemScope: boolean): boolean =>
     !instanceWide || holdsAtSystemScope;
 
+/** Said on an SSH request profile's page when the profile is bound to no CA and the caller may not change it. */
+export const SSH_UNBOUND_READ_ONLY =
+    'This profile is bound to no CA: it applies to every SSH CA. Changing or deleting it needs system scope.';
+
 /** Said on a detail page whose profile the caller may not change. */
 export const INSTANCE_WIDE_READ_ONLY =
     'This profile is instance-wide: it applies to every space. Changing or deleting it needs system scope.';

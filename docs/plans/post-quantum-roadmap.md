@@ -1,9 +1,10 @@
 # Post-quantum roadmap
 
-Status: **agreed 2026-12-03; partly built.** What is built is in `CHANGELOG.md` under 0.4.7;
-a phase that is not named there is not built. Written on `0.4.7-dev` (opened from `0.4.6-dev`
-at `8064ca67`). The owner's decisions are under "Decisions" below: every phase is in scope for
-0.4.7, and composite certificates are the main focus. The inventory comes from a search of the
+Status: **agreed 2026-12-03; partly built.** The release this plan is for is 0.5.0 (developed
+as 0.4.7 until the owner renamed it on 2026-12-19). What is built is in `CHANGELOG.md` under its
+`0.4.7-dev` test builds; a phase that is not named there is not built. Written on `0.4.7-dev`
+(opened from `0.4.6-dev` at `8064ca67`). The owner's decisions are under "Decisions" below: every
+phase is in scope for 0.5.0, and composite certificates are the main focus. The inventory comes from a search of the
 code, not from running each path; Phase 0 exists to replace that with tests.
 
 ## The assumption
@@ -68,7 +69,7 @@ October 2026; confirm against NIST's own page before quoting it to a customer).
 
 ## Phases
 
-Effort: S is days, M is one to two weeks, L is longer. Every phase is in scope for 0.4.7; the
+Effort: S is days, M is one to two weeks, L is longer. Every phase is in scope for 0.5.0; the
 order is under "Order of work".
 
 ### Phase 0: know what works
@@ -455,7 +456,7 @@ What the RFC fixes:
 
 ## Order of work
 
-All of it is 0.4.7. The order, each step building on the one before:
+All of it is 0.5.0. The order, each step building on the one before:
 
 1. **Q0.1 and Q0.4**, the test lane and the size check, with ML-DSA and SLH-DSA hierarchies.
 2. **Phase 3, composite:** Q3.1 to Q3.5, then Q3.6 to Q3.8 as rows of the lane.
@@ -486,7 +487,7 @@ All of it is 0.4.7. The order, each step building on the one before:
 
 Made by the owner on 2026-12-03:
 
-1. **Scope of 0.4.7: all of it.** Every phase above.
+1. **Scope of 0.4.7 (now 0.5.0): all of it.** Every phase above.
 2. **ML-DSA-65 is the standard default** for new installs and new CAs. **Built, not forced yet:**
    the default ships behind a setting that is off, so an install keeps today's classical default
    until the owner turns it on. Q1.6 no longer blocks the work, only the switch.

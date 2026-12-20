@@ -21,12 +21,15 @@ namespace ModularCA.API.Controllers.v1.Admin;
 public class AdminNotificationController(ModularCADbContext db, IEmailService emailService, IWebhookService webhookService, SystemConfig config) : ControllerBase
 {
     /// <summary>
-    /// Lists the per-event notification preferences (<see cref="NotificationPreferenceView"/>:
-    /// enabled flag, recipients, description), ordered by event type: every stored row, and each
-    /// listed event (<see cref="NotificationEvents.All"/>) with no row yet, as it is sent without
-    /// one (e-mail on, no recipients of its own, id <see cref="Guid.Empty"/>). Requires the
-    /// <c>SystemOperator</c> policy.
+    /// Lists the e-mail notification preference of every event, by event type.
     /// </summary>
+    /// <remarks>
+    /// Each item has <c>id</c>, <c>eventType</c> (such as <c>CertExpiring</c>), <c>enabled</c>
+    /// (whether e-mail is sent for the event), <c>recipients</c> (comma-separated addresses of its
+    /// own; null or empty sends to the admin recipients) and <c>description</c>. An event nobody has
+    /// set yet is listed as it is sent: enabled, with no recipients of its own, and an all-zero
+    /// <c>id</c>.
+    /// </remarks>
     [HttpGet]
     public async Task<IActionResult> GetPreferences()
     {
@@ -66,13 +69,18 @@ public class AdminNotificationController(ModularCADbContext db, IEmailService em
     });
 
     /// <summary>
-    /// Updates one notification preference and returns it as <see cref="NotificationPreferenceView"/>.
-    /// A listed event (<see cref="NotificationEvents.All"/>) with no stored row yet gets one,
-    /// starting from what it does without one (e-mail on); any other unknown event is 404.
-    /// Recipients, when sent, is a comma-separated list whose entries must each parse as a mail
-    /// address (400); empty falls back to the admin recipients, or for a notice to one account
-    /// (<c>PasswordReset</c>, <c>PasswordExpiring</c>) to no copies.
+    /// Changes one event's e-mail notification preference.
     /// </summary>
+    /// <remarks>
+    /// <c>enabled</c> and <c>recipients</c> change only when sent. <c>recipients</c> is a
+    /// comma-separated list whose entries must each be a mail address (400 otherwise); empty sends
+    /// to the admin recipients, or, for a notice to one account (<c>PasswordReset</c>,
+    /// <c>PasswordExpiring</c>), sends no copies. An event of the list that nobody has set yet
+    /// starts from enabled; an event type that is neither stored nor known is 404. The answer is the
+    /// preference as the list gives it.
+    /// </remarks>
+    /// <param name="eventType">The event, such as <c>CertExpiring</c>.</param>
+    /// <param name="request">The fields to change.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{eventType}")]
     public async Task<IActionResult> UpdatePreference(string eventType, [FromBody] UpdateNotificationRequest request)

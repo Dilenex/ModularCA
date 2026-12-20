@@ -99,6 +99,23 @@ public sealed class CaServiceCertificateReissueTests
         Assert.Null(await CaServiceCertificates.UseOfAsync(w.Db, responderId));
     }
 
+    /// <summary>
+    /// A disabled CA keeps answering OCSP while its OCSP is on, but its OCSP responder is not
+    /// reissued: a disabled CA issues nothing. Enable the CA, reissue, then disable it again.
+    /// </summary>
+    [Fact]
+    public async Task A_disabled_cas_ocsp_responder_is_not_reissued()
+    {
+        var (w, ca) = await RootAsync();
+        var responderId = ca.OcspResponderCertificateId;
+        await PointAsync(w, ca.Id, c => c.IsEnabled = false);
+
+        var refusal = await Assert.ThrowsAnyAsync<Exception>(() => w.Creation.ReissueInfrastructureCertsAsync(ca.Id, reissueOcsp: true, reissueTsa: false));
+
+        Assert.Contains("disabled", refusal.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(responderId, (await w.Db.CertificateAuthorities.AsNoTracking().SingleAsync(c => c.Id == ca.Id)).OcspResponderCertificateId);
+    }
+
     private static async Task<(NameConstraintIssuanceTests.IssuanceWorld World, CertificateAuthorityEntity Ca)> RootAsync()
     {
         var w = new NameConstraintIssuanceTests.IssuanceWorld();

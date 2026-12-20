@@ -185,6 +185,85 @@ public sealed class AccessPagesEndpointTests
         Assert.Equal("Reviewers", w.Db.CaGroups.Single(g => g.Id == custom.Id).DisplayName);
     }
 
+    /// <summary>A group update body bound from <paramref name="json"/> as the host binds it.</summary>
+    private static object GroupJson(string json)
+        => JsonSerializer.Deserialize(json, ApiAssembly.TypeNamed(Ns + "UpdateGroupRequest"), new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+
+    /// <summary>
+    /// A group update changes only what its body names. A body that only renamed a group, or only
+    /// set its quorum, used to clear its mTLS signing CA and so switch mTLS off for its members;
+    /// switching it off now needs <c>mtlsSigningCaId</c> sent as null, as the group page sends it.
+    /// </summary>
+    [Fact]
+    public async Task A_group_update_that_leaves_out_the_mtls_signing_ca_keeps_it()
+    {
+        var w = new ControlledUserWorld();
+        var custom = w.Group("a1-mtls-users", w.SpaceA, w.CaA1, "Requester");
+        var issuing = new CertificateAuthorityEntity { Id = Guid.NewGuid(), Name = "A1 mTLS CA", Label = "a1-mtls", SpaceId = w.SpaceA, Type = "Intermediate", IsEnabled = true };
+        w.Db.CertificateAuthorities.Add(issuing);
+        w.Db.SaveChanges();
+        CaGroupEntity Stored() { w.Db.ChangeTracker.Clear(); return w.Db.CaGroups.Single(g => g.Id == custom.Id); }
+
+        Assert.Equal(200, Status(await Call(Groups(w, w.Super, Everywhere), "Update", custom.Id, GroupJson($$"""{"mtlsSigningCaId": "{{issuing.Id}}"}"""))));
+        Assert.Equal(issuing.Id, Stored().MtlsSigningCaId);
+
+        Assert.Equal(200, Status(await Call(Groups(w, w.Super, Everywhere), "Update", custom.Id, GroupJson("""{"displayName": "mTLS users"}"""))));
+        Assert.Equal(200, Status(await Call(Groups(w, w.Super, Everywhere), "Update", custom.Id, GroupJson("""{"requiredQuorum": 2}"""))));
+        Assert.Equal(200, Status(await Call(Groups(w, w.Super, Everywhere), "Update", custom.Id, GroupJson("{}"))));
+        var kept = Stored();
+        Assert.Equal(issuing.Id, kept.MtlsSigningCaId);
+        Assert.Equal("mTLS users", kept.DisplayName);
+        Assert.Equal(2, kept.RequiredQuorum);
+
+        Assert.Equal(200, Status(await Call(Groups(w, w.Super, Everywhere), "Update", custom.Id, GroupJson("""{"displayName": "mTLS users", "mtlsSigningCaId": null}"""))));
+        var cleared = Stored();
+        Assert.Null(cleared.MtlsSigningCaId);
+        Assert.Equal(2, cleared.RequiredQuorum);
+    }
+
+    /// <summary>
+    /// A group's display name is never stored empty or only spaces, and is stored trimmed; its
+    /// approval quorum is at least 1, as every quorum the ceremonies read is. Both on create and
+    /// on update; a role's and a space's name follow the same rule.
+    /// </summary>
+    [Fact]
+    public async Task Names_are_not_blank_and_a_group_quorum_is_at_least_one()
+    {
+        var w = new ControlledUserWorld();
+        var group = w.Group("a1-named", w.SpaceA, w.CaA1, "Requester");
+        object Create(params (string, object?)[] fields)
+            => Body("CreateGroupRequest", [("Name", "a1-new"), ("CertificateAuthorityId", (Guid?)w.CaA1), .. fields]);
+
+        foreach (var refused in new[] { Create(("DisplayName", "   ")), Create(("DisplayName", "")), Create(("RequiredQuorum", (int?)0)), Create(("RequiredQuorum", (int?)-2)) })
+            Assert.Equal(400, Status(await Call(Groups(w, w.Super, Everywhere), "Create", refused)));
+        Assert.DoesNotContain(w.Db.CaGroups, g => g.Name == "a1-new");
+        Assert.Equal(201, Status(await Call(Groups(w, w.Super, Everywhere), "Create", Create(("DisplayName", "  A1 New  "), ("RequiredQuorum", (int?)2)))));
+        Assert.Equal("A1 New", w.Db.CaGroups.Single(g => g.Name == "a1-new").DisplayName);
+
+        foreach (var refused in new[] { GroupJson("""{"displayName": " "}"""), GroupJson("""{"displayName": ""}"""), GroupJson("""{"requiredQuorum": 0}""") })
+            Assert.Equal(400, Status(await Call(Groups(w, w.Super, Everywhere), "Update", group.Id, refused)));
+        Assert.Equal(200, Status(await Call(Groups(w, w.Super, Everywhere), "Update", group.Id, GroupJson("""{"displayName": "  Named  "}"""))));
+        w.Db.ChangeTracker.Clear();
+        var stored = w.Db.CaGroups.Single(g => g.Id == group.Id);
+        Assert.Equal("Named", stored.DisplayName);
+        Assert.Equal(1, stored.RequiredQuorum);
+
+        var role = w.Role(Capabilities.CertView);
+        w.Db.SaveChanges();
+        Assert.Equal(400, Status(await Call(Roles(w, w.Super), "Update", role.Id, Body("UpdateRoleRequest", ("Name", "   ")))));
+        w.Db.ChangeTracker.Clear();
+        Assert.False(string.IsNullOrWhiteSpace(w.Db.Roles.Single(r => r.Id == role.Id).Name));
+
+        var audit = new RecordingAuditService();
+        var ceremonies = new ModularCA.Core.Services.KeyCeremonyService(w.Db, audit);
+        var spaces = New(Ns + "AdminSpaceController", w.Super, Everywhere, w.Db, new CurrentUserStub(w.Super), audit, NewCache(), GroupAuth(w),
+            new ModularCA.Core.Services.SpacePolicyChangeService(w.Db, ceremonies, NullLogger<ModularCA.Core.Services.SpacePolicyChangeService>.Instance), w.Controlled);
+        var nameBefore = w.Db.Spaces.AsQueryable().Single(s => s.Id == w.SpaceA).Name;
+        Assert.Equal(400, Status(await Call(spaces, "Update", w.SpaceA, Body("UpdateSpaceRequest", ("Name", "  ")), null)));
+        w.Db.ChangeTracker.Clear();
+        Assert.Equal(nameBefore, w.Db.Spaces.Single(s => s.Id == w.SpaceA).Name);
+    }
+
     [Fact]
     public async Task A_built_in_groups_base_role_is_never_taken_away_but_an_extra_one_is()
     {

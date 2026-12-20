@@ -120,7 +120,7 @@ public class ProtocolRateLimitMiddleware
         { "CMP", (100, 1) },
         // Mirror the long-form caps: these are the same operations reached by a different URL,
         // so a client that respects one should never notice the other. Not seeded into
-        // ProtocolRateLimits, so these defaults are the live values unless an operator adds rows.
+        // ProtocolRateLimits: without a row of their own they follow the long form's row, then these.
         { "EST_SHORT", (100, 1) },
         { "EST_WELLKNOWN", (100, 1) },
         { "PUBLIC_ENROLL", (30, 1) },
@@ -136,7 +136,9 @@ public class ProtocolRateLimitMiddleware
         { "CA", (60, 1) },
         { "CA_SHORT", (60, 1) },
         { "OCSP", (1000, 1) },
-        { "OCSP_SHORT", (120, 1) },
+        // The short form is the address a CA writes into its certificates, so relying parties use
+        // it most; it had a cap an eighth of the long form's. An operator's OCSP row applies to it.
+        { "OCSP_SHORT", (1000, 1) },
         { "TSA", (500, 1) },
         { "TSA_SHORT", (60, 1) },
         { "HEALTH", (120, 1) },
@@ -171,7 +173,10 @@ public class ProtocolRateLimitMiddleware
 
     /// <summary>
     /// Builds the effective per-prefix limit map for a single request by
-    /// merging DB overrides on top of the middleware-built-in defaults.
+    /// merging DB overrides on top of the middleware-built-in defaults. A short address with no
+    /// row of its own (<see cref="LongFormOf"/>) takes its long form's row, limit and window, and
+    /// only then the built-in default, so an operator's limit on a protocol reaches both of its
+    /// addresses; each address keeps its own bucket.
     /// </summary>
     private static async Task<Dictionary<string, (string pathPrefix, int maxRequests, TimeSpan window)>> BuildProtocolLimitsAsync(
         IProtocolRateLimitService? policyService)
@@ -191,6 +196,16 @@ public class ProtocolRateLimitMiddleware
             }
         }
 
+        var rows = new Dictionary<string, (int MaxRequests, int WindowMinutes)>(overrides, StringComparer.OrdinalIgnoreCase);
+        foreach (var protocol in ProtocolPrefixes.Keys)
+        {
+            if (LongFormOf(protocol) is { } longForm && !rows.ContainsKey(protocol) && rows.TryGetValue(longForm, out var row))
+            {
+                var prefix = ProtocolPrefixes[protocol];
+                result[prefix] = (prefix, row.MaxRequests, TimeSpan.FromMinutes(row.WindowMinutes));
+            }
+        }
+
         // Apply defaults for protocols that weren't explicitly overridden.
         foreach (var (protocol, (maxRequests, windowMinutes)) in DefaultLimits)
         {
@@ -201,6 +216,17 @@ public class ProtocolRateLimitMiddleware
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// The protocol whose row a short-address bucket follows when it has none of its own:
+    /// <c>X</c> for <c>X_SHORT</c>, and <c>EST</c> for <c>EST_WELLKNOWN</c>; null for any other bucket.
+    /// </summary>
+    private static string? LongFormOf(string protocol)
+    {
+        if (string.Equals(protocol, "EST_WELLKNOWN", StringComparison.OrdinalIgnoreCase))
+            return "EST";
+        return protocol.EndsWith("_SHORT", StringComparison.OrdinalIgnoreCase) ? protocol[..^"_SHORT".Length] : null;
     }
 
     /// <summary>

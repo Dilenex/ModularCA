@@ -17,12 +17,6 @@ public class CaCrlStatusDto
     /// <summary>False when the CA is disabled. Its CRL still counts: what it issued is still relied on.</summary>
     public bool CaEnabled { get; set; }
 
-    /// <summary>
-    /// False when the CA's CRL protocol is switched off in its protocol configuration, so no CRL
-    /// is served for it whatever its schedule does.
-    /// </summary>
-    public bool CrlServed { get; set; } = true;
-
     /// <summary>The CA certificate the CRL is kept under: the CA's current one, or the head of the earlier key.</summary>
     public Guid CaCertificateId { get; set; }
 

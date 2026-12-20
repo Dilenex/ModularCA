@@ -271,8 +271,8 @@ removed, the refusal reason dropped from the wire) each caught by a test.
 - **Identity.** `--init-identity` creates the identity CA (ECDSA P-256, ten years) and the
   signer's server certificate; `--issue-node-identity` issues the node's client certificate (one
   year) and writes the server pin. Both sides check the SPKI pin and nothing else: no trust
-  store, no chain, no dates. Rotation was reissue and re-pin until 0.4.7; see "Rotating the
-  channel identity (0.4.7)" below.
+  store, no chain, no dates. Rotation was reissue and re-pin until 0.5.0; see "Rotating the
+  channel identity (0.5.0)" below.
 - **Fail closed in the signer role**: an audit row that cannot be written refuses the operation
   before any result leaves; key generation records before the pending key becomes reachable. In
   process the stage 1 behaviour stays.
@@ -738,7 +738,7 @@ was added and nothing the node sends changes the answer. What it costs: a node, 
 compromised node, learns the module path, the slot and the key labels of its signer; it could
 already see the backend and, through `ListKeys`, which keys are on the token.
 
-## Rotating the channel identity (0.4.7)
+## Rotating the channel identity (0.5.0)
 
 `docs/plans/ca-rekey-design.md`, section 9.2, as built. Before it, replacing the channel's keys
 meant `--init-identity --force` and `--issue-node-identity --apply`, which is safe only where both
@@ -865,7 +865,7 @@ The **kind** is in the associated data, so the separation below is not only a po
 wrapped as a held private key does not authenticate as a CMP secret even if the policy were
 bypassed, because the AAD would differ and AES-GCM would refuse.
 
-### Version 3: the passphrase and the key together (0.4.7)
+### Version 3: the passphrase and the key together (0.5.0)
 
 The derivation above takes one input, the PKCS#8 encoding of the designated key, and that encoding
 holds nothing its public key does not determine: for an RSA or ECDSA key it is rebuilt byte for

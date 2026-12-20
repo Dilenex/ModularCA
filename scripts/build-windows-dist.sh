@@ -79,7 +79,7 @@ grep -q 'SIL OPEN FONT LICENSE' "$STAGE/THIRD-PARTY-NOTICES.md" || {
 }
 
 # There is no install.sh or systemd unit here: Windows has neither. A short run guide instead,
-# covering the console run, the first-run setup wizard, and registering a service with sc.exe.
+# covering the console run, the first-run setup wizard, and what running unattended takes.
 cat > "$STAGE/RUN-WINDOWS.md" <<'GUIDE'
 # Running ModularCA on Windows
 
@@ -96,16 +96,13 @@ This build is self-contained: the .NET runtime is bundled. Nothing needs to be i
    to the console. Open the URL it logs (HTTPS) and complete the setup wizard, pasting that token
    when asked. Configuration is written under `config\`, key material under `keystores\`.
 
-## Running as a Windows service
+## Running unattended
 
-Once setup is complete, register the executable as a service so it starts at boot. From an
-elevated prompt, with an absolute path to the executable:
-
-    sc.exe create ModularCA binPath= "C:\path\to\ModularCA.API.exe" start= auto DisplayName= "ModularCA"
-    sc.exe start ModularCA
-
-Stop and remove with `sc.exe stop ModularCA` and `sc.exe delete ModularCA`. A service wrapper such
-as NSSM is an alternative if you want richer restart and logging behaviour.
+ModularCA does not yet run as a Windows service by itself: it is a console program and does not
+answer the service control manager, so a service made with `sc.exe create` that points straight at
+`ModularCA.API.exe` is stopped by Windows when it does not report that it started. To start it at
+boot, run it under a service wrapper that handles the service control manager for a console
+program, such as NSSM. This has not been tested with ModularCA; test it before relying on it.
 
 ## Break-glass keystore access
 
@@ -113,7 +110,7 @@ as NSSM is an alternative if you want richer restart and logging behaviour.
 It refuses to write plaintext key material without an explicit override; run it with no arguments
 for usage.
 
-## Licence
+## License
 
 ModularCA is AGPL-3.0-only (see LICENSE). Third-party component notices are in
 THIRD-PARTY-NOTICES.md. If you run a modified version as a network service, AGPL section 13

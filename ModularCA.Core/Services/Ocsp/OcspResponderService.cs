@@ -229,7 +229,7 @@ public class OcspResponderService : IOcspService
             return BuildStatusResponse(OcspRespStatus.Unauthorized, result);
         if (resolved.Status == ResolveOutcome.LabelMismatch)
             return BuildStatusResponse(OcspRespStatus.Unauthorized, result);
-        if (resolved.Status == ResolveOutcome.CaRevoked || resolved.Status == ResolveOutcome.CaExpired || resolved.Status == ResolveOutcome.CaDisabled)
+        if (resolved.Status == ResolveOutcome.CaRevoked || resolved.Status == ResolveOutcome.CaExpired || resolved.Status == ResolveOutcome.OcspOff)
             return BuildStatusResponse(OcspRespStatus.TryLater, result);
         if (resolved.Status == ResolveOutcome.ResponderMisconfigured)
             return BuildStatusResponse(OcspRespStatus.Unauthorized, result);
@@ -619,20 +619,15 @@ public class OcspResponderService : IOcspService
                 continue;
             }
 
-            // Load the CA entity and verify it's enabled + its
-            // own cert is not revoked.
+            // Load the CA entity and verify that its OCSP is on and its own cert is not revoked. A
+            // disabled CA still answers while its OCSP is on: a CA taken out of service keeps
+            // publishing revocations, as its CRLs do.
             var caEntity = await FindCaForSignerAsync(caCert, ct);
 
             if (caEntity == null)
             {
                 _logger.LogWarning("OCSP: matched signer '{Subject}' has no CertificateAuthority DB row", caCert.SubjectDN);
                 continue;
-            }
-
-            if (!caEntity.IsEnabled)
-            {
-                _logger.LogWarning("OCSP: CA '{Label}' is disabled — refusing to answer", caEntity.Label ?? caEntity.Name);
-                return new ResolveResult(ResolveOutcome.CaDisabled);
             }
 
             // Check per-CA OCSP protocol config
@@ -642,7 +637,7 @@ public class OcspResponderService : IOcspService
             if (ocspConfig != null && !ocspConfig.IsEnabled)
             {
                 _logger.LogWarning("OCSP: protocol disabled for CA '{Label}' via per-CA config", caEntity.Label ?? caEntity.Name);
-                return new ResolveResult(ResolveOutcome.CaDisabled);
+                return new ResolveResult(ResolveOutcome.OcspOff);
             }
 
             // The key the request named is the CA's active key, answered for by the CA row, or one
@@ -811,7 +806,7 @@ public class OcspResponderService : IOcspService
         }
 
         // The issuer CA's own certificate must be within its window. Its revocation (that of the
-        // key generation answered for) and enabled state were checked by the caller.
+        // key generation answered for) and its OCSP switch were checked by the caller.
         if (now > caCert.NotAfter.ToUniversalTime() || now < caCert.NotBefore.ToUniversalTime())
         {
             _logger.LogWarning("OCSP: responder's issuer CA '{Subject}' is outside validity window", caCert.SubjectDN);
@@ -929,7 +924,7 @@ public class OcspResponderService : IOcspService
         NotFound,
         CaExpired,
         CaRevoked,
-        CaDisabled,
+        OcspOff,
         ResponderMisconfigured,
         LabelMismatch,
     }

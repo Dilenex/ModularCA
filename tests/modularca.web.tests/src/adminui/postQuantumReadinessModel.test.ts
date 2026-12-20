@@ -576,10 +576,15 @@ describe('the sections that shrink to one line', () => {
         expect(page).not.toContain('TABLE_FRAME');
         expect(page).toContain('headerControls={(');
         expect(page).not.toContain('toolbarAction');
-        // Every column of a section's table keeps its width, so the frame ends where the columns do.
+        // Every column of a section's table keeps its width but the main one (the card's title),
+        // which takes the room the frame has past the others, so the last column ends at its edge.
         const columns = page.split(/\r?\n/).filter((l) => /\{ key: '[^']+', header: /.test(l));
         expect(columns.length).toBeGreaterThan(30);
-        for (const line of columns) expect(line, line).toContain('grow: false');
+        for (const line of columns) {
+            if (line.includes('flex: true')) expect(line, line).toContain("card: 'title'");
+            else expect(line, line).toContain('grow: false');
+        }
+        expect(columns.filter((l) => l.includes('flex: true'))).toHaveLength((page.match(/<DataTable</g) ?? []).length);
     });
 
     it('names no internal plan item, and words the key columns as agreed', () => {

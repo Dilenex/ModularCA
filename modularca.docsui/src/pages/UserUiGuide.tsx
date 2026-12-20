@@ -1,16 +1,32 @@
-import { ConsoleLink, Ui } from '../components/DocBlocks';
+import type { ReactNode } from 'react';
+import { Link } from 'react-router-dom';
+import { ConsoleLink, Ui, proseLinkClass } from '../components/DocBlocks';
+
+function DocLink({ to, children }: { to: string; children: ReactNode }) {
+    return <Link to={to} className={proseLinkClass}>{children}</Link>;
+}
+
+/** Where a section's hand-kept endpoint list used to be: the API reference page that holds those calls. */
+function ApiPointer({ to, page }: { to: string; page: string }) {
+    return (
+        <p className="text-sm text-ink-muted">
+            The calls behind this page are under <DocLink to={to}>{page}</DocLink> in the API Reference.
+        </p>
+    );
+}
 
 export default function UserUiGuide() {
     return (
         <div className="max-w-4xl mx-auto">
             <h1 className="text-2xl font-semibold text-ink mb-4">
-                User UI Guide
+                Self-Service Guide
             </h1>
             <p className="text-lg text-ink-muted leading-relaxed mb-8">
-                The User UI is served at <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/user</code> and
-                provides a self-service portal for end users to request, manage, and download their certificates.
-                All routes require authentication with step-up MFA support (TOTP and WebAuthn) for
-                sensitive operations. The sidebar has three sections: Overview, Certificates and CA
+                The self-service side of the console is served at <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/user</code>,
+                and the line under ModularCA at the top left of the sidebar names it Self-Service. It is the same
+                console as the Management Console, which is served at <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/admin</code>:
+                here you request, download, renew and revoke your own certificates. Every page needs a sign-in, and
+                sensitive actions ask for your second factor again (step-up). The sidebar has three sections: Overview, Certificates and CA
                 Information. Overview holds the Dashboard; Certificates holds Request Certificate, My
                 Certificates and Request Status; CA Information holds Trusted CAs and ACME. My Account is
                 outside the sections. SSH certificates are a tab on Request Certificate and on My
@@ -25,9 +41,20 @@ export default function UserUiGuide() {
                     <li><Ui>Walkthrough</Ui>, beside the heading of <ConsoleLink to="/user/request">Request Certificate</ConsoleLink> and <ConsoleLink to="/user/certificates">My Certificates</ConsoleLink>, points out the parts of that page one stop at a time</li>
                     <li><Ui>Elaborate</Ui>, on a stop that has it, goes through the parts of that section one at a time; <Ui>Back to section</Ui> or Escape returns to the stop</li>
                     <li>A tour points and never acts: none of the three changes anything but the record that you took it</li>
-                    <li>An <Ui>(i)</Ui> beside a field of Request Certificate opens what the field is for, underneath it: the four fields of step 1 and the three ways of supplying a key. It opens on a press, not on hover</li>
+                    <li>On Request Certificate, the line under each field says what the field is for</li>
                     <li>On a phone, below a width of 768 pixels, each row of a table is a card with a title, a status and two facts; <Ui>All fields</Ui> shows the rest, and <Ui>Sort by</Ui> replaces the column headings</li>
-                    <li>The book icon in the top bar opens this documentation in a new tab. It needs your sign-in and shows the pages for your role</li>
+                    <li>The book icon beside ModularCA at the top of the sidebar (in the menu on a phone) opens this documentation in a new tab. It needs your sign-in and shows the pages for your role</li>
+                </ul>
+            </section>
+
+            {/* Sessions */}
+            <section className="mb-10">
+                <h2 className="text-2xl font-bold text-ink mb-3">Sessions</h2>
+                <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li>After a time with no activity in any console tab (30 minutes unless your administrator set another), the console signs you out. A minute before, a dialog titled <Ui>Idle sign-out</Ui> counts down; <Ui>Stay signed in</Ui>, or any input elsewhere on the page, keeps the session, and <Ui>Sign out now</Ui> ends it</li>
+                    <li>A session also has a longest life, counted from the sign-in; after it you sign in again however active you are</li>
+                    <li>The token that proves who you are lasts 7 minutes, and the console renews it from minute 5 without asking you</li>
+                    <li><Ui>Logout</Ui>, at the foot of the sidebar, ends every session of your account, on this device and every other</li>
                 </ul>
             </section>
 
@@ -46,11 +73,7 @@ export default function UserUiGuide() {
                     <li><Ui>Expiring Soon</Ui> lists the certificates in their expiry warning, each marked <Ui>Replaced</Ui> or <Ui>Not replaced</Ui></li>
                     <li><Ui>Recent Requests</Ui> shows your five latest requests with their status, subject and date, and <Ui>View all</Ui> opens Request Status</li>
                 </ul>
-                <div className="bg-sunken rounded p-4 data-mono">
-                    GET /api/v1/me<br />
-                    GET /api/v1/user/certificates<br />
-                    GET /api/v1/user/requests
-                </div>
+                <ApiPointer to="/api/certificates" page="Certificates" />
             </section>
 
             {/* Request Certificate */}
@@ -65,8 +88,11 @@ export default function UserUiGuide() {
                     approved first.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li>Choose the issuing CA first, then the request, certificate and signing profile that go with it. The CA is already chosen when you can request from only one. With several, the form starts on the default CA, marked (default), when you can request from it and it is in scope; otherwise it starts empty. Changing the CA clears the profiles</li>
+                    <li>When no CA is offered, the form says &ldquo;No CA has a signing profile you can request against.&rdquo; Ask an administrator to add you to a group on the CA you need</li>
+                    <li>A <Ui>Requires Approval</Ui> badge beside the profiles means the request must be approved before it can be issued; a number in brackets is how many approvals it needs</li>
+                    <li>Where the CA is in PQC Only mode, a notice says that only ML-DSA, SLH-DSA, Composite ML-DSA and ML-KEM keys are accepted, and classical keys are not offered. A CSR you upload must then carry one of those keys</li>
                     <li>Upload a PEM-encoded CSR file or paste CSR text</li>
-                    <li>Choose the issuing CA first, then the request, signing and certificate profile that go with it. The CA is already chosen when you can request from only one. With several, the form starts on the default CA, marked (default), when you can request from it and it is in scope; otherwise it starts empty. Changing the CA clears the profiles</li>
                     <li>Fill in subject fields within allowed constraints</li>
                     <li>Add Subject Alternative Names</li>
                     <li>For a key the server generates, choose the key algorithm and its size or curve from the ones the chosen profiles allow</li>
@@ -85,6 +111,8 @@ export default function UserUiGuide() {
                         <li><strong>ECDSA</strong> P-256, P-384 and P-521</li>
                         <li><strong>Ed25519</strong> and <strong>Ed448</strong></li>
                         <li><strong>ML-DSA-44, ML-DSA-65, ML-DSA-87</strong> (FIPS 204) and <strong>SLH-DSA-SHA2-128F</strong> (FIPS 205), the post-quantum signature algorithms</li>
+                        <li>The other eleven <strong>SLH-DSA</strong> parameter sets, SHA2 and SHAKE, only where the certificate profile lists them by name</li>
+                        <li><strong>ML-KEM-512, ML-KEM-768</strong> and <strong>ML-KEM-1024</strong> (FIPS 203), keys that only encrypt keys, only where the certificate profile lists them</li>
                         <li>A <strong>Composite ML-DSA</strong> algorithm (RFC 10073, experimental), only where the certificate profile lists it by name. The profiles a new install starts with for servers, users and devices list none</li>
                     </ul>
                     <p className="text-ink leading-relaxed mb-2">
@@ -130,13 +158,7 @@ rm secret.bin`}</pre>
                         Certificates.
                     </p>
                 </div>
-                <div className="bg-sunken rounded p-4 data-mono">
-                    POST /api/v1/user/requests<br />
-                    POST /api/v1/user/requests/kem/challenge<br />
-                    POST /api/v1/user/requests/kem<br />
-                    GET /api/v1/user/request-profiles<br />
-                    GET /api/v1/user/signing-profiles
-                </div>
+                <ApiPointer to="/api/certificate-requests" page="Certificate Requests" />
             </section>
 
             {/* My Certificates */}
@@ -154,6 +176,9 @@ rm secret.bin`}</pre>
                     <li>Filter certificates by status: all, active, revoked, or expired</li>
                     <li>View certificate details (subject, SANs, validity, serial number)</li>
                     <li>Download certificate in PEM, DER, or full-chain format</li>
+                    <li><Ui>Renew</Ui>, on a certificate that is not revoked or retired, opens <Ui>Renew Certificate</Ui>; <Ui>Submit Renewal</Ui> sends a new request with the same subject, SANs and profile. The existing certificate is left unchanged, and the new request waits for an operator like any other. The console then shows Request Status</li>
+                    <li><Ui>Revoke</Ui>, on an active certificate, asks for a reason and for your second factor. The reasons offered are Unspecified, Key compromise, Superseded (replaced), Affiliation changed, Cessation of operation and Privilege withdrawn; a hold and the CA&apos;s own reasons are not yours to choose. Revocation is permanent. A certificate an administrator put on hold shows <Ui>Revoke permanently</Ui> instead</li>
+                    <li>After a revocation the CA signs a new CRL at once. Systems that cached the earlier CRL, or an earlier OCSP answer, learn of it when their copy is refreshed</li>
                     <li><Ui>Export PFX</Ui> is shown only on a certificate whose private key the CA has stored with it. A key the server generates today is never stored that way (see below), so a certificate you request now does not show the button. Where it is shown, it gives a PKCS#12 file with the certificate and the key under a password you choose, asks for step-up MFA, and can be used again</li>
                     <li>View certificate expiry dates</li>
                 </ul>
@@ -171,11 +196,7 @@ rm secret.bin`}</pre>
                         attempt is refused, because the key has been delivered.
                     </p>
                 </div>
-                <div className="bg-sunken rounded p-4 data-mono">
-                    GET /api/v1/user/certificates<br />
-                    GET /api/v1/user/certificates/&#123;serial&#125;/file<br />
-                    POST /api/v1/user/certificates/&#123;serial&#125;/export
-                </div>
+                <ApiPointer to="/api/certificates" page="Certificates" />
             </section>
 
             {/* Request Status */}
@@ -189,7 +210,7 @@ rm secret.bin`}</pre>
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>View all submitted requests with current status</li>
-                    <li>The status of each request, shown as the server stores it: Pending, PendingApproval, Approved, Issued, Rejected, or Cancelled for a request that was canceled</li>
+                    <li>The status of each request, shown as the server stores it: Pending, PendingApproval, PartiallyApproved (some of the approvals it needs are given), Approved, Issued, Rejected, or Cancelled for a request that was canceled</li>
                     <li>A request is canceled by an operator; this page has no cancel action</li>
                     <li>For a request whose key the server generated: whether the key is held by the CA, ready to download or already delivered, and the one .pfx download once the certificate is issued</li>
                 </ul>
@@ -218,12 +239,7 @@ rm secret.bin`}</pre>
                         not accepted as a recipient.
                     </p>
                 </div>
-                <div className="bg-sunken rounded p-4 data-mono">
-                    GET /api/v1/user/requests<br />
-                    POST /api/v1/user/requests/&#123;id&#125;/pkcs12<br />
-                    POST /api/v1/user/requests/&#123;id&#125;/key-cms<br />
-                    GET /api/v1/user/requests/kem-recipients
-                </div>
+                <ApiPointer to="/api/certificate-requests" page="Certificate Requests" />
             </section>
 
             {/* SSH Certificates */}
@@ -321,9 +337,7 @@ rm secret.bin`}</pre>
                     <li>Download the root CA certificate for trust store installation, and intermediate certificates where a chain file needs them</li>
                     <li>View CA certificate details and chain</li>
                 </ul>
-                <div className="bg-sunken rounded p-4 data-mono">
-                    GET /api/v1/user/authorities
-                </div>
+                <ApiPointer to="/api/certificates" page="Certificates" />
             </section>
 
             {/* ACME */}
@@ -335,7 +349,7 @@ rm secret.bin`}</pre>
                 <p className="text-ink leading-relaxed mb-3">
                     <ConsoleLink to="/user/acme">ACME</ConsoleLink>, under CA Information, is where a signed-in
                     person finds what to give an ACME client, so that a server can request and renew its own
-                    certificate. It lists the CAs that offer ACME to you. Until 0.4.6 this was a public page; it
+                    certificate. It lists the CAs that offer ACME to you. Until 0.5.0 this was a public page; it
                     now needs sign-in.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
@@ -352,9 +366,7 @@ rm secret.bin`}</pre>
                     <ConsoleLink to="/user/authorities">Trusted CAs</ConsoleLink>, in the trust store of the client
                     first. Intermediate CA certificates are for building chains and do not need to be installed.
                 </p>
-                <div className="bg-sunken rounded p-4 data-mono">
-                    GET /api/v1/user/acme
-                </div>
+                <ApiPointer to="/api/certificates" page="Certificates" />
             </section>
 
             {/* My Security */}
@@ -364,32 +376,41 @@ rm secret.bin`}</pre>
                     Route: /user/account&nbsp;&nbsp;(the old /user/security opens it)
                 </div>
                 <p className="text-ink leading-relaxed mb-3">
-                    Your own account: its details, its security settings and its badges. Sensitive operations
-                    under Security require MFA step-up verification to prevent unauthorized changes.
+                    Your own account, in three tabs: General (its details), Security and Badges. It is the same
+                    page in the Management Console.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>Change password (requires MFA step-up)</li>
-                    <li>Enroll or manage TOTP authenticator app</li>
+                    <li>Set up an authenticator app (TOTP) or register a security key (WebAuthn): adding a factor asks for step-up too</li>
                     <li>Remove TOTP authenticator (requires MFA step-up; signs the account out everywhere)</li>
-                    <li>Register WebAuthn/FIDO2 security keys</li>
                     <li>Remove WebAuthn security keys (requires MFA step-up; signs the account out everywhere)</li>
-                    <li>Revoke mTLS credentials (requires MFA step-up; signs the account out everywhere)</li>
-                    <li>Sign out, which ends every session of the account on every device</li>
+                    <li>Enroll a client certificate (mTLS), with step-up, where the instance offers certificate sign-in; revoke one (requires MFA step-up; signs the account out everywhere)</li>
+                    <li><Ui>Badges</Ui>: the access badges you have made, with <Ui>New badge</Ui>, Edit and Delete (see below)</li>
                 </ul>
+                <p className="text-ink leading-relaxed mb-3">
+                    <strong>Client certificates.</strong> A client certificate is only ever one of your two sign-in
+                    factors and never counts for step-up. It is enrolled once you have an authenticator app or a
+                    security key, and step-up always asks for one of those.
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    <strong>Access badges.</strong> A badge keeps a subset of the rights your account already holds:
+                    a narrowed way of working, without changing what you were granted. You build one on the Badges tab
+                    by ticking what it keeps, and wear it from <Ui>Badge</Ui> in the top bar; <Ui>No badge</Ui> there takes
+                    it off. While you have no badges the bar shows <Ui>Default (no badge)</Ui>. Switching
+                    asks you to confirm and reloads the console, so unsaved input on the page is lost. Switching to a
+                    badge that keeps less takes effect at once; taking a badge off, or switching to one that keeps more,
+                    asks for your second factor first.
+                </p>
                 <div className="border-l-4 border-warn bg-warn-soft p-4 rounded-r mb-3">
                     <h3 className="text-lg font-semibold text-warn mb-2">MFA Step-Up on Security Operations</h3>
                     <p className="text-ink leading-relaxed">
-                        Password changes, TOTP removal, WebAuthn key removal, and mTLS credential revocation
-                        all require you to confirm with your second factor before the operation proceeds.
-                        This prevents an attacker with a stolen session from locking the real user out or
+                        Password changes, adding or removing a factor, and revoking a client certificate all
+                        require you to confirm with your second factor before the operation proceeds. This
+                        prevents an attacker with a stolen session from locking the real user out or
                         downgrading their security posture.
                     </p>
                 </div>
-                <div className="bg-sunken rounded p-4 data-mono">
-                    GET /api/v1/account<br />
-                    GET /api/v1/account/mfa<br />
-                    PUT /api/v1/account/password
-                </div>
+                <ApiPointer to="/api/authentication" page="Authentication" />
             </section>
 
             {/* Auth routes note */}
@@ -397,14 +418,16 @@ rm secret.bin`}</pre>
                 <div className="border-l-4 border-info bg-info-soft p-4 rounded-r">
                     <h3 className="text-lg font-semibold text-ink mb-2">Authentication Routes</h3>
                     <p className="text-ink leading-relaxed">
-                        The User UI includes the same authentication flow as the Management Console:
+                        The sign-in pages are not under /user. They are at the root of the site and are
+                        shared with the Management Console:
                     </p>
                     <ul className="list-disc list-inside space-y-1 text-ink mt-2">
-                        <li><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/login</code> — Login form, shared with the management console</li>
+                        <li><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/banner</code> — the sign-in banner, where an administrator has set one: accept it to go on to sign-in</li>
+                        <li><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/login</code> — the username and password form</li>
                         <li><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/claim</code> — Claim an account with a one-time claim token and set its password</li>
-                        <li><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/mfa-setup</code> — First-time MFA enrollment</li>
+                        <li><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/mfa-setup</code> — first-time MFA enrollment: an authenticator app or a security key</li>
                         <li><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/mfa-verify</code> — MFA challenge verification</li>
-                        <li><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/mfa-callback</code> — WebAuthn callback handler</li>
+                        <li><code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/mfa-callback</code> — where a sign-in with a client certificate returns to the console</li>
                     </ul>
                 </div>
             </section>

@@ -1,32 +1,44 @@
+import type { ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 import { Diagram, Edge, Node } from '../components/Diagrams';
+import { proseLinkClass } from '../components/DocBlocks';
+
+function DocLink({ to, children }: { to: string; children: ReactNode }) {
+    return <Link to={to} className={proseLinkClass}>{children}</Link>;
+}
 
 export default function SetupUiGuide() {
     return (
         <div className="max-w-4xl mx-auto">
             <h1 className="text-2xl font-semibold text-ink mb-4">
-                Setup UI Guide
+                Setup Wizard Guide
             </h1>
             <p className="text-lg text-ink-muted leading-relaxed mb-8">
-                The Setup UI is served at <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/setup</code> and
-                provides a guided wizard for the initial deployment of ModularCA. It is only accessible when the
-                system has not yet been bootstrapped. After successful setup, this UI becomes unavailable and the
-                system redirects to the Management Console.
+                The setup wizard is served at <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/setup</code> while the instance is not set up yet.
+                Whoever installs ModularCA runs it once, from the host or a machine near it, with a token only the
+                host shows; the account it creates is the first system administrator. When setup is done the server
+                restarts out of setup mode and the wizard is no longer served.
             </p>
 
             <div className="border-l-4 border-warn bg-warn-soft p-4 rounded-r mb-8">
-                <p className="text-ink text-sm">
-                    <span className="font-semibold">Important:</span> The setup wizard can only be run once.
-                    After completion, the bootstrap configuration is sealed and the setup endpoints are disabled.
-                    To re-run setup, the database must be reset.
+                <p className="text-ink text-sm mb-2">
+                    <span className="font-semibold">Important:</span> The wizard sets up an instance once. Two cases
+                    bring it back:
                 </p>
+                <ul className="list-disc list-inside space-y-1 text-ink text-sm">
+                    <li>A configured instance that holds no CA (an empty restore, a wrong database in db.yaml) starts with the wizard open for recovery, with a token of its own printed at start</li>
+                    <li>A reset: with the service stopped, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">--reset --force --confirm-db-name &lt;database-name&gt;</code> destroys the databases, keystores and configuration, and the next start opens the wizard. The audit database is kept, by the reset and by the setup that follows, unless that setup is run with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">--wipe-audit</code>. See <DocLink to="/architecture/config-lifecycle">Configuration Lifecycle</DocLink></li>
+                </ul>
             </div>
 
             <div className="border-l-4 border-crit bg-crit-soft p-4 rounded-r mb-8">
                 <p className="text-ink text-sm">
-                    <span className="font-semibold">Security Warning:</span> The wizard displays a banner
-                    warning if accessed from a non-loopback address. The setup UI is intended to run only
-                    on the local console of the server. Cleartext passwords (database root, admin account) are
-                    scrubbed from React state after successful initialization.
+                    <span className="font-semibold">Security Warning:</span> By default the wizard admits callers
+                    on this machine and on private networks; start the server with{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">--setup-loopback-only</code> to admit this machine alone. Either way
+                    every setup call needs the setup token. The wizard shows a warning banner when it is reached
+                    by an address that is not loopback. The cleartext passwords (database superuser, administrator
+                    account) are cleared from the page once setup succeeds.
                 </p>
             </div>
 
@@ -34,9 +46,8 @@ export default function SetupUiGuide() {
             <section className="mb-10">
                 <h2 className="text-2xl font-bold text-ink mb-3">Wizard Flow</h2>
                 <p className="text-ink leading-relaxed mb-4">
-                    The setup wizard progresses through 10 internal steps (0-9). The Welcome and Database
-                    steps are preliminary; the progress indicator visible to the user shows steps 1-8
-                    starting from Organization through Review.
+                    Welcome and Database come first and are not numbered. The progress bar then numbers eight
+                    steps, 1 Organization to 8 Review, and the headings below use those numbers.
                 </p>
                 <Diagram
                     label="The ten steps of the setup wizard in order: Welcome, Database, Organization, Root CA, Issuing CA, Admin, Security, Network, Web TLS, Review."
@@ -67,19 +78,19 @@ export default function SetupUiGuide() {
                     <Node cx={740} y={110} title="Review" sub="step 8" w={140} />
                 </Diagram>
                 <p className="text-ink leading-relaxed">
-                    Users can navigate back to previous steps to modify values before final submission.
+                    You can go back to an earlier step to change a value before the final submission.
                     The Database step is automatically skipped when the backend reports that database
                     configuration already exists (e.g., from a <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">setup-database.yaml</code> file).
                 </p>
             </section>
 
-            {/* Step 0: Welcome */}
+            {/* Welcome */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Step 0: Welcome</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">Welcome</h2>
                 <p className="text-ink leading-relaxed mb-3">
-                    The welcome step verifies server connectivity and validates the setup token. The setup
-                    token is a one-time secret generated by the server on first launch and printed to the
-                    console log.
+                    The welcome step checks that the server answers and validates the setup token. The server
+                    makes a new token each time it starts in setup mode, prints it to its console log, and accepts
+                    it for 30 minutes. Past that, restart the server for a new one.
                 </p>
                 <h3 className="text-lg font-semibold text-ink mb-2">Setup Token Requirement</h3>
                 <p className="text-ink leading-relaxed mb-3">
@@ -90,7 +101,7 @@ export default function SetupUiGuide() {
                 </p>
                 <h3 className="text-lg font-semibold text-ink mb-2">Server Status Check</h3>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>Calls <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">GET /api/v1/setup/status</code> to check system state</li>
+                    <li>Asks the server for its setup status</li>
                     <li>Reports whether the database is already connected</li>
                     <li>Detects whether database configuration is needed (missing <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">setup-database.yaml</code>)</li>
                     <li>Detects stale database from a previous installation</li>
@@ -98,32 +109,34 @@ export default function SetupUiGuide() {
                 <div className="border-l-4 border-info bg-info-soft p-4 rounded-r">
                     <p className="text-ink text-sm">
                         <span className="font-semibold">Tip:</span> The setup token is printed to the server
-                        console log on first launch. Copy it from the server terminal and paste it into the
-                        Welcome step.
+                        console log at each start in setup mode. Copy it from the server terminal and paste it into
+                        the Welcome step. The setup calls are under <DocLink to="/api/setup">Setup</DocLink> in the
+                        API Reference.
                     </p>
                 </div>
             </section>
 
-            {/* Step 1: Database */}
+            {/* Database */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Step 1: Database</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">Database</h2>
                 <p className="text-ink leading-relaxed mb-3">
-                    Configures database connection parameters. This step is automatically skipped when
-                    the server already has database configuration (the Welcome step checks this). When
-                    shown, the user configures PostgreSQL connection details.
+                    The PostgreSQL server and the superuser setup creates the databases with. The step is skipped
+                    when the server already has a database configuration (the Welcome step checks this).
                 </p>
                 <h3 className="text-lg font-semibold text-ink mb-2">Configuration Fields</h3>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>Root Host:</strong> Database server hostname (default: localhost)</li>
-                    <li><strong>Root Port:</strong> Database server port (default: 5432)</li>
-                    <li><strong>Root Username:</strong> Privileged database user for schema creation</li>
-                    <li><strong>Root Password:</strong> Password for the privileged database user</li>
-                    <li><strong>App Database:</strong> Name for the main application database (default: modularca-app)</li>
-                    <li><strong>App Username:</strong> Runtime database user (default: modularca_app)</li>
-                    <li><strong>Audit Database:</strong> Separate database for audit logs (default: modularca-audit)</li>
-                    <li><strong>Audit Username:</strong> Runtime user for audit database (default: modularca_audit)</li>
-                    <li><strong>Erase existing audit history:</strong> Off by default, so audit records from a previous install on this host are kept</li>
+                    <li><strong>Host:</strong> the database server (default: localhost)</li>
+                    <li><strong>Port:</strong> default 5432</li>
+                    <li><strong>Superuser Username:</strong> pre-filled with postgres; the account that creates the databases and their users</li>
+                    <li><strong>Superuser Password:</strong> its password</li>
+                    <li><strong>TLS Mode:</strong> Require (recommended, the default), Prefer, VerifyCA, VerifyFull or Disable. Choose Disable only on a trusted loopback where PostgreSQL has no TLS</li>
+                    <li>Under <strong>Advanced: Database names &amp; app users</strong>, folded at first: App Database Name (modularca-app), App DB Username (modularca_app), Audit Database Name (modularca-audit), Audit DB Username (modularca_audit), and <strong>Erase existing audit history</strong>, off by default, so audit records from a previous install on this host are kept</li>
                 </ul>
+                <p className="text-ink leading-relaxed mb-3">
+                    <strong>Test Connection</strong> tries the settings. Once it connects, <strong>Save &amp;
+                    Continue</strong> writes them to <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config/setup-database.yaml</code> and restarts the
+                    server, which then opens the next step.
+                </p>
                 <h3 className="text-lg font-semibold text-ink mb-2">A database left by a previous install</h3>
                 <p className="text-ink leading-relaxed mb-3">
                     When the application database already holds certificate authorities, the step offers to drop it
@@ -133,15 +146,16 @@ export default function SetupUiGuide() {
                 </p>
                 <div className="border-l-4 border-info bg-info-soft p-4 rounded-r">
                     <p className="text-ink text-sm">
-                        <span className="font-semibold">Tip:</span> The root credentials are used only during setup
-                        to create databases and application users. They are not stored after setup completes.
+                        <span className="font-semibold">Tip:</span> The superuser credentials are used only during
+                        setup, to create the databases and application users. Setup deletes
+                        setup-database.yaml, which holds them, when it completes.
                     </p>
                 </div>
             </section>
 
-            {/* Step 2: Organization */}
+            {/* Step 1: Organization */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Step 2: Organization</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">Step 1: Organization</h2>
                 <p className="text-ink leading-relaxed mb-3">
                     Configure the organization identity that will appear in CA certificates. Your CAs go into
                     a first space named after it; spaces group CAs for delegated administration.
@@ -153,9 +167,9 @@ export default function SetupUiGuide() {
                 </ul>
             </section>
 
-            {/* Step 3: Root CA */}
+            {/* Step 2: Root CA */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Step 3: Root CA</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">Step 2: Root CA</h2>
                 <p className="text-ink leading-relaxed mb-3">
                     Configure the root Certificate Authority. This is the trust anchor for the entire PKI
                     hierarchy. The root CA's private key is generated and stored in the configured keystore.
@@ -175,10 +189,11 @@ export default function SetupUiGuide() {
                     <li><strong>RSA:</strong> 3072, 4096, 7680, 8192. A CA&apos;s RSA key is at least 3072 bits: NIST SP 800-57 accepts RSA 2048 only through 2030, and a root made today is relied on well beyond that</li>
                     <li><strong>Ed25519:</strong> Fixed key size (no size selection)</li>
                     <li><strong>ML-DSA (FIPS 204):</strong> ML-DSA-44, ML-DSA-65, ML-DSA-87 (post-quantum lattice-based, formerly CRYSTALS-Dilithium)</li>
-                    <li><strong>SLH-DSA (FIPS 205):</strong> 128f, 128s, 192f, 192s, 256f, 256s (post-quantum hash-based, formerly SPHINCS+). The three s sets are marked high compute: a key, and every signature made with it, takes seconds</li>
+                    <li><strong>SLH-DSA (FIPS 205):</strong> twelve sets, the six SHA2 and the six SHAKE ones, each 128, 192 or 256 in an f and an s form, listed as SHA2-128F, SHAKE-192S and so on (post-quantum hash-based, formerly SPHINCS+). The s sets are marked high compute: a key, and every signature made with it, takes seconds</li>
                     <li><strong>Composite ML-DSA (RFC 10073), experimental:</strong> ML-DSA-65 with ECDSA P-256, ML-DSA-65 with ECDSA P-384, ML-DSA-87 with ECDSA P-384, ML-DSA-65 with Ed25519, ML-DSA-65 with RSA 3072 PSS and ML-DSA-65 with RSA 4096 PSS. One key and one signature made of an ML-DSA half and a classical half; both halves must verify. A composite has no key size: in place of Key Size the step shows Algorithm, with ML-DSA-65 with ECDSA P-384 selected first, and marks the two with an RSA half as high compute</li>
                 </ul>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
+                    <li><strong>Default to post-quantum keys:</strong> a box of its own above Key Algorithm. Ticked, it selects ML-DSA-65 for the root and pre-selects ML-DSA-65 for a new CA, and for a generated certificate key where its profile allows it. Classical algorithms stay selectable; profiles, existing CAs, the Web TLS certificate and SSH are not changed. PQC Only ticks and locks it (below)</li>
                     <li><strong>Validity Period (years):</strong> Root CA certificate lifetime (default: 25 years)</li>
                 </ul>
                 <p className="text-ink leading-relaxed mb-3">
@@ -207,7 +222,7 @@ export default function SetupUiGuide() {
                 </div>
                 <h3 className="text-lg font-semibold text-ink mb-2">A post-quantum or composite root</h3>
                 <p className="text-ink leading-relaxed mb-3">
-                    Composite ML-DSA is new in 0.4.7 and experimental. The setup API takes a composite root
+                    Composite ML-DSA is new in 0.5.0 and experimental. The setup API takes a composite root
                     in <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">rootCa.keyAlgorithm</code>, by its name
                     (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">MLDSA65-ECDSA-P384-SHA512</code>), with no key
                     size; a size that is sent is ignored. A name that is no algorithm, or a composite whose RSA half is
@@ -216,7 +231,7 @@ export default function SetupUiGuide() {
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>Under a composite root the system signing CA, the root&apos;s OCSP responder and its timestamp signer get ML-DSA keys of the composite&apos;s level (ML-DSA-65 under MLDSA65), not composite keys</li>
                     <li>Under any root whose key is not RSA, a composite with an RSA half included, the root CA starts with SCEP off. SCEP has no post-quantum path; use EST or CMP</li>
-                    <li>The instance&apos;s own web certificate is issued at the first start by the Issuing CA under this root, or by the root itself without one (see Steps 4 and 8). Either way its chain carries a signature made with the root&apos;s key, so the choice made here decides which browsers accept the console&apos;s certificate</li>
+                    <li>The instance&apos;s own web certificate is issued at the first start by the Issuing CA under this root, or by the root itself without one (see the Issuing CA and Web TLS steps). Either way its chain carries a signature made with the root&apos;s key, so the choice made here decides which browsers accept the console&apos;s certificate</li>
                 </ul>
                 <div className="border-l-4 border-warn bg-warn-soft p-4 rounded-r mb-3">
                     <p className="text-ink text-sm">
@@ -227,7 +242,7 @@ export default function SetupUiGuide() {
                 </div>
                 <h3 className="text-lg font-semibold text-ink mb-2">PQC Only for the whole instance</h3>
                 <p className="text-ink leading-relaxed mb-3">
-                    New in 0.4.7. The first box under Key Configuration puts the whole instance in PQC Only
+                    New in 0.5.0. The first box under Key Configuration puts the whole instance in PQC Only
                     mode from setup on: every CA must have a post-quantum key under post-quantum CAs, and
                     certificates must have post-quantum keys (ML-DSA, SLH-DSA, Composite ML-DSA, and ML-KEM for
                     an encryption certificate). Ticking it ticks &ldquo;Default to post-quantum keys&rdquo; and
@@ -252,9 +267,9 @@ export default function SetupUiGuide() {
                 </p>
             </section>
 
-            {/* Step 4: Issuing CA */}
+            {/* Step 3: Issuing CA */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Step 4: Issuing CA</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">Step 3: Issuing CA</h2>
                 <p className="text-ink leading-relaxed mb-3">
                     Configure the Issuing CA: an intermediate CA under the root. The step says why: &ldquo;This
                     CA signs the certificate that protects this server&apos;s web console, so your root key
@@ -349,9 +364,9 @@ export default function SetupUiGuide() {
                 </p>
             </section>
 
-            {/* Step 5: Admin */}
+            {/* Step 4: Admin */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Step 5: Admin Account</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">Step 4: Admin Account</h2>
                 <p className="text-ink leading-relaxed mb-3">
                     Create the initial administrator account. This account has full system access and is used
                     to log in after setup completes.
@@ -379,17 +394,21 @@ export default function SetupUiGuide() {
                     The answer decides whether key ceremonies start on. A key ceremony makes a second
                     administrator approve before a CA is created, revoked or deleted, and whoever starts one
                     can never approve it. With <em>Just me</em> they start off, for the instance and for the
-                    first space, because nobody else could approve one, and you may approve your own
-                    certificate requests for the same reason; with <em>Several people</em> ceremonies start
-                    on and requests need someone else to approve them. Either way the choice is recorded in the audit log, and it can be changed
-                    later in the management console: the Instance card of Spaces Policy for the instance, and the
-                    space&apos;s own page for a space. Turn them on once a second administrator exists.
+                    first space, because nobody else could approve one, and Allow System Super Self-Approval is
+                    turned on, so you may approve your own certificate requests for the same reason; with{' '}
+                    <em>Several people</em> ceremonies start on and requests need someone else to approve them.
+                    Either way the choice is recorded in the audit log, and it can be changed later in the
+                    Management Console. The root and the Issuing CA that setup makes belong to the first space, named
+                    after your organization, so their switch is &ldquo;Require key ceremonies for this space&apos;s
+                    CAs&rdquo; on that space&apos;s page under Spaces Policy; the Instance card of Spaces Policy holds the switch for the instance&apos;s
+                    own CAs. Self-approval is under Settings, Security, Self-approval. Turn ceremonies on, and
+                    self-approval off, once a second administrator exists.
                 </p>
             </section>
 
-            {/* Step 6: Security */}
+            {/* Step 5: Security */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Step 6: Security &amp; Features</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">Step 5: Security &amp; Features</h2>
                 <p className="text-ink leading-relaxed mb-3">
                     Enable or disable protocols, configure backup and authentication settings. These can be
                     changed later on the Management Console&apos;s Settings page.
@@ -408,7 +427,7 @@ export default function SetupUiGuide() {
                     These switches are for the whole instance. SCEP runs only on a CA whose key is RSA, so
                     with any other key the CA that serves enrollment, the Issuing CA or the root without one,
                     starts with SCEP off, whatever is ticked here; the step says so in a cyan notice. With
-                    PQC Only chosen in Step 3, SCEP and MSAE cannot be ticked: SCEP is not set up, and MSAE
+                    PQC Only chosen on the Root CA step, SCEP and MSAE cannot be ticked: SCEP is not set up, and MSAE
                     starts off and can be turned on later in the CA&apos;s protocol settings.
                 </p>
                 <p className="text-ink leading-relaxed mb-3">
@@ -441,25 +460,24 @@ export default function SetupUiGuide() {
                 </ul>
             </section>
 
-            {/* Step 7: Network */}
+            {/* Step 6: Network */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Step 7: Network &amp; Advanced</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">Step 6: Network &amp; Advanced</h2>
                 <p className="text-ink leading-relaxed mb-3">
                     Configure network settings, ports, mTLS, backup storage, and logging parameters.
                 </p>
                 <h3 className="text-lg font-semibold text-ink mb-2">Public Domain</h3>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>Public Domain:</strong> Hostname or IP used to build certificate AIA/CDP URLs and management-UI redirects (required). Hostname only — no scheme, no port, no trailing slash.</li>
+                    <li><strong>Public Domain:</strong> Hostname or IP used to build certificate AIA/CDP URLs and the console&apos;s redirects (required). Hostname only — no scheme, no port, no trailing slash.</li>
                 </ul>
                 <h3 className="text-lg font-semibold text-ink mb-2">Ports &amp; Networking</h3>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>HTTPS Public Port:</strong> Port clients connect to for HTTPS (default: 8443; use 443 behind a reverse proxy)</li>
-                    <li><strong>HTTPS Bind Port:</strong> Internal Kestrel bind port (default: 8443)</li>
-                    <li><strong>HTTP Public Port:</strong> Port for CRL/OCSP/AIA (default: 8080; use 80 behind a reverse proxy)</li>
-                    <li><strong>HTTP Bind Port:</strong> Internal HTTP bind port (set to 0 to disable; default: 8080). With 0, no CRL, OCSP or AIA address is published; service URLs added afterwards also mean renewing the Issuing CA, when setup makes one</li>
-                    <li><strong>Listen Address:</strong> Network interface to bind on (default: 0.0.0.0)</li>
-                    <li><strong>mTLS Auth Port:</strong> Dedicated port for mutual TLS authentication (set to 0 to disable)</li>
-                    <li><strong>mTLS Auth Subdomain:</strong> Subdomain for mTLS endpoint (e.g., mtls)</li>
+                    <li><strong>HTTPS Port:</strong> the port the server listens on for HTTPS: the console, the API and ACME (default: 8443)</li>
+                    <li><strong>HTTP Port:</strong> the port the server listens on for plain HTTP: CRL, OCSP and AIA (default: 8080; 0 turns plain HTTP off). With 0, no CRL, OCSP or AIA address is published; service URLs added afterwards also mean renewing the Issuing CA, when setup makes one</li>
+                    <li><strong>Listen Address:</strong> the address to bind to (default: 0.0.0.0, every interface; 127.0.0.1 for this machine only)</li>
+                    <li><strong>Enable mTLS client-certificate login:</strong> lets people sign in to the console with a client certificate the instance issued. It is served on the HTTPS port, by host name (SNI), with no port of its own, so it needs a Public Domain that is a host name, not an address; the box is disabled otherwise. It can be changed later in the console</li>
+                    <li><strong>mTLS Auth Subdomain:</strong> shown once mTLS is ticked. A short form such as <em>mtls</em> is joined to the Public Domain; a full host name is used as it is. The name needs DNS, and the Web TLS step adds it to the certificate&apos;s names</li>
+                    <li><strong>Reverse Proxy: Public-facing ports</strong>, folded at first: HTTPS Public Port and HTTP Public Port, the ports clients connect to, used in the addresses written into certificates. Left blank they follow the two ports above; set them only when a proxy (for example on 443 and 80) forwards to other ports</li>
                 </ul>
                 <h3 className="text-lg font-semibold text-ink mb-2">Backup Storage</h3>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
@@ -473,23 +491,32 @@ export default function SetupUiGuide() {
                 </ul>
             </section>
 
-            {/* Step 8: Web TLS */}
+            {/* Step 7: Web TLS */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Step 8: Web TLS Certificate</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">Step 7: Web TLS Certificate</h2>
                 <p className="text-ink leading-relaxed mb-3">
-                    Configure the TLS certificate that secures the ModularCA management UI and API. This
+                    Configure the TLS certificate that secures the console and the API. This
                     certificate is issued at the first start after setup by the Issuing CA, or by the root CA
                     when setup made no Issuing CA.
                 </p>
                 <h3 className="text-lg font-semibold text-ink mb-2">Subject Fields</h3>
+                <p className="text-ink leading-relaxed mb-3">
+                    The Common Name and the Subject Alternative Names are pre-filled from the Network step: the
+                    Public Domain (a host name becomes the Common Name and a DNS name, an address an IP name), the
+                    mTLS host name when mTLS is ticked, this host&apos;s own name, the address you reached the
+                    wizard by, and DNS:localhost and IP:127.0.0.1 last. Without a host name for a Public Domain the
+                    Common Name is modularca.local. <strong>Reset from Network settings</strong> fills them in
+                    again after you change the Network step.
+                </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>Common Name:</strong> Server hostname (default: modularca.local, required)</li>
-                    <li><strong>Locality, State, Country:</strong> Optional subject DN fields</li>
+                    <li><strong>Common Name:</strong> required</li>
+                    <li><strong>Organization, Organizational Unit:</strong> optional; leave them blank if the certificate should carry no organizational identity</li>
+                    <li><strong>Locality, State:</strong> optional</li>
+                    <li><strong>Country:</strong> a two-letter code, pre-filled with US</li>
                 </ul>
                 <h3 className="text-lg font-semibold text-ink mb-2">Subject Alternative Names</h3>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>One SAN per line, prefixed with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">DNS:</code> or <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">IP:</code></li>
-                    <li>Defaults: DNS:localhost, IP:127.0.0.1</li>
                 </ul>
                 <h3 className="text-lg font-semibold text-ink mb-2">Key Algorithm</h3>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
@@ -529,7 +556,7 @@ export default function SetupUiGuide() {
                     operating system&apos;s TLS stack when the peer&apos;s certificate is signed by an ML-DSA or
                     composite CA. On Linux an instance served its console over an ML-DSA chain (see the
                     Overview); mutual TLS and certificate sign-in there are unmeasured. For a console that every
-                    browser accepts, choose an RSA or ECDSA root in Step 3; a composite root can be created afterwards in the management console.
+                    browser accepts, choose an RSA or ECDSA root on the Root CA step; a composite root can be created afterwards in the management console.
                 </p>
                 <h3 className="text-lg font-semibold text-ink mb-2">What the server sends</h3>
                 <p className="text-ink leading-relaxed mb-3">
@@ -542,7 +569,7 @@ export default function SetupUiGuide() {
                 </p>
                 <h3 className="text-lg font-semibold text-ink mb-2">Under PQC Only</h3>
                 <p className="text-ink leading-relaxed mb-3">
-                    With PQC Only chosen in Step 3, the step says in one notice what the mode makes of the key
+                    With PQC Only chosen on the Root CA step, the step says in one notice what the mode makes of the key
                     chosen, and the review repeats it. The certificate is issued at the first start with that key either way.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
@@ -564,15 +591,15 @@ export default function SetupUiGuide() {
                 </div>
             </section>
 
-            {/* Step 9: Review */}
+            {/* Step 8: Review */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Step 9: Review &amp; Submit</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">Step 8: Review &amp; Submit</h2>
                 <p className="text-ink leading-relaxed mb-3">
                     Review all configuration before submitting. The review step displays a summary of every
                     setting from the previous steps. Use the Back button to return and adjust any values.
-                    The Review step has its own Submit button (no Next button).
+                    The step has no Next button: <strong>Initialize ModularCA</strong> runs the setup.
                 </p>
-                <h3 className="text-lg font-semibold text-ink mb-2">What Happens on Submit</h3>
+                <h3 className="text-lg font-semibold text-ink mb-2">What Happens on Initialize ModularCA</h3>
                 <ol className="list-decimal list-inside space-y-1 text-ink mb-3">
                     <li>Databases and application users are created using the root credentials</li>
                     <li>Database schema is applied (migrations)</li>
@@ -583,9 +610,9 @@ export default function SetupUiGuide() {
                     <li>The Web TLS certificate is issued by the Issuing CA, or by the root without one, at the first start after setup</li>
                     <li>Administrator account is created</li>
                     <li>The first space, the system groups and the instance CA policy are initialized; with PQC Only, the instance policy is in the mode since setup began</li>
-                    <li>Configuration files are written (db.yaml, config.yaml, bootstrap.yaml)</li>
-                    <li>Cleartext passwords are scrubbed from browser memory</li>
-                    <li>Setup is sealed and the system redirects to the Management Console&apos;s sign-in</li>
+                    <li>Configuration files are written (db.yaml, config.yaml, bootstrap.yaml), and setup-database.yaml is deleted</li>
+                    <li>Cleartext passwords are cleared from the page</li>
+                    <li>The server restarts out of setup mode. The page says so and offers <strong>Go to Login</strong>; if the sign-in page does not load, wait a few seconds and try again, and restart the server yourself if it does not restart</li>
                 </ol>
                 <p className="text-ink leading-relaxed mb-3">
                     The review has an Issuing CA card: the name, label, issuer, key, validity and what it signs,

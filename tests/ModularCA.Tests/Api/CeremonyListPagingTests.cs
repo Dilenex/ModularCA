@@ -112,6 +112,26 @@ public sealed class CeremonyListPagingTests
     }
 
     /// <summary>Neither the rows nor the counts of a space administrator tell of another space's ceremonies.</summary>
+    /// <summary>A page whose row offset overflows is empty, and the page size is held to the list's limit.</summary>
+    [Fact]
+    public async Task A_page_past_the_end_is_empty_and_the_page_size_is_held()
+    {
+        var w = new ControlledUserWorld();
+        for (var i = 0; i < 3; i++) Ceremony(w, w.SpaceA, w.Super, createdAt: DateTime.UtcNow.AddMinutes(-i));
+        w.Db.SaveChanges();
+
+        var far = await List(w, w.SystemAdmin, "all", null, int.MaxValue, int.MaxValue);
+        Assert.Equal(200, far.Status);
+        Assert.Equal(0, far.Body.GetProperty("items").GetArrayLength());
+        Assert.Equal(3, far.Body.GetProperty("totalCount").GetInt32());
+        Assert.Equal(100, far.Body.GetProperty("pageSize").GetInt32());
+
+        var low = await List(w, w.SystemAdmin, "all", null, int.MinValue, int.MinValue);
+        Assert.Equal(1, low.Body.GetProperty("page").GetInt32());
+        Assert.Equal(1, low.Body.GetProperty("pageSize").GetInt32());
+        Assert.Equal(1, low.Body.GetProperty("items").GetArrayLength());
+    }
+
     [Fact]
     public async Task Counts_and_totals_leave_out_what_the_caller_may_not_see()
     {

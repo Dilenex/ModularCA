@@ -13,6 +13,7 @@
  */
 import React, { useState, useEffect } from 'react';
 import { displaySerial } from '@shared/serial';
+import { consoleDateTime } from '@shared/consoleDate';
 import { useAuthClient } from '../api/AuthClientContext';
 import { useStepUp } from '../components/StepUpMfaContext';
 import { generateQrSvg } from '../utils/qrcode';
@@ -272,7 +273,7 @@ export const MySecurity: React.FC<{ embedded?: boolean }> = ({ embedded = false 
         });
     };
 
-    const formatDate = (d?: string | null) => d ? new Date(d).toLocaleString() : 'Never';
+    const formatDate = (d?: string | null) => consoleDateTime(d) || 'Never';
 
     if (loading && !mfa) return <div className="p-6 text-ink-muted">Loading MFA status...</div>;
 

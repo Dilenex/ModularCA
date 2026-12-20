@@ -222,6 +222,15 @@ export function signedOutSeverity(notice: SignedOutNotice): 'info' | 'warning' {
     return notice.reason === 'reuse' ? 'warning' : 'info';
 }
 
+/** Whether a sign-out marker's value says the session ended for refresh-token reuse. */
+export function isReuseMarker(value: string | null): boolean {
+    try {
+        return !!value && (JSON.parse(value) as { reason?: unknown })?.reason === 'reuse';
+    } catch {
+        return false;
+    }
+}
+
 /** Whether a `storage` event says another tab's session just ended (for idleness or for reuse). */
 export function isIdleSignOutEvent(key: string | null, newValue: string | null): boolean {
     return key === SIGNED_OUT_KEY && !!newValue;

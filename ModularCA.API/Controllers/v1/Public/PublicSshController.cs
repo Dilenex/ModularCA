@@ -43,10 +43,16 @@ public class PublicSshController(ISshCaService sshCaService, ModularCA.Shared.Mo
     }
 
     /// <summary>
-    /// Returns the raw public key text for a specific SSH CA key.
-    /// Add this to TrustedUserCAKeys in sshd_config (user CA) or
-    /// known_hosts with @cert-authority (host CA).
+    /// Returns the public key of an SSH CA key as one line of OpenSSH text.
     /// </summary>
+    /// <remarks>
+    /// No sign-in needed. The answer is <c>text/plain</c>, ready for a host or a client to trust:
+    /// for a CA key that signs user certificates, put it in the file the SSH server's
+    /// <c>TrustedUserCAKeys</c> option names; for one that signs host certificates, add it to
+    /// <c>known_hosts</c> on a line that starts with <c>@cert-authority</c> and the host names it
+    /// vouches for. 404 when there is no such key.
+    /// </remarks>
+    /// <param name="id">The SSH CA key, as <c>GET /ssh/ca-keys</c> lists it.</param>
     [HttpGet("ca-keys/{id:guid}/public-key")]
     public async Task<IActionResult> GetCaPublicKey(Guid id)
     {
@@ -61,10 +67,14 @@ public class PublicSshController(ISshCaService sshCaService, ModularCA.Shared.Mo
         }
     }
 
-    // Keep the legacy route for backward compatibility
     /// <summary>
-    /// Legacy route for retrieving an SSH CA public key.
+    /// Returns the public key of an SSH CA key as one line of OpenSSH text, at a second address.
     /// </summary>
+    /// <remarks>
+    /// No sign-in needed. Answers exactly as <c>GET /ssh/ca-keys/{id}/public-key</c>, the address
+    /// to use in new configuration: <c>text/plain</c>, or 404 when there is no such key.
+    /// </remarks>
+    /// <param name="id">The SSH CA key.</param>
     [HttpGet("ca/{id:guid}/public-key")]
     public async Task<IActionResult> GetCaPublicKeyLegacy(Guid id)
     {
@@ -80,16 +90,24 @@ public class PublicSshController(ISshCaService sshCaService, ModularCA.Shared.Mo
     }
 
     /// <summary>
-    /// Downloads the binary KRL (Key Revocation List) of the specified SSH CA key, built from its
-    /// public key and its revoked serials, with no signer and no key. Configure sshd with
-    /// RevokedKeys pointing to a copy fetched from this endpoint. With nothing revoked it is a
-    /// KRL with no entries; the 204 below is answered only when
-    /// <see cref="ModularCA.Core.Services.SshCaService.ServeKrlWithNoEntries"/> is turned off.
-    /// The bytes are the same until a certificate of the key is revoked. The answer carries a
-    /// strong <c>ETag</c> and <c>Cache-Control: no-cache</c>, and a request whose
-    /// <c>If-None-Match</c> names the current ETag is answered 304 without building the list
-    /// (<see cref="SshKrlHttp"/>), so a host can poll it often.
+    /// Downloads the key revocation list (KRL) of an SSH CA key, for SSH servers to refuse revoked certificates.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// No sign-in needed. The answer is an OpenSSH binary KRL (<c>application/octet-stream</c>,
+    /// named <c>revoked_keys.krl</c>) listing the serials of the key's revoked certificates; with
+    /// nothing revoked it is a list with no entries. Point the SSH server's <c>RevokedKeys</c>
+    /// option at a copy fetched from here, and fetch it again on a schedule. A KRL is not
+    /// signed; it is built from the key's public key and the revocations on record.
+    /// </para>
+    /// <para>
+    /// The bytes stay the same until a certificate of the key is revoked. The answer carries a
+    /// strong <c>ETag</c> and <c>Cache-Control: no-cache</c>; a request whose
+    /// <c>If-None-Match</c> names the current ETag is answered 304 with no body, so a host can
+    /// poll often. 404 when there is no such key or its public key cannot be read.
+    /// </para>
+    /// </remarks>
+    /// <param name="id">The SSH CA key, as <c>GET /ssh/ca-keys</c> lists it.</param>
     [HttpGet("ca-keys/{id:guid}/krl")]
     public async Task<IActionResult> DownloadKrl(Guid id)
     {

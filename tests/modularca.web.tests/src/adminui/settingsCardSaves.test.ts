@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
     CONFIG_CARD_FIELDS, CONFIG_ENDPOINT_SECTIONS, SECURITY_POLICY_CARDS, SECURITY_POLICY_CARD_NAMES, type SecurityPolicyCard, changedRateLimits, configCardBody,
-    configSaveScope, disablesCeremonyRequirement, rebaseConfig, rebaseFields, securityPolicyBody, securityPolicyCardDirty, securityPolicyCardOf,
+    configSaveScope, disablesCeremonyRequirement, idleTimeoutToApply, rebaseConfig, rebaseFields, securityPolicyBody, securityPolicyCardDirty, securityPolicyCardOf,
 } from '@adminui/pages/settingsCardSaves';
 
 /**
@@ -216,5 +216,19 @@ describe('a config section Save', () => {
         const page = readFileSync(resolve(__dirname, '../../../../modularca.adminui/src/pages/Settings.tsx'), 'utf8');
         for (const card of Object.keys(CONFIG_CARD_FIELDS)) expect(page, card).toMatch(new RegExp(`configCardBody\\('${card}'`));
         expect(page).not.toMatch(/saveSection\('(http|https|logging)', config\./);
+    });
+});
+
+describe('a Session Limits save puts the stored idle timeout into force in this browser', () => {
+    it('takes the value the server stored, and only from a Session Limits save', () => {
+        expect(idleTimeoutToApply('sessionLimits', { sessionIdleTimeoutMinutes: 3, maxConcurrentSessions: 2 })).toBe(3);
+        expect(idleTimeoutToApply('sessionLimits', null)).toBeUndefined();
+        expect(idleTimeoutToApply('lockout', { sessionIdleTimeoutMinutes: 5 })).toBeUndefined();
+    });
+
+    it('the page hands the server\'s answer, not the form, to the client', () => {
+        const page = readFileSync(resolve(__dirname, '../../../../modularca.adminui/src/pages/Settings.tsx'), 'utf8').replace(/\r\n/g, '\n');
+        expect(page).toContain('const idleMinutes = idleTimeoutToApply(card, stored);\n            if (idleMinutes !== undefined) authClient.applyIdleTimeout(idleMinutes);');
+        expect(page).toMatch(/takeStoredSecurityPolicy\(card, stored\);\n[^\n]*\n\s*const idleMinutes = idleTimeoutToApply\(card, stored\);/);
     });
 });

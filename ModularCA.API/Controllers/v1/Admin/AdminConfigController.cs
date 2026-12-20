@@ -22,7 +22,7 @@ namespace ModularCA.API.Controllers.v1.Admin;
 /// Changes are applied to the in-memory config and persisted to config.yaml.
 /// Some changes (log storage, listener ports, HTTPS) require a restart to take full effect.
 /// Every endpoint needs a system administrator, and every write a step-up token
-/// (<see cref="StepUpOps.UpdateConfig"/>): the sections govern authentication, token binding,
+/// (<c>update-config</c>): the sections govern authentication, token binding,
 /// network trust, audit, alerting and integration keys, which a system operator must not be able
 /// to weaken or read. The notification page's operational summary is served by
 /// <c>GET /api/v1/admin/notifications/delivery</c> instead.
@@ -57,18 +57,47 @@ public class AdminConfigController(
     private readonly ILdapPublisherPolicyService _ldapPublisherPolicyService = ldapPublisherPolicyService;
 
     /// <summary>
-    /// Get the full current configuration (secrets redacted). Response includes
-    /// both yaml-backed <c>Security</c> (middleware knobs) and DB-backed
-    /// <c>SecurityPolicy</c> (session/MFA/OCSP policy) + <c>LdapPublisherPolicy</c>
-    /// so clients see the complete picture in one call. Needs a system administrator, like
-    /// <c>GET /api/v1/admin/security-policy</c>, whose row it carries. <c>Hsm</c> is a read-only
-    /// <see cref="HsmSettingsSummary"/>: what is in force when the signer runs in process; with a
-    /// remote signer, what the signer reports in its health answer (whether its HSM is on, the
-    /// module path, the slot, the key labels), or only that the signer holds the settings when it
-    /// did not answer or predates that report. Never the PIN or a key id. <c>LogSinks</c> is a
-    /// <see cref="LogSinkState"/>: whether this node forwards to syslog, writes to the Windows Event
-    /// Log and serves metrics since it started; null where the node has not registered one.
+    /// Returns the instance's whole configuration, with every secret masked, as the console's
+    /// Settings page reads it.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// One object with a member per section: <c>logging</c>, <c>http</c>, <c>https</c>,
+    /// <c>scheduler</c>, <c>tokens</c>, <c>security</c> (token binding, per-username sign-in
+    /// limits, reverse proxy), <c>metrics</c>, <c>ldapAuth</c>, <c>email</c>, <c>jwt</c>,
+    /// <c>ipWhitelist</c>, <c>networkAudit</c>, <c>backup</c>, <c>certPolicy</c>,
+    /// <c>caLifecycle</c>, <c>mtls</c>, <c>autoRenewal</c>, <c>complianceScan</c>,
+    /// <c>certExpiryNotification</c>, <c>acme</c>, <c>tsa</c>, <c>alert</c>, <c>webhook</c>,
+    /// <c>policySync</c>, <c>certManager</c> and <c>integrationApi</c>. It also carries
+    /// <c>securityPolicy</c>, the session, MFA and OCSP policy that
+    /// <c>GET /api/v1/admin/security-policy</c> returns, and <c>ldapPublisherPolicy</c>.
+    /// </para>
+    /// <para>
+    /// A secret that is set reads <c>***</c>, or <c>(env)</c> when an environment variable on
+    /// this node supplies it; one that is not set reads as an empty string, except the HTTPS
+    /// certificate password and the JWT secret, which always read masked. A write that sends
+    /// either placeholder back keeps the stored secret. A webhook endpoint's signing secret reads
+    /// <c>***</c> when set and empty when not. The LDAP bind DN is not a secret and is returned
+    /// as stored.
+    /// </para>
+    /// <para>
+    /// <c>hsm</c> is read-only and never carries the PIN or a key id: <c>heldBy</c> is
+    /// <c>node</c> when the signer runs in this process, and then <c>enabled</c>,
+    /// <c>modulePath</c>, <c>slotId</c> (decimal text) and <c>keyMappings</c> (each CA label with
+    /// its HSM key label) are what is in force here. With a remote signer <c>heldBy</c> is
+    /// <c>signer</c>, <c>signerEndpoint</c> names it, and the other fields are what the signer
+    /// reported in its health answer; they are null when it did not answer within three seconds
+    /// or reported nothing.
+    /// </para>
+    /// <para>
+    /// <c>logSinks</c> says what this node does since it started: <c>syslogFlagEnabled</c>,
+    /// <c>syslogSending</c> and <c>syslogTarget</c> (<c>host:port (UDP)</c> or <c>(TCP)</c>),
+    /// <c>eventLogFlagEnabled</c>, <c>eventLogSupported</c> and <c>eventLogWriting</c> for the
+    /// Windows Event Log, and <c>metricsServing</c>. They are decided once at startup, so a
+    /// change shows here after the next start. Null on a node that has not decided them.
+    /// </para>
+    /// </remarks>
+    /// <returns>The configuration, secrets masked.</returns>
     [HttpGet]
     public async Task<IActionResult> GetConfig()
     {
@@ -191,15 +220,35 @@ public class AdminConfigController(
     }
 
     /// <summary>
-    /// Updates the logging configuration. Min level changes take effect immediately via
-    /// the Serilog LoggingLevelSwitch. File path, retention, and size changes require a restart.
-    /// Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// Updates the application log settings: level, console format, log file, retention and size.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Only the fields the body carries are written; one left out keeps its stored value.
+    /// <c>minLevel</c> (<c>Debug</c>, <c>Information</c>, <c>Warning</c> or <c>Error</c>; any other
+    /// value runs as <c>Information</c>) applies at once; <c>consoleFormat</c> (<c>Auto</c>, <c>Systemd</c>, <c>Json</c> or <c>Text</c>),
+    /// <c>filePath</c>, <c>retentionDays</c>, <c>maxFileSizeMb</c> and <c>verboseErrors</c> (full
+    /// stack traces for framework errors) apply at the next start, and the answer's
+    /// <c>message</c> says so when one of them was sent.
+    /// </para>
+    /// <para>
+    /// 400 for <c>retentionDays</c> or <c>maxFileSizeMb</c> below 1, and for an unknown console
+    /// format. Answers <c>{ message, config }</c> with the log settings now stored.
+    /// </para>
+    /// <para>
+    /// Needs a step-up token for <c>update-config</c>; 503 unless the instance is in full mode.
+    /// A value the settings store refuses answers 400, a save that kept meeting other changes
+    /// 409, and a save that fails 500 with a <c>correlationId</c>. Writes a
+    /// <c>ConfigUpdated</c> audit record.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("logging")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateLogging([FromBody] LoggingUpdateRequest update)
     {
+        await using var settingsChange = await BeginSettingsChangeAsync();
+        if (settingsChange.Busy is { } busy) return busy;
         // ICF-09: bounds validation. Only for values that were actually sent — null means the
         // caller did not touch this setting, and rejecting the whole request over a field the
         // client never mentioned would make the log-level control unusable.
@@ -230,8 +279,11 @@ public class AdminConfigController(
         if (update.MaxFileSizeMb is { } maxFileSizeMb) _config.Logging.MaxFileSizeMb = maxFileSizeMb;
         if (update.VerboseErrors is { } verboseErrors) _config.Logging.VerboseErrors = verboseErrors;
 
-        // Apply log level change immediately at runtime
-        if (!string.IsNullOrEmpty(update.MinLevel))
+        var saveAnswer = await settingsChange.SaveAsync();
+
+        // The log level applies at once, once it is saved: it is instance-wide, so it can stand
+        // even when a host-local field of the same request could not be written.
+        if (!string.IsNullOrEmpty(update.MinLevel) && _config.Logging.MinLevel == update.MinLevel)
         {
             _loggingLevelSwitch.MinimumLevel = update.MinLevel.ToLowerInvariant() switch
             {
@@ -241,8 +293,7 @@ public class AdminConfigController(
                 _ => Serilog.Events.LogEventLevel.Information
             };
         }
-
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        if (saveAnswer != null) return saveAnswer;
         await AuditConfigChange("Logging", update);
         var restartNote = update.FilePath != null || update.RetentionDays != null
                        || update.MaxFileSizeMb != null || update.ConsoleFormat != null
@@ -252,23 +303,41 @@ public class AdminConfigController(
     }
 
     /// <summary>
-    /// Updates the HTTP configuration (port, CORS, Swagger, trusted proxies). Only the fields the
-    /// body carries are written (<see cref="HttpUpdateRequest"/>): one left out keeps its stored
-    /// value, so the console's HTTP card and its Reverse Proxy card each save their own fields.
-    /// CORS and the public port apply at once; the port, Swagger and the trusted proxies at the
-    /// next start. A port outside 1 to 65535 is refused with 400. CORS origins are checked here
-    /// with the startup rules plus a bare-origin check (<see cref="ConfigInputRules.CorsOriginsError"/>),
-    /// because an origin startup rejects would otherwise be saved and stop the next start. The
-    /// trusted proxy CIDRs are written as sent, so an empty value clears them; an entry that does
-    /// not parse, or none while <c>Security.BehindReverseProxy</c> is on, is refused with 400
-    /// (<see cref="ConfigInputRules.ReverseProxyError"/>), since startup refuses the same.
-    /// Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// Updates the HTTP settings: the plain-HTTP port, the public port, CORS, Swagger and the
+    /// trusted reverse proxies.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The body's fields are <c>port</c> (the plain-HTTP listen port), <c>publicPort</c> (the
+    /// port clients use in CRL, OCSP and AIA addresses), <c>corsOrigins</c> (comma-separated),
+    /// <c>enableCors</c>, <c>swaggerEnabled</c> and <c>trustedProxyCidrs</c> (comma-separated).
+    /// Only the fields the body carries are written; one left out keeps its stored value, so the
+    /// console's HTTP card and its Reverse Proxy card each save their own fields. CORS and the
+    /// public port apply at once; the port, Swagger and the trusted proxies at the next start.
+    /// </para>
+    /// <para>
+    /// 400 for a port outside 1 to 65535. Each CORS origin must be an absolute URL, https except
+    /// for <c>localhost</c>, <c>127.0.0.1</c> and <c>::1</c>, with scheme, host and optional port
+    /// only (no path, trailing slash, query or user name), and never <c>*</c>; 400 otherwise,
+    /// since an origin the server cannot start with must not be saved. <c>trustedProxyCidrs</c>
+    /// is written as sent, so an empty value clears it; 400 for an entry that is not an address
+    /// and prefix with no bits set after the prefix (<c>10.0.1.5/32</c>), and for an empty list
+    /// while Behind Reverse Proxy is on, as startup refuses the same.
+    /// </para>
+    /// <para>
+    /// Needs a step-up token for <c>update-config</c>; 503 unless the instance is in full mode.
+    /// A value the settings store refuses answers 400, a save that kept meeting other changes
+    /// 409, and a save that fails 500 with a <c>correlationId</c>. Writes a
+    /// <c>ConfigUpdated</c> audit record. Answers <c>{ message, config }</c>.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("http")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateHttp([FromBody] HttpUpdateRequest update)
     {
+        await using var settingsChange = await BeginSettingsChangeAsync();
+        if (settingsChange.Busy is { } busy) return busy;
         // ICF-09: bounds validation — port numbers
         if (update.Port is < 1 or > 65535)
             return BadRequest(new { error = "Port must be between 1 and 65535." });
@@ -288,7 +357,7 @@ public class AdminConfigController(
         if (update.PublicPort is { } publicPort) _config.Http.PublicPort = publicPort;
         if (update.EnableCors is { } enableCors) _config.Http.EnableCors = enableCors;
         if (trustedProxyCidrs != null) _config.Http.TrustedProxyCidrs = trustedProxyCidrs;
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("Http", new { update.Port, update.PublicPort, update.CorsOrigins, update.SwaggerEnabled, update.EnableCors, update.TrustedProxyCidrs });
         return Ok(new { message = "HTTP config updated. CORS applies now; port, Swagger and trusted proxy changes require restart.", config = _config.Http });
     }
@@ -297,22 +366,40 @@ public class AdminConfigController(
     // ProtocolRateLimits table, managed via PUT /api/v1/admin/rate-limit-policy.
 
     /// <summary>
-    /// Updates the runtime-tunable scheduler knobs. Note that <c>Enabled</c> and
-    /// <c>PollIntervalSeconds</c> are no longer accepted — the scheduler is always
-    /// on and polls every 30 seconds; multi-replica safety is handled by the
-    /// leader-election lease.
-    /// Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// Updates the scheduler's tuning: the leader lease, missed runs, the default job timeout and
+    /// the failure alert threshold.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The scheduler always runs and polls every 30 seconds; where several nodes run, a lease in
+    /// the database lets one of them run the jobs. The body's fields, each kept when left out or
+    /// out of range: <c>leaseTtlSeconds</c>, the lease's lifetime (15 or more);
+    /// <c>missedRunPolicy</c>, what a job does about runs it missed while the service was down
+    /// (<c>RunOnce</c>, <c>SkipMissed</c> or <c>RunAll</c>; non-empty);
+    /// <c>defaultJobTimeoutSeconds</c>, for a job with no timeout of its own (more than 0); and
+    /// <c>consecutiveFailureAlertThreshold</c>, the failures in a row after which a job's failure
+    /// alert turns from Warning to Critical (more than 0). Per-job timeouts are not set here: see
+    /// <c>PUT /api/v1/admin/scheduler/jobs/{name}</c>. All apply at once.
+    /// </para>
+    /// <para>
+    /// Needs a step-up token for <c>update-config</c>; 503 unless the instance is in full mode.
+    /// A value the settings store refuses answers 400, a save that kept meeting other changes
+    /// 409, and a save that fails 500 with a <c>correlationId</c>. Writes a
+    /// <c>ConfigUpdated</c> audit record. Answers <c>{ message, config }</c>.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("scheduler")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateScheduler([FromBody] SchedulerConfig update)
     {
+        await using var settingsChange = await BeginSettingsChangeAsync();
+        if (settingsChange.Busy is { } busy) return busy;
         if (update.LeaseTtlSeconds >= 15) _config.Scheduler.LeaseTtlSeconds = update.LeaseTtlSeconds;
         if (!string.IsNullOrWhiteSpace(update.MissedRunPolicy)) _config.Scheduler.MissedRunPolicy = update.MissedRunPolicy;
         if (update.DefaultJobTimeoutSeconds > 0) _config.Scheduler.DefaultJobTimeoutSeconds = update.DefaultJobTimeoutSeconds;
         if (update.ConsecutiveFailureAlertThreshold > 0) _config.Scheduler.ConsecutiveFailureAlertThreshold = update.ConsecutiveFailureAlertThreshold;
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         // Explicit safe projection for audit details.
         await AuditConfigChange("Scheduler", new
         {
@@ -325,40 +412,76 @@ public class AdminConfigController(
     }
 
     /// <summary>
-    /// Updates the token configuration (refresh token lifetime). <c>RefreshTokenDays</c> must be
-    /// between 1 and <see cref="TokenConfig.MaxRefreshTokenDays"/> (400 otherwise).
-    /// Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// Sets how many days a refresh token lasts.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>refreshTokenDays</c>, from 1 to 30 (400 otherwise), counted from the refresh that issued
+    /// the token. The security policy's maximum session lifetime still caps it: a token never
+    /// outlives the sign-in time plus that maximum. Applies to the next token issued.
+    /// </para>
+    /// <para>
+    /// Needs a step-up token for <c>update-config</c>; 503 unless the instance is in full mode.
+    /// A value the settings store refuses answers 400, a save that kept meeting other changes
+    /// 409, and a save that fails 500 with a <c>correlationId</c>. Writes a
+    /// <c>ConfigUpdated</c> audit record. Answers <c>{ message, config }</c>.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("tokens")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateTokens([FromBody] TokenConfig update)
     {
+        await using var settingsChange = await BeginSettingsChangeAsync();
+        if (settingsChange.Busy is { } busy) return busy;
         // ICF-09: bounds validation
         if (update.RefreshTokenDays < 1 || update.RefreshTokenDays > TokenConfig.MaxRefreshTokenDays)
             return BadRequest(new { error = $"RefreshTokenDays must be between 1 and {TokenConfig.MaxRefreshTokenDays}." });
 
         if (update.RefreshTokenDays > 0) _config.Tokens.RefreshTokenDays = update.RefreshTokenDays;
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         // Explicit safe projection.
         await AuditConfigChange("Tokens", new { update.RefreshTokenDays });
         return Ok(new { message = "Token config updated", config = _config.Tokens });
     }
 
     /// <summary>
-    /// Updates the middleware-wired security configuration — JWT / refresh-token binding,
-    /// per-username rate limits, and reverse-proxy trust. Requires step-up MFA. Turning
-    /// <c>BehindReverseProxy</c> on while <c>Http.TrustedProxyCidrs</c> names no proxy is refused
-    /// with 400, as startup would refuse it.
-    /// Runtime-tunable policy (lockout, MFA TTLs, OCSP posture, login banner) is
-    /// managed via <c>PUT /api/v1/admin/security-policy</c> and lives in the
-    /// <c>SecurityPolicy</c> table.
+    /// Updates token binding, the per-username sign-in failure limit and whether the instance sits
+    /// behind a reverse proxy.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The body's fields, each kept when left out: <c>bindJwtToIp</c> (<c>Off</c>,
+    /// <c>Subnet</c> or <c>Exact</c>: how strictly an access token is tied to the address it was
+    /// issued to); <c>bindRefreshTokenToIp</c> (a refresh from another address is written to the
+    /// audit log, never refused); <c>bindRefreshTokenToFingerprint</c>;
+    /// <c>allowRefreshTokenMismatch</c> (a fingerprint mismatch is logged and allowed instead of
+    /// refused); <c>maxPerUsernameLoginFailures</c> and
+    /// <c>perUsernameLoginFailureWindowMinutes</c> (failed sign-ins per username in the window
+    /// before further attempts for it answer 429; no account is locked); and
+    /// <c>behindReverseProxy</c>.
+    /// </para>
+    /// <para>
+    /// Turning <c>behindReverseProxy</c> on while the trusted proxy CIDRs (saved with
+    /// <c>PUT /api/v1/admin/config/http</c>) name no proxy, or name one that does not parse, is
+    /// refused with 400, as startup would refuse it. Lockout, MFA lifetimes, OCSP and the sign-in
+    /// banner are set with <c>PUT /api/v1/admin/security-policy</c>.
+    /// </para>
+    /// <para>
+    /// Needs a step-up token for <c>update-config</c>; 503 unless the instance is in full mode.
+    /// A value the settings store refuses answers 400, a save that kept meeting other changes
+    /// 409, and a save that fails 500 with a <c>correlationId</c>. Writes a
+    /// <c>ConfigUpdated</c> audit record and raises a <c>SecurityConfigChanged</c> security
+    /// alert. Answers <c>{ message, config }</c>.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("security")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateSecurity([FromBody] SecurityUpdateRequest update)
     {
+        await using var settingsChange = await BeginSettingsChangeAsync();
+        if (settingsChange.Busy is { } busy) return busy;
         await _currentUser.EnsureLoadedAsync();
         if (_currentUser.User == null)
             return Unauthorized();
@@ -378,7 +501,7 @@ public class AdminConfigController(
         if (update.PerUsernameLoginFailureWindowMinutes is { } failureWindow) _config.Security.PerUsernameLoginFailureWindowMinutes = failureWindow;
         if (update.BehindReverseProxy is { } behindProxy) _config.Security.BehindReverseProxy = behindProxy;
 
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
 
         await AuditConfigChange("Security", new
         {
@@ -395,26 +518,47 @@ public class AdminConfigController(
     }
 
     /// <summary>
-    /// Updates the LDAP authentication and group-sync configuration. Step-up gated. A sign-in accepts
-    /// a directory bind for any local username, so whoever controls the directory can sign in as any
-    /// account, super included. Changing what decides who authenticates as whom (host, port, TLS,
-    /// bind DN and password, search base and filter, group search base, filter and member attribute,
-    /// group mappings), or turning LDAP sign-in on, is therefore super-only (403 otherwise). Others
-    /// may turn LDAP sign-in off and toggle GroupSyncEnabled and AutoProvisionUsers. Changing the
-    /// Host, Port or UseSsl while a bind password is stored needs the password re-entered (400), so
-    /// the stored secret is never sent to a new server. New or changed group mappings that target a
-    /// system or privilege-controlled group are rejected with 400. A save by a super rewrites
-    /// mapping targets still naming a space group by its pre-0.4.0 <c>org-</c> name.
-    /// <para>
-    /// <see cref="LdapAuthConfig.AutoProvisionUsers"/> and
-    /// <see cref="LdapAuthConfig.GroupMemberAttribute"/> have no effect on anything, and the
-    /// console shows neither. They are still applied here as before: the body is the whole
-    /// section, so one without <c>AutoProvisionUsers</c> stores false and one without
-    /// <c>GroupMemberAttribute</c> stores the model's default, <c>memberOf</c>. A client that
-    /// means to leave them alone sends back what <c>GET /api/v1/admin/config</c> returned, as
-    /// the console does.
-    /// </para>
+    /// Updates LDAP sign-in and LDAP group sync.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The body takes <c>enabled</c>, <c>host</c>, <c>port</c>, <c>useSsl</c>,
+    /// <c>searchBaseDn</c>, <c>searchFilter</c>, <c>bindDn</c>, <c>bindPassword</c>,
+    /// <c>groupSyncEnabled</c>, <c>groupSearchBaseDn</c>, <c>groupSearchFilter</c> and
+    /// <c>groupToRoleMappings</c> (a JSON object from LDAP group DN to group name). A field left
+    /// out keeps its stored value, so a body may name only what changes; the console sends back
+    /// the whole section as <c>GET /api/v1/admin/config</c> returned it. <c>host</c>, the DNs and
+    /// the filters also keep their value when empty; an empty <c>bindDn</c> searches anonymously.
+    /// <c>bindPassword</c> left out, or sent as the placeholder <c>GET</c> returned for it
+    /// (<c>***</c>, or <c>(env)</c> when the environment supplies it), keeps the stored password,
+    /// and an empty one removes it; it is never returned. Any other placeholder is 400: it cannot
+    /// be used as a password. A <c>port</c> outside 1 to
+    /// 65535 is 400. The body also takes <c>autoProvisionUsers</c> and
+    /// <c>groupMemberAttribute</c>, which have no effect and which the console does not show.
+    /// </para>
+    /// <para>
+    /// A directory bind signs in as the local account of the same name, so whoever controls the
+    /// directory can sign in as any account. Changing the server, TLS, bind identity, search
+    /// settings, group search settings or mappings, or turning LDAP sign-in on, therefore needs a
+    /// system super (403 otherwise); anyone else may turn LDAP sign-in off and switch group sync.
+    /// Sending any bind password other than the placeholder counts as changing it, whether or not
+    /// it matches the stored one. Changing the host, port or <c>useSsl</c> while a bind password is stored needs the
+    /// password re-entered (400), so the stored password never goes to a server just chosen. A
+    /// new or changed mapping to a system group or to a group that confers privileged access is
+    /// refused with 400, as is a mapping document that is not a JSON object of strings. A save by
+    /// a system super rewrites a mapping target that names a space group by its old
+    /// <c>org-</c> name to the group's <c>space-</c> name. Changes apply at once.
+    /// </para>
+    /// <para>
+    /// Needs a step-up token for <c>update-config</c>; 503 unless the instance is in full mode.
+    /// A value the settings store refuses answers 400, a save that kept meeting other changes
+    /// 409, and a save that fails 500 with a <c>correlationId</c>; each of these, like every
+    /// refusal above, leaves the running settings as they were. A change the store took stands
+    /// even when config.yaml cannot be written or the store cannot be read back; 409 when another
+    /// settings save kept this node's settings for 15 seconds. Writes a
+    /// <c>ConfigUpdated</c> audit record. Answers <c>{ message, enabled }</c>.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("ldap-auth")]
     // Step-up parity with every other security-relevant section. Omitting it here was
@@ -423,20 +567,30 @@ public class AdminConfigController(
     // successful LDAP bind as proof of the local password. Pointing Host at an attacker-
     // controlled directory therefore yields any user's JWT.
     [RequireStepUp(StepUpOps.UpdateConfig)]
-    public async Task<IActionResult> UpdateLdapAuth([FromBody] LdapAuthConfig update, [FromServices] ILdapGroupSyncService ldapSync,
+    public async Task<IActionResult> UpdateLdapAuth([FromBody] LdapAuthConfigUpdateRequest update, [FromServices] ILdapGroupSyncService ldapSync,
         [FromServices] IControlledUserCeremonyService controlledUsers)
     {
+        await using var settingsChange = await BeginSettingsChangeAsync();
+        if (settingsChange.Busy is { } busy) return busy;
         var cur = _config.LdapAuth;
-        var newBindPassword = update.BindPassword != null && !IsRedactionSentinel(update.BindPassword);
+        if (update.Port is < 1 or > 65535)
+            return BadRequest(new { error = "port must be a whole number from 1 to 65535." });
+        // The placeholder GET shows for the stored password means "unchanged"; any other placeholder
+        // would be taken for a new password the save cannot set.
+        var placeholder = string.IsNullOrEmpty(cur.BindPassword) ? string.Empty : RedactSecret("LdapAuth.BindPassword");
+        if (IsRedactionSentinel(update.BindPassword) && update.BindPassword != placeholder)
+            return BadRequest(new { error = $"\"{update.BindPassword}\" cannot be used as a bind password: it stands for the stored password. Choose another password." });
+        var newBindPassword = update.BindPassword != null && !IsRedactionSentinel(update.BindPassword)
+                              && !(update.BindPassword.Length == 0 && string.IsNullOrEmpty(cur.BindPassword));
         var endpointChanged = (!string.IsNullOrEmpty(update.Host) && !string.Equals(update.Host, cur.Host, StringComparison.OrdinalIgnoreCase))
-                              || (update.Port > 0 && update.Port != cur.Port)
-                              || update.UseSsl != cur.UseSsl;
+                              || (update.Port is int port && port != cur.Port)
+                              || (update.UseSsl is bool useSsl && useSsl != cur.UseSsl);
         var identityChanged = endpointChanged
-                              || (update.Enabled && !cur.Enabled)
+                              || (update.Enabled == true && !cur.Enabled)
                               || Sets(update.SearchBaseDn, cur.SearchBaseDn)
                               || Sets(update.SearchFilter, cur.SearchFilter)
                               || (update.BindDn != null && update.BindDn != cur.BindDn)
-                              || (newBindPassword && update.BindPassword != cur.BindPassword)
+                              || newBindPassword
                               || Sets(update.GroupSearchBaseDn, cur.GroupSearchBaseDn)
                               || Sets(update.GroupSearchFilter, cur.GroupSearchFilter)
                               || Sets(update.GroupMemberAttribute, cur.GroupMemberAttribute)
@@ -450,24 +604,26 @@ public class AdminConfigController(
             && await ldapSync.ValidateMappingsAsync(update.GroupToRoleMappings, cur.GroupToRoleMappings) is { } mappingError)
             return BadRequest(new { error = mappingError });
 
-        _config.LdapAuth.Enabled = update.Enabled;
+        var mappings = update.GroupToRoleMappings ?? cur.GroupToRoleMappings;
+        if (await RequireSuperAsync(controlledUsers, LdapIdentitySuperOnly) is null)
+            mappings = await ldapSync.RewriteRenamedSpaceGroupsAsync(mappings);
+
+        if (update.Enabled is bool enabled) _config.LdapAuth.Enabled = enabled;
         if (!string.IsNullOrEmpty(update.Host)) _config.LdapAuth.Host = update.Host;
-        if (update.Port > 0) _config.LdapAuth.Port = update.Port;
-        _config.LdapAuth.UseSsl = update.UseSsl;
+        if (update.Port is int newPort) _config.LdapAuth.Port = newPort;
+        if (update.UseSsl is bool newUseSsl) _config.LdapAuth.UseSsl = newUseSsl;
         if (!string.IsNullOrEmpty(update.SearchBaseDn)) _config.LdapAuth.SearchBaseDn = update.SearchBaseDn;
         if (!string.IsNullOrEmpty(update.SearchFilter)) _config.LdapAuth.SearchFilter = update.SearchFilter;
         if (update.BindDn != null) _config.LdapAuth.BindDn = update.BindDn;
         if (update.BindPassword != null && !IsRedactionSentinel(update.BindPassword))
             _config.LdapAuth.BindPassword = update.BindPassword;
-        _config.LdapAuth.GroupSyncEnabled = update.GroupSyncEnabled;
-        _config.LdapAuth.AutoProvisionUsers = update.AutoProvisionUsers;
+        if (update.GroupSyncEnabled is bool groupSync) _config.LdapAuth.GroupSyncEnabled = groupSync;
+        if (update.AutoProvisionUsers is bool autoProvision) _config.LdapAuth.AutoProvisionUsers = autoProvision;
         if (!string.IsNullOrEmpty(update.GroupSearchBaseDn)) _config.LdapAuth.GroupSearchBaseDn = update.GroupSearchBaseDn;
         if (!string.IsNullOrEmpty(update.GroupSearchFilter)) _config.LdapAuth.GroupSearchFilter = update.GroupSearchFilter;
         if (!string.IsNullOrEmpty(update.GroupMemberAttribute)) _config.LdapAuth.GroupMemberAttribute = update.GroupMemberAttribute;
-        if (update.GroupToRoleMappings != null) _config.LdapAuth.GroupToRoleMappings = update.GroupToRoleMappings;
-        if (await RequireSuperAsync(controlledUsers, LdapIdentitySuperOnly) is null)
-            _config.LdapAuth.GroupToRoleMappings = await ldapSync.RewriteRenamedSpaceGroupsAsync(_config.LdapAuth.GroupToRoleMappings);
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        _config.LdapAuth.GroupToRoleMappings = mappings;
+        if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("LdapAuth", new { update.Enabled, update.Host, update.Port });
         return Ok(new { message = "LDAP auth config updated", enabled = _config.LdapAuth.Enabled });
     }
@@ -477,13 +633,15 @@ public class AdminConfigController(
     /// while a password is stored, or the OAuth2 token URL while a client secret is stored, needs that
     /// secret re-entered (400), so a stored secret is never delivered to a server the caller just
     /// chose or sent in the clear. Admin Recipients must each parse as a mail address (400). A field
-    /// left out of the body keeps its current value. Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// left out of the body keeps its current value. Requires step-up MFA (<c>update-config</c>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("email")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateEmail([FromBody] EmailConfigUpdateRequest update)
     {
+        await using var settingsChange = await BeginSettingsChangeAsync();
+        if (settingsChange.Busy is { } busy) return busy;
         var smtpChanged = (!string.IsNullOrEmpty(update.SmtpHost) && !string.Equals(update.SmtpHost, _config.Email.SmtpHost, StringComparison.OrdinalIgnoreCase))
                           || (update.SmtpPort > 0 && update.SmtpPort != _config.Email.SmtpPort);
         var passwordMissing = !string.IsNullOrEmpty(_config.Email.Password)
@@ -514,42 +672,73 @@ public class AdminConfigController(
         if (!string.IsNullOrEmpty(update.FromAddress)) _config.Email.FromAddress = update.FromAddress;
         if (update.FromName != null) _config.Email.FromName = update.FromName;
         if (update.AdminRecipients != null) _config.Email.AdminRecipients = update.AdminRecipients;
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("Email", new { _config.Email.Enabled, update.SmtpHost, update.SmtpPort, update.AuthMethod });
         return Ok(new { message = "Email config updated", enabled = _config.Email.Enabled });
     }
 
     /// <summary>
-    /// Updates the metrics scrape path; an empty path keeps the stored one. Whether the endpoint
-    /// serves is the <c>Metrics.Enabled</c> feature flag (<c>PUT /api/v1/admin/features/Metrics.Enabled</c>),
-    /// which this endpoint does not write. Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// Sets the path the Prometheus metrics endpoint is served at.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>path</c>, <c>/metrics</c> by default; left out or empty keeps the stored one. It applies
+    /// at the next start. Whether the endpoint serves at all is the Prometheus metrics feature
+    /// flag, set with <c>PUT /api/v1/admin/features/Metrics.Enabled</c>, which this call does not
+    /// change; while the flag is off the endpoint answers 503.
+    /// </para>
+    /// <para>
+    /// Needs a step-up token for <c>update-config</c>; 503 unless the instance is in full mode.
+    /// A value the settings store refuses answers 400, a save that kept meeting other changes
+    /// 409, and a save that fails 500 with a <c>correlationId</c>. Writes a
+    /// <c>ConfigUpdated</c> audit record. Answers <c>{ message, config }</c>.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("metrics")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateMetrics([FromBody] MetricsConfig update)
     {
+        await using var settingsChange = await BeginSettingsChangeAsync();
+        if (settingsChange.Busy is { } busy) return busy;
         if (!string.IsNullOrEmpty(update.Path)) _config.Metrics.Path = update.Path;
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         // Explicit safe projection.
         await AuditConfigChange("Metrics", new { update.Path });
         return Ok(new { message = "Metrics config updated", config = _config.Metrics });
     }
 
     /// <summary>
-    /// Updates where syslog forwarding sends the log (<see cref="SyslogUpdateRequest"/>): host,
-    /// port, transport, app name and facility. Only the fields the body carries are written; an
-    /// empty host clears it, and then nothing is sent. A host with a space, a slash or a scheme,
-    /// a port outside 1 to 65535, a transport other than UDP or TCP, an app name that is not 1 to
-    /// 48 printable ASCII characters without spaces, or an unknown facility is refused with 400.
-    /// Whether anything is sent is also the <c>Syslog.Enabled</c> feature flag; both are read when
-    /// the node starts. Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// Sets where syslog forwarding sends the log: host, port, transport, app name and facility.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The body's fields are <c>host</c>, <c>port</c>, <c>protocol</c> (<c>UDP</c> or
+    /// <c>TCP</c>), <c>appName</c> and <c>facility</c> (<c>User</c>, <c>Daemons</c>,
+    /// <c>Auth</c>, <c>LogAudit</c>, <c>Local0</c> to <c>Local7</c> and the other standard
+    /// facility names, without regard to case). Only the fields the body carries are written; an
+    /// empty host clears it, and then nothing is sent. Whether anything is sent is also the syslog
+    /// forwarding feature flag (<c>Syslog.Enabled</c>); both are read when the node starts.
+    /// </para>
+    /// <para>
+    /// 400 for a host with a space, a slash, a scheme, a port or more than 253 characters, a port
+    /// outside 1 to 65535, another transport, an app name that is not 1 to 48 printable ASCII
+    /// characters without spaces, and an unknown facility.
+    /// </para>
+    /// <para>
+    /// Needs a step-up token for <c>update-config</c>; 503 unless the instance is in full mode.
+    /// A value the settings store refuses answers 400, a save that kept meeting other changes
+    /// 409, and a save that fails 500 with a <c>correlationId</c>. Writes a
+    /// <c>ConfigUpdated</c> audit record. Answers <c>{ message, config }</c>.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("syslog")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateSyslog([FromBody] SyslogUpdateRequest update)
     {
+        await using var settingsChange = await BeginSettingsChangeAsync();
+        if (settingsChange.Busy is { } busy) return busy;
         if (SyslogUpdateError(update) is { } error)
             return BadRequest(new { error });
 
@@ -560,7 +749,7 @@ public class AdminConfigController(
         if (update.AppName != null) syslog.AppName = update.AppName.Trim();
         if (update.Facility != null)
             syslog.Facility = SyslogUpdateRequest.SyslogFacilities.First(f => string.Equals(f, update.Facility.Trim(), StringComparison.OrdinalIgnoreCase));
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("Syslog", new { update.Host, update.Port, update.Protocol, update.AppName, update.Facility });
         return Ok(new { message = "Syslog settings updated. They take effect when the node next starts.", config = syslog });
     }
@@ -605,6 +794,8 @@ public class AdminConfigController(
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateHttps([FromBody] HttpsUpdateRequest update)
     {
+        await using var settingsChange = await BeginSettingsChangeAsync();
+        if (settingsChange.Busy is { } busy) return busy;
         // ICF-09: bounds validation — port numbers
         if (update.Port is < 1 or > 65535)
             return BadRequest(new { error = "Port must be between 1 and 65535." });
@@ -620,27 +811,44 @@ public class AdminConfigController(
         if (!string.IsNullOrEmpty(update.Mode)) _config.Https.Mode = update.Mode;
         if (update.Port is { } port) _config.Https.Port = port;
         if (!string.IsNullOrEmpty(update.RenewalWindow)) _config.Https.RenewalWindow = update.RenewalWindow;
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("Https", new { update.PublicDomain, update.PublicPort, update.Port });
         return Ok(new { message = "HTTPS config updated", config = _config.Https });
     }
 
     /// <summary>
-    /// Updates the IP whitelist configuration for protocol endpoint access control: the master
-    /// switch and the exempt paths (<see cref="IpWhitelistUpdateRequest"/>). A field left out of
-    /// the body keeps its stored value, so a partial body cannot turn the allow-list off; an
-    /// explicit <c>false</c> does. Requires step-up MFA verification via the X-MFA-Token header.
-    /// A change that would refuse the caller's own address on the admin console or sign-in
-    /// (turning the switch on, or removing an exempt path) answers 409 with
-    /// <see cref="WhitelistLockout.ProblemCode"/> unless <c>acknowledgeLockout</c> is set; the
-    /// console asks <c>POST /api/v1/admin/whitelists/lockout-check</c> first, so the step-up token
-    /// is not spent on that refusal. Skipped when no <see cref="IWhitelistService"/> is registered.
+    /// Turns IP access list enforcement on or off and sets the paths exempt from it.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>enabled</c> is the master switch and <c>exemptPaths</c> the path prefixes no rule
+    /// applies to. A field left out keeps its stored value, so a partial body cannot turn
+    /// enforcement off; an explicit <c>false</c> does. The rules themselves are managed under
+    /// <c>/api/v1/admin/whitelists</c>.
+    /// </para>
+    /// <para>
+    /// A change that would refuse the caller's own address on the console or at sign-in (turning
+    /// enforcement on, or removing an exempt path) answers 409 with <c>code</c> set to
+    /// <c>IP_ACCESS_SELF_LOCKOUT</c>, <c>requiresAcknowledgement: true</c> and the check in
+    /// <c>lockout</c>, unless <c>acknowledgeLockout</c> is <c>true</c>. Ask
+    /// <c>POST /api/v1/admin/whitelists/lockout-check</c> first, as the console does, so a step-up
+    /// token is not spent on that refusal.
+    /// </para>
+    /// <para>
+    /// Needs a step-up token for <c>update-config</c>; 503 unless the instance is in full mode.
+    /// A value the settings store refuses answers 400, a save that kept meeting other changes
+    /// 409, and a save that fails 500 with a <c>correlationId</c>. Writes a
+    /// <c>ConfigUpdated</c> audit record, noting an acknowledged lockout, and raises an
+    /// <c>IpWhitelistChanged</c> security alert. Answers <c>{ message, config }</c>.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("ip-whitelist")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateIpWhitelist([FromBody] IpWhitelistUpdateRequest update)
     {
+        await using var settingsChange = await BeginSettingsChangeAsync();
+        if (settingsChange.Busy is { } busy) return busy;
         await _currentUser.EnsureLoadedAsync();
         if (_currentUser.User == null)
             return Unauthorized();
@@ -662,7 +870,7 @@ public class AdminConfigController(
         // CIDR ranges live in the centralized Whitelists DB table; this endpoint only
         // toggles the on/off switch and the exempt-paths list.
         if (update.ExemptPaths != null) _config.IpWhitelist.ExemptPaths = update.ExemptPaths;
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("IpWhitelist", new { _config.IpWhitelist.Enabled, AcknowledgedLockout = update.AcknowledgeLockout == true });
         _ = _alertService.RaiseAlertAsync("IpWhitelistChanged", AlertSeverity.Warning, $"IP whitelist configuration updated by {_currentUser.User?.Username}", new { _config.IpWhitelist.Enabled });
         return Ok(new { message = "IP whitelist config updated", config = _config.IpWhitelist });
@@ -677,11 +885,11 @@ public class AdminConfigController(
     [RequireStepUp(StepUpOps.Restart)]
     public async Task<IActionResult> Restart()
     {
+        // Every settings change is saved when it is made, so there is nothing to save here.
         await _currentUser.EnsureLoadedAsync();
         if (_currentUser.User == null)
             return Unauthorized();
 
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
         await _audit.LogAsync(AuditActionType.ApplicationRestarted, _currentUser.User?.Id, _currentUser.User?.Username,
             "Application", null, sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString());
         _ = Task.Run(async () =>
@@ -701,6 +909,8 @@ public class AdminConfigController(
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateBackup([FromBody] BackupConfig update)
     {
+        await using var settingsChange = await BeginSettingsChangeAsync();
+        if (settingsChange.Busy is { } busy) return busy;
         await _currentUser.EnsureLoadedAsync();
         if (_currentUser.User == null) return Unauthorized();
 
@@ -711,25 +921,47 @@ public class AdminConfigController(
         _config.Backup.VerifyOnSchedule = update.VerifyOnSchedule;
         if (update.VerifyCount > 0) _config.Backup.VerifyCount = update.VerifyCount;
         if (update.MinimumRetentionDays > 0) _config.Backup.MinimumRetentionDays = update.MinimumRetentionDays;
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("Backup", new { update.Schedule, update.OutputPath, update.RetentionCount, update.MaxBackupAgeDays });
         return Ok(new { message = "Backup config updated", config = _config.Backup });
     }
 
     /// <summary>
-    /// Updates the certificate policy configuration (validity limits, key size requirements, SAN enforcement).
-    /// An algorithm sunset rule that is not <c>ALG:YYYY-MM-DD</c>
-    /// (<see cref="ConfigInputRules.AlgorithmSunsetRuleError"/>) is refused with 400, rather than
-    /// saved and then skipped at issuance with a log line, and so is a forbidden algorithm whose
-    /// colon does not follow a scope (<see cref="ConfigInputRules.ForbiddenAlgorithmsError"/>).
-    /// <c>DefaultKeyFamily</c> in the body is not read: it has its own endpoint
-    /// (<see cref="UpdateDefaultKeyFamily"/>). Requires step-up MFA verification.
+    /// Updates the certificate policy: the minimum RSA key size, required SANs, forbidden
+    /// algorithms and algorithm sunset dates.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The body's fields: <c>enabled</c> and <c>requireSans</c> (always written, so one left out
+    /// turns off), <c>minRsaKeySize</c> (2048 or more), and the lists
+    /// <c>forbiddenAlgorithms</c> and <c>algorithmSunsetRules</c> (left out keeps the stored
+    /// list). An entry of either list names a signature algorithm (<c>SHA1withRSA</c>), a key
+    /// algorithm (<c>RSA</c>, <c>ML-DSA-65</c>) or a key algorithm and size
+    /// (<c>RSA-2048</c>, <c>ECDSA-P-256</c>), compared without regard to case, and may start with
+    /// a scope, <c>CA:</c> or <c>EndEntity:</c>, to apply to CA or end-entity certificates only.
+    /// A sunset rule adds the date after which the algorithm is forbidden:
+    /// <c>RSA-2048:2030-01-01</c>. <c>defaultKeyFamily</c> is not read here; set it with
+    /// <c>PUT /api/v1/admin/config/default-key-family</c>. Changes apply at once.
+    /// </para>
+    /// <para>
+    /// 400 for <c>minRsaKeySize</c> under 2048, a sunset rule that is not an algorithm, a colon and
+    /// a real date written YYYY-MM-DD, and a forbidden-algorithm entry whose colon does not follow
+    /// a scope.
+    /// </para>
+    /// <para>
+    /// Needs a step-up token for <c>update-config</c>; 503 unless the instance is in full mode.
+    /// A value the settings store refuses answers 400, a save that kept meeting other changes
+    /// 409, and a save that fails 500 with a <c>correlationId</c>. Writes a
+    /// <c>ConfigUpdated</c> audit record. Answers <c>{ message, config }</c>.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("certificate-policy")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateCertPolicy([FromBody] CertPolicyConfig update)
     {
+        await using var settingsChange = await BeginSettingsChangeAsync();
+        if (settingsChange.Busy is { } busy) return busy;
         // ICF-09: bounds validation
         if (update.MinRsaKeySize < 2048)
             return BadRequest(new { error = "MinRsaKeySize must be >= 2048." });
@@ -746,22 +978,38 @@ public class AdminConfigController(
         _config.CertPolicy.RequireSans = update.RequireSans;
         if (update.ForbiddenAlgorithms != null) _config.CertPolicy.ForbiddenAlgorithms = update.ForbiddenAlgorithms;
         if (update.AlgorithmSunsetRules != null) _config.CertPolicy.AlgorithmSunsetRules = update.AlgorithmSunsetRules;
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("CertPolicy", new { update.Enabled, update.MinRsaKeySize, update.RequireSans });
         return Ok(new { message = "Certificate policy updated", config = _config.CertPolicy });
     }
 
     /// <summary>
-    /// Sets <c>CertPolicy.DefaultKeyFamily</c>: which key a form pre-selects and a request gets
-    /// when it names none, <c>Classical</c> or <c>PostQuantum</c> (ML-DSA-65). It changes a
-    /// default and nothing else, and applies at once. A value that is neither is refused with
-    /// 400. Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// Sets the default key family: the key a form pre-selects and a request gets when it names
+    /// none.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>defaultKeyFamily</c> is <c>Classical</c> or <c>PostQuantum</c>, written exactly so (400
+    /// otherwise). <c>PostQuantum</c> means ML-DSA-65 for a new CA and for a key the server
+    /// generates, wherever the profile allows it. It is a default, not a rule: it refuses
+    /// nothing and changes no profile, CA or certificate, and the console's Web TLS certificate
+    /// and the SSH CAs stay classical. Applies at once.
+    /// </para>
+    /// <para>
+    /// Needs a step-up token for <c>update-config</c>; 503 unless the instance is in full mode.
+    /// A value the settings store refuses answers 400, a save that kept meeting other changes
+    /// 409, and a save that fails 500 with a <c>correlationId</c>. Writes a
+    /// <c>ConfigUpdated</c> audit record with the value before and after. Answers
+    /// <c>{ message, defaultKeyFamily }</c>.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("default-key-family")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateDefaultKeyFamily([FromBody] DefaultKeyFamilyUpdateRequest request)
     {
+        await using var settingsChange = await BeginSettingsChangeAsync();
+        if (settingsChange.Busy is { } busy) return busy;
         if (request.DefaultKeyFamily == null || !Enum.GetNames<DefaultKeyFamily>().Contains(request.DefaultKeyFamily, StringComparer.Ordinal))
             return BadRequest(new { error = $"DefaultKeyFamily must be {nameof(DefaultKeyFamily.Classical)} or {nameof(DefaultKeyFamily.PostQuantum)}." });
         var family = Enum.Parse<DefaultKeyFamily>(request.DefaultKeyFamily);
@@ -771,19 +1019,31 @@ public class AdminConfigController(
 
         var previous = _config.CertPolicy.DefaultKeyFamily;
         _config.CertPolicy.DefaultKeyFamily = family;
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("CertPolicy", new { DefaultKeyFamily = family.ToString(), Previous = previous.ToString() });
         return Ok(new { message = "Default key family updated", defaultKeyFamily = family.ToString() });
     }
 
     /// <summary>
-    /// The post-quantum presets of the algorithm policy, for the console's policy editor
-    /// (<see cref="AlgorithmPolicyPresets"/>): the classical algorithm names a rule can be
-    /// compared with, taken from the lists the profiles are seeded with, and for each preset the
-    /// entries it adds to the forbidden-algorithm list and the sunset rules it adds, each
-    /// without its date. Reading it changes nothing: the editor fills its fields and the
-    /// operator saves them with <c>PUT certificate-policy</c>.
+    /// Lists the post-quantum presets of the algorithm policy, for the certificate policy editor.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Answers <c>{ classicalAlgorithms, presets }</c>. <c>classicalAlgorithms</c> is every
+    /// classical algorithm name a rule can be compared with: the key algorithms (<c>RSA</c>,
+    /// <c>ECDSA</c>, <c>Ed25519</c>, <c>Ed448</c>), each RSA size and ECDSA curve, and the
+    /// classical signature algorithms. Each preset has an <c>id</c>
+    /// (<c>post-quantum-only</c>: every classical algorithm forbidden for every certificate;
+    /// <c>post-quantum-cas</c>: forbidden for CA certificates and sunset for end-entity
+    /// certificates on a date the operator enters), the <c>forbiddenAlgorithms</c> entries it
+    /// adds, and the <c>sunsetAlgorithms</c> it adds, each without its date.
+    /// </para>
+    /// <para>
+    /// Reading the presets changes nothing: the editor fills its fields and the operator saves
+    /// them with <c>PUT /api/v1/admin/config/certificate-policy</c>.
+    /// </para>
+    /// </remarks>
+    /// <returns>The classical algorithm names and the presets.</returns>
     [HttpGet("certificate-policy/presets")]
     public IActionResult GetCertPolicyPresets() => Ok(new
     {
@@ -792,34 +1052,40 @@ public class AdminConfigController(
     });
 
     /// <summary>
-    /// Updates the mTLS configuration (enable/disable, auth subdomain, required paths, trusted CAs).
-    /// Requires step-up MFA verification.
-    /// <para>
-    /// Explicitly-listed <c>TrustedCaCertPaths</c> are verified to resolve and parse before the
-    /// config is persisted. The startup path treats an empty effective anchor set as fatal, so a
-    /// typo'd or unreadable anchor path written here would not surface until the next restart —
-    /// as a server that refuses to boot. Rejecting at write time turns that into an error message
-    /// in the admin UI while the operator still has the field in front of them.
-    /// </para>
-    /// <para>
-    /// An empty list is NOT an error: startup falls back to the enrolled mTLS signing CAs recorded
-    /// in <c>CaGroups.MtlsSigningCaId</c>, which is the normal configuration for an instance that
-    /// issues its own client certificates. Only paths the operator actually named are checked.
-    /// </para>
-    /// <para>
-    /// <c>Enabled</c>, <c>RequiredPaths</c> and <c>TrustedCaCertPaths</c> left out of the body (or
-    /// null) keep their current value; an empty list clears a list. <c>MtlsMiddleware</c> reads <c>RequiredPaths</c>
-    /// on every request, so clearing it means no path demands a client certificate from the next
-    /// request on: mTLS login on the auth subdomain is unaffected, but no API path is gated on a
-    /// client certificate any more. The audit record carries both lists before and after, and a
-    /// cleared list raises a security alert.
-    /// </para>
+    /// Updates client-certificate (mTLS) sign-in: the switch, the auth subdomain, the paths that
+    /// require a client certificate and the trusted CA certificates.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The body's fields are <c>enabled</c>, <c>authSubdomain</c>, <c>requiredPaths</c> (path
+    /// prefixes that require a client certificate) and <c>trustedCaCertPaths</c> (files of the CA
+    /// certificates client certificates must chain to, a relative path resolving from the
+    /// application directory). A field left out or null keeps its stored value; an empty list
+    /// clears a list.
+    /// </para>
+    /// <para>
+    /// Each trusted CA certificate path sent must name a readable certificate file: otherwise 400
+    /// with <c>details</c> listing each bad path, since the server refuses to start with an
+    /// unusable trust list. An empty list is accepted: the server then trusts the CAs set as mTLS
+    /// signing CAs, the usual setup for an instance that issues its own client certificates.
+    /// Clearing <c>requiredPaths</c> takes effect from the next request: sign-in on the auth
+    /// subdomain still works, but no API path requires a client certificate any more.
+    /// </para>
+    /// <para>
+    /// Needs a step-up token for <c>update-config</c>; 503 unless the instance is in full mode.
+    /// A value the settings store refuses answers 400, a save that kept meeting other changes
+    /// 409, and a save that fails 500 with a <c>correlationId</c>. Writes a
+    /// <c>ConfigUpdated</c> audit record with both lists before and after; clearing either list
+    /// raises an <c>MtlsConfigCleared</c> security alert. Answers <c>{ message, config }</c>.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("mtls")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateMtls([FromBody] MtlsUpdateRequest update)
     {
+        await using var settingsChange = await BeginSettingsChangeAsync();
+        if (settingsChange.Busy is { } busy) return busy;
         await _currentUser.EnsureLoadedAsync();
         if (_currentUser.User == null) return Unauthorized();
 
@@ -870,7 +1136,7 @@ public class AdminConfigController(
         if (update.TrustedCaCertPaths != null) _config.Mtls.TrustedCaCertPaths = update.TrustedCaCertPaths;
         var requiredCleared = previousRequired.Count > 0 && _config.Mtls.RequiredPaths.Count == 0;
         var trustedCleared = previousTrusted.Count > 0 && _config.Mtls.TrustedCaCertPaths.Count == 0;
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("Mtls", new
         {
             _config.Mtls.Enabled,
@@ -890,18 +1156,31 @@ public class AdminConfigController(
     }
 
     /// <summary>
-    /// Updates when the notices about a CA's certificate and key over time are shown
-    /// (<see cref="ModularCA.Shared.Utils.CaCryptoperiod"/>): the notice window of a root CA
-    /// certificate and of an intermediate one, and the usage period of a CA key, each in days
-    /// from 0 (off) to 36500. A value outside that is refused with 400 and nothing is saved. The
-    /// settings change when a notice appears and nothing else. They apply at once.
-    /// Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// Sets when the console's notices about a CA certificate's expiry and a CA key's age appear.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>rootExpiryNoticeDays</c> and <c>intermediateExpiryNoticeDays</c>: how many days before
+    /// a root or intermediate CA certificate expires its notice starts. <c>keyUsagePeriodDays</c>:
+    /// how long a CA key may have been signing before a notice says so. Each is in days, from 0
+    /// (off) to 36500; a value outside that is refused with 400 and nothing is saved. All three
+    /// are written, so one left out becomes 0. They change when a notice appears and nothing
+    /// else, and apply at once.
+    /// </para>
+    /// <para>
+    /// Needs a step-up token for <c>update-config</c>; 503 unless the instance is in full mode.
+    /// A value the settings store refuses answers 400, a save that kept meeting other changes
+    /// 409, and a save that fails 500 with a <c>correlationId</c>. Writes a
+    /// <c>ConfigUpdated</c> audit record. Answers <c>{ message, config }</c>.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("ca-lifecycle")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateCaLifecycle([FromBody] CaLifecycleUpdateRequest request)
     {
+        await using var settingsChange = await BeginSettingsChangeAsync();
+        if (settingsChange.Busy is { } busy) return busy;
         var settings = new ModularCA.Shared.Utils.CaCryptoperiodSettings(request.RootExpiryNoticeDays, request.IntermediateExpiryNoticeDays, request.KeyUsagePeriodDays);
         if (ModularCA.Shared.Utils.CaCryptoperiod.Problem(settings) is { } problem)
             return BadRequest(new { error = problem });
@@ -909,69 +1188,99 @@ public class AdminConfigController(
         _config.CaLifecycle.RootExpiryNoticeDays = request.RootExpiryNoticeDays;
         _config.CaLifecycle.IntermediateExpiryNoticeDays = request.IntermediateExpiryNoticeDays;
         _config.CaLifecycle.KeyUsagePeriodDays = request.KeyUsagePeriodDays;
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("CaLifecycle", new { request.RootExpiryNoticeDays, request.IntermediateExpiryNoticeDays, request.KeyUsagePeriodDays });
         return Ok(new { message = "CA lifecycle notices updated", config = new { _config.CaLifecycle.RootExpiryNoticeDays, _config.CaLifecycle.IntermediateExpiryNoticeDays, _config.CaLifecycle.KeyUsagePeriodDays } });
     }
 
     /// <summary>
     /// Updates the automatic certificate renewal configuration. A field left out of the body keeps
-    /// its current value. Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// its current value. Requires step-up MFA (<c>update-config</c>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("auto-renewal")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateAutoRenewal([FromBody] AutoRenewalUpdateRequest request)
     {
+        await using var settingsChange = await BeginSettingsChangeAsync();
+        if (settingsChange.Busy is { } busy) return busy;
         if (request.Enabled is { } enabled) _config.AutoRenewal.Enabled = enabled;
         if (request.RenewDaysBeforeExpiry > 0) _config.AutoRenewal.RenewDaysBeforeExpiry = request.RenewDaysBeforeExpiry;
         if (request.AutoApprove is { } autoApprove) _config.AutoRenewal.AutoApprove = autoApprove;
         if (!string.IsNullOrEmpty(request.Schedule)) _config.AutoRenewal.Schedule = request.Schedule;
         if (request.RequireKeyRotation is { } requireKeyRotation) _config.AutoRenewal.RequireKeyRotation = requireKeyRotation;
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("AutoRenewal", new { _config.AutoRenewal.Enabled, request.RenewDaysBeforeExpiry, _config.AutoRenewal.AutoApprove, request.Schedule, _config.AutoRenewal.RequireKeyRotation });
         return Ok(new { message = "Auto-renewal config updated", config = _config.AutoRenewal });
     }
 
     /// <summary>
-    /// Updates the certificate compliance scan configuration, including whether the health score
-    /// judges TLS server certificates by the public TLS validity limit
-    /// (<see cref="ComplianceScanUpdateRequest.ScorePublicTlsValidity"/>). A field left out of the
-    /// body keeps its current value. Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// Updates the certificate compliance scan: its switch, thresholds, schedule and deprecated
+    /// algorithms.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A field left out keeps its stored value, and so does <c>minRsaKeySize</c> under 2048 and
+    /// <c>warnOverValidityDays</c> of 0 or less. <c>scorePublicTlsValidity</c> decides whether the
+    /// health score marks a TLS server certificate down for a validity over the 398-day public
+    /// TLS limit. <c>schedule</c> is a cron expression in UTC. The scan only reports: it never
+    /// blocks issuance.
+    /// </para>
+    /// <para>
+    /// Needs a step-up token for <c>update-config</c>; 503 unless the instance is in full mode.
+    /// A value the settings store refuses answers 400, a save that kept meeting other changes
+    /// 409, and a save that fails 500 with a <c>correlationId</c>. Writes a
+    /// <c>ConfigUpdated</c> audit record. Answers <c>{ message, config }</c>.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("compliance-scan")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateComplianceScan([FromBody] ComplianceScanUpdateRequest request)
     {
+        await using var settingsChange = await BeginSettingsChangeAsync();
+        if (settingsChange.Busy is { } busy) return busy;
         if (request.Enabled is { } enabled) _config.ComplianceScan.Enabled = enabled;
         if (request.MinRsaKeySize >= 2048) _config.ComplianceScan.MinRsaKeySize = request.MinRsaKeySize;
         if (request.WarnOverValidityDays > 0) _config.ComplianceScan.WarnOverValidityDays = request.WarnOverValidityDays;
         if (!string.IsNullOrEmpty(request.Schedule)) _config.ComplianceScan.Schedule = request.Schedule;
         if (request.DeprecatedAlgorithms != null) _config.ComplianceScan.DeprecatedAlgorithms = request.DeprecatedAlgorithms;
         if (request.ScorePublicTlsValidity is bool scorePublicTls) _config.ComplianceScan.ScorePublicTlsValidity = scorePublicTls;
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("ComplianceScan", new { _config.ComplianceScan.Enabled, request.MinRsaKeySize, request.WarnOverValidityDays, request.Schedule, _config.ComplianceScan.ScorePublicTlsValidity });
         return Ok(new { message = "Compliance scan config updated", config = _config.ComplianceScan });
     }
 
     /// <summary>
-    /// Updates the certificate expiry notification configuration. The marks arrive as
-    /// <c>WarningDays</c> and are stored as <c>WarningDaysBeforeExpiry</c>, the name GET returns;
-    /// each must be from 1 to <see cref="ConfigInputRules.MaxWarningDays"/> (400 otherwise). A field
-    /// left out of the body keeps its current value. Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// Updates the certificate expiry warning emails: whether they are sent, how many days ahead,
+    /// and when the check runs.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The days arrive as <c>warningDays</c> and are stored and returned as
+    /// <c>warningDaysBeforeExpiry</c>; each must be from 1 to 3650 (400 otherwise).
+    /// <c>schedule</c> is a cron expression in UTC. A field left out keeps its stored value.
+    /// </para>
+    /// <para>
+    /// Needs a step-up token for <c>update-config</c>; 503 unless the instance is in full mode.
+    /// A value the settings store refuses answers 400, a save that kept meeting other changes
+    /// 409, and a save that fails 500 with a <c>correlationId</c>. Writes a
+    /// <c>ConfigUpdated</c> audit record. Answers <c>{ message, config }</c>.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("cert-expiry-notifications")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateCertExpiryNotifications([FromBody] CertExpiryNotificationUpdateRequest request)
     {
+        await using var settingsChange = await BeginSettingsChangeAsync();
+        if (settingsChange.Busy is { } busy) return busy;
         if (ConfigInputRules.WarningDaysError(request.WarningDays) is { } daysError)
             return BadRequest(new { error = daysError });
         if (request.Enabled is { } enabled) _config.CertExpiryNotification.Enabled = enabled;
         if (request.WarningDays != null) _config.CertExpiryNotification.WarningDaysBeforeExpiry = request.WarningDays;
         if (!string.IsNullOrEmpty(request.Schedule)) _config.CertExpiryNotification.Schedule = request.Schedule;
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("CertExpiryNotification", new { _config.CertExpiryNotification.Enabled, request.WarningDays, request.Schedule });
         return Ok(new { message = "Cert expiry notification config updated", config = _config.CertExpiryNotification });
     }
@@ -980,13 +1289,15 @@ public class AdminConfigController(
     /// Updates the ACME protocol policy configuration: the external account binding and CAA
     /// requirements and the terms of service. A field left out of the body keeps its stored value,
     /// so a partial body cannot drop the EAB or CAA requirement; an explicit <c>false</c> does.
-    /// Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// Requires step-up MFA (<c>update-config</c>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("acme-policies")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateAcmePolicies([FromBody] AcmePoliciesUpdateRequest request)
     {
+        await using var settingsChange = await BeginSettingsChangeAsync();
+        if (settingsChange.Busy is { } busy) return busy;
         // A malformed terms-of-service URL is worse than none: it gets advertised in the ACME
         // directory, clients surface it to the operator, and new-account starts demanding
         // agreement to something unreachable. Validate before it can be published.
@@ -1001,64 +1312,111 @@ public class AdminConfigController(
         if (request.ExternalAccountRequired is { } eabRequired) _config.Acme.ExternalAccountRequired = eabRequired;
         if (request.EnforceCaa is { } enforceCaa) _config.Acme.EnforceCaa = enforceCaa;
         if (termsUrl != null) _config.Acme.TermsOfServiceUrl = termsUrl;
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("Acme", new { _config.Acme.ExternalAccountRequired, _config.Acme.EnforceCaa, _config.Acme.TermsOfServiceUrl });
         return Ok(new { message = "ACME policies updated", config = _config.Acme });
     }
 
     /// <summary>
-    /// Updates the time-stamp authority's policy OID, which applies to the next timestamp request.
-    /// An empty value restores <see cref="TsaConfig.DefaultPolicyOid"/>. A value that is not a
-    /// dotted object identifier (<see cref="ConfigInputRules.ObjectIdentifierError"/>) is refused
-    /// with 400. Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// Sets the time-stamp authority's policy OID, which applies from the next timestamp request.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>policyOid</c> is an object identifier written with dots; left out or empty restores the
+    /// default, <c>1.3.6.1.4.1.66874.1.5.1</c>. 400 for a value that is not decimal arcs separated
+    /// by dots, with no leading zeros, a first arc of 0, 1 or 2, and a second arc from 0 to 39
+    /// under 0 or 1.
+    /// </para>
+    /// <para>
+    /// Needs a step-up token for <c>update-config</c>; 503 unless the instance is in full mode.
+    /// A value the settings store refuses answers 400, a save that kept meeting other changes
+    /// 409, and a save that fails 500 with a <c>correlationId</c>. Writes a
+    /// <c>ConfigUpdated</c> audit record with the value before and after. Answers
+    /// <c>{ message, config }</c>.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("tsa")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateTsa([FromBody] TsaUpdateRequest request)
     {
+        await using var settingsChange = await BeginSettingsChangeAsync();
+        if (settingsChange.Busy is { } busy) return busy;
         var policyOid = string.IsNullOrWhiteSpace(request.PolicyOid) ? TsaConfig.DefaultPolicyOid : request.PolicyOid.Trim();
         if (ConfigInputRules.ObjectIdentifierError(policyOid, "PolicyOid") is { } oidError)
             return BadRequest(new { error = oidError });
 
         var previous = _config.Tsa.PolicyOid;
         _config.Tsa.PolicyOid = policyOid;
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("Tsa", new { PolicyOid = new { Before = previous, After = policyOid } });
         return Ok(new { message = "TSA policy updated", config = _config.Tsa });
     }
 
     /// <summary>
     /// Updates the security alert configuration. A field left out of the body keeps its current
-    /// value. Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// value. Requires step-up MFA (<c>update-config</c>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("alert")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateAlert([FromBody] AlertUpdateRequest request)
     {
+        await using var settingsChange = await BeginSettingsChangeAsync();
+        if (settingsChange.Busy is { } busy) return busy;
         if (request.Enabled is { } enabled) _config.Alert.Enabled = enabled;
         if (!string.IsNullOrEmpty(request.MinimumSeverity)) _config.Alert.MinimumSeverity = request.MinimumSeverity;
         if (request.CooldownMinutes > 0) _config.Alert.CooldownMinutes = request.CooldownMinutes;
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("Alert", new { _config.Alert.Enabled, request.MinimumSeverity, request.CooldownMinutes });
         return Ok(new { message = "Alert config updated", config = _config.Alert });
     }
 
     /// <summary>
-    /// Updates the webhook notification configuration: the switch, the retries and, when
-    /// <see cref="WebhookUpdateRequest.Endpoints"/> is sent, the whole endpoint list, which is
-    /// kept in the settings store wrapped by the signer with the signing secrets in it
-    /// (<see cref="WebhookEndpointEdits.Apply"/> says how a list is checked and how a secret the
-    /// browser never saw is kept). A list that is refused answers 400 and changes nothing. A field
-    /// left out of the body keeps its current value. The audit record names each endpoint by its
-    /// host, never its path, query or secret. Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// Updates webhook notifications: the switch, the retries and the endpoint list.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>enabled</c>, <c>maxRetries</c> and <c>retryDelaySeconds</c> (the base delay, grown
+    /// exponentially) keep their stored values when left out, or for the numbers, when 0 or
+    /// less. <c>endpoints</c>, when sent, is the whole new list in order, replacing the stored
+    /// one; an empty list removes every endpoint. The list is kept encrypted, with the signing
+    /// secrets in it, and a secret is never returned.
+    /// </para>
+    /// <para>
+    /// Each entry has <c>url</c>, <c>events</c> (event names such as
+    /// <c>CertExpiring</c>; empty for every event), and for its signing secret <c>secret</c>
+    /// (a new HMAC-SHA256 secret, at most 1024 characters), or <c>clearSecret: true</c> to send
+    /// unsigned. <c>index</c> is the entry's position in the list as it was read, for an
+    /// endpoint kept or edited; null for a new one. An endpoint that keeps its position and URL
+    /// keeps its stored secret when <c>secret</c> is left out, empty or <c>***</c>; without an
+    /// <c>index</c>, an entry whose <c>secret</c> is <c>***</c> names the stored endpoint with the
+    /// same URL, so the list sent back as it was read keeps every secret.
+    /// </para>
+    /// <para>
+    /// 400, changing nothing, for more than 25 endpoints; a URL that is not an absolute https URL
+    /// of at most 2048 characters, carries a user name or password, names <c>localhost</c> or a
+    /// private, loopback or link-local address, or appears twice;
+    /// an event name with spaces or commas; a position that no longer exists or is named twice;
+    /// a secret that is too long or only spaces; and an endpoint whose URL changed while it had a
+    /// secret, unless a new secret is given or the old one cleared: a stored secret is never sent
+    /// to a destination just chosen.
+    /// </para>
+    /// <para>
+    /// Needs a step-up token for <c>update-config</c>; 503 unless the instance is in full mode.
+    /// A value the settings store refuses answers 400, a save that kept meeting other changes
+    /// 409, and a save that fails 500 with a <c>correlationId</c>. Writes a
+    /// <c>ConfigUpdated</c> audit record naming each endpoint by its host, never its path, query
+    /// or secret. Answers <c>{ message, config }</c>, secrets shown as <c>***</c> when set.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("webhook")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateWebhook([FromBody] WebhookUpdateRequest request)
     {
+        await using var settingsChange = await BeginSettingsChangeAsync();
+        if (settingsChange.Busy is { } busy) return busy;
         WebhookEndpointEdits.Result? edited = null;
         if (request.Endpoints != null)
         {
@@ -1072,7 +1430,7 @@ public class AdminConfigController(
         if (request.MaxRetries > 0) _config.Webhook.MaxRetries = request.MaxRetries;
         if (request.RetryDelaySeconds > 0) _config.Webhook.RetryDelaySeconds = request.RetryDelaySeconds;
         if (edited?.Endpoints != null) _config.Webhook.Endpoints = edited.Endpoints;
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("Webhook", new
         {
             _config.Webhook.Enabled,
@@ -1098,34 +1456,52 @@ public class AdminConfigController(
 
     /// <summary>
     /// Updates the network audit (request logging) configuration. A field left out of the body
-    /// keeps its current value. Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// keeps its current value. Requires step-up MFA (<c>update-config</c>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("network-audit")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateNetworkAudit([FromBody] NetworkAuditUpdateRequest request)
     {
+        await using var settingsChange = await BeginSettingsChangeAsync();
+        if (settingsChange.Busy is { } busy) return busy;
         if (request.Enabled is { } enabled) _config.NetworkAudit.Enabled = enabled;
         if (request.LogAllRequests is { } logAll) _config.NetworkAudit.LogAllRequests = logAll;
         if (request.ExcludePaths != null) _config.NetworkAudit.ExcludePaths = request.ExcludePaths;
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("NetworkAudit", new { _config.NetworkAudit.Enabled, _config.NetworkAudit.LogAllRequests, request.ExcludePaths });
         return Ok(new { message = "Network audit config updated", config = _config.NetworkAudit });
     }
 
     /// <summary>
-    /// Updates the GitOps-style policy synchronization configuration. A field left out of the body
-    /// keeps its current value. Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// Updates policy sync, which imports profile definitions from YAML files into the database.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>enabled</c>, <c>policyDirectory</c> (the folder of YAML policy files, a relative path
+    /// resolving from the application directory; empty keeps the stored one) and
+    /// <c>syncOnStartup</c> (sync from the folder each time the application starts). A field left
+    /// out keeps its stored value. These settings belong to this host and apply at its next
+    /// start.
+    /// </para>
+    /// <para>
+    /// Needs a step-up token for <c>update-config</c>; 503 unless the instance is in full mode.
+    /// A value the settings store refuses answers 400, a save that kept meeting other changes
+    /// 409, and a save that fails 500 with a <c>correlationId</c>. Writes a
+    /// <c>ConfigUpdated</c> audit record. Answers <c>{ message, config }</c>.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("policy-sync")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdatePolicySync([FromBody] PolicySyncUpdateRequest request)
     {
+        await using var settingsChange = await BeginSettingsChangeAsync();
+        if (settingsChange.Busy is { } busy) return busy;
         if (request.Enabled is { } enabled) _config.PolicySync.Enabled = enabled;
         if (!string.IsNullOrEmpty(request.PolicyDirectory)) _config.PolicySync.PolicyDirectory = request.PolicyDirectory;
         if (request.SyncOnStartup is { } syncOnStartup) _config.PolicySync.SyncOnStartup = syncOnStartup;
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("PolicySync", new { _config.PolicySync.Enabled, request.PolicyDirectory, _config.PolicySync.SyncOnStartup });
         return Ok(new { message = "Policy sync config updated", config = _config.PolicySync });
     }
@@ -1133,19 +1509,21 @@ public class AdminConfigController(
     /// <summary>
     /// Updates the Kubernetes cert-manager integration configuration. A field left out of the body
     /// keeps its current value. Requires a restart to take full effect.
-    /// Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// Requires step-up MFA (<c>update-config</c>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("cert-manager")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateCertManager([FromBody] CertManagerUpdateRequest request)
     {
+        await using var settingsChange = await BeginSettingsChangeAsync();
+        if (settingsChange.Busy is { } busy) return busy;
         if (request.Enabled is { } enabled) _config.CertManager.Enabled = enabled;
         if (request.ApiKey != null && !IsRedactionSentinel(request.ApiKey))
             _config.CertManager.ApiKey = request.ApiKey;
         if (request.DefaultCertProfileId.HasValue) _config.CertManager.DefaultCertProfileId = request.DefaultCertProfileId;
         if (request.DefaultSigningProfileId.HasValue) _config.CertManager.DefaultSigningProfileId = request.DefaultSigningProfileId;
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("CertManager", new { _config.CertManager.Enabled, request.DefaultCertProfileId, request.DefaultSigningProfileId });
         return Ok(new { message = "Cert-manager config updated (restart required)", config = new { _config.CertManager.Enabled, ApiKey = !string.IsNullOrEmpty(_config.CertManager.ApiKey) ? RedactSecret("CertManager.ApiKey") : "", _config.CertManager.DefaultCertProfileId, _config.CertManager.DefaultSigningProfileId } });
     }
@@ -1153,17 +1531,19 @@ public class AdminConfigController(
     /// <summary>
     /// Updates the infrastructure integration API configuration. A field left out of the body keeps
     /// its current value. Requires a restart to take full effect.
-    /// Requires step-up MFA (<see cref="StepUpOps.UpdateConfig"/>).
+    /// Requires step-up MFA (<c>update-config</c>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("integration-api")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
     public async Task<IActionResult> UpdateIntegrationApi([FromBody] IntegrationApiUpdateRequest request)
     {
+        await using var settingsChange = await BeginSettingsChangeAsync();
+        if (settingsChange.Busy is { } busy) return busy;
         if (request.Enabled is { } enabled) _config.IntegrationApi.Enabled = enabled;
         if (request.ApiKey != null && !IsRedactionSentinel(request.ApiKey))
             _config.IntegrationApi.ApiKey = request.ApiKey;
-        if (await TryPersistOrErrorAsync() is { } __persistErr) return __persistErr;
+        if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("IntegrationApi", new { _config.IntegrationApi.Enabled });
         return Ok(new { message = "Integration API config updated (restart required)", config = new { _config.IntegrationApi.Enabled, ApiKey = !string.IsNullOrEmpty(_config.IntegrationApi.ApiKey) ? RedactSecret("IntegrationApi.ApiKey") : "" } });
     }
@@ -1176,51 +1556,19 @@ public class AdminConfigController(
     }
 
     /// <summary>
-    /// Saves the in-memory configuration through <see cref="ConfigSave"/>: instance-wide settings
-    /// to the settings store once they have been moved there, and <c>config.yaml</c> for what
-    /// belongs to the host. Env-sourced secrets are never written to disk. Throws on failure so callers can surface
-    /// the failure as 500 to the operator instead of silently returning 200 — a swallowed
-    /// warning produced misleading "saved" UX in earlier revisions where the on-disk YAML
-    /// silently diverged from in-memory state. The in-memory mutation is left in place
-    /// either way; the operator can retry once the underlying file-permission / disk issue
-    /// is resolved.
+    /// Starts a change to the running configuration through <see cref="ConfigSave.BeginAsync"/>:
+    /// every action that changes settings begins one before anything changes, and ends it with
+    /// <c>if (await settingsChange.SaveAsync() is { } err) return err;</c>, answering
+    /// <c>settingsChange.Busy</c> (409) first when another settings save kept the gate for 15
+    /// seconds. A refusal returned part way, or a save refused or failed, puts back what the
+    /// action changed. When config.yaml on this host cannot be written, the instance-wide settings
+    /// the store took stand and the settings this host keeps in the file are put back (500).
     /// </summary>
-    private Task PersistConfigAsync() => ConfigSave.SaveAsync(HttpContext, _config, _envOverlay, _currentUser);
-
-    /// <summary>
-    /// Calls <see cref="PersistConfigAsync"/>; on failure returns an <see cref="IActionResult"/>
-    /// the caller can return directly: 400 for a value the settings store refuses, 409 when other
-    /// changes kept getting in first, 500 otherwise, with a generic message and the correlation
-    /// id under which the exception is logged (its message can name paths and hosts). Use as <c>if (await TryPersistOrErrorAsync() is { } err) return err;</c>
-    /// — keeps the 26-ish PUT handlers terse while still surfacing persist failures as 500
-    /// to the operator instead of silently returning 200 with a divergent on-disk YAML.
-    /// </summary>
-    private async Task<IActionResult?> TryPersistOrErrorAsync()
-    {
-        try
-        {
-            await PersistConfigAsync();
-            return null;
-        }
-        catch (ModularCA.Shared.Settings.SettingsRefusedException ex)
-        {
-            return StatusCode(ex.Reason == ModularCA.Shared.Settings.SettingsRefusal.Busy ? 409 : 400, new { error = ex.Message });
-        }
-        catch (Exception ex)
-        {
-            var correlationId = ModularCA.API.Middleware.CorrelationIdMiddleware.Of(HttpContext);
-            Serilog.Log.Error(ex, "Saving the configuration failed (correlationId={CorrelationId})", correlationId);
-            return StatusCode(500, new
-            {
-                error = $"Failed to save the configuration. The server log has the cause under correlation id {correlationId}.",
-                correlationId,
-            });
-        }
-    }
+    private Task<ConfigSave.SettingsChange> BeginSettingsChangeAsync() => ConfigSave.BeginAsync(HttpContext, _config, _currentUser, _audit);
 
     /// <summary>Returns "(env)" for env-sourced secrets, "***" otherwise.</summary>
     private string RedactSecret(string path) =>
-        _envOverlay.EnvSourcedPaths.Contains(path) ? "(env)" : "***";
+        _envOverlay?.EnvSourcedPaths.Contains(path) == true ? "(env)" : "***";
 
     /// <summary>
     /// True when a submitted value is one of the placeholders <see cref="RedactSecret"/> hands to
@@ -1284,7 +1632,7 @@ public class IpWhitelistUpdateRequest
 
 /// <summary>
 /// Request body for PUT /config/mtls. Every field left out (null) keeps its current value; an
-/// empty <see cref="RequiredPaths"/> or <see cref="TrustedCaCertPaths"/> clears that list.
+/// empty <c>requiredPaths</c> or <c>trustedCaCertPaths</c> clears that list.
 /// </summary>
 public class MtlsUpdateRequest
 {
@@ -1342,8 +1690,8 @@ public class ComplianceScanUpdateRequest
     /// <summary>RSA key length in bits below which a key is flagged as weak; values under 2048 keep the current setting.</summary>
     public int MinRsaKeySize { get; set; }
     /// <summary>
-    /// Validity threshold in days above which the scanner emits an "OverLongValidity"
-    /// finding. Warning threshold only — does not block issuance.
+    /// Validity in days above which the scan reports a certificate as over-long. It reports
+    /// only and blocks no issuance; zero or less keeps the current value.
     /// </summary>
     public int WarnOverValidityDays { get; set; }
     /// <summary>Cron expression for the scan, in UTC; null or empty keeps the current schedule.</summary>
@@ -1352,8 +1700,7 @@ public class ComplianceScanUpdateRequest
     public List<string>? DeprecatedAlgorithms { get; set; }
     /// <summary>
     /// Whether the health score marks a TLS server certificate down for a validity period over
-    /// the 398-day public TLS limit. Null or left out keeps the current setting, so a client
-    /// written before the setting existed does not change it.
+    /// the 398-day public TLS limit. Null or left out keeps the current setting.
     /// </summary>
     public bool? ScorePublicTlsValidity { get; set; }
 }
@@ -1363,7 +1710,7 @@ public class CertExpiryNotificationUpdateRequest
 {
     /// <summary>Whether expiry warning emails are sent. Null or left out keeps the current value.</summary>
     public bool? Enabled { get; set; }
-    /// <summary>Days before expiry at which a warning is sent, each from 1 to <see cref="ConfigInputRules.MaxWarningDays"/>; null keeps the current list.</summary>
+    /// <summary>Days before expiry at which a warning is sent, each from 1 to 3650; null keeps the current list.</summary>
     public List<int>? WarningDays { get; set; }
     /// <summary>Cron expression for the expiry check, in UTC; null or empty keeps the current schedule.</summary>
     public string? Schedule { get; set; }
@@ -1467,6 +1814,53 @@ public class IntegrationApiUpdateRequest
     public bool? Enabled { get; set; }
     /// <summary>Shared key clients present in the <c>X-API-Key</c> header. Null or the redaction placeholder (<c>***</c> or <c>(env)</c>) keeps the stored key.</summary>
     public string? ApiKey { get; set; }
+}
+
+/// <summary>
+/// Request body for PUT /config/ldap-auth. Every field left out keeps its stored value, and the bind
+/// password sent back as the redaction placeholder (<c>***</c> or <c>(env)</c>) keeps the stored one.
+/// </summary>
+public class LdapAuthConfigUpdateRequest
+{
+    /// <summary>Whether users may sign in with their directory password. Left out keeps the current value.</summary>
+    public bool? Enabled { get; set; }
+    /// <summary>The directory server's host name; left out or empty keeps the current one.</summary>
+    [System.ComponentModel.DataAnnotations.StringLength(255)]
+    public string? Host { get; set; }
+    /// <summary>The directory server's port, 1 to 65535; left out keeps the current one.</summary>
+    public int? Port { get; set; }
+    /// <summary>Whether to connect over LDAPS. Left out keeps the current value.</summary>
+    public bool? UseSsl { get; set; }
+    /// <summary>The subtree searched for the user's entry; left out or empty keeps the current one.</summary>
+    [System.ComponentModel.DataAnnotations.StringLength(1024)]
+    public string? SearchBaseDn { get; set; }
+    /// <summary>The filter that finds the user, with <c>{0}</c> for the login name; left out or empty keeps the current one.</summary>
+    [System.ComponentModel.DataAnnotations.StringLength(1024)]
+    public string? SearchFilter { get; set; }
+    /// <summary>The service account that searches for users; left out keeps the current one, empty searches anonymously.</summary>
+    [System.ComponentModel.DataAnnotations.StringLength(1024)]
+    public string? BindDn { get; set; }
+    /// <summary>
+    /// The service account's password. Left out, or the placeholder <c>***</c> or <c>(env)</c>,
+    /// keeps the stored one; empty removes it. Never returned.
+    /// </summary>
+    [System.ComponentModel.DataAnnotations.StringLength(1024)]
+    public string? BindPassword { get; set; }
+    /// <summary>Whether group memberships are synced from the directory. Left out keeps the current value.</summary>
+    public bool? GroupSyncEnabled { get; set; }
+    /// <summary>Stored, and has no effect: an LDAP sign-in never creates an account. Left out keeps the current value.</summary>
+    public bool? AutoProvisionUsers { get; set; }
+    /// <summary>The subtree searched for groups; left out or empty keeps the current one.</summary>
+    [System.ComponentModel.DataAnnotations.StringLength(1024)]
+    public string? GroupSearchBaseDn { get; set; }
+    /// <summary>The filter that finds a user's groups, with <c>{0}</c> for the user's DN; left out or empty keeps the current one.</summary>
+    [System.ComponentModel.DataAnnotations.StringLength(1024)]
+    public string? GroupSearchFilter { get; set; }
+    /// <summary>Stored, and has no effect. Left out or empty keeps the current value.</summary>
+    [System.ComponentModel.DataAnnotations.StringLength(255)]
+    public string? GroupMemberAttribute { get; set; }
+    /// <summary>A JSON object from LDAP group DN to group name; left out keeps the current mappings.</summary>
+    public string? GroupToRoleMappings { get; set; }
 }
 
 /// <summary>

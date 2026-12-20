@@ -64,7 +64,7 @@ public static class CaManagerPresenceCheck
         return operatedOnly.Count == 0
             ? null
             : $"Only instance administrators can change the CAs of space(s) {string.Join(", ", operatedOnly)}: their "
-              + "operators approve but, since 0.4.7, do not manage CAs. Add an account to the space's administrator group "
+              + "operators approve but, since 0.5.0, do not manage CAs. Add an account to the space's administrator group "
               + "if someone there should.";
     }
 

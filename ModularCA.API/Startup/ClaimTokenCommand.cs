@@ -19,7 +19,7 @@ namespace ModularCA.API.Startup;
 /// account. Like <see cref="SetPasswordSourceCommand"/> it runs on the host as the service user
 /// with the credentials in db.yaml, never over HTTP, so it grants nothing that reading db.yaml does
 /// not; each issue is written to the audit trail as
-/// <see cref="AuditActionType.UserClaimTokenIssuedOnHost"/> by <see cref="UnlockUserCommand.Actor"/>,
+/// <c>UserClaimTokenIssuedOnHost</c> by <see cref="UnlockUserCommand.Actor"/>,
 /// without the token.</item>
 /// </list>
 /// The token is printed to the terminal that ran the command and nowhere else; it is not logged.

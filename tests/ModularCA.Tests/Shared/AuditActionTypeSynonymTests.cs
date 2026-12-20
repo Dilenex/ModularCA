@@ -30,6 +30,23 @@ public class AuditActionTypeSynonymTests
         Assert.Equal(["KeyCeremonyCancelled", "KeyCeremonyCanceled"], AuditActionType.Synonyms("KeyCeremonyCancelled"));
     }
 
+    /// <summary>
+    /// The expired-certificate count revokes nothing and was audited as
+    /// <c>ExpiredCertificatesRevoked</c>. New rows say <c>ExpiredCertificatesCounted</c>; old rows
+    /// keep their name (it is in their hash), stay listed for the Action filter, and either name
+    /// finds both.
+    /// </summary>
+    [Fact]
+    public void The_expired_certificate_count_has_a_truthful_name_and_its_old_one_stays_findable()
+    {
+        Assert.Equal("ExpiredCertificatesCounted", AuditActionType.ExpiredCertificatesCounted);
+        Assert.Equal("ExpiredCertificatesRevoked", AuditActionType.RetiredExpiredCertificatesRevoked);
+        Assert.Equal(["ExpiredCertificatesCounted", "ExpiredCertificatesRevoked"], AuditActionType.Synonyms("ExpiredCertificatesCounted"));
+        Assert.Equal(["ExpiredCertificatesRevoked", "ExpiredCertificatesCounted"], AuditActionType.Synonyms("ExpiredCertificatesRevoked"));
+        Assert.Contains("ExpiredCertificatesCounted", AuditActionType.All);
+        Assert.Contains("ExpiredCertificatesRevoked", AuditActionType.All);
+    }
+
     [Fact]
     public void Other_action_types_match_only_themselves()
     {

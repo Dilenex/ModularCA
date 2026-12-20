@@ -196,7 +196,7 @@ printf '%s\n' "$VERSION" > "$STAGE/VERSION"
 # missing one is tolerated.
 if [[ -d deploy ]]; then
     cp deploy/modularca.service deploy/modularca-signer.service \
-       deploy/nginx-modularca.conf deploy/nftables-modularca.conf \
+       deploy/nginx-modularca.conf deploy/nginx-modularca-split.conf deploy/nftables-modularca.conf \
        "$STAGE/deploy/" 2>/dev/null || true
     # The per-role unit drop-ins for a split install; examples, applied by the operator.
     if [[ -d deploy/dropins ]]; then
@@ -234,6 +234,18 @@ for required in ModularCA.API ModularCA.Keystore.Unlocker LICENSE THIRD-PARTY-NO
                 VERSION share/update/modularca-apply-update.sh deploy/modularca-update.path deploy/modularca-update.service; do
     [[ -e "$STAGE/$required" ]] || { echo "MISSING from payload: $required" >&2; exit 1; }
 done
+# install.sh replaces a unit unedited from an earlier build only if it knows that build's digest
+# (KNOWN_UNITS), and takes any other for an operator's edit and keeps it. A packaged unit it does
+# not list would be kept on every host it reaches once a later build changes it.
+if [[ -f "$STAGE/install.sh" ]]; then
+    for unit in modularca.service modularca-signer.service; do
+        if ! (. "$STAGE/install.sh" && shipped_in "$STAGE/deploy/$unit" >/dev/null); then
+            echo "REFUSING: deploy/$unit is not listed in KNOWN_UNITS in packaging/install.sh. Add the line:" >&2
+            printf '    "%s %s %s"\n' "$(sha256sum < "$STAGE/deploy/$unit" | cut -d' ' -f1)" "$unit" "$VERSION" >&2
+            exit 1
+        fi
+    done
+fi
 # The documentation is a shell anyone may load plus content files the server serves only to a
 # documentation ticket. The docs build already fails when that split does not hold; this checks
 # the copy that ships: every content file listed in the manifest, no documentation text outside

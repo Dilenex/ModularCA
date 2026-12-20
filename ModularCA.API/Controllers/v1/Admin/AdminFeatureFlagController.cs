@@ -50,10 +50,27 @@ public class AdminFeatureFlagController(
     }
 
     /// <summary>
-    /// Updates a feature flag's enabled state and optional value, then invalidates the in-memory cache.
-    /// Step-up MFA is required because flipping a flag can disable Syslog, EventLog, or metrics
-    /// emission — silently turning off security gates without code review.
+    /// Turns a feature flag on or off and sets its optional value.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>name</c> is the flag's name as the list gives it, such as <c>ACME.Enabled</c>,
+    /// <c>OCSP.Enabled</c>, <c>Syslog.Enabled</c> (syslog forwarding), <c>EventLog.Enabled</c>
+    /// (the Windows Event Log) or <c>Metrics.Enabled</c> (the Prometheus metrics endpoint), and is
+    /// matched exactly. The body is <c>{ enabled, value }</c>; <c>enabled</c> is always written,
+    /// and <c>value</c> left out or null keeps the stored value. A flag takes effect at once,
+    /// except one the list marks <c>requiresRestart</c>, which takes effect when the service next
+    /// starts.
+    /// </para>
+    /// <para>
+    /// 404 for an unknown flag. A flag can turn off log forwarding or metrics, so a change needs a
+    /// step-up token for <c>update-feature-flag</c>, issued for this flag; 503 unless the instance
+    /// is in full mode. Writes a <c>FeatureFlagUpdated</c> audit record with the state before and
+    /// after. Answers <c>{ name, enabled, value, requiresRestart }</c>.
+    /// </para>
+    /// </remarks>
+    /// <param name="name">The flag's name.</param>
+    /// <param name="request">The new state and value.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{name}")]
     [RequireStepUp(StepUpOps.UpdateFeatureFlag, "name")]

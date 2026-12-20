@@ -45,6 +45,15 @@ export function securityPolicyCardOf(field: string): SecurityPolicyCard | null {
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
+/**
+ * The stored idle timeout a save puts into force in this browser at once (the client's
+ * `applyIdleTimeout`), or undefined when the save was not of Session Limits. `stored` is the row
+ * the server answered with, so the value is what it stored, not what was typed.
+ */
+export function idleTimeoutToApply(card: SecurityPolicyCard, stored: Row | null | undefined): unknown {
+    return card === 'sessionLimits' ? stored?.sessionIdleTimeoutMinutes : undefined;
+}
+
 /** The body of a card's Save: that card's fields as they stand, and nothing else. */
 export function securityPolicyBody(card: SecurityPolicyCard, policy: Row): Row {
     const body: Row = {};

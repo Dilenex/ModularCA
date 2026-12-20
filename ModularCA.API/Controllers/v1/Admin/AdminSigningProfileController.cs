@@ -39,7 +39,7 @@ public class AdminSigningProfileController(
 
     /// <summary>
     /// Whether a signing profile issuing from CA certificate <paramref name="issuerId"/> is inside
-    /// the caller's <see cref="SpaceFence"/> for <paramref name="capability"/>: one with no issuer
+    /// the caller's space fence for <paramref name="capability"/>: one with no issuer
     /// is unbound and is; otherwise the issuing CA's scope decides, and a profile whose CA is gone
     /// or deleted is not.
     /// </summary>
@@ -88,7 +88,7 @@ public class AdminSigningProfileController(
     /// Null when every certificate profile in <paramref name="certProfileIds"/> may be linked to a
     /// signing profile issuing from CA certificate <paramref name="issuerId"/>; otherwise 400 (404
     /// when the issuer is no registered CA). Each profile must exist and be inside the caller's
-    /// cert.view <see cref="SpaceFence"/> (<see cref="SpaceFence.AllowsProfile"/>), except one
+    /// cert.view space fence, except one
     /// already in <paramref name="alreadyLinked"/>, and <see cref="ModularCA.Core.Authorization.CertProfileScope"/> must admit it
     /// for the issuing CA, as issuance will: an instance-wide profile (no space, no CA) fits every
     /// CA, a space profile only that space's CAs, a CA-bound one only its CA. An unbound signing
@@ -152,22 +152,36 @@ public class AdminSigningProfileController(
         CertificatePolicyRules.Error(r.PolicyOids, r.PolicyQualifiersJson);
 
     /// <summary>
-    /// Returns the signing profiles inside the caller's <see cref="SpaceFence"/> (see
-    /// <see cref="InFenceAsync"/>), including their allowed cert profile IDs and inheritance
-    /// configuration. A caller who is not a system admin also sees only profiles they have a
-    /// profile.* capability grant for.
-    /// <para>
-    /// The console's scope narrows what the fence admits, and never widens it, by the rule the
-    /// console's Signing Profiles list applies (<see cref="InScopeViewAsync"/>): a
-    /// <paramref name="caId"/> view keeps the profiles issued by that CA and the ones with no
-    /// issuer yet, and a <paramref name="spaceId"/> view keeps the profiles issued by a CA of
-    /// that space and the ones with no issuer. A profile issued by an instance CA, by a CA of
-    /// another space or by a CA that is gone is outside every space view. With both, a profile
-    /// must be in both views. Without either, every profile the fence admits is listed.
-    /// </para>
+    /// Lists the signing profiles the caller may see.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A profile with no issuing CA (unbound) applies instance-wide and is listed for everyone who
+    /// may read profiles. A profile bound to a CA is listed when the CA is in a space where the
+    /// caller holds <c>cert.view</c>, or the caller holds it instance-wide; a profile whose CA is
+    /// gone or deleted is listed only for an instance-wide caller. A caller who is not a system
+    /// administrator sees, besides, only the profiles a <c>profile.*</c> grant names, unless a
+    /// grant covers every signing profile.
+    /// </para>
+    /// <para>
+    /// The console's CA or space view narrows this and never widens it: a <c>caId</c> view keeps the
+    /// profiles issued by that CA, a <c>spaceId</c> view those issued by a CA now in that space, and
+    /// either view keeps the unbound ones. A profile issued by an instance CA, by a CA of another space, or
+    /// by a CA that is gone is outside every space view. With both, a profile must be in both.
+    /// </para>
+    /// <para>
+    /// Each item carries <c>id</c>, <c>name</c>, <c>description</c>, <c>allowedAlgorithms</c> and
+    /// <c>allowedEKUs</c> (JSON arrays as text), <c>extendedKeyUsageCritical</c>,
+    /// <c>policyOids</c>, <c>policyQualifiersJson</c>, <c>inhibitAnyPolicy</c>,
+    /// <c>maxPathLength</c>, the name constraints, <c>isDefault</c>, <c>issuerId</c> (the issuing
+    /// CA's certificate) with <c>caId</c>, <c>caName</c>, <c>caSpaceId</c> and
+    /// <c>caIsDefault</c>, <c>allowedCertProfileIds</c>, <c>inheritsFromId</c>,
+    /// <c>inheritanceEnabled</c>, and <c>inUse</c>, true when anything still uses the profile (the
+    /// usage read says what).
+    /// </para>
+    /// </remarks>
     /// <param name="caId">Optional CA view: the profiles issued by this CA, and the ones with no issuer.</param>
-    /// <param name="spaceId">Optional space view: the profiles issued by a CA of this space, and the ones with no issuer. The pre-0.4.0 <c>tenantId</c> is refused (400).</param>
+    /// <param name="spaceId">Optional space view: the profiles issued by a CA of this space, and the ones with no issuer. A <c>tenantId</c> parameter is refused (400).</param>
     [HttpGet]
     [Authorize(Policy = "CaAuditor")]
     [RefuseQueryKey("tenantId", "spaceId")]
@@ -235,13 +249,38 @@ public class AdminSigningProfileController(
     }
 
     /// <summary>
-    /// Creates a new signing profile with optional allowed cert profile links
-    /// and inheritance configuration. The issuer's CA must be inside the caller's fence and the
-    /// caller must hold ca.manage on it (<see cref="AuthorizeIssuerAsync"/>). Invalid name
-    /// constraints (<see cref="NameConstraintsError"/>) and certificate policies
-    /// (<see cref="CertificatePoliciesError"/>) are refused with 400, as are allowed cert profiles
-    /// the caller cannot see or the issuing CA could not issue under (<see cref="CertProfileLinksErrorAsync"/>).
+    /// Creates a signing profile, with its allowed certificate profiles and inheritance.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Needs <c>ca.manage</c> on the issuing CA, named by <c>issuerId</c> (the CA's certificate),
+    /// and a step-up token for <c>create-signing-profile</c> in the <c>X-MFA-Token</c> header. A
+    /// profile with no <c>issuerId</c> is unbound and applies instance-wide, so it needs
+    /// <c>ca.manage</c> at system scope (403 otherwise). 403 too when <c>issuerId</c> names no CA
+    /// or a CA the caller holds no <c>ca.manage</c> on.
+    /// </para>
+    /// <para>
+    /// The body takes <c>name</c>, <c>description</c>, <c>issuerId</c>, <c>isDefault</c>,
+    /// <c>allowedAlgorithms</c> and <c>allowedEKUs</c> (JSON arrays as text, for example
+    /// <c>["RSA","ECDSA"]</c> and a list of EKU OIDs), <c>extendedKeyUsageCritical</c>,
+    /// <c>maxPathLength</c>, <c>nameConstraintsPermitted</c> and <c>nameConstraintsExcluded</c>
+    /// (JSON arrays of <c>TYPE:value</c> entries, TYPE one of DNS, IP, EMAIL, URI or DN),
+    /// <c>policyOids</c> (a JSON array of distinct dotted OIDs), <c>policyQualifiersJson</c> (a JSON
+    /// object keyed by those OIDs, with <c>cpsUri</c>, <c>userNotice</c> and <c>critical</c>),
+    /// <c>inhibitAnyPolicy</c>, <c>allowedCertProfileIds</c>, <c>inheritsFromId</c> and
+    /// <c>inheritanceEnabled</c>.
+    /// </para>
+    /// <para>
+    /// 400 for a name constraint or certificate policy the certificate builder could not encode,
+    /// and for an allowed certificate profile that does not exist or lies outside the spaces where
+    /// the caller holds <c>cert.view</c>. 400 with <c>MCA-CFG-019</c> for a certificate profile the
+    /// issuing CA may not issue under: a profile of the CA's own space, one bound to the CA, or an
+    /// instance-wide one fits, and an unbound signing profile takes only instance-wide ones. 400
+    /// with <c>MCA-POL-006</c> when the CA's scope is in PQC Only mode and the algorithms are
+    /// classical or none are listed. Answers 201 with the profile, as the list shows it. The creation is
+    /// written to the audit log. Refused with 503 unless the instance is in full mode.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
     [Authorize]
@@ -268,17 +307,30 @@ public class AdminSigningProfileController(
     }
 
     /// <summary>
-    /// Updates an existing signing profile and replaces its allowed cert profile links
-    /// and inheritance configuration. A profile outside the caller's fence is not found, and a new
-    /// issuer, or none (unbinding, which needs system scope), is checked by
-    /// <see cref="AuthorizeIssuerAsync"/>, since the policy checked only the current one. Invalid
-    /// name constraints (<see cref="NameConstraintsError"/>) and certificate policies
-    /// (<see cref="CertificatePoliciesError"/>) are refused with 400, as are allowed cert profiles
-    /// the resulting issuer could not issue under, or newly linked ones the caller cannot see
-    /// (<see cref="CertProfileLinksErrorAsync"/>). An unbound profile needs ca.manage at system scope
-    /// (403, <see cref="UnboundRefusalAsync"/>).
-    /// Requires step-up MFA verification via the X-MFA-Token header.
+    /// Updates a signing profile and replaces its allowed certificate profiles.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The body is the one the create call takes, and every field is replaced, the list of allowed
+    /// certificate profiles included. Needs <c>ca.manage</c> on the profile's issuing CA and a
+    /// step-up token for <c>update-signing-profile</c>, issued for this profile, in the
+    /// <c>X-MFA-Token</c> header. An unbound profile applies instance-wide and is changed only by
+    /// a holder of <c>ca.manage</c> at system scope, as creating one needs (403 otherwise). A new <c>issuerId</c> is checked too: 404 for an
+    /// issuer that names no CA or a CA outside the caller's <c>ca.manage</c> spaces, 403 without
+    /// <c>ca.manage</c> on it, and 403 below system scope for removing the issuer, which makes the
+    /// profile unbound.
+    /// </para>
+    /// <para>
+    /// 404 for a profile that does not exist or whose CA is outside the spaces where the caller
+    /// holds <c>ca.manage</c>. 400 for name constraints or certificate policies the certificate
+    /// builder could not encode, and for a newly listed certificate profile that does not exist or
+    /// that the caller cannot see; 400 with <c>MCA-CFG-019</c> for a listed certificate profile the
+    /// resulting issuing CA may not issue under, one already linked included. 400 with
+    /// <c>MCA-POL-006</c> when the CA's scope is in PQC Only mode and the update adds a classical
+    /// algorithm, or moves a profile that lists one to such a CA. Answers 204. The change is written to the audit log and raises a security alert.
+    /// Refused with 503 unless the instance is in full mode.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id}")]
     [Authorize(Policy = "CaAdmin")]
@@ -314,13 +366,26 @@ public class AdminSigningProfileController(
     }
 
     /// <summary>
-    /// Deletes a signing profile and its associated cert profile links. A profile outside the
-    /// caller's ca.manage <see cref="SpaceFence"/> is not found (404), as on update, and an unbound
-    /// one needs ca.manage at system scope (403, <see cref="UnboundRefusalAsync"/>). A profile
-    /// anything still uses, or one with history, is refused (409, <c>MCA-RES-020</c>) naming the
-    /// users the caller may see and counting the others (<see cref="ProfileUsage"/>).
-    /// Requires step-up MFA verification via the X-MFA-Token header.
+    /// Deletes a signing profile that nothing uses and that has no history.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Needs <c>ca.manage</c> on the profile's issuing CA and a step-up token for
+    /// <c>delete-signing-profile</c>, issued for this profile, in the <c>X-MFA-Token</c> header.
+    /// An unbound profile applies instance-wide and is deleted only by a holder of <c>ca.manage</c>
+    /// at system scope (403 otherwise). 404 for a profile that does not exist or whose CA is outside the spaces where the caller
+    /// holds <c>ca.manage</c>.
+    /// </para>
+    /// <para>
+    /// 409 with <c>MCA-RES-020</c> while anything uses the profile (the users the usage read lists:
+    /// a CA's protocols, certificate templates, profiles inheriting from it, a CA whose only
+    /// signing profile it is, usable enrollment credentials, open requests, bulk reissue runs) or
+    /// when past requests or issued certificates name it, which keeps those records true. The
+    /// message names up to five users the caller may see and counts the rest. Answers 204; the
+    /// profile's allowed certificate profile links go with it. The deletion is written to the
+    /// audit log and raises a security alert. Refused with 503 unless the instance is in full mode.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{id}")]
     [Authorize(Policy = "CaAdmin")]
@@ -345,10 +410,27 @@ public class AdminSigningProfileController(
     }
 
     /// <summary>
-    /// What uses the signing profile (<see cref="ProfileUsage"/>): its "Used by" list, and why it
-    /// cannot be deleted, if it cannot. Users in spaces outside the caller's cert.view
-    /// <see cref="SpaceFence"/> are counted, not named. A profile outside the fence is not found.
+    /// Returns what uses a signing profile, and why it cannot be deleted when it cannot.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The console's "Used by" list. The answer has <c>users</c>, each with <c>kind</c>
+    /// (<c>IssuingCa</c> for a CA whose only signing profile this is, <c>Protocol</c> for a CA's
+    /// protocol that issues under it, <c>Template</c>, <c>ChildSigningProfile</c> for a profile
+    /// inheriting from it), <c>id</c>, <c>name</c>, <c>detail</c> and <c>off</c> (a protocol
+    /// switched off for its CA or instance-wide, which still keeps the profile from deletion);
+    /// <c>hiddenUsers</c>, the users in spaces where the caller does not hold <c>cert.view</c>,
+    /// counted and not named; the counts <c>openRequests</c>, <c>enrollmentTokens</c> (usable
+    /// enrollment credentials), <c>bulkReissueRuns</c>, <c>pastRequests</c> and
+    /// <c>issuedCertificates</c>; and <c>deleteBlockedReason</c>, the sentence a delete would be
+    /// refused with, or null when it can be deleted. OCSP issues nothing under a profile and is
+    /// never a user.
+    /// </para>
+    /// <para>
+    /// 404 for a profile that does not exist or whose CA is outside the spaces where the caller
+    /// holds <c>cert.view</c>.
+    /// </para>
+    /// </remarks>
     /// <param name="id">The signing profile.</param>
     [HttpGet("{id}/usage")]
     [Authorize(Policy = "CaAuditor")]
@@ -374,7 +456,7 @@ public class AdminSigningProfileController(
 
     /// <summary>
     /// Retrieves a single signing profile by its GUID, including allowed cert profile IDs
-    /// and inheritance configuration. A profile outside the caller's <see cref="SpaceFence"/> is
+    /// and inheritance configuration. A profile outside the caller's space fence is
     /// not found.
     /// </summary>
     [HttpGet("{id}")]
@@ -388,12 +470,24 @@ public class AdminSigningProfileController(
     }
 
     /// <summary>
-    /// Replaces the set of allowed cert profile IDs for the specified signing profile. A profile
-    /// outside the caller's ca.manage <see cref="SpaceFence"/> is not found, and the links are
-    /// checked by <see cref="CertProfileLinksErrorAsync"/> as on create and update. An unbound profile
-    /// needs ca.manage at system scope (403, <see cref="UnboundRefusalAsync"/>).
-    /// Requires step-up MFA verification via the X-MFA-Token header.
+    /// Replaces the certificate profiles a signing profile may issue under.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The body is a JSON array of certificate profile ids; an empty array removes every link, and
+    /// repeated ids count once. Needs <c>ca.manage</c> on the profile's issuing CA and a step-up
+    /// token for <c>update-signing-profile</c>, issued for this profile, in the
+    /// <c>X-MFA-Token</c> header. An unbound profile applies instance-wide and is changed only by
+    /// a holder of <c>ca.manage</c> at system scope (403 otherwise).
+    /// </para>
+    /// <para>
+    /// 404 for a profile that does not exist or whose CA is outside the spaces where the caller
+    /// holds <c>ca.manage</c>. The links are checked as on create: 400 for a newly listed
+    /// certificate profile that does not exist or that the caller cannot see, and 400 with
+    /// <c>MCA-CFG-019</c> for one the issuing CA may not issue under. Answers 204. The change is
+    /// written to the audit log. Refused with 503 unless the instance is in full mode.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id}/allowed-cert-profiles")]
     [Authorize(Policy = "CaAdmin")]
@@ -422,7 +516,7 @@ public class AdminSigningProfileController(
 
     /// <summary>
     /// Returns the list of allowed cert profile IDs for the specified signing profile. A profile
-    /// outside the caller's <see cref="SpaceFence"/> is not found.
+    /// outside the caller's space fence is not found.
     /// </summary>
     [HttpGet("{id}/allowed-cert-profiles")]
     [Authorize(Policy = "CaAuditor")]

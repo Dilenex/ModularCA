@@ -24,8 +24,8 @@ namespace ModularCA.API.Controllers.v1.Auth;
 /// <remarks>
 /// Narrowing is free; broadening (taking a badge off, or switching to one that keeps a source
 /// the current one does not) requires step-up MFA, presented as <c>X-MFA-Token</c> for
-/// <see cref="StepUpOps.SwitchBadge"/>. Every switch is audited as
-/// <see cref="AuditActionType.BadgeSwitched"/> with both sides named.
+/// <c>switch-badge</c>. Every switch is audited as
+/// <c>BadgeSwitched</c> with both sides named.
 /// </remarks>
 [ApiController]
 [Route("api/v1/auth/badge")]
@@ -40,7 +40,23 @@ public class AccessBadgeSwitchController(
     IAuditService audit,
     ISecurityPolicyService securityPolicy) : ControllerBase
 {
-    /// <summary>Switches the session's badge. <c>BadgeId</c> null takes the worn badge off.</summary>
+    /// <summary>Puts a badge on the session, switches to another, or takes the worn one off, and returns a new access token.</summary>
+    /// <remarks>
+    /// <para>
+    /// Send the session's own <c>refreshToken</c> and the <c>badgeId</c> to wear, or a null
+    /// <c>badgeId</c> to take the worn badge off. The answer is a new <c>token</c>, its
+    /// <c>expiresAt</c> and the <c>badge</c> now worn; later refreshes keep the badge. Narrowing
+    /// what the session may do needs nothing more. Widening it (taking the badge off, or
+    /// switching to one that keeps something the current one does not) needs a step-up token
+    /// for <c>switch-badge</c> in the <c>X-MFA-Token</c> header, or the answer is 403 with
+    /// <c>requiresStepUp</c>.
+    /// </para>
+    /// <para>
+    /// 401 when the refresh token is not a live session of the caller's account; 404 when the
+    /// badge is not the caller's. The new access token ends no later than the session does.
+    /// Every switch is audited, naming both badges.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost]
     public async Task<IActionResult> Switch([FromBody] AccessBadgeSwitchRequest request)
@@ -85,7 +101,7 @@ public class AccessBadgeSwitchController(
             {
                 return StatusCode(403, new
                 {
-                    error = "Widening what this session may do needs MFA re-verification. Call /api/v1/auth/mfa/verify-stepup first.",
+                    error = "Widening what this session may do needs MFA re-verification. " + ModularCA.API.Filters.StepUpRefusal.Instruction,
                     requiresStepUp = true,
                     operation = StepUpOps.SwitchBadge,
                 });

@@ -120,6 +120,7 @@ public class CmpService : ICmpService, IEnrollmentProtocol
     private const int FailBadTime = 3;
     private const int FailBadDataFormat = 5;
     private const int FailBadPop = 9;
+    private const int FailBadCertTemplate = 19;
     private const int FailNotAuthorized = 23;
     private const int FailSystemUnavail = 24;
     private const int FailSystemFailure = 25;
@@ -287,14 +288,25 @@ public class CmpService : ICmpService, IEnrollmentProtocol
         Signature = 2,
     }
 
+    /// <summary>
+    /// Answers one DER CMP message for the CA <paramref name="caLabel"/> names. A CA out of service
+    /// (disabled, or in a disabled space) still answers a revocation request (rr) and a confirmation
+    /// (certConf) of a transaction already complete; every other request is refused there with a
+    /// signed error saying the CA is not issuing (<see cref="CaServiceRule"/>). Its answers carry in
+    /// <c>extraCerts</c> only the certificate that signs them, and its issuer for a dedicated CMP
+    /// signer, which RFC 4210 section 5.1.3.3 asks the sender to include; not the rest of the chain.
+    /// </summary>
     public async Task<byte[]> ProcessRequestAsync(byte[] derRequest, string? caLabel = null, string? sourceIp = null)
     {
-        var context = await _caResolver.ResolveAsync(caLabel, "CMP");
+        var context = await _caResolver.ResolveInAnyStateAsync(caLabel, "CMP");
+        var outOfService = context.Ca != null && await _caResolver.IsOutOfServiceAsync(context.Ca);
         var reqCtx = new CmpRequestContext { SourceIp = sourceIp, CaLabel = caLabel, Ca = context.Ca };
         var (caCert, caKey, signerIssuer) = await ResolveSignerForCaAsync(context)
             ?? throw new InvalidOperationException($"The signer does not hold the key of CA '{context.Ca?.Name}', so CMP cannot answer for it.");
         reqCtx.SignerIssuerCert = signerIssuer;
-        reqCtx.ChainCerts = await ChainAboveCaAsync(context.Ca);
+        // A CA out of service hands out no chain: its answers carry only the certificate that signs
+        // them (and its issuer, for a dedicated CMP signer), which the client needs to verify them.
+        reqCtx.ChainCerts = outOfService ? [] : await ChainAboveCaAsync(context.Ca);
 
         PkiMessage request;
         try
@@ -310,6 +322,13 @@ public class CmpService : ICmpService, IEnrollmentProtocol
         var header = request.Header;
         var body = request.Body;
         reqCtx.RequestType = BodyTypeName(body.Type);
+
+        // A CA out of service answers only revocation and the confirmation of a finished transaction.
+        if (outOfService && body.Type is not (TypeRr or TypeCertConf))
+        {
+            return await BuildErrorResponseAsync(caCert, caKey, header, reqCtx, StatusRejection, FailNotAuthorized,
+                CaServiceRule.NotIssuing);
+        }
 
         // MessageTime freshness window (±300s). Clients with clocks
         // drifting more than five minutes get FailBadTime so captured messages can't be
@@ -1152,6 +1171,12 @@ public class CmpService : ICmpService, IEnrollmentProtocol
         return null;
     }
 
+    /// <summary>
+    /// Answers an <c>ir</c>, <c>cr</c> or <c>kur</c>: each CertReqMsg's proof of possession is
+    /// checked and its request issued, and each is answered in one CertRepMessage. A request that
+    /// fails is answered rejection: <c>badCertTemplate</c> for a validity period this CA does not
+    /// issue, a scrubbed <c>systemFailure</c> with a log reference for anything else.
+    /// </summary>
     private async Task<byte[]> HandleCertRequestAsync(
         PkiBody body,
         PkiHeader requestHeader,
@@ -1202,6 +1227,19 @@ public class CmpService : ICmpService, IEnrollmentProtocol
 
                 var certResponse = await ProcessSingleCertRequestAsync(certReq, context, reqCtx, renewal);
                 responses.Add(certResponse);
+            }
+            catch (ModularCA.Shared.Errors.RequestValidationException ex)
+                when (ModularCA.Shared.Errors.ErrorCodes.IsValidityRefusal(ex.Code))
+            {
+                // The client's OptionalValidity, or the default for none, is one this CA does not
+                // issue: badCertTemplate names the field without naming the policy.
+                var correlationId = Guid.NewGuid().ToString("N")[..12];
+                _logger.LogWarning(ex, "CMP cert request refused for its validity [{CorrelationId}]", correlationId);
+                var failStatus = new PkiStatusInfo(
+                    StatusRejection,
+                    new PkiFreeText(new DerUtf8String($"The requested validity is outside what this CA issues (ref {correlationId})")),
+                    FailureInfo(FailBadCertTemplate));
+                responses.Add(new CertResponse(certReqId, failStatus));
             }
             catch (Exception ex)
             {
@@ -1259,14 +1297,17 @@ public class CmpService : ICmpService, IEnrollmentProtocol
     /// <para>
     /// A refusal is thrown rather than rendered here, because that is how this method has always
     /// refused: the caller catches it, logs it against a correlation reference and answers with a
-    /// scrubbed system-failure status. Rendering the middle's sentence instead would tell a remote
-    /// which policy it failed.
+    /// scrubbed system-failure status, or with <c>badCertTemplate</c> when the refusal is of the
+    /// validity period. Rendering the middle's sentence instead would tell a remote which policy it
+    /// failed.
     /// </para>
     /// <para>
     /// The pipeline audits what it issues, pends and refuses, but not a
     /// <see cref="EnrollmentOutcome.Failed"/> configuration fault; that row is written here, an
     /// <c>IRRejected</c> (or the <c>cr</c> or <c>kur</c> form) carrying the fault's sentence, so the failure reaches the CMP tab and not
     /// only the log.
+    /// A validity refusal issuance passes on is written the same way before it is thrown, and the
+    /// pipeline has closed its request row.
     /// </para>
     /// </remarks>
     /// <param name="certReq">The certification request carried by the CertReqMsg.</param>
@@ -1289,8 +1330,24 @@ public class CmpService : ICmpService, IEnrollmentProtocol
 
         // The audit writer is the one part of the submission that needs this instance, so it is
         // attached here rather than built with the rest.
-        var outcome = await _pipeline.SubmitAsync(
-            submission with { Audit = record => WriteCmpAuditAsync(record, reqCtx) });
+        EnrollmentOutcome outcome;
+        try
+        {
+            outcome = await _pipeline.SubmitAsync(
+                submission with { Audit = record => WriteCmpAuditAsync(record, reqCtx) });
+        }
+        catch (ModularCA.Shared.Errors.RequestValidationException ex)
+            when (ModularCA.Shared.Errors.ErrorCodes.IsValidityRefusal(ex.Code))
+        {
+            // The pipeline closed the request row and does not audit a refusal it passes on, so
+            // the rejection is written here; the caller answers it with badCertTemplate.
+            await WriteCmpAuditAsync(new EnrollmentAuditRecord(
+                Protocol, EnrollmentAuditEvent.Refused, EnrollmentRefusalReason.IssuanceRefusedByProfile, ex.Message,
+                submission.Request.Subject, null, submission.Request.KeyAlgorithm, submission.Request.KeySize,
+                context.Ca?.Label ?? reqCtx.CaLabel, context.Ca?.Id, context.Ca?.SpaceId,
+                reqCtx.SourceIp, null, submission.Correlation), reqCtx);
+            throw;
+        }
         switch (outcome)
         {
             case EnrollmentOutcome.Issued issued:
@@ -2190,6 +2247,7 @@ public class CmpService : ICmpService, IEnrollmentProtocol
         FailBadDataFormat => "badDataFormat",
         FailNotAuthorized => "notAuthorized",
         FailBadPop => "badPOP",
+        FailBadCertTemplate => "badCertTemplate",
         FailSystemFailure => "systemFailure",
         _ => $"failInfo {failInfo}",
     };

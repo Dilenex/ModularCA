@@ -172,7 +172,8 @@ public sealed class CrlScheduleRulesTests
         var none = Assert.Single(rows, r => r.CaCertificateId == unscheduledCert.CertificateId);
         Assert.Null(none.ScheduleId);
         Assert.Null(none.CrlNumber);
-        Assert.False(Assert.Single(rows, r => r.CaId == crlOff.Id).CrlServed);
+        // A stale per-CA CRL row is read by nothing: the CA is listed like any other.
+        Assert.True(Assert.Single(rows, r => r.CaId == crlOff.Id).CaEnabled);
         Assert.False(Assert.Single(rows, r => r.CaId == disabled.Id).CaEnabled);
 
         var narrowed = await new CrlConfigurationService(db).GetCurrentAsync([published.Id]);

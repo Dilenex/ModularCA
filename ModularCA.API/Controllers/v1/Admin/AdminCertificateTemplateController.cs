@@ -39,7 +39,7 @@ public class AdminCertificateTemplateController(
     /// resolved CA and profile names; every template for a system operator.
     /// </summary>
     /// <param name="caId">Optional: only templates issued by this CA (the console's scope).</param>
-    /// <param name="spaceId">Optional: only templates issued by CAs of this space. The pre-0.4.0 <c>tenantId</c> is refused (400).</param>
+    /// <param name="spaceId">Optional: only templates issued by CAs of this space. A <c>tenantId</c> parameter is refused (400).</param>
     [HttpGet]
     [RefuseQueryKey("tenantId", "spaceId")]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.AnyCa)]
@@ -110,12 +110,31 @@ public class AdminCertificateTemplateController(
     }
 
     /// <summary>
-    /// Updates a certificate template. Needs <c>ca.manage</c> on the template's CA and, when the
-    /// request names another, on that CA too (403 otherwise). The template keeps its OID unless
-    /// the request names one; a change to what it issues raises its minor version
-    /// (<see cref="CertificateTemplateService.UpdateAsync"/>). Refused with 400 as on create.
-    /// Requires step-up MFA via the X-MFA-Token header.
+    /// Updates a certificate template.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The body is the one the create call takes, and every field is replaced. Needs
+    /// <c>ca.manage</c> on the template's CA and on the CA the request names (403 otherwise, and for
+    /// a template that does not exist), and a step-up token for <c>update-certificate-template</c>,
+    /// issued for this template, in the <c>X-MFA-Token</c> header.
+    /// </para>
+    /// <para>
+    /// The template keeps its OID unless the request names another, so Windows clients go on
+    /// seeing the same template. A change to its name, its CA, its profiles or
+    /// <c>msaeMachineType</c> raises the minor version, which clients pick up at their next policy refresh. The major
+    /// version, which makes every holder enroll again, rises only when the request raises it.
+    /// </para>
+    /// <para>
+    /// 400, with the error code in <c>code</c>, as on create: the CA, signing profile, certificate
+    /// profile or request profile does not fit (checked when the template is enabled or what it
+    /// issues from changes, so one that stopped fitting can still be switched off), the OID is not
+    /// one Windows can use, <c>offerToWindows</c> is false on an enabled template
+    /// (<c>MCA-CFG-038</c>), the name or OID is taken by another template (<c>MCA-RES-003</c>),
+    /// or the request lowers the major version. Answers 200 with the template. The change is
+    /// written to the audit log. Refused with 503 unless the instance is in full mode.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id}")]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.CertificateTemplate, "id")]

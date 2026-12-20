@@ -34,15 +34,17 @@ public class AcmeDirectoryController(IAcmeNonceService nonceService, SystemConfi
 
     /// <summary>
     /// Resolves a CA label, or the default CA when there is none, into a live, ACME-enabled CA
-    /// entity, as new-account resolves it (<see cref="CaResolverService.FindAddressedCaAsync"/>).
+    /// entity (<see cref="CaResolverService.FindAddressedCaInAnyStateAsync"/>): a CA out of service,
+    /// disabled or in a disabled space, keeps its directory and nonces, so its subscribers can still
+    /// revoke (<see cref="CaServiceRule"/>).
     /// Returns <c>null</c> when the CA doesn't exist or does not serve ACME
-    /// (<see cref="AcmeCaPolicy.RefusalAsync"/>: disabled, SSH, a reserved <c>system-</c> label,
+    /// (<see cref="AcmeCaPolicy.ServiceRefusalAsync"/>: deleted, SSH, a reserved <c>system-</c> label,
     /// or no enabled ACME protocol config), the same check new-account and new-order make.
     /// </summary>
     private async Task<CertificateAuthorityEntity?> ResolveAcmeCaAsync(string? label)
     {
-        var ca = await CaResolverService.FindAddressedCaAsync(_db, label);
-        if (ca == null || await AcmeCaPolicy.RefusalAsync(_db, ca) != null)
+        var ca = await CaResolverService.FindAddressedCaInAnyStateAsync(_db, label);
+        if (ca == null || await AcmeCaPolicy.ServiceRefusalAsync(_db, ca) != null)
             return null;
 
         return ca;
@@ -56,13 +58,37 @@ public class AcmeDirectoryController(IAcmeNonceService nonceService, SystemConfi
     });
 
     /// <summary>
-    /// ACME directory — returns all endpoint URLs per RFC 8555 §7.1.1.
-    /// Checks per-CA protocol config before serving the directory. Without a label it is the
-    /// default CA's, and the URLs name that CA, so a client keeps to it if the default changes.
-    /// <c>meta.externalAccountRequired</c> is true whenever new-account at this CA would refuse an
-    /// account without a binding (<see cref="AcmeCaPolicy.EabRequiredAsync"/>: the instance-wide
-    /// setting or the CA's own).
+    /// Returns a CA's ACME directory, the URLs of its ACME endpoints (RFC 8555 section 7.1.1).
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// No sign-in. The answer has <c>newNonce</c>, <c>newAccount</c>, <c>newOrder</c>,
+    /// <c>revokeCert</c> and <c>keyChange</c>, each an absolute URL on the instance's public HTTPS
+    /// name, and a <c>meta</c> object when there is something to announce:
+    /// <c>termsOfService</c> when the instance publishes a Terms of Service URL (ACME Policies),
+    /// and <c>externalAccountRequired</c> (true) when a new account at this CA must be registered
+    /// with an external account binding, because ACME Policies requires one at every CA or the
+    /// CA's own ACME configuration does. With neither, <c>meta</c> is left out.
+    /// </para>
+    /// <para>
+    /// With a CA label in the path the directory is that CA's. Without one it is the default
+    /// CA's, and its URLs name that CA by its label (<c>/acme/{caLabel}/...</c>; a CA without a
+    /// label stays on <c>/api/v1/acme/...</c>), so a client keeps to that CA if the default
+    /// changes.
+    /// </para>
+    /// <para>
+    /// 404 (<c>urn:ietf:params:acme:error:notFound</c>) when the CA does not exist or does not
+    /// serve ACME: it is an SSH CA, one of the system's own CAs (a label starting
+    /// <c>system-</c>), or ACME is not switched on in its protocol configuration. 503 while ACME is
+    /// switched off for the instance (its feature flag), and while the signer is locked or
+    /// unreachable. A disabled CA, or one in a disabled space, keeps its directory: "A disabled CA
+    /// stops issuing, but continues responding and revoking through the protocols it has enabled."
+    /// Its accounts can still revoke and read what they hold; new accounts, orders, finalization
+    /// and challenges are refused there with 403.
+    /// </para>
+    /// </remarks>
+    /// <param name="caLabel">The label of the CA whose directory is read; absent on <c>/api/v1/acme/directory</c>, which serves the default CA.</param>
+    /// <returns>The directory.</returns>
     [HttpGet("directory")]
     public async Task<IActionResult> GetDirectory(string? caLabel = null)
     {
@@ -94,10 +120,24 @@ public class AcmeDirectoryController(IAcmeNonceService nonceService, SystemConfi
     }
 
     /// <summary>
-    /// Returns a fresh replay nonce in the Replay-Nonce header.
-    /// Same CA-scope validation as <see cref="GetDirectory"/> so a client
-    /// cannot probe the nonce endpoint against a reserved or non-ACME CA.
+    /// Returns a fresh anti-replay nonce for the next signed ACME request (ACME newNonce, RFC 8555
+    /// section 7.2).
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// No sign-in. The nonce is in the <c>Replay-Nonce</c> header, with
+    /// <c>Cache-Control: no-store</c>; there is no body. <c>HEAD</c> answers 200 and <c>GET</c>
+    /// answers 204. Each nonce is accepted once, and only until it expires. Every signed ACME response carries a fresh one as
+    /// well, so a client needs this call only for its first request or after losing track.
+    /// </para>
+    /// <para>
+    /// The CA is checked as the directory checks it: 404
+    /// (<c>urn:ietf:params:acme:error:notFound</c>) for a CA that does not exist or does not serve
+    /// ACME. 503 while ACME is switched off for the instance, and while the signer is locked or
+    /// unreachable.
+    /// </para>
+    /// </remarks>
+    /// <param name="caLabel">The label of the CA addressed; absent on <c>/api/v1/acme/new-nonce</c>, which serves the default CA.</param>
     [HttpHead("new-nonce")]
     [HttpGet("new-nonce")]
     public async Task<IActionResult> NewNonce(string? caLabel = null)

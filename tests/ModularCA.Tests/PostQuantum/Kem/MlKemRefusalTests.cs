@@ -87,7 +87,7 @@ public sealed class MlKemRefusalTests
 
         Assert.Equal(ErrorCodes.CsrKeyCannotSign, refusal.Code);
         Assert.True(AcmeOrderService.RefusesTheCsr(refusal));
-        Assert.Equal(nameof(AcmeOrderStatus.Invalid), lane.W.Db.AcmeOrders.Single(o => o.Id == order.Id).Status);
+        Assert.Equal(nameof(AcmeOrderStatus.Ready), lane.W.Db.AcmeOrders.Single(o => o.Id == order.Id).Status);
         Assert.Equal(certificatesBefore, lane.W.Db.Certificates.Count());
     }
 
@@ -300,7 +300,7 @@ public sealed class MlKemRefusalTests
         var signing = w.Db.SigningProfiles.Single(p => p.IssuerId == ca.CertificateId);
         var csrs = new CsrService(w.Db, new HeldKeyService(w.Db, new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider(), new RecordingAuditService()));
 
-        var refusal = await Assert.ThrowsAsync<InvalidOperationException>(
+        var refusal = await Assert.ThrowsAnyAsync<InvalidOperationException>(
             () => csrs.GenerateInfrastructureCsrAsync("CN=KEM OCSP", Kem, 0, w.LeafProfileId, signing.Id));
         Assert.Contains("is not permitted", refusal.Message);
     }

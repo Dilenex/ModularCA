@@ -20,7 +20,7 @@ namespace ModularCA.API.Controllers.v1.Admin;
 /// Admin endpoints for managing SSH signing profiles, SSH certificate profiles, and SSH
 /// request profiles. Cross-space fence: every handler that resolves a
 /// profile by GUID first verifies the profile's owning CA is inside the caller's
-/// <see cref="SpaceFence"/>; otherwise the call collapses to 404 (no leak that
+/// space fence; otherwise the call collapses to 404 (no leak that
 /// the row exists) and a failure audit row is emitted so SIEM can alert on probing. Reads need
 /// <c>cert.revoke</c>, which signing an SSH key needs too; every change needs <c>ca.manage</c>.
 /// </summary>
@@ -53,7 +53,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
 
     /// <summary>
     /// Resolves the owning CA + space for an <paramref name="sshCaKeyId"/> and verifies
-    /// the caller's <see cref="SpaceFence"/> admits that space. Returns the
+    /// the caller's space fence admits that space. Returns the
     /// (CaId, SpaceId) tuple on success, or null when the SSH CA key is missing, the
     /// linked CA is missing/deleted, or the request is outside the fence. The 404-collapse
     /// policy is enforced at the call site to avoid disclosing
@@ -71,7 +71,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
 
     /// <summary>
     /// Resolves the owning CA + space for a <paramref name="caId"/> and verifies the
-    /// caller's <see cref="SpaceFence"/> admits that space. Used by SSH request
+    /// caller's space fence admits that space. Used by SSH request
     /// profile handlers, which carry a direct (optional) CA reference rather than going
     /// through an SSH CA key.
     /// </summary>
@@ -129,18 +129,26 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     // ── SSH Signing Profiles ───────────────────────────────────────────
 
     /// <summary>
-    /// Lists the SSH signing profiles whose bound SSH CA key resolves to a CA inside the
-    /// caller's <see cref="SpaceFence"/>; an instance-wide caller sees all, unbound ones
-    /// included, which are otherwise excluded so another space cannot later claim them.
-    /// <para>
-    /// The console's scope narrows what the fence admits, and never widens it
-    /// (<see cref="InScopeViewAsync"/>): a <paramref name="caId"/> view keeps the profiles whose
-    /// SSH CA key belongs to that CA and the profiles with no key; a <paramref name="spaceId"/>
-    /// view keeps only profiles whose key's CA is in that space, which for SSH is none.
-    /// </para>
+    /// Lists the SSH signing profiles the caller may see.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A caller who holds <c>cert.revoke</c> at system scope sees every profile, those bound to
+    /// no SSH CA key included. Anyone else sees the profiles bound to a key of an SSH CA they hold
+    /// <c>cert.revoke</c> on through the instance (SSH CAs belong to the instance, not to a
+    /// space), and none bound to no key, so that no space can claim one later. The console's view
+    /// narrows this and never widens it: a <c>caId</c> view keeps the profiles whose key belongs
+    /// to that CA and those with no key; a <c>spaceId</c> view keeps none.
+    /// </para>
+    /// <para>
+    /// Each profile has <c>id</c>, <c>name</c>, <c>description</c>, <c>sshCaKeyId</c>,
+    /// <c>maxValidityHours</c>, <c>allowUserCerts</c>, <c>allowHostCerts</c>,
+    /// <c>forceCommand</c>, <c>sourceAddressRestrictions</c> and <c>defaultExtensions</c> (each a
+    /// JSON array written as a string) and <c>createdAt</c>.
+    /// </para>
+    /// </remarks>
     /// <param name="caId">Optional CA view: the profiles of this CA's SSH keys, and the unbound ones.</param>
-    /// <param name="spaceId">Optional space view: the profiles of the SSH CAs of this space. The pre-0.4.0 <c>tenantId</c> is refused (400).</param>
+    /// <param name="spaceId">Optional space view: the profiles of the SSH CAs of this space. A <c>tenantId</c> parameter is refused (400).</param>
     [HttpGet("signing")]
     [Authorize(Policy = "CaOperator")]
     [RefuseQueryKey("tenantId", "spaceId")]
@@ -237,12 +245,29 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     }
 
     /// <summary>
-    /// Creates a new SSH signing profile. The target SSH CA key is fenced before
-    /// any row is written so a space-A operator cannot bind a new profile to a space-B
-    /// CA. Failure paths emit a failure audit row. Step-up MFA is required because creating
-    /// a signing profile binds it to an SSH CA key whose material can mint host/user certs.
-    /// SourceAddressRestrictions must be a JSON array of addresses or CIDR networks sshd accepts (400).
+    /// Creates an SSH signing profile bound to an SSH CA key.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Send <c>name</c>, <c>sshCaKeyId</c> and optionally <c>description</c>,
+    /// <c>maxValidityHours</c> (720 when left out), <c>allowUserCerts</c> (true),
+    /// <c>allowHostCerts</c> (false), <c>forceCommand</c>, <c>sourceAddressRestrictions</c> and
+    /// <c>defaultExtensions</c>. The last two are JSON arrays written as strings:
+    /// <c>sourceAddressRestrictions</c> holds IPv4 or IPv6 addresses or CIDR networks, with no
+    /// bits set after the prefix since OpenSSH refuses them (empty when left out), and
+    /// <c>defaultExtensions</c> the extensions a certificate gets when its request asks for none
+    /// (<c>["permit-pty"]</c> when left out). A profile's force command and source addresses are
+    /// written into every user certificate signed under it.
+    /// </para>
+    /// <para>
+    /// The answer is the new profile's <c>id</c>, <c>name</c> and <c>createdAt</c>; the creation
+    /// is audited. Needs <c>ca.manage</c> on the key's CA (403 without it, and for a key that does
+    /// not exist) and step-up for <c>create-ssh-profile</c>. 404 when the key's CA is outside the
+    /// caller's reach (audited as a refused access); 400 for source addresses that are not a JSON
+    /// array of valid entries. Refused with 503 unless the instance is in full mode.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The new profile.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("signing")]
     [Authorize]
@@ -290,14 +315,25 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     }
 
     /// <summary>
-    /// Updates an existing SSH signing profile. Fences both the existing
-    /// profile's bound SSH CA key AND any new <c>SshCaKeyId</c> in the request, so a
-    /// caller cannot move a profile out of their accessible spaces nor mutate a profile
-    /// they cannot read; a new key's CA also needs ca.manage and the profile's own scope
-    /// (<see cref="RefuseRebindAsync"/>). Failure paths emit a failure audit row. Step-up MFA is required
-    /// because mutations alter validity, extensions, or CA-key binding for SSH issuance.
-    /// SourceAddressRestrictions, when sent, must be a JSON array of addresses or CIDR networks sshd accepts (400).
+    /// Updates an SSH signing profile, or moves it to another SSH CA key.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Send only the fields to change, as for creating one; a field left out keeps its value.
+    /// <c>sourceAddressRestrictions</c>, when sent, must be a JSON array, written as a string, of
+    /// IPv4 or IPv6 addresses or CIDR networks with no bits set after the prefix (400 otherwise).
+    /// A changed <c>sshCaKeyId</c> moves the profile: the caller needs <c>ca.manage</c> on the new
+    /// key's CA (403), and that CA must be in the same scope as the profile's current one (400).
+    /// </para>
+    /// <para>
+    /// The answer is the profile's <c>id</c> and <c>name</c>; the change is audited. Needs step-up
+    /// for <c>update-ssh-profile</c> on this profile. 404 when the profile does not exist, is
+    /// bound to no key, or its key or the new key is outside the caller's reach (the refusal is
+    /// audited). Refused with 503 unless the instance is in full mode.
+    /// </para>
+    /// </remarks>
+    /// <param name="id">The profile.</param>
+    /// <param name="request">The fields to change.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("signing/{id:guid}")]
     [Authorize(Policy = "CaAdmin")]
@@ -359,13 +395,17 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     }
 
     /// <summary>
-    /// Deletes an SSH signing profile by its identifier. Fences the profile's
-    /// bound SSH CA key so a space-A operator cannot delete space-B's profile.
-    /// Failure paths emit a failure audit row. Step-up MFA is required because deletion
-    /// permanently removes issuance constraints tied to a live SSH CA key. A profile an SSH
-    /// request profile still names is refused (409, <c>MCA-RES-020</c>,
-    /// <see cref="ProfileUsage"/>).
+    /// Deletes an SSH signing profile that no SSH request profile names.
     /// </summary>
+    /// <remarks>
+    /// Needs step-up for <c>delete-ssh-profile</c> on this profile. The deletion is audited. 409
+    /// <c>MCA-RES-020</c> while an SSH request profile lists it among its allowed signing
+    /// profiles, naming them (those the caller may not see are counted, not named; see
+    /// <c>usage</c>); 404 when the profile does not exist, is bound to no key, or its key is
+    /// outside the caller's reach (the refusal is audited). Refused with 503 unless the instance
+    /// is in full mode.
+    /// </remarks>
+    /// <param name="id">The profile.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("signing/{id:guid}")]
     [Authorize(Policy = "CaAdmin")]
@@ -405,20 +445,24 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     // ── SSH Cert Profiles ──────────────────────────────────────────────
 
     /// <summary>
-    /// Lists all SSH certificate profiles. <see cref="SshCertProfileEntity"/>
-    /// has no direct CA/space linkage in the current schema (it is a global catalog of
-    /// principal/extension constraints), so list output is identical for all callers; the
-    /// create/update/delete handlers are restricted to system admins so a
-    /// space operator cannot mutate this shared catalog out from under another space.
-    /// Each profile carries its <c>certificateType</c>: <c>user</c>, <c>host</c>, or null for either.
-    /// <para>
-    /// The console's scope (<see cref="InScopeViewAsync"/>): an SSH cert profile names no CA, so a
-    /// <paramref name="caId"/> view keeps every one, and a <paramref name="spaceId"/> view none,
-    /// since the catalog belongs to the instance and a space holds no SSH.
-    /// </para>
+    /// Lists the SSH certificate profiles.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// SSH certificate profiles are one catalog for the whole instance and name no CA, so every
+    /// caller sees the same list; only a system administrator changes it. A <c>caId</c> view keeps
+    /// every profile; a <c>spaceId</c> view keeps none, since a space holds no SSH CA.
+    /// </para>
+    /// <para>
+    /// Each profile has <c>id</c>, <c>name</c>, <c>description</c>,
+    /// <c>allowedPrincipalPatterns</c>, <c>allowedExtensions</c> and <c>requiredExtensions</c>
+    /// (each a JSON array written as a string), <c>maxPrincipals</c>, <c>maxValidityHours</c>,
+    /// <c>certificateType</c> (<c>user</c>, <c>host</c>, or null when it serves either) and
+    /// <c>createdAt</c>.
+    /// </para>
+    /// </remarks>
     /// <param name="caId">Optional CA view: every profile, as none names a CA.</param>
-    /// <param name="spaceId">Optional space view: none. The pre-0.4.0 <c>tenantId</c> is refused (400).</param>
+    /// <param name="spaceId">Optional space view: none. A <c>tenantId</c> parameter is refused (400).</param>
     [HttpGet("cert")]
     [Authorize(Policy = "CaOperator")]
     [RefuseQueryKey("tenantId", "spaceId")]
@@ -463,15 +507,30 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     }
 
     /// <summary>
-    /// Creates a new SSH certificate profile. Because
-    /// <see cref="SshCertProfileEntity"/> has no per-space FK, creation is restricted to
-    /// system admins so a space operator cannot inject globally-visible profiles.
-    /// Non-admin callers receive 404 and a failure audit row is emitted. Step-up MFA is
-    /// required because cert profiles constrain SSH issuance globally across spaces.
-    /// AllowedPrincipalPatterns must be a JSON array of .NET regexes that compile (400).
-    /// <c>certificateType</c> is <c>user</c>, <c>host</c> or <c>either</c>; omitted, either.
-    /// Anything else is 400.
+    /// Creates an SSH certificate profile in the instance-wide catalog.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Send <c>name</c> and optionally <c>description</c>, <c>allowedPrincipalPatterns</c>
+    /// (regular expressions, .NET syntax, a principal must match one of; empty when left out, which
+    /// allows any), <c>maxPrincipals</c> (10), <c>allowedExtensions</c> (<c>permit-pty</c>,
+    /// <c>permit-port-forwarding</c>, <c>permit-agent-forwarding</c>,
+    /// <c>permit-X11-forwarding</c> and <c>permit-user-rc</c> when left out; an empty list allows
+    /// any), <c>requiredExtensions</c> (added to every user certificate; empty),
+    /// <c>maxValidityHours</c> (720) and <c>certificateType</c>: <c>user</c>, <c>host</c> or
+    /// <c>either</c> (the default). The patterns and extension lists are JSON arrays written as
+    /// strings.
+    /// </para>
+    /// <para>
+    /// The answer is the new profile's <c>id</c>, <c>name</c> and <c>createdAt</c>; the creation
+    /// is audited. Only a system administrator may create one: anyone else gets 404, and the
+    /// attempt is audited. Needs <c>ca.manage</c> on some CA and step-up for
+    /// <c>create-ssh-profile</c>. 400 for a pattern list that is not a JSON array of expressions
+    /// that compile, or another <c>certificateType</c>. Refused with 503 unless the instance is in
+    /// full mode.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The new profile.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("cert")]
     [Authorize]
@@ -517,14 +576,25 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     }
 
     /// <summary>
-    /// Updates an existing SSH certificate profile. SSH cert profiles are
-    /// system-wide (no space FK), so mutation is restricted to system admins. Non-admin
-    /// callers receive 404 and a failure audit row is emitted. Step-up MFA is required
-    /// because changes affect issuance constraints applied to every space.
-    /// AllowedPrincipalPatterns, when sent, must be a JSON array of .NET regexes that compile (400).
-    /// <c>certificateType</c>, when sent, is <c>user</c>, <c>host</c> or <c>either</c>, which
-    /// clears the type; anything else is 400.
+    /// Updates an SSH certificate profile.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Send only the fields to change, as for creating one; a field left out keeps its value.
+    /// <c>allowedPrincipalPatterns</c>, when sent, must be a JSON array, written as a string, of
+    /// .NET regular expressions that compile (400 otherwise). <c>certificateType</c>, when sent,
+    /// is <c>user</c>, <c>host</c>, or <c>either</c> to serve both; anything else is 400.
+    /// </para>
+    /// <para>
+    /// The answer is the profile's <c>id</c> and <c>name</c>; the change is audited and applies to
+    /// every certificate signed under the profile from then on. Only a system administrator may
+    /// change one: anyone else gets 404, and the attempt is audited. Needs step-up for
+    /// <c>update-ssh-profile</c> on this profile. 404 also when the profile does not exist.
+    /// Refused with 503 unless the instance is in full mode.
+    /// </para>
+    /// </remarks>
+    /// <param name="id">The profile.</param>
+    /// <param name="request">The fields to change.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("cert/{id:guid}")]
     [Authorize]
@@ -568,13 +638,17 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     }
 
     /// <summary>
-    /// Deletes an SSH certificate profile by its identifier. SSH cert profiles
-    /// are system-wide (no space FK), so deletion is restricted to system admins.
-    /// Non-admin callers receive 404 and a failure audit row is emitted. Step-up MFA is
-    /// required because deletion strips SSH issuance constraints spaces may depend on. A profile
-    /// an SSH request profile still names is refused (409, <c>MCA-RES-020</c>,
-    /// <see cref="ProfileUsage"/>).
+    /// Deletes an SSH certificate profile that no SSH request profile names.
     /// </summary>
+    /// <remarks>
+    /// Only a system administrator may delete one: anyone else gets 404, and the attempt is
+    /// audited. Needs step-up for <c>delete-ssh-profile</c> on this profile. The deletion is
+    /// audited. 409 <c>MCA-RES-020</c> while an SSH request profile lists it among its allowed
+    /// certificate profiles, naming them (those the caller may not see are counted, not named;
+    /// see <c>usage</c>); 404 when the profile does not exist. Refused with 503 unless the
+    /// instance is in full mode.
+    /// </remarks>
+    /// <param name="id">The profile.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("cert/{id:guid}")]
     [Authorize]
@@ -610,19 +684,26 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     // ── SSH Request Profiles ───────────────────────────────────────────
 
     /// <summary>
-    /// Lists the SSH request profiles whose <c>CertificateAuthorityId</c> resolves to a CA
-    /// inside the caller's <see cref="SpaceFence"/>; profiles with a null CA scope are
-    /// surfaced only to an instance-wide caller, who sees all. Each profile carries its
-    /// <c>certificateType</c>: <c>user</c>, <c>host</c>, or null for either.
-    /// <para>
-    /// The console's scope narrows what the fence admits, and never widens it
-    /// (<see cref="InScopeViewAsync"/>): a <paramref name="caId"/> view keeps the profiles bound
-    /// to that CA and the unbound ones; a <paramref name="spaceId"/> view keeps only profiles
-    /// bound to a CA of that space, which for SSH is none.
-    /// </para>
+    /// Lists the SSH request profiles the caller may see.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A caller who holds <c>cert.revoke</c> at system scope sees every profile, those bound to
+    /// no CA included. Anyone else sees the profiles bound to a CA they hold <c>cert.revoke</c>
+    /// on, and none bound to no CA. The console's view narrows this and never widens it: a
+    /// <c>caId</c> view keeps the profiles bound to that CA and those bound to none; a
+    /// <c>spaceId</c> view keeps none, since a space holds no SSH CA.
+    /// </para>
+    /// <para>
+    /// Each profile has <c>id</c>, <c>name</c>, <c>description</c>,
+    /// <c>allowedSshSigningProfileIds</c> and <c>allowedSshCertProfileIds</c> (each a JSON array
+    /// of ids written as a string; empty allows any), <c>requireApproval</c>,
+    /// <c>maxValidityHours</c>, <c>certificateAuthorityId</c>, <c>certificateType</c>
+    /// (<c>user</c>, <c>host</c>, or null when it serves either) and <c>createdAt</c>.
+    /// </para>
+    /// </remarks>
     /// <param name="caId">Optional CA view: the profiles bound to this CA, and the unbound ones.</param>
-    /// <param name="spaceId">Optional space view: the profiles bound to an SSH CA of this space. The pre-0.4.0 <c>tenantId</c> is refused (400).</param>
+    /// <param name="spaceId">Optional space view: the profiles bound to an SSH CA of this space. A <c>tenantId</c> parameter is refused (400).</param>
     [HttpGet("request")]
     [Authorize(Policy = "CaOperator")]
     [RefuseQueryKey("tenantId", "spaceId")]
@@ -697,13 +778,18 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     }
 
     /// <summary>
-    /// Creates a new SSH request profile. The target CA (when supplied) is
-    /// fenced before any row is written; null-CA (system-wide) rows may only be created
-    /// by system admins. Failure paths emit a failure audit row. Step-up MFA is required
-    /// because request profiles gate which signing/cert profiles a space can invoke.
-    /// <c>certificateType</c> is <c>user</c>, <c>host</c> or <c>either</c>; omitted, either.
-    /// Anything else is 400.
+    /// Creates a new SSH request profile.
     /// </summary>
+    /// <remarks>
+    /// Needs <c>ca.manage</c> on the CA named by <c>certificateAuthorityId</c>, or at system scope
+    /// for a profile bound to no CA, which applies to every SSH CA, and step-up for
+    /// <c>create-ssh-profile</c>: 403 without the capability, and for a CA that does not exist.
+    /// 404 when the CA is outside the caller's reach, which is audited as a refused access. <c>certificateType</c> is <c>user</c>, <c>host</c> or
+    /// <c>either</c>; omitted, either. Anything else is 400. The answer is the new profile's
+    /// <c>id</c>, <c>name</c> and <c>createdAt</c>; the creation is audited. Refused with 503
+    /// unless the instance is in full mode.
+    /// </remarks>
+    /// <param name="request">The new profile.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("request")]
     [Authorize]
@@ -727,7 +813,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
                 return NotFound();
             }
         }
-        else if (!IsSystemAdmin)
+        else if (!Fence.InstanceWide)
         {
             await EmitFenceDeniedAsync("SshRequestProfile", null, "CreateRequestProfile.NullCa",
                 new { request.Name });
@@ -760,15 +846,30 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     }
 
     /// <summary>
-    /// Updates an existing SSH request profile. The existing CA scope is fenced
-    /// before any mutation; if the request rebinds to a new CA, the new target is also
-    /// fenced, and needs ca.manage and the profile's own scope (<see cref="RefuseRebindAsync"/>).
-    /// Moving a profile to/from null-CA scope requires system admin. Failure paths
-    /// emit a failure audit row. Step-up MFA is required because changes alter which SSH
-    /// signing/cert bundles a space can invoke during enrollment.
-    /// <c>certificateType</c>, when sent, is <c>user</c>, <c>host</c> or <c>either</c>, which
-    /// clears the type; anything else is 400.
+    /// Updates an SSH request profile, or binds it to another CA.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Send only the fields to change: <c>name</c>, <c>description</c>,
+    /// <c>allowedSshSigningProfileIds</c> and <c>allowedSshCertProfileIds</c> (JSON arrays of
+    /// ids written as strings), <c>requireApproval</c>, <c>maxValidityHours</c>,
+    /// <c>certificateAuthorityId</c> and <c>certificateType</c> (<c>user</c>, <c>host</c>, or
+    /// <c>either</c> to serve both; anything else is 400). A field left out keeps its value; a
+    /// profile cannot be unbound from its CA here. A changed <c>certificateAuthorityId</c> moves
+    /// the profile: the caller needs <c>ca.manage</c> on the new CA (403), and it must be in the
+    /// same scope as the profile's current CA (400; a profile bound to no CA can be bound only to
+    /// a CA of no space).
+    /// </para>
+    /// <para>
+    /// The answer is the profile's <c>id</c> and <c>name</c>; the change is audited. Needs
+    /// step-up for <c>update-ssh-profile</c> on this profile. 404 when the profile does not exist,
+    /// is bound to a CA outside the caller's reach, is bound to no CA and the caller lacks
+    /// <c>ca.manage</c> at system scope, or the new CA is outside the caller's reach (the
+    /// refusal is audited). Refused with 503 unless the instance is in full mode.
+    /// </para>
+    /// </remarks>
+    /// <param name="id">The profile.</param>
+    /// <param name="request">The fields to change.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("request/{id:guid}")]
     [Authorize(Policy = "CaAdmin")]
@@ -830,12 +931,16 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     }
 
     /// <summary>
-    /// Deletes an SSH request profile by its identifier. Fences the profile's
-    /// CA scope; null-scope profiles may only be deleted by system admins. Failure paths
-    /// emit a failure audit row. Step-up MFA is required because deletion withdraws the
-    /// allow-list of SSH signing/cert bundles available to a space. Goes through
-    /// <see cref="ProfileUsage"/> like the other kinds; nothing names an SSH request profile today.
+    /// Deletes an SSH request profile.
     /// </summary>
+    /// <remarks>
+    /// Nothing else names an SSH request profile, so nothing keeps one from deletion. Needs
+    /// step-up for <c>delete-ssh-profile</c> on this profile. The deletion is audited. 404 when
+    /// the profile does not exist, is bound to a CA outside the caller's reach, or is bound to no
+    /// CA and the caller lacks <c>ca.manage</c> at system scope (the refusal is audited).
+    /// Refused with 503 unless the instance is in full mode.
+    /// </remarks>
+    /// <param name="id">The profile.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("request/{id:guid}")]
     [Authorize(Policy = "CaAdmin")]
@@ -876,11 +981,23 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     // ── What uses a profile ────────────────────────────────────────────
 
     /// <summary>
-    /// What uses an SSH signing, certificate or request profile (<see cref="ProfileUsage"/>):
-    /// its "Used by" list, and why it cannot be deleted, if it cannot. A profile the caller could
-    /// not read is not found, as on its own read endpoint; users outside the caller's fence are
-    /// counted, not named.
+    /// Returns what uses an SSH signing, certificate or request profile and whether it can be deleted.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The answer is the console's "Used by" list: <c>users</c>, the SSH request profiles that
+    /// list it among their allowed profiles (each with <c>kind</c> set to <c>SshRequestProfile</c>,
+    /// <c>id</c>, <c>name</c> and <c>detail</c> set to <c>allowed</c>), <c>hiddenUsers</c>, the number of
+    /// such profiles the caller may not see, and <c>deleteBlockedReason</c>, the sentence that
+    /// says why the profile cannot be deleted, null when it can. An SSH request profile has no
+    /// users. The other counts the answer carries (requests, tokens, reissue runs, issued
+    /// certificates) are 0 for an SSH profile: SSH certificates do not record their profiles.
+    /// </para>
+    /// <para>
+    /// 404 for another <c>kind</c>, and for a profile that does not exist or that the caller could
+    /// not read on its own read route.
+    /// </para>
+    /// </remarks>
     /// <param name="kind"><c>signing</c>, <c>cert</c> or <c>request</c>.</param>
     /// <param name="id">The profile.</param>
     [HttpGet("{kind}/{id:guid}/usage")]
@@ -927,7 +1044,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     /// Returns true when an SSH request profile with the supplied (optional) CA scope is
     /// accessible to the current caller: an instance-wide fence always passes; null-CA
     /// profiles are system-wide and need it; otherwise the CA's space must be inside the
-    /// caller's <see cref="SpaceFence"/>.
+    /// caller's space fence.
     /// </summary>
     private async Task<bool> IsRequestProfileAccessibleAsync(Guid? certificateAuthorityId)
     {
@@ -938,7 +1055,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
 
     /// <summary>
     /// Emits a failure audit row when a space-fence rejection occurs so SIEM can alert
-    /// on probing attempts. Uses <see cref="AuditActionType.SystemAdminElevatedAccess"/>
+    /// on probing attempts. Uses <c>SystemAdminElevatedAccess</c>
     /// as the action type (the closest existing constant for cross-space probing).
     /// </summary>
     private Task EmitFenceDeniedAsync(string targetEntityType, Guid? targetEntityId, string operation, object? extra = null)

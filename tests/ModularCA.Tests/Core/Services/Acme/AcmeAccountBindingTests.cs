@@ -79,7 +79,7 @@ public class AcmeAccountBindingTests
         config.Https.PublicDomain = "ca.example";
         var type = ApiAssembly.TypeNamed("ModularCA.API.Filters.AcmeJwsActionFilter");
         var filter = (IAsyncActionFilter)Activator.CreateInstance(type,
-            new FixedJws(accountId), new Nonces(), new AcmeAccountService(db), new CaResolverService(db), config, newAccount, false)!;
+            new FixedJws(accountId), new Nonces(), new AcmeAccountService(db), new CaResolverService(db), db, config, newAccount, false)!;
 
         var http = new DefaultHttpContext();
         http.Request.ContentType = "application/jose+json";

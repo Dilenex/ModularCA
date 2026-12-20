@@ -122,6 +122,65 @@ public class StepUpGuardTests
         return dir!.FullName;
     }
 
+    /// <summary>
+    /// Every route of the API as (verb, path): each controller route template combined with each
+    /// action's verb template, as ASP.NET Core combines them (an action template that starts with
+    /// <c>/</c> or <c>~/</c> stands alone).
+    /// </summary>
+    private static HashSet<(string Verb, string Path)> RouteTable()
+    {
+        var table = new HashSet<(string, string)>();
+        foreach (var controller in ApiAssembly.ControllerTypes())
+        {
+            var classRoutes = controller.GetCustomAttributes<RouteAttribute>(true).Select(r => r.Template).DefaultIfEmpty(string.Empty).ToList();
+            foreach (var action in controller.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly))
+                foreach (var verb in action.GetCustomAttributes<HttpMethodAttribute>(true))
+                    foreach (var method in verb.HttpMethods)
+                    {
+                        var template = verb.Template ?? string.Empty;
+                        if (template.StartsWith('/') || template.StartsWith("~/", StringComparison.Ordinal))
+                            table.Add((method, "/" + template.TrimStart('~', '/')));
+                        else
+                            foreach (var classRoute in classRoutes)
+                                table.Add((method, ("/" + classRoute + "/" + template).TrimEnd('/')));
+                    }
+        }
+        return table;
+    }
+
+    /// <summary>
+    /// The sentence every step-up refusal ends with names routes that exist, as POST: the
+    /// refusals once named <c>/api/v1/auth/mfa/verify-stepup</c>, a prefix with no route. The
+    /// sentence is one constant, and no other server text names a route under
+    /// <c>/api/v1/auth/mfa/</c> that the route table does not hold.
+    /// </summary>
+    [Fact]
+    public void The_step_up_refusal_names_routes_that_exist()
+    {
+        var table = RouteTable();
+        var instruction = (string)ApiAssembly.TypeNamed("ModularCA.API.Filters.StepUpRefusal")
+            .GetField("Instruction", BindingFlags.Public | BindingFlags.Static)!.GetRawConstantValue()!;
+        var named = Regex.Matches(instruction, "/api/v1/[A-Za-z0-9/_-]*[A-Za-z0-9]").Select(m => m.Value).ToList();
+
+        Assert.Equal(
+            ["/api/v1/auth/mfa/verify-stepup/totp", "/api/v1/auth/mfa/verify-stepup/webauthn-options", "/api/v1/auth/mfa/verify-stepup/webauthn"],
+            named);
+        Assert.All(named, path => Assert.True(table.Contains(("POST", path)), $"POST {path} is not a route"));
+
+        var unknown = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var file in Directory.GetFiles(Path.Combine(RepoRoot(), "ModularCA.API"), "*.cs", SearchOption.AllDirectories))
+        {
+            if (file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}") || file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}"))
+                continue;
+            foreach (var line in File.ReadLines(file).Where(l => !l.TrimStart().StartsWith("//", StringComparison.Ordinal)))
+                foreach (Match literal in Regex.Matches(line, "\"(?:[^\"\\\\]|\\\\.)*\""))
+                    foreach (Match m in Regex.Matches(literal.Value, "/api/v1/auth/mfa/[A-Za-z0-9/_-]*[A-Za-z0-9]"))
+                        if (!table.Any(r => r.Path == m.Value))
+                            unknown.Add($"{Path.GetFileName(file)}: {m.Value}");
+        }
+        Assert.True(unknown.Count == 0, "Server text names routes under /api/v1/auth/mfa/ that do not exist:\n" + string.Join("\n", unknown));
+    }
+
     [Fact]
     public void Every_admin_mutation_asks_for_step_up_or_says_why_not()
     {

@@ -35,7 +35,7 @@ internal static class EnrollmentGate
         {
             return await MfaStepUpController.ValidateStepUpTokenAsync(cache, http, mfaToken, operation)
                 ? null
-                : new ObjectResult(new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true }) { StatusCode = 403 };
+                : new ObjectResult(new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true }) { StatusCode = 403 };
         }
 
         return SignInFactors.OpenedWithPassword(http.User)

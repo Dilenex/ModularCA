@@ -274,7 +274,7 @@ public sealed class PqcOnlyEnforcementMatrixTests(PqcOnlyMatrixFixture fixture) 
     [Theory]
     [InlineData(ErrorCodes.PqcOnlyKeyNotPostQuantum, 400, "urn:ietf:params:acme:error:badPublicKey", "post-quantum")]
     [InlineData(ErrorCodes.PqcOnlyChainNotPostQuantum, 403, "urn:ietf:params:acme:error:unauthorized", "PQC Only")]
-    [InlineData(ErrorCodes.PolicyViolation, 400, "urn:ietf:params:acme:error:badCSR", "certificate policy")]
+    [InlineData(ErrorCodes.PolicyViolation, 403, "urn:ietf:params:acme:error:unauthorized", "cannot issue")]
     public void Acme_answers_a_key_refusal_with_bad_public_key_and_a_chain_refusal_with_unauthorized(string code, int status, string type, string detail)
     {
         var method = ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Acme.AcmeOrderController")

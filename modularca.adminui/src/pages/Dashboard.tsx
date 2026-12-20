@@ -33,7 +33,6 @@ import { TourHeading } from '../components/tour/WalkthroughButton';
 import { CrashCourseButton, CrashCourseOffer } from '../components/tour/TourOffer';
 import { useTour } from '../components/tour/TourProvider';
 import { ADMIN_CRASH_COURSE } from '../tours/tourDefinitions';
-import { INSTANCE_CEREMONY_SETTINGS_PATH } from './ceremonyRefusal';
 import { useAuth } from '../context/AuthContext';
 import { AUTHORITIES, CA_AUDIT, CA_MANAGE, CA_MANAGE_SPACE, CERT_REQUEST, CERTIFICATES, SYSTEM_ADMIN, USER_MANAGE } from '../gates';
 import { fetchHealthReady, useHealthInputs } from '../hooks/useHealthInputs';
@@ -42,7 +41,7 @@ import { ATTENTION_DOT, ATTENTION_TEXT, dashboardHealthItems, emptyAttention } f
 import { groupTileParts } from './groupScope';
 import {
     MULTIPLE_ADMINISTRATORS_DISMISSAL_KEY, collapseRepeatedRuns, countsLine, databaseLine, multipleAdministratorsDismissal,
-    multipleAdministratorsNotice, overviewCas, readMultipleAdministratorsDismissal, showMultipleAdministratorsNotice, startHere,
+    multipleAdministratorsNotice, OUTGROWN_CHECK_FAILED, administratorsReadFailed, administratorsReadUsable, outgrownNotice, overviewCas, readMultipleAdministratorsDismissal, showMultipleAdministratorsNotice, startHere,
     TILE_GATES, withoutServiceCertificates, type AdministratorsState, type MultipleAdministratorsDismissal,
 } from './dashboardModel';
 import { CEREMONIES_PATH } from './ceremonyLinks';
@@ -244,12 +243,14 @@ const Dashboard: React.FC = () => {
 
     // Single-administrator settings left on after a second system super-administrator arrived.
     // Only a system administrator can read them; anyone else sees no banner.
+    // Any other failure is said, so a failed read never passes for "nothing to warn about".
     const [administrators, setAdministrators] = useState<AdministratorsState | null>(null);
+    const [administratorsFailed, setAdministratorsFailed] = useState(false);
     useEffect(() => {
         let cancelled = false;
         apiGet<any>('/api/v1/admin/security-policy/administrators', { toast: false })
-            .then((a) => { if (!cancelled) setAdministrators(a); })
-            .catch(() => { if (!cancelled) setAdministrators(null); });
+            .then((a) => { if (!cancelled) { setAdministrators(administratorsReadUsable(a) ? a : null); setAdministratorsFailed(!administratorsReadUsable(a)); } })
+            .catch((err) => { if (!cancelled) { setAdministrators(null); setAdministratorsFailed(administratorsReadFailed(err)); } });
         return () => { cancelled = true; };
     }, []);
 
@@ -425,6 +426,8 @@ const Dashboard: React.FC = () => {
 
     // More than one administrator: privileged-account changes by a non-super now need another's approval.
     const multipleAdmins = showMultipleAdministratorsNotice(administrators, adminDismissal) ? multipleAdministratorsNotice(administrators) : null;
+    // Self-approval with several system-supers, or key ceremonies off in any scope while several people can manage CAs.
+    const outgrown = outgrownNotice(administrators);
 
     const statLabelClass = 'text-xs font-semibold text-ink-muted uppercase tracking-wide';
     const statValueClass = 'text-2xl font-bold text-ink mt-1';
@@ -603,19 +606,17 @@ const Dashboard: React.FC = () => {
                 </span>
             </section>
         ),
-        outgrown: administrators?.outgrown && (
-            <div className="bg-warn-soft border border-warn/40 rounded px-3 py-2 text-xs text-warn">
-                There are now {administrators.systemSuperCount} system super-administrators, but the instance is still set up for one:
-                {administrators.selfApprovalAllowed ? ' requesters in system-super may approve their own certificate requests' : ''}
-                {administrators.selfApprovalAllowed && !administrators.keyCeremonyRequired ? ', and' : ''}
-                {!administrators.keyCeremonyRequired ? ' key ceremonies are off' : ''}.
-                {administrators.selfApprovalAllowed && (
-                    <>{' '}<button type="button" onClick={() => navigate('/settings?tab=Security')} className="underline font-semibold hover:text-ink">Review in Settings</button></>
-                )}
-                {!administrators.keyCeremonyRequired && (
-                    <>{' '}<button type="button" onClick={() => navigate(INSTANCE_CEREMONY_SETTINGS_PATH)} className="underline font-semibold hover:text-ink">Review on Spaces Policy</button></>
-                )}
-            </div>
+        outgrown: outgrown ? (
+            <section aria-label="Still set up for one administrator" className="bg-warn-soft border border-warn/40 rounded px-3 py-2 text-xs text-warn">
+                <p>{outgrown.text}</p>
+                <ul className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+                    {outgrown.links.map((l) => (
+                        <li key={l.key}><Link to={l.to} className="underline font-semibold hover:text-ink">{l.label}</Link></li>
+                    ))}
+                </ul>
+            </section>
+        ) : administratorsFailed && (
+            <p role="status" className="bg-warn-soft border border-warn/40 rounded px-3 py-2 text-xs text-warn">{OUTGROWN_CHECK_FAILED}</p>
         ),
         administrators: multipleAdmins && (
             <section aria-label={multipleAdmins.title} className="bg-info-soft border border-info/40 rounded px-3 py-2 flex items-center justify-between gap-3 flex-wrap">
@@ -910,12 +911,12 @@ const Dashboard: React.FC = () => {
     const tops: DashboardTopId[] = [];
     if (crashCourseOffered) tops.push('offer');
     if (firstSteps.length > 0) tops.push('start');
-    if (administrators?.outgrown) tops.push('outgrown');
+    if (outgrown || administratorsFailed) tops.push('outgrown');
     if (multipleAdmins) tops.push('administrators');
     if (canSeeHealth || database || certStatsError) tops.push('health');
-    for (const [i, t] of tiles.entries()) {
-        // The walkthrough's stop on the counters points at the first one.
-        nodes[t.id] = i === 0 ? <div data-tour="dashboard-stats" className="grid">{t.node}</div> : t.node;
+    for (const t of tiles) {
+        // The walkthrough's stop on the counters (a group stop) goes round all of them.
+        nodes[t.id] = <div data-tour="dashboard-stats" className="grid">{t.node}</div>;
     }
     const layoutCards: CardLayoutCard[] = dashboardCards({
         tops,

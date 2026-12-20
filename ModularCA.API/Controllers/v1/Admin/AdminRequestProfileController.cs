@@ -39,7 +39,7 @@ public class AdminRequestProfileController(
 
     /// <summary>
     /// Whether a request profile bound to <paramref name="caId"/> is inside the caller's
-    /// <see cref="SpaceFence"/> for <paramref name="capability"/>: an unbound (system-wide) one
+    /// space fence for <paramref name="capability"/>: an unbound (system-wide) one
     /// is, as an unbound certificate profile is; a CA-bound one follows its CA's scope, and a
     /// deleted CA's is not.
     /// </summary>
@@ -68,26 +68,36 @@ public class AdminRequestProfileController(
     }
 
     /// <summary>
-    /// Returns the request profiles inside the caller's <see cref="SpaceFence"/> (see
-    /// <see cref="InFenceAsync"/>), ordered by name; a caller who is not a system admin also
-    /// sees only those they hold a <c>profile.*</c> grant for.
-    /// <para>
-    /// The console's scope narrows what the fence admits, and never widens it, by the rule the
-    /// console's Request Profiles list applies: a <paramref name="caId"/> view keeps the profiles
-    /// bound to that CA and the unbound (system-wide) ones, and a <paramref name="spaceId"/> view
-    /// keeps the profiles bound to a CA of that space and the unbound ones. A profile bound to an
-    /// instance CA, to a CA of another space or to a deleted CA is outside every space view. With
-    /// both, a profile must be in both views. Without either, every profile the fence admits is
-    /// listed.
-    /// </para>
-    /// <para>
-    /// Each carries <c>inUse</c>, and, with inheritance applied, <c>effectiveDefaultCertProfileId</c>
-    /// and <c>designatedCertProfileIds</c> (default first; empty when it allows any certificate
-    /// profile), which the Protocol Configuration page offers and checks a pair against.
-    /// </para>
+    /// Lists the request profiles the caller may see, by name.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A profile bound to no CA applies instance-wide and is listed for everyone who may read
+    /// request profiles. A profile bound to a CA is listed when the CA is in a space where the
+    /// caller holds <c>cert.revoke</c>, or the caller holds it instance-wide; a profile of a deleted
+    /// CA is listed only for an instance-wide caller. A caller who is not a system administrator
+    /// sees, besides, only the profiles a <c>profile.*</c> grant names, unless a grant covers every
+    /// request profile.
+    /// </para>
+    /// <para>
+    /// The console's CA or space view narrows this and never widens it: a <c>caId</c> view keeps the
+    /// profiles bound to that CA, a <c>spaceId</c> view those bound to a CA now in that space, and
+    /// either view keeps the unbound ones. A profile bound to an instance CA, to a CA of another
+    /// space or to a deleted CA is outside every space view. With both, a profile must be in both.
+    /// </para>
+    /// <para>
+    /// Each item carries <c>id</c>, <c>name</c>, <c>description</c>, <c>subjectDnRules</c>,
+    /// <c>sanRules</c>, <c>allowedCertProfileIds</c>, <c>defaultCertProfileId</c>,
+    /// <c>requireApproval</c>, <c>certificateAuthorityId</c>, <c>inheritsFromId</c>,
+    /// <c>inheritanceEnabled</c>, <c>createdAt</c>, <c>updatedAt</c>, <c>inUse</c> (true when
+    /// anything still uses the profile), and, with inheritance applied,
+    /// <c>effectiveDefaultCertProfileId</c> and <c>designatedCertProfileIds</c> (the default first;
+    /// empty when the profile allows any certificate profile), which the Protocol Configuration
+    /// page offers and checks a pair against.
+    /// </para>
+    /// </remarks>
     /// <param name="caId">Optional CA view: the profiles bound to this CA, and the unbound ones.</param>
-    /// <param name="spaceId">Optional space view: the profiles bound to a CA of this space, and the unbound ones. The pre-0.4.0 <c>tenantId</c> is refused (400).</param>
+    /// <param name="spaceId">Optional space view: the profiles bound to a CA of this space, and the unbound ones. A <c>tenantId</c> parameter is refused (400).</param>
     [HttpGet]
     [Authorize(Policy = "CaOperator")]
     [RefuseQueryKey("tenantId", "spaceId")]
@@ -134,7 +144,7 @@ public class AdminRequestProfileController(
 
     /// <summary>
     /// Retrieves a single request profile by its GUID, including inheritance fields. A profile
-    /// outside the caller's <see cref="SpaceFence"/> is not found.
+    /// outside the caller's space fence is not found.
     /// </summary>
     [HttpGet("{id}")]
     [Authorize(Policy = "CaOperator")]
@@ -147,12 +157,33 @@ public class AdminRequestProfileController(
     }
 
     /// <summary>
-    /// Creates a new request profile with subject DN rules, SAN rules, enrollment constraints,
-    /// and optional inheritance configuration. A requirement, field or SAN type outside the rule
-    /// vocabulary is refused with 400 naming it and the allowed values; the rest are stored in
-    /// their canonical spelling (<see cref="RequestProfileRules.Normalize"/>). Needs <c>ca.manage</c>
-    /// on the CA, or at system scope for an unbound profile.
+    /// Creates a request profile: what a requester may put in the subject and the SANs, which
+    /// certificate profiles a request may name, and whether requests need approval.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Needs <c>ca.manage</c> on the CA named by <c>certificateAuthorityId</c>, or at system scope
+    /// for a profile bound to no CA, which applies instance-wide; and a step-up token for
+    /// <c>create-request-profile</c> in the <c>X-MFA-Token</c> header. 403 for a CA that does not
+    /// exist or that the caller holds no <c>ca.manage</c> on.
+    /// </para>
+    /// <para>
+    /// The body takes <c>name</c>, <c>description</c>, <c>subjectDnRules</c> (a list of rules,
+    /// each with <c>field</c>, <c>requirement</c>, <c>fixedValue</c>, <c>regex</c>,
+    /// <c>maxLength</c> and <c>defaultValue</c>), <c>sanRules</c> (<c>allowedTypes</c>,
+    /// <c>required</c>, and <c>rules</c> keyed by SAN type, each with <c>regex</c> and
+    /// <c>maxCount</c>), <c>allowedCertProfileIds</c>, <c>defaultCertProfileId</c>,
+    /// <c>requireApproval</c>, <c>certificateAuthorityId</c>, <c>inheritsFromId</c> and
+    /// <c>inheritanceEnabled</c>. A requirement is <c>Required</c>, <c>Optional</c> or
+    /// <c>Forbidden</c>; a field is CN, O, OU, L, ST, C, DC, E (emailAddress), SERIALNUMBER, UID, T
+    /// or STREET; a SAN type is DNS, IP, Email, URI or UPN. Each is accepted in any case and stored
+    /// in that spelling; anything else is 400, naming the value and the allowed ones.
+    /// </para>
+    /// <para>
+    /// Answers 201 with the profile. The creation is written to the audit log. Refused with 503
+    /// unless the instance is in full mode.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
     [Authorize]
@@ -171,17 +202,30 @@ public class AdminRequestProfileController(
     }
 
     /// <summary>
-    /// Updates an existing request profile by ID with new rules, constraints,
-    /// and optional inheritance configuration. A profile outside the caller's fence is not found;
-    /// moving it to another CA needs ca.manage on the new CA and a CA of the profile's current
-    /// scope (<see cref="CaBindingAccess"/>). A request profile has no scope of its own beyond its
-    /// CA, so unbinding it makes it instance-wide and needs ca.manage at system scope, as
-    /// creating an unbound one does (403 otherwise). Rules are checked and canonicalised as on
-    /// create (<see cref="RequestProfileRules.Normalize"/>; 400 when one is outside the vocabulary).
-    /// An unbound profile needs ca.manage at system scope (403, <see cref="UnboundRefusalAsync"/>).
-    /// Needs ca.manage on the profile's CA (the <c>CaAdmin</c> policy).
-    /// Requires step-up MFA verification via the X-MFA-Token header.
+    /// Updates a request profile.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The body is the one the create call takes, and every field is replaced. Needs
+    /// <c>ca.manage</c> on the profile's CA, and a step-up token for <c>update-request-profile</c>,
+    /// issued for this profile, in the <c>X-MFA-Token</c> header (403 with <c>requiresStepUp</c>
+    /// without one). A profile bound to no CA applies instance-wide and is changed only by a holder
+    /// of <c>ca.manage</c> at system scope, as creating one needs (403 otherwise). 404 for a profile that does not exist or whose CA is outside
+    /// the spaces where the caller holds <c>ca.manage</c>.
+    /// </para>
+    /// <para>
+    /// A new <c>certificateAuthorityId</c> must be a CA of the same space as the current one on
+    /// which the caller holds <c>ca.manage</c>: 404 for a CA that does not exist or that the caller
+    /// cannot manage, 403 without <c>ca.manage</c> on it, 400 for a CA of another space. A request
+    /// profile has no scope of its own beyond its CA, so removing the CA makes it instance-wide and
+    /// needs <c>ca.manage</c> at system scope (403). The rules are checked and stored as on create
+    /// (400 for a value outside the vocabulary).
+    /// </para>
+    /// <para>
+    /// Answers 200 with the profile. The change is written to the audit log. Refused with 503
+    /// unless the instance is in full mode.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id}")]
     [Authorize(Policy = "CaAdmin")]
@@ -191,7 +235,7 @@ public class AdminRequestProfileController(
         if (currentUser.User == null)
             return Unauthorized();
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.UpdateRequestProfile, id.ToString()))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         var current = await requestProfileService.GetByIdAsync(id);
         if (current == null || !await InFenceAsync(current.CertificateAuthorityId, Capabilities.CaManage))
@@ -220,13 +264,25 @@ public class AdminRequestProfileController(
     }
 
     /// <summary>
-    /// Deletes a request profile by its GUID. A profile outside the caller's ca.manage
-    /// <see cref="SpaceFence"/> is not found (404), as on update, and an unbound one needs
-    /// ca.manage at system scope (403, <see cref="UnboundRefusalAsync"/>). A profile anything
-    /// still uses, or one with past requests, is refused (409, <c>MCA-RES-020</c>) naming the
-    /// users the caller may see and counting the others (<see cref="ProfileUsage"/>).
-    /// Requires step-up MFA verification via the X-MFA-Token header.
+    /// Deletes a request profile that nothing uses and that no past request names.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Needs <c>ca.manage</c> on the profile's CA, and a step-up token for
+    /// <c>delete-request-profile</c>, issued for this profile, in the <c>X-MFA-Token</c> header
+    /// (403 with <c>requiresStepUp</c> without one). A profile bound to no CA applies instance-wide
+    /// and is deleted only by a holder of <c>ca.manage</c> at system scope (403 otherwise). 404 for a profile that does
+    /// not exist or whose CA is outside the spaces where the caller holds <c>ca.manage</c>.
+    /// </para>
+    /// <para>
+    /// 409 with <c>MCA-RES-020</c> while anything uses the profile (the users the usage read lists:
+    /// a CA's protocols, protocol defaults for new CAs, certificate templates, profiles inheriting
+    /// from it, usable enrollment credentials, requests waiting for approval or issuance, which
+    /// deleting it would release from its rules) or when past requests name it. The message names
+    /// up to five users the caller may see and counts the rest. Answers 204. The deletion is
+    /// written to the audit log. Refused with 503 unless the instance is in full mode.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{id}")]
     [Authorize(Policy = "CaAdmin")]
@@ -236,7 +292,7 @@ public class AdminRequestProfileController(
         if (currentUser.User == null)
             return Unauthorized();
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.DeleteRequestProfile, id.ToString()))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         var current = await requestProfileService.GetByIdAsync(id);
         if (current == null || !await InFenceAsync(current.CertificateAuthorityId, Capabilities.CaManage))
@@ -253,10 +309,26 @@ public class AdminRequestProfileController(
     }
 
     /// <summary>
-    /// What uses the request profile (<see cref="ProfileUsage"/>): its "Used by" list, and why it
-    /// cannot be deleted, if it cannot. Users in spaces outside the caller's cert.view
-    /// <see cref="SpaceFence"/> are counted, not named. A profile outside the fence is not found.
+    /// Returns what uses a request profile, and why it cannot be deleted when it cannot.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The console's "Used by" list. The answer has <c>users</c>, each with <c>kind</c>
+    /// (<c>Protocol</c> for a CA's protocol that issues under it, <c>ProtocolDefault</c> for a
+    /// protocol default for new CAs, <c>Template</c>, <c>ChildRequestProfile</c> for a profile
+    /// inheriting from it), <c>id</c>, <c>name</c>, <c>detail</c> and <c>off</c> (a protocol
+    /// switched off, which still keeps the profile from deletion); <c>hiddenUsers</c>, the users in
+    /// spaces where the caller does not hold <c>cert.view</c>, counted and not named; the counts
+    /// <c>openRequests</c>, <c>enrollmentTokens</c> (usable enrollment credentials) and
+    /// <c>pastRequests</c>; and <c>deleteBlockedReason</c>, the sentence a delete would be refused
+    /// with, or null when it can be deleted. OCSP configurations issue nothing under a profile and
+    /// are never users.
+    /// </para>
+    /// <para>
+    /// 404 for a profile that does not exist or whose CA is outside the spaces where the caller
+    /// holds <c>cert.revoke</c>.
+    /// </para>
+    /// </remarks>
     /// <param name="id">The request profile.</param>
     [HttpGet("{id}/usage")]
     [Authorize(Policy = "CaOperator")]
@@ -283,7 +355,7 @@ public class AdminRequestProfileController(
     /// <summary>
     /// Returns the effective (merged) request profile after resolving inheritance
     /// from parent profiles. Useful for previewing the actual constraints that will apply. A
-    /// profile outside the caller's <see cref="SpaceFence"/> is not found.
+    /// profile outside the caller's space fence is not found.
     /// </summary>
     /// <param name="id">The GUID of the request profile to resolve.</param>
     [HttpGet("{id}/resolved")]

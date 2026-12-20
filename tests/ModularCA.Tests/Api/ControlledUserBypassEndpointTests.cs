@@ -422,20 +422,43 @@ public sealed class ControlledUserBypassEndpointTests
         return config;
     }
 
-    /// <summary>The stored LDAP settings with <paramref name="edit"/> applied, as the console PUTs them.</summary>
-    private static ModularCA.Shared.Models.Config.LdapAuthConfig LdapUpdate(ModularCA.Shared.Models.Config.SystemConfig config,
-        Action<ModularCA.Shared.Models.Config.LdapAuthConfig> edit)
+    /// <summary>
+    /// The stored LDAP settings as the console PUTs them back (the bind password as its
+    /// placeholder), with <paramref name="edits"/> applied.
+    /// </summary>
+    private static object LdapUpdate(ModularCA.Shared.Models.Config.SystemConfig config, params (string Name, object? Value)[] edits)
     {
         var c = config.LdapAuth;
-        var update = new ModularCA.Shared.Models.Config.LdapAuthConfig
+        var fields = new Dictionary<string, object?>
         {
-            Enabled = c.Enabled, Host = c.Host, Port = c.Port, UseSsl = c.UseSsl, SearchBaseDn = c.SearchBaseDn, SearchFilter = c.SearchFilter,
-            BindDn = c.BindDn, BindPassword = "***", GroupSyncEnabled = c.GroupSyncEnabled, AutoProvisionUsers = c.AutoProvisionUsers,
-            GroupSearchBaseDn = c.GroupSearchBaseDn, GroupSearchFilter = c.GroupSearchFilter, GroupMemberAttribute = c.GroupMemberAttribute,
-            GroupToRoleMappings = c.GroupToRoleMappings,
+            ["Enabled"] = c.Enabled, ["Host"] = c.Host, ["Port"] = c.Port, ["UseSsl"] = c.UseSsl, ["SearchBaseDn"] = c.SearchBaseDn,
+            ["SearchFilter"] = c.SearchFilter, ["BindDn"] = c.BindDn, ["BindPassword"] = "***", ["GroupSyncEnabled"] = c.GroupSyncEnabled,
+            ["AutoProvisionUsers"] = c.AutoProvisionUsers, ["GroupSearchBaseDn"] = c.GroupSearchBaseDn, ["GroupSearchFilter"] = c.GroupSearchFilter,
+            ["GroupMemberAttribute"] = c.GroupMemberAttribute, ["GroupToRoleMappings"] = c.GroupToRoleMappings,
         };
-        edit(update);
-        return update;
+        foreach (var (name, value) in edits)
+            fields[name] = value;
+        return Body(Ns + "LdapAuthConfigUpdateRequest", fields.Select(f => (f.Key, f.Value)).ToArray());
+    }
+
+    /// <summary>An LDAP settings body bound from <paramref name="json"/> as the host binds it.</summary>
+    private static object LdapJson(string json)
+        => System.Text.Json.JsonSerializer.Deserialize(json, ApiAssembly.TypeNamed(Ns + "LdapAuthConfigUpdateRequest"),
+            new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!;
+
+    /// <summary>
+    /// An admin config controller for <paramref name="actor"/> whose saves go to a config.yaml
+    /// in a directory of the test's own, which <paramref name="cleanup"/> deletes.
+    /// </summary>
+    private static object ConfigSaving(ControlledUserWorld w, Guid actor, ModularCA.Shared.Models.Config.SystemConfig config, out Action cleanup)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"mca-ldap-auth-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        cleanup = () => Directory.Delete(dir, recursive: true);
+        var controller = Config(w, actor, config);
+        ((ControllerBase)controller).HttpContext.RequestServices =
+            SavingTo(Path.Combine(dir, "config.yaml"), config, new ModularCA.Shared.Utils.EnvVarConfigOverlay());
+        return controller;
     }
 
     /// <summary>
@@ -464,19 +487,19 @@ public sealed class ControlledUserBypassEndpointTests
         var config = LdapConfig();
         var sync = new LdapGroupSyncService(w.Db, config, null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<LdapGroupSyncService>.Instance);
 
-        var identityEdits = new Action<ModularCA.Shared.Models.Config.LdapAuthConfig>[]
+        var identityEdits = new (string Name, object? Value)[]
         {
-            u => u.Host = "evil.example",
-            u => u.Port = 389,
-            u => u.UseSsl = false,
-            u => u.BindDn = "cn=attacker,dc=evil",
-            u => u.BindPassword = "attacker-chosen",
-            u => u.SearchBaseDn = "dc=evil",
-            u => u.SearchFilter = "(uid={0})",
-            u => u.GroupSearchBaseDn = "ou=evil",
-            u => u.GroupSearchFilter = "(member={0})",
-            u => u.GroupMemberAttribute = "isMemberOf",
-            u => u.GroupToRoleMappings = "{}",
+            ("Host", "evil.example"),
+            ("Port", 389),
+            ("UseSsl", false),
+            ("BindDn", "cn=attacker,dc=evil"),
+            ("BindPassword", "attacker-chosen"),
+            ("SearchBaseDn", "dc=evil"),
+            ("SearchFilter", "(uid={0})"),
+            ("GroupSearchBaseDn", "ou=evil"),
+            ("GroupSearchFilter", "(member={0})"),
+            ("GroupMemberAttribute", "isMemberOf"),
+            ("GroupToRoleMappings", "{}"),
         };
         foreach (var actor in new[] { w.Operator, w.SystemAdmin })
             foreach (var edit in identityEdits)
@@ -492,7 +515,7 @@ public sealed class ControlledUserBypassEndpointTests
         Assert.Null(config.LdapAuth.GroupToRoleMappings);
 
         // A super may change the server, but the stored bind password is never sent to a new one.
-        Assert.Equal(400, Status(await Call(Config(w, w.Super, config), "UpdateLdapAuth", LdapUpdate(config, u => u.Host = "dc2.example"), sync, w.Controlled)));
+        Assert.Equal(400, Status(await Call(Config(w, w.Super, config), "UpdateLdapAuth", LdapUpdate(config, ("Host", "dc2.example")), sync, w.Controlled)));
         Assert.Equal("dc.example", config.LdapAuth.Host);
     }
 
@@ -503,13 +526,91 @@ public sealed class ControlledUserBypassEndpointTests
         var config = LdapConfig();
         var sync = new LdapGroupSyncService(w.Db, config, null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<LdapGroupSyncService>.Instance);
 
-        var off = await Call(Config(w, w.SystemAdmin, config), "UpdateLdapAuth", LdapUpdate(config, u => { u.Enabled = false; u.GroupSyncEnabled = true; }), sync, w.Controlled);
-        Assert.NotEqual(403, Status(off));
-        Assert.False(config.LdapAuth.Enabled);
-        Assert.True(config.LdapAuth.GroupSyncEnabled);
+        var controller = ConfigSaving(w, w.SystemAdmin, config, out var cleanup);
+        try
+        {
+            var off = await Call(controller, "UpdateLdapAuth", LdapUpdate(config, ("Enabled", false), ("GroupSyncEnabled", true)), sync, w.Controlled);
+            Assert.Equal(200, Status(off));
+            Assert.False(config.LdapAuth.Enabled);
+            Assert.True(config.LdapAuth.GroupSyncEnabled);
+        }
+        finally
+        {
+            cleanup();
+        }
 
-        Assert.Equal(403, Status(await Call(Config(w, w.SystemAdmin, config), "UpdateLdapAuth", LdapUpdate(config, u => u.Enabled = true), sync, w.Controlled)));
+        Assert.Equal(403, Status(await Call(Config(w, w.SystemAdmin, config), "UpdateLdapAuth", LdapUpdate(config, ("Enabled", true)), sync, w.Controlled)));
         Assert.False(config.LdapAuth.Enabled);
+    }
+
+    /// <summary>
+    /// A save of the LDAP settings changes only what its body names. It used to reset every field
+    /// left out to its default: a body that only switched group sync off also turned LDAP sign-in
+    /// off, moved the port to 389 and put the default search filters back.
+    /// </summary>
+    [Fact]
+    public async Task A_field_left_out_of_the_ldap_save_keeps_its_stored_value()
+    {
+        var w = new ControlledUserWorld();
+        var config = LdapConfig();
+        config.LdapAuth.GroupSyncEnabled = true;
+        config.LdapAuth.AutoProvisionUsers = true;
+        config.LdapAuth.SearchFilter = "(uid={0})";
+        config.LdapAuth.GroupSearchFilter = "(uniqueMember={0})";
+        config.LdapAuth.GroupMemberAttribute = "isMemberOf";
+        config.LdapAuth.GroupToRoleMappings = "{}";
+        var sync = new LdapGroupSyncService(w.Db, config, null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<LdapGroupSyncService>.Instance);
+
+        var controller = ConfigSaving(w, w.Super, config, out var cleanup);
+        try
+        {
+            var saved = await Call(controller, "UpdateLdapAuth", LdapJson("""{"groupSyncEnabled": false}"""), sync, w.Controlled);
+            Assert.Equal(200, Status(saved));
+            Assert.DoesNotContain("stored", JsonText(saved));
+        }
+        finally
+        {
+            cleanup();
+        }
+
+        var c = config.LdapAuth;
+        Assert.False(c.GroupSyncEnabled);
+        Assert.True(c.Enabled);
+        Assert.Equal("dc.example", c.Host);
+        Assert.Equal(636, c.Port);
+        Assert.True(c.UseSsl);
+        Assert.Equal("dc=example", c.SearchBaseDn);
+        Assert.Equal("(uid={0})", c.SearchFilter);
+        Assert.Equal("cn=svc,dc=example", c.BindDn);
+        Assert.Equal("stored", c.BindPassword);
+        Assert.True(c.AutoProvisionUsers);
+        Assert.Equal("ou=groups,dc=example", c.GroupSearchBaseDn);
+        Assert.Equal("(uniqueMember={0})", c.GroupSearchFilter);
+        Assert.Equal("isMemberOf", c.GroupMemberAttribute);
+        Assert.Equal("{}", c.GroupToRoleMappings);
+    }
+
+    /// <summary>
+    /// A port outside 1 to 65535 is refused, and a save that fails leaves the running settings as
+    /// they were instead of applying what was not stored.
+    /// </summary>
+    [Fact]
+    public async Task A_refused_or_failed_ldap_save_changes_nothing()
+    {
+        var w = new ControlledUserWorld();
+        var config = LdapConfig();
+        var sync = new LdapGroupSyncService(w.Db, config, null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<LdapGroupSyncService>.Instance);
+
+        Assert.Equal(400, Status(await Call(Config(w, w.Super, config), "UpdateLdapAuth", LdapJson("""{"port": 0, "groupSyncEnabled": true}"""), sync, w.Controlled)));
+        Assert.Equal(400, Status(await Call(Config(w, w.Super, config), "UpdateLdapAuth", LdapJson("""{"port": 70000}"""), sync, w.Controlled)));
+        Assert.Equal(636, config.LdapAuth.Port);
+        Assert.False(config.LdapAuth.GroupSyncEnabled);
+
+        // This controller has no settings services, so its save fails (500) after the change was applied.
+        var failed = await Call(Config(w, w.Super, config), "UpdateLdapAuth", LdapJson("""{"groupSyncEnabled": true, "searchFilter": "(cn={0})"}"""), sync, w.Controlled);
+        Assert.Equal(500, Status(failed));
+        Assert.False(config.LdapAuth.GroupSyncEnabled);
+        Assert.Equal("(&(objectClass=user)(sAMAccountName={0}))", config.LdapAuth.SearchFilter);
     }
 
     /// <summary>
@@ -550,7 +651,7 @@ public sealed class ControlledUserBypassEndpointTests
         var services = SavingTo(savedConfig, config, overlay);
         object Ldap(Guid actor)
         {
-            var controller = New(Ns + "AdminLdapController", actor, sync, config, new RecordingAuditService(), new CurrentUserStub(actor), overlay);
+            var controller = New(Ns + "AdminLdapController", actor, sync, config, new RecordingAuditService(), new CurrentUserStub(actor));
             ((ControllerBase)controller).HttpContext.RequestServices = services;
             return controller;
         }
@@ -566,19 +667,19 @@ public sealed class ControlledUserBypassEndpointTests
     }
 
     /// <summary>
-    /// The LDAP endpoint tolerates a <c>config.yaml</c> it cannot write: the change applies in
-    /// memory and the request succeeds. A request without the settings services is not that
-    /// case. It fails, and nothing is written to the directory every test shares, where the
-    /// whole configuration used to go.
+    /// A request without the settings services fails with 500, the change is put back, and
+    /// nothing is written to the directory every test shares, where the whole configuration used
+    /// to go. Before the settings move to the store, a <c>config.yaml</c> that cannot be written
+    /// is a failed save too: 500, and nothing changes.
     /// </summary>
     [Fact]
-    public async Task An_ldap_change_fails_without_the_settings_services_and_is_accepted_with_a_file_it_cannot_write()
+    public async Task An_ldap_change_fails_without_the_settings_services_and_with_a_file_it_cannot_write_before_the_move()
     {
         var w = new ControlledUserWorld();
         var config = LdapConfig();
         var sync = new LdapGroupSyncService(w.Db, config, null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<LdapGroupSyncService>.Instance);
         var overlay = new ModularCA.Shared.Utils.EnvVarConfigOverlay();
-        object Ldap() => New(Ns + "AdminLdapController", w.Super, sync, config, new RecordingAuditService(), new CurrentUserStub(w.Super), overlay);
+        object Ldap() => New(Ns + "AdminLdapController", w.Super, sync, config, new RecordingAuditService(), new CurrentUserStub(w.Super));
         object Change() => Body(Ns + "UpdateGroupMappingsRequest", ("GroupSearchBaseDn", "ou=people,dc=example"));
 
         // The old fallback wrote here whenever config/ existed.
@@ -586,25 +687,496 @@ public sealed class ControlledUserBypassEndpointTests
         var shared = Path.Combine(AppContext.BaseDirectory, "config", "config.yaml");
         var before = File.Exists(shared) ? File.ReadAllBytes(shared) : null;
 
-        var missing = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => Call(Ldap(), "UpdateGroupMappings", Change(), w.Controlled));
-        Assert.Equal("ModularCA.API.Controllers.v1.Admin.SettingsServicesMissingException", missing.GetType().FullName);
-        Assert.Contains("Nothing was written", missing.Message);
+        Assert.Equal(500, Status(await Call(Ldap(), "UpdateGroupMappings", Change(), w.Controlled)));
         Assert.Equal(before, File.Exists(shared) ? File.ReadAllBytes(shared) : null);
+        Assert.Equal("ou=groups,dc=example", config.LdapAuth.GroupSearchBaseDn);
 
-        // A file that cannot be written (its path is a directory) is still tolerated.
+        // A file that cannot be written (its path is a directory), before the move.
         var unwritable = Path.Combine(Path.GetTempPath(), $"mca-ldap-unwritable-{Guid.NewGuid():N}");
         Directory.CreateDirectory(unwritable);
         try
         {
             var controller = Ldap();
             ((ControllerBase)controller).HttpContext.RequestServices = SavingTo(unwritable, config, overlay);
-            Assert.Equal(200, Status(await Call(controller, "UpdateGroupMappings", Change(), w.Controlled)));
+            Assert.Equal(500, Status(await Call(controller, "UpdateGroupMappings", Change(), w.Controlled)));
+            Assert.Equal("ou=groups,dc=example", config.LdapAuth.GroupSearchBaseDn);
             Assert.Empty(Directory.GetFileSystemEntries(unwritable));
         }
         finally
         {
             Directory.Delete(unwritable, recursive: true);
         }
+    }
+
+    /// <summary>
+    /// The group-mapping save checks everything before it changes anything. It used to switch
+    /// group sync and auto-provisioning in the running settings first, so a save refused with 400
+    /// for its search base, filter or mappings left them changed though nothing was stored.
+    /// </summary>
+    [Fact]
+    public async Task A_refused_group_mapping_save_changes_nothing()
+    {
+        var w = new ControlledUserWorld();
+        var config = LdapConfig();
+        var sync = new LdapGroupSyncService(w.Db, config, null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<LdapGroupSyncService>.Instance);
+        var overlay = new ModularCA.Shared.Utils.EnvVarConfigOverlay();
+        object Ldap() => New(Ns + "AdminLdapController", w.Super, sync, config, new RecordingAuditService(), new CurrentUserStub(w.Super));
+
+        foreach (var (name, value) in new (string, object?)[]
+                 {
+                     ("GroupSearchBaseDn", "no-equals-sign"),
+                     ("GroupSearchFilter", "(member=fixed)"),
+                     ("GroupSearchFilter", "(member={0}"),
+                     ("GroupToRoleMappings", "not json"),
+                 })
+        {
+            var refused = await Call(Ldap(), "UpdateGroupMappings",
+                Body(Ns + "UpdateGroupMappingsRequest", ("GroupSyncEnabled", (bool?)true), ("AutoProvisionUsers", (bool?)true), (name, value)), w.Controlled);
+            Assert.Equal(400, Status(refused));
+            Assert.False(config.LdapAuth.GroupSyncEnabled, name);
+            Assert.False(config.LdapAuth.AutoProvisionUsers, name);
+        }
+        Assert.Equal("ou=groups,dc=example", config.LdapAuth.GroupSearchBaseDn);
+        Assert.Equal("(&(objectClass=group)(member={0}))", config.LdapAuth.GroupSearchFilter);
+        Assert.Null(config.LdapAuth.GroupToRoleMappings);
+    }
+
+    /// <summary>
+    /// A settings store for these tests, after the settings have moved to the database: it keeps
+    /// what is written, can refuse a write or fail to be read back after one, and lets a test hold
+    /// a write part way with <see cref="OnWrite"/> (given the attempt's number, from 1, refused ones counted).
+    /// </summary>
+    private sealed class MovedSettingsStore : ModularCA.Shared.Settings.ISettingsStore
+    {
+        private readonly Dictionary<string, ModularCA.Shared.Settings.StoredSetting> _settings = new();
+        public Dictionary<string, ModularCA.Shared.Settings.StoredSecret> Secrets { get; } = new();
+        public List<string> WrittenKeys { get; } = new();
+        public Action<ModularCA.Shared.Models.Config.SystemConfig>? OnApplySecrets { get; set; }
+        public int Writes { get; private set; }
+        public bool FailReadAfterWrite { get; set; }
+        public Func<int, Task>? OnWrite { get; set; }
+        private bool _justWritten;
+        private int _attempts;
+
+        public Task<ModularCA.Shared.Settings.SettingsSnapshot> LoadAsync(CancellationToken cancellationToken = default)
+        {
+            var justWritten = _justWritten;
+            _justWritten = false;
+            if (FailReadAfterWrite && justWritten)
+                throw new InvalidOperationException("The settings store cannot be reached.");
+            return Task.FromResult(new ModularCA.Shared.Settings.SettingsSnapshot(Writes,
+                new Dictionary<string, ModularCA.Shared.Settings.StoredSetting>(_settings),
+                new Dictionary<string, ModularCA.Shared.Settings.StoredSecret>(Secrets), DateTime.UtcNow));
+        }
+
+        public async Task<ModularCA.Shared.Settings.SettingsWriteResult> WriteAsync(ModularCA.Shared.Settings.SettingsChange change, CancellationToken cancellationToken = default)
+        {
+            _attempts++;
+            if (OnWrite != null)
+                await OnWrite(_attempts);
+            Writes++;
+            _justWritten = true;
+            WrittenKeys.AddRange(change.Set.Keys);
+            foreach (var (key, value) in change.Set)
+            {
+                if (ModularCA.Shared.Settings.SettingsCatalog.Find(key)?.Class == ModularCA.Shared.Settings.SettingClass.Secret)
+                    Secrets[key] = new ModularCA.Shared.Settings.StoredSecret(key, ModularCA.Shared.Settings.SettingSecretKind.Wrapped, [1], 1, Writes, DateTime.UtcNow, "test", "Api");
+                else
+                    _settings[key] = new ModularCA.Shared.Settings.StoredSetting(key, value?.ToJsonString(), 1, Writes, DateTime.UtcNow, "test", "Api");
+            }
+            return new ModularCA.Shared.Settings.SettingsWriteResult(Writes, change.Set.Keys.ToList());
+        }
+
+        public Task<IReadOnlyList<string>> ApplySecretsAsync(ModularCA.Shared.Settings.SettingsSnapshot snapshot, ModularCA.Shared.Models.Config.SystemConfig config,
+            CancellationToken cancellationToken = default, IReadOnlySet<string>? exceptKeys = null)
+        {
+            OnApplySecrets?.Invoke(config);
+            return Task.FromResult<IReadOnlyList<string>>([]);
+        }
+
+        public Task MarkImportedAsync(string importedBy, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task<IReadOnlyList<ModularCA.Shared.Settings.SettingHistoryEntry>> HistoryAsync(string key, int limit = 50, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<ModularCA.Shared.Settings.SettingHistoryEntry>>([]);
+    }
+
+    /// <summary>The services of a request on a node whose settings are in <paramref name="store"/>, with config.yaml at <paramref name="configPath"/>.</summary>
+    private static IServiceProvider MovedTo(MovedSettingsStore store, string configPath, ModularCA.Shared.Models.Config.SystemConfig config)
+    {
+        var persistence = new ModularCA.Core.Services.Settings.SettingsPersistence(config, new ModularCA.Shared.Utils.EnvVarConfigOverlay(), configPath);
+        persistence.Use(new ModularCA.Shared.Settings.SettingsSnapshot(0, new Dictionary<string, ModularCA.Shared.Settings.StoredSetting>(),
+            new Dictionary<string, ModularCA.Shared.Settings.StoredSecret>(), DateTime.UtcNow));
+        return new ServiceCollection().AddSingleton(persistence).AddSingleton<ModularCA.Shared.Settings.ISettingsStore>(store).BuildServiceProvider();
+    }
+
+    private static object WithServices(object controller, IServiceProvider services)
+    {
+        ((ControllerBase)controller).HttpContext.RequestServices = services;
+        return controller;
+    }
+
+    /// <summary>
+    /// A change the settings store took stands though config.yaml cannot be written afterwards,
+    /// or the store cannot be read back: it is saved. Both LDAP saves used to answer 500 and put
+    /// the running settings back, so LDAP sign-in, switched off in the store, stayed on in the
+    /// running instance, and every retry did the same.
+    /// </summary>
+    [Fact]
+    public async Task A_change_the_store_took_stands_when_config_yaml_or_reading_back_fails()
+    {
+        var w = new ControlledUserWorld();
+        var config = LdapConfig();
+        var sync = new LdapGroupSyncService(w.Db, config, null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<LdapGroupSyncService>.Instance);
+        var unwritable = Path.Combine(Path.GetTempPath(), $"mca-ldap-moved-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(unwritable);
+        try
+        {
+            var store = new MovedSettingsStore();
+            var services = MovedTo(store, unwritable, config);
+            object Ldap(Guid actor) => WithServices(New(Ns + "AdminLdapController", actor, sync, config, new RecordingAuditService(), new CurrentUserStub(actor)), services);
+
+            Assert.Equal(200, Status(await Call(WithServices(Config(w, w.Super, config), services), "UpdateLdapAuth", LdapJson("""{"enabled": false}"""), sync, w.Controlled)));
+            Assert.False(config.LdapAuth.Enabled);
+            Assert.Equal(1, store.Writes);
+
+            Assert.Equal(200, Status(await Call(Ldap(w.SystemAdmin), "UpdateGroupMappings",
+                Body(Ns + "UpdateGroupMappingsRequest", ("GroupSyncEnabled", (bool?)true)), w.Controlled)));
+            Assert.True(config.LdapAuth.GroupSyncEnabled);
+            Assert.Equal(2, store.Writes);
+            Assert.Empty(Directory.GetFileSystemEntries(unwritable));
+
+            store.FailReadAfterWrite = true;
+            Assert.Equal(200, Status(await Call(WithServices(Config(w, w.Super, config), services), "UpdateLdapAuth", LdapJson("""{"autoProvisionUsers": true}"""), sync, w.Controlled)));
+            Assert.True(config.LdapAuth.AutoProvisionUsers);
+            Assert.Equal(200, Status(await Call(Ldap(w.SystemAdmin), "UpdateGroupMappings",
+                Body(Ns + "UpdateGroupMappingsRequest", ("GroupSyncEnabled", (bool?)false)), w.Controlled)));
+            Assert.False(config.LdapAuth.GroupSyncEnabled);
+        }
+        finally
+        {
+            Directory.Delete(unwritable, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Settings saves take turns, and a refused one puts back only what it changed. A second save
+    /// waits while the first is being stored; when the store refuses the first, its change goes
+    /// and a value another writer set meanwhile on another setting stays; then the second runs.
+    /// </summary>
+    [Fact]
+    public async Task Two_settings_saves_take_turns_and_a_refused_one_puts_back_only_its_own_change()
+    {
+        var w = new ControlledUserWorld();
+        var config = LdapConfig();
+        var sync = new LdapGroupSyncService(w.Db, config, null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<LdapGroupSyncService>.Instance);
+        var dir = Path.Combine(Path.GetTempPath(), $"mca-ldap-turns-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var store = new MovedSettingsStore
+            {
+                OnWrite = async n =>
+                {
+                    if (n != 1) return;
+                    entered.SetResult();
+                    await release.Task;
+                    throw new ModularCA.Shared.Settings.SettingsRefusedException(ModularCA.Shared.Settings.SettingsRefusal.Busy, "Other changes got in first.");
+                },
+            };
+            var services = MovedTo(store, Path.Combine(dir, "config.yaml"), config);
+
+            var first = Call(WithServices(Config(w, w.Super, config), services), "UpdateLdapAuth", LdapJson("""{"groupSyncEnabled": true}"""), sync, w.Controlled);
+            try
+            {
+                Assert.Same(entered.Task, await Task.WhenAny(entered.Task, first, Task.Delay(TimeSpan.FromSeconds(30))));
+            }
+            catch
+            {
+                release.TrySetResult();
+                throw;
+            }
+            Assert.True(config.LdapAuth.GroupSyncEnabled);
+            config.Email.FromName = "set meanwhile";
+
+            var second = Call(WithServices(New(Ns + "AdminLdapController", w.SystemAdmin, sync, config, new RecordingAuditService(), new CurrentUserStub(w.SystemAdmin)), services),
+                "UpdateGroupMappings", Body(Ns + "UpdateGroupMappingsRequest", ("AutoProvisionUsers", (bool?)true)), w.Controlled);
+            bool waited;
+            try
+            {
+                await Task.Delay(300);
+                waited = !second.IsCompleted && !config.LdapAuth.AutoProvisionUsers;
+            }
+            finally
+            {
+                release.TrySetResult();
+            }
+            Assert.True(waited);
+            Assert.Equal(409, Status(await first));
+            Assert.Equal(200, Status(await second));
+            Assert.False(config.LdapAuth.GroupSyncEnabled);
+            Assert.True(config.LdapAuth.AutoProvisionUsers);
+            Assert.Equal("set meanwhile", config.Email.FromName);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// A settings save outside LDAP follows the same rule: a save the store refuses puts back what
+    /// the action changed (here the metrics path).
+    /// </summary>
+    [Fact]
+    public async Task A_refused_settings_save_puts_back_what_the_action_changed()
+    {
+        var w = new ControlledUserWorld();
+        var config = new ModularCA.Shared.Models.Config.SystemConfig();
+        var dir = Path.Combine(Path.GetTempPath(), $"mca-settings-refused-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var store = new MovedSettingsStore { OnWrite = _ => throw new ModularCA.Shared.Settings.SettingsRefusedException(ModularCA.Shared.Settings.SettingsRefusal.UnknownKey, "Refused.") };
+            var body = new ModularCA.Shared.Models.Config.MetricsConfig { Path = "/elsewhere" };
+            var refused = await Call(WithServices(Config(w, w.SystemAdmin, config), MovedTo(store, Path.Combine(dir, "config.yaml"), config)), "UpdateMetrics", body);
+            Assert.Equal(400, Status(refused));
+            Assert.Equal("/metrics", config.Metrics.Path);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// The bind password: anything but the placeholder counts as changing it, so a non-super gets
+    /// 403 whether or not the guess matches the stored one; a placeholder that does not stand for
+    /// the stored password cannot be set as one (400); and a super who changes the server with the
+    /// password left out is asked for it (400), whichever field says so.
+    /// </summary>
+    [Fact]
+    public async Task The_bind_password_answers_alike_for_a_right_and_a_wrong_guess_and_is_not_a_placeholder()
+    {
+        var w = new ControlledUserWorld();
+        var config = LdapConfig();
+        var sync = new LdapGroupSyncService(w.Db, config, null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<LdapGroupSyncService>.Instance);
+
+        foreach (var guess in new[] { "stored", "wrong" })
+            Assert.Equal(403, Status(await Call(Config(w, w.SystemAdmin, config), "UpdateLdapAuth", LdapJson($$"""{"bindPassword": "{{guess}}"}"""), sync, w.Controlled)));
+
+        Assert.Equal(400, Status(await Call(Config(w, w.Super, config), "UpdateLdapAuth", LdapJson("""{"bindPassword": "(env)"}"""), sync, w.Controlled)));
+        foreach (var partial in new[] { """{"host": "dc2.example"}""", """{"useSsl": false}""", """{"port": 389}""" })
+            Assert.Equal(400, Status(await Call(Config(w, w.Super, config), "UpdateLdapAuth", LdapJson(partial), sync, w.Controlled)));
+        Assert.Equal("dc.example", config.LdapAuth.Host);
+        Assert.True(config.LdapAuth.UseSsl);
+        Assert.Equal(636, config.LdapAuth.Port);
+        Assert.Equal("stored", config.LdapAuth.BindPassword);
+
+        config.LdapAuth.BindPassword = null;
+        foreach (var placeholder in new[] { "***", "(env)" })
+            Assert.Equal(400, Status(await Call(Config(w, w.Super, config), "UpdateLdapAuth", LdapJson($$"""{"bindPassword": "{{placeholder}}"}"""), sync, w.Controlled)));
+        Assert.Null(config.LdapAuth.BindPassword);
+    }
+
+    /// <summary>A config controller with a log level switch, auditing to <paramref name="audit"/>.</summary>
+    private static object ConfigWithLevel(Guid actor, ModularCA.Shared.Models.Config.SystemConfig config, Serilog.Core.LoggingLevelSwitch level, RecordingAuditService audit)
+        => New(Ns + "AdminConfigController", actor, config, null, audit, new CurrentUserStub(actor), NewCache(),
+            new RecordingAlertService(), level, null, null, null, null);
+
+    private static string NoSuchDirectory() => Path.Combine(Path.GetTempPath(), $"mca-no-such-dir-{Guid.NewGuid():N}", "config.yaml");
+
+    private static object PropertyOf(object value, string name) => value.GetType().GetProperty(name)!.GetValue(value)!;
+
+    /// <summary>
+    /// After the move, a request that changes an instance-wide setting and a setting this host
+    /// keeps in config.yaml, when the file cannot be written: the instance-wide one is stored and
+    /// stands (the log level applies), the host-local one is put back, the answer is 500 naming
+    /// it, and one failed audit record names both.
+    /// </summary>
+    [Fact]
+    public async Task A_host_local_setting_that_config_yaml_cannot_take_is_not_saved()
+    {
+        var w = new ControlledUserWorld();
+        var config = new ModularCA.Shared.Models.Config.SystemConfig();
+        var store = new MovedSettingsStore();
+        var audit = new RecordingAuditService();
+        var level = new Serilog.Core.LoggingLevelSwitch(Serilog.Events.LogEventLevel.Information);
+        var controller = WithServices(ConfigWithLevel(w.SystemAdmin, config, level, audit), MovedTo(store, NoSuchDirectory(), config));
+
+        var result = await Call(controller, "UpdateLogging", new ModularCA.Shared.Models.Config.LoggingUpdateRequest { MinLevel = "Debug", VerboseErrors = true });
+
+        Assert.Equal(500, Status(result));
+        Assert.Contains("Logging.VerboseErrors", JsonText(result));
+        Assert.Contains("config.yaml on this host could not be written", JsonText(result));
+        Assert.False(config.Logging.VerboseErrors);
+        Assert.Equal("Debug", config.Logging.MinLevel);
+        Assert.Equal(1, store.Writes);
+        Assert.Equal(Serilog.Events.LogEventLevel.Debug, level.MinimumLevel);
+        var failed = Assert.Single(audit.Failed);
+        Assert.Equal(AuditActionType.ConfigUpdated, failed.Action);
+        Assert.Equal(new[] { "Logging.VerboseErrors" }, (IEnumerable<string>)PropertyOf(failed.Details!, "NotSaved"));
+        Assert.Equal(new[] { "Logging.MinLevel" }, (IEnumerable<string>)PropertyOf(failed.Details!, "Saved"));
+        Assert.Single(audit.Entries);
+    }
+
+    /// <summary>
+    /// When the store took a change and cannot be read back, config.yaml is still written, so a
+    /// host-local setting of the same request is saved; before the move, a config.yaml that cannot
+    /// be written fails the save and changes nothing.
+    /// </summary>
+    [Fact]
+    public async Task The_file_is_written_after_a_failed_read_back_and_an_unwritable_file_before_the_move_changes_nothing()
+    {
+        var w = new ControlledUserWorld();
+        var config = new ModularCA.Shared.Models.Config.SystemConfig();
+        var dir = Path.Combine(Path.GetTempPath(), $"mca-read-back-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "config.yaml");
+            var store = new MovedSettingsStore { FailReadAfterWrite = true };
+            var level = new Serilog.Core.LoggingLevelSwitch();
+            var saved = await Call(WithServices(ConfigWithLevel(w.SystemAdmin, config, level, new RecordingAuditService()), MovedTo(store, path, config)),
+                "UpdateLogging", new ModularCA.Shared.Models.Config.LoggingUpdateRequest { MinLevel = "Warning", VerboseErrors = true });
+            Assert.Equal(200, Status(saved));
+            Assert.Equal(1, store.Writes);
+            Assert.True(config.Logging.VerboseErrors);
+            Assert.Matches("(?i)verbose_?errors:\\s*true", File.ReadAllText(path));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+
+        var before = new ModularCA.Shared.Models.Config.SystemConfig();
+        var refused = await Call(WithServices(ConfigWithLevel(w.SystemAdmin, before, new Serilog.Core.LoggingLevelSwitch(), new RecordingAuditService()),
+            ModularCA.Tests.TestUtils.SettingsSaving.Unwritable(before)), "UpdateLogging", new ModularCA.Shared.Models.Config.LoggingUpdateRequest { VerboseErrors = true, MinLevel = "Error" });
+        Assert.Equal(500, Status(refused));
+        Assert.False(before.Logging.VerboseErrors);
+        Assert.Equal("Information", before.Logging.MinLevel);
+    }
+
+    /// <summary>A refused save leaves the log level as it was: the level switch is set only once the level is saved.</summary>
+    [Fact]
+    public async Task A_refused_logging_save_leaves_the_log_level_alone()
+    {
+        var w = new ControlledUserWorld();
+        var config = new ModularCA.Shared.Models.Config.SystemConfig();
+        var dir = Path.Combine(Path.GetTempPath(), $"mca-level-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var store = new MovedSettingsStore { OnWrite = _ => throw new ModularCA.Shared.Settings.SettingsRefusedException(ModularCA.Shared.Settings.SettingsRefusal.UnknownKey, "Refused.") };
+            var level = new Serilog.Core.LoggingLevelSwitch(Serilog.Events.LogEventLevel.Information);
+            var refused = await Call(WithServices(ConfigWithLevel(w.SystemAdmin, config, level, new RecordingAuditService()), MovedTo(store, Path.Combine(dir, "config.yaml"), config)),
+                "UpdateLogging", new ModularCA.Shared.Models.Config.LoggingUpdateRequest { MinLevel = "Debug" });
+            Assert.Equal(400, Status(refused));
+            Assert.Equal("Information", config.Logging.MinLevel);
+            Assert.Equal(Serilog.Events.LogEventLevel.Information, level.MinimumLevel);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Secrets read from the store onto the running configuration wait for a settings change in
+    /// progress, so a change that then ends without a save puts back only what it changed and the
+    /// secrets stay as read; before, a change begun earlier blanked them when it put itself back.
+    /// </summary>
+    [Fact]
+    public async Task Secrets_read_from_the_store_wait_for_a_settings_change_and_survive_its_end()
+    {
+        var config = new ModularCA.Shared.Models.Config.SystemConfig();
+        var key = ModularCA.Shared.Settings.SettingsCatalog.Definitions.Single(d => d.Path == "LdapAuth.BindPassword").Key;
+        var store = new MovedSettingsStore { OnApplySecrets = c => c.LdapAuth.BindPassword = "from-the-store" };
+        store.Secrets[key] = new ModularCA.Shared.Settings.StoredSecret(key, ModularCA.Shared.Settings.SettingSecretKind.Wrapped, [1, 2, 3], 1, 1, DateTime.UtcNow, "test", "Api");
+        var services = MovedTo(store, NoSuchDirectory(), config);
+        var persistence = services.GetRequiredService<ModularCA.Core.Services.Settings.SettingsPersistence>();
+        var http = new DefaultHttpContext { RequestServices = services };
+        var begin = ApiAssembly.TypeNamed(Ns + "ConfigSave").GetMethod("BeginAsync", BindingFlags.Public | BindingFlags.Static)!;
+        var beginning = (Task)begin.Invoke(null, [http, config, new CurrentUserStub(Guid.NewGuid()), null])!;
+        await beginning;
+        var change = (IAsyncDisposable)beginning.GetType().GetProperty("Result")!.GetValue(beginning)!;
+
+        config.LdapAuth.Host = "changed-by-the-request";
+        var secrets = ModularCA.Core.Services.Settings.SettingsRuntime.CompleteSecretsAsync(store, config, persistence,
+            new HashSet<string>(), mayMove: false, new HashSet<string>());
+        await Task.Delay(200);
+        Assert.False(secrets.IsCompleted);
+        Assert.Null(config.LdapAuth.BindPassword);
+
+        await change.DisposeAsync();
+        await secrets;
+        Assert.Equal("from-the-store", config.LdapAuth.BindPassword);
+        Assert.Equal(string.Empty, config.LdapAuth.Host);
+    }
+
+    /// <summary>
+    /// A secret stored by a save whose store cannot be read back stays out of config.yaml, there
+    /// and in a later file write, and is not stored again by the next save as a new change.
+    /// </summary>
+    [Fact]
+    public async Task A_secret_stored_before_a_failed_read_back_never_reaches_config_yaml()
+    {
+        var config = new ModularCA.Shared.Models.Config.SystemConfig();
+        var dir = Path.Combine(Path.GetTempPath(), $"mca-secret-read-back-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "config.yaml");
+            var store = new MovedSettingsStore { FailReadAfterWrite = true };
+            var environment = new ModularCA.Shared.Utils.EnvVarConfigOverlay();
+            var persistence = new ModularCA.Core.Services.Settings.SettingsPersistence(config, environment, path);
+            persistence.Use(new ModularCA.Shared.Settings.SettingsSnapshot(0, new Dictionary<string, ModularCA.Shared.Settings.StoredSetting>(),
+                    new Dictionary<string, ModularCA.Shared.Settings.StoredSecret>(), DateTime.UtcNow),
+                ModularCA.Core.Services.Settings.SettingsRuntime.SecretBaseline(config, environment.EnvSourcedPaths));
+            var actor = new ModularCA.Shared.Settings.SettingsActor(null, "test");
+
+            config.LdapAuth.BindPassword = "first-stored-secret";
+            var unfinished = await Assert.ThrowsAsync<ModularCA.Shared.Settings.SettingsSaveUnfinishedException>(() => persistence.SaveAsync(store, actor));
+            Assert.False(unfinished.FileNotWritten);
+            var key = ModularCA.Shared.Settings.SettingsCatalog.Definitions.Single(d => d.Path == "LdapAuth.BindPassword").Key;
+            Assert.Contains(key, store.WrittenKeys);
+            Assert.DoesNotContain("first-stored-secret", File.ReadAllText(path));
+
+            config.Logging.VerboseErrors = true;
+            persistence.WriteFile();
+            Assert.DoesNotContain("first-stored-secret", File.ReadAllText(path));
+
+            store.FailReadAfterWrite = false;
+            store.WrittenKeys.Clear();
+            config.Logging.MinLevel = "Debug";
+            await persistence.SaveAsync(store, actor);
+            Assert.DoesNotContain(key, store.WrittenKeys);
+            Assert.DoesNotContain("first-stored-secret", File.ReadAllText(path));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    /// <summary>A settings save that cannot have the gate for 15 seconds answers 409 and changes nothing.</summary>
+    [Fact]
+    [Trait(TestTier.Name, TestTier.Slow)]
+    public async Task A_settings_save_that_waits_too_long_for_another_answers_409()
+    {
+        var w = new ControlledUserWorld();
+        var config = new ModularCA.Shared.Models.Config.SystemConfig();
+        var services = ModularCA.Tests.TestUtils.SettingsSaving.Writable(config);
+        var persistence = services.GetRequiredService<ModularCA.Core.Services.Settings.SettingsPersistence>();
+        await using (await persistence.HoldAsync(null))
+        {
+            var busy = await Call(WithServices(ConfigWithLevel(w.SystemAdmin, config, new Serilog.Core.LoggingLevelSwitch(), new RecordingAuditService()), services),
+                "UpdateLogging", new ModularCA.Shared.Models.Config.LoggingUpdateRequest { VerboseErrors = true });
+            Assert.Equal(409, Status(busy));
+            Assert.Contains("Another settings save is in progress", JsonText(busy));
+        }
+        Assert.False(config.Logging.VerboseErrors);
     }
 
     private static async Task LdapGroupChangesAsync(ControlledUserWorld w, ModularCA.Shared.Models.Config.SystemConfig config, Func<Guid, object> Ldap)

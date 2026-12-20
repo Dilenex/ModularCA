@@ -39,7 +39,7 @@ public class AdminRoleAssignmentController(
 
     /// <summary>
     /// Lists role assignments with optional filtering by user, group, or role.
-    /// Joins with Role, User, and Group entities to include display names. For a group's
+    /// Each carries the role's name and the user's or group's name. For a group's
     /// assignment, <c>groupIsBuiltIn</c> says whether the instance made the group, and
     /// <c>isBaseRole</c> whether the role is the group's template, which the console shows as the
     /// group's base role.
@@ -91,17 +91,35 @@ public class AdminRoleAssignmentController(
     }
 
     /// <summary>
-    /// Creates a new role assignment. Exactly one of UserId or GroupId must be provided.
-    /// Validates that the referenced role exists before creating the assignment. A built-in group
-    /// is refused (409, <see cref="ModularCA.Shared.Errors.ErrorCodes.BuiltInGroupRolesFixed"/>):
-    /// its roles are fixed so that every instance is set up alike. Requires step-up
-    /// MFA because a fresh assignment immediately grants every capability bound to the role.
-    /// Classification runs under a row lock on the role (shared with role capability changes) so a
-    /// concurrently added controlled capability cannot slip past the controlled-user gate. A
-    /// controlled assignment by a non-super opens a ceremony (202); 409 when the caller reset the
-    /// password or MFA of an account it promotes in the last 30 days. 401, with nothing changed,
-    /// when the caller's account cannot be loaded (deleted or disabled while the request was in flight).
+    /// Assigns a role to a group or to one user, at a space, a CA or system scope.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Send <c>roleId</c> and exactly one of <c>groupId</c> and <c>userId</c> (400 otherwise);
+    /// <c>spaceId</c> and <c>certificateAuthorityId</c> narrow where the role applies, and with
+    /// neither it applies at system scope. The console assigns roles to groups only. A role, user
+    /// or group that does not exist is 404; a space or CA that does not exist, or a CA outside the
+    /// named space, is 400. A built-in group (a system group, or one the instance made for a CA or
+    /// a space) takes no further role: 409 (<c>MCA-RES-022</c>), so that every instance is set up
+    /// alike. An identical assignment is 409, and a user or group may hold at most 1000
+    /// assignments (400).
+    /// </para>
+    /// <para>
+    /// An assignment that makes a user privileged (a role with a privileged capability), made by
+    /// anyone but a system super-administrator, opens a controlled-user ceremony instead and
+    /// answers 202 with <c>ceremonyId</c>, <c>requiresCeremony</c> and <c>message</c>. A caller
+    /// may not open one above their own privilege (403). The ceremony is refused with 409 when the
+    /// caller reset the password or MFA of an account it promotes in the last 30 days, and when it
+    /// could never reach its quorum (<c>MCA-CFG-020</c> or <c>MCA-CFG-021</c>).
+    /// </para>
+    /// <para>
+    /// Otherwise the assignment is made at once: 201 with <c>id</c>, <c>roleId</c>,
+    /// <c>roleName</c>, <c>userId</c>, <c>groupId</c>, <c>spaceId</c>,
+    /// <c>certificateAuthorityId</c> and <c>assignedAt</c>, audited as <c>ConfigUpdated</c>. 401,
+    /// with nothing changed, when the caller's account cannot be loaded.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The role, who receives it, and where it applies.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
     [RequireStepUp(StepUpOps.AssignRole)]
@@ -289,16 +307,29 @@ public class AdminRoleAssignmentController(
     }
 
     /// <summary>
-    /// Revokes (deletes) a role assignment by its ID. Requires step-up MFA because the
-    /// revocation can immediately strip the target principal of role-derived capabilities.
-    /// Removing a controlled assignment is refused for every caller when no one other than the
-    /// caller would still dominate its tier; otherwise non-super opens a ceremony.
-    /// A removal made here revokes the SSH certificates of the user, or of the group's members,
-    /// on an SSH CA they could request from only through the role. A built-in group's base role is
-    /// never removed (409, <see cref="ModularCA.Shared.Errors.ErrorCodes.BuiltInGroupRolesFixed"/>);
-    /// a ceremony opened for one before this check expires at execute. 401, with nothing changed,
-    /// when the caller's account cannot be loaded.
+    /// Removes a role assignment.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A built-in group's base role is never removed: 409 (<c>MCA-RES-022</c>); an extra role such a
+    /// group holds can be. An assignment that does not exist is 404.
+    /// </para>
+    /// <para>
+    /// When the assignment makes a user privileged, removing it is refused for every caller when it
+    /// would leave its scope with no controlled user other than the caller (400). Otherwise a caller
+    /// other than a system super-administrator opens a controlled-user ceremony instead, answered
+    /// 202 with <c>ceremonyId</c>, <c>requiresCeremony</c> and <c>message</c>; a caller may not
+    /// open one above their own privilege (403), and a ceremony that could never reach its quorum
+    /// is 409 (<c>MCA-CFG-020</c> or <c>MCA-CFG-021</c>).
+    /// </para>
+    /// <para>
+    /// A removal made at once (200, <c>message</c>) is audited as <c>ConfigUpdated</c>, and revokes
+    /// the SSH certificates of the user, or of the group's members, from an SSH CA they could
+    /// request from only through the role. 401, with nothing changed, when the caller's account
+    /// cannot be loaded.
+    /// </para>
+    /// </remarks>
+    /// <param name="id">The role assignment's id.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{id:guid}")]
     [RequireStepUp(StepUpOps.UnassignRole, "id")]
@@ -389,8 +420,8 @@ public class AdminRoleAssignmentController(
 }
 
 /// <summary>
-/// Request body for creating a new role assignment. An unknown member (a pre-0.4.0
-/// <c>tenantId</c>) is refused with 400, never read as no space.
+/// Request body for creating a role assignment. An unknown field (such as <c>tenantId</c>) is
+/// refused with 400.
 /// </summary>
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
 public class CreateRoleAssignmentRequest
@@ -398,15 +429,15 @@ public class CreateRoleAssignmentRequest
     /// <summary>The role to assign.</summary>
     public Guid RoleId { get; set; }
 
-    /// <summary>The user to assign the role to. Mutually exclusive with GroupId.</summary>
+    /// <summary>The user to assign the role to. Not sent with <c>groupId</c>.</summary>
     public Guid? UserId { get; set; }
 
-    /// <summary>The group to assign the role to. Mutually exclusive with UserId.</summary>
+    /// <summary>The group to assign the role to. Not sent with <c>userId</c>.</summary>
     public Guid? GroupId { get; set; }
 
-    /// <summary>Optional space scope. Null for global assignments.</summary>
+    /// <summary>Optional: the space where the role applies. With neither this nor a CA, it applies at system scope.</summary>
     public Guid? SpaceId { get; set; }
 
-    /// <summary>Optional CA scope. Null for space-wide or global assignments.</summary>
+    /// <summary>Optional: the CA where the role applies.</summary>
     public Guid? CertificateAuthorityId { get; set; }
 }

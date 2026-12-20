@@ -232,6 +232,7 @@ public static class SettingsRuntime
     /// memory, which is how every settings endpoint works.
     /// </summary>
     /// <exception cref="SettingsRefusedException">The store refused the change; nothing was written.</exception>
+    /// <exception cref="SettingsSaveUnfinishedException">The change was written and the store could not be read back.</exception>
     public static async Task<SettingsSnapshot> SaveAsync(ISettingsStore store, SystemConfig config, IReadOnlySet<string> environmentPaths,
         SettingsActor actor, string source, string? reason = null, CancellationToken cancellationToken = default)
     {
@@ -241,7 +242,24 @@ public static class SettingsRuntime
             return snapshot;
 
         await store.WriteAsync(new SettingsChange { Set = changes, Actor = actor, Source = source, Reason = reason }, cancellationToken);
-        return await store.LoadAsync(cancellationToken);
+        return await ReloadAfterWriteAsync(store, cancellationToken);
+    }
+
+    /// <summary>
+    /// Reads the store back after a write that it took, so a failure here is told apart from a
+    /// write that did not happen.
+    /// </summary>
+    /// <exception cref="SettingsSaveUnfinishedException">The store could not be read back; the write stands.</exception>
+    private static async Task<SettingsSnapshot> ReloadAfterWriteAsync(ISettingsStore store, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await store.LoadAsync(cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            throw new SettingsSaveUnfinishedException("The settings change was stored, and the settings store could not be read back afterwards.", ex);
+        }
     }
 
     /// <summary>
@@ -338,6 +356,9 @@ public static class SettingsRuntime
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(persistence);
         ArgumentNullException.ThrowIfNull(madeUp);
+        // The secrets are read onto the running configuration under the settings gate, so a
+        // settings save in progress neither interleaves with them nor puts them back.
+        await using var hold = await persistence.HoldAsync(null, cancellationToken);
         var snapshot = await store.LoadAsync(cancellationToken);
         if (snapshot.ImportedAt == null)
             throw new InvalidOperationException("The settings have not been moved to the database, so no secret is kept there yet.");
@@ -495,7 +516,7 @@ public static class SettingsRuntime
         if (set.Count > 0 || clear.Count > 0)
         {
             await store.WriteAsync(new SettingsChange { Set = set, Clear = clear, Actor = actor, Source = source, Reason = reason }, cancellationToken);
-            snapshot = await store.LoadAsync(cancellationToken);
+            snapshot = await ReloadAfterWriteAsync(store, cancellationToken);
         }
         return (snapshot, SecretBaseline(config, environmentPaths));
     }

@@ -50,13 +50,22 @@ namespace ModularCA.API.Controllers.v1.Admin
         private readonly ModularCA.Core.Services.Ocsp.IOcspResponderReadiness _ocspReadiness = ocspReadiness;
 
         /// <summary>
-        /// Lists the X.509 CAs the caller's <see cref="SpaceFence"/> lets them see, with each CA's
-        /// type, default and enabled flags, parent, and its certificate's id, serial, subject DN
-        /// and expiry. SSH CAs are left out; they are listed under <c>/api/v1/admin/ssh</c>.
-        /// A parent outside the caller's fence is not identified: <c>parentCaId</c> is null and
-        /// <c>parentHidden</c> is true (<see cref="ParentsOutsideFenceAsync"/>).
-        /// Requires the <c>CaAuditor</c> policy.
+        /// Lists the X.509 CAs the caller can see, each with a summary of its certificate.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// A caller who views certificates instance-wide sees every CA; any other caller sees the
+        /// CAs inside their spaces. SSH CAs are left out; they are listed under
+        /// <c>/api/v1/admin/ssh</c>.
+        /// </para>
+        /// <para>
+        /// Each entry carries <c>id</c>, <c>name</c>, <c>label</c>, <c>type</c>, <c>isRoot</c>,
+        /// <c>isDefault</c>, <c>isEnabled</c>, <c>parentCaId</c>, and its certificate's
+        /// <c>certificateId</c>, <c>certificateSerial</c>, <c>certificateSubjectDN</c> and
+        /// <c>certificateNotAfter</c>. A parent outside the caller's spaces is not identified:
+        /// <c>parentCaId</c> is null and <c>parentHidden</c> is true.
+        /// </para>
+        /// </remarks>
         [HttpGet]
         [Authorize(Policy = "CaAuditor")]
         public async Task<IActionResult> GetCertificateAuthorities()
@@ -126,8 +135,8 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// Returns all CA certificates including system CAs, filtered by the caller's
-        /// <see cref="SpaceFence"/>: an instance-wide caller sees all, others those of CAs inside it.
+        /// Returns all CA certificates including system CAs: a caller who views certificates
+        /// instance-wide sees all, others those of the CAs inside their spaces.
         /// </summary>
         [HttpGet("include-system-ca")]
         [Authorize(Policy = "CaAuditor")]
@@ -156,7 +165,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// Returns system signing CA certificates. Requires CaAuditor policy.
+        /// Returns the system signing CA certificates.
         /// </summary>
         [HttpGet("system-ca")]
         [Authorize(Policy = "CaAuditor")]
@@ -173,10 +182,16 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// Retrieves CA certificate metadata by serial number. Enforces that
-        /// the caller has access to the owning CA's space before returning the record, and
-        /// collapses cross-space mismatches to 404 to avoid existence oracles.
+        /// Returns the details of a CA's certificate, current or earlier, by serial number.
         /// </summary>
+        /// <remarks>
+        /// The details carry the certificate's subject, issuer, validity, subject alternative
+        /// names, key usage and thumbprints. A caller who views certificates instance-wide is
+        /// answered for any certificate; any other caller only for the certificate of a CA inside
+        /// their spaces. Every other case, an unknown serial included, answers 404, so the answer
+        /// does not tell them apart.
+        /// </remarks>
+        /// <param name="serial">The certificate's serial number, in hexadecimal.</param>
         [HttpGet("{serial}")]
         [Authorize(Policy = "CaAuditor")]
         public async Task<ActionResult<CertificateInfoModel>> GetCertificateInfo(string serial)
@@ -193,9 +208,22 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// Downloads a CA certificate file by serial. Applies the same
-        /// space gate as <see cref="GetCertificateInfo"/> and returns 404 on mismatch.
+        /// Downloads a CA's certificate, current or earlier, by serial number, as PEM or DER.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// DER (<c>application/x-x509-ca-cert</c>) when the <c>Accept</c> header names
+        /// <c>application/x-x509-ca-cert</c>, <c>application/pkix-cert</c> or
+        /// <c>application/octet-stream</c>; PEM (<c>application/x-pem-file</c>) otherwise, including
+        /// for <c>application/x-pem-file</c>, <c>text/plain</c> or no <c>Accept</c> at all. The file
+        /// is named after the certificate's common name, with no extension.
+        /// </para>
+        /// <para>
+        /// Serves the same certificates as the CA certificate details: 404 for an unknown serial
+        /// and for a certificate the caller may not see.
+        /// </para>
+        /// </remarks>
+        /// <param name="serial">The certificate's serial number, in hexadecimal.</param>
         [HttpGet("{serial}/file")]
         [Authorize(Policy = "CaAuditor")]
         public async Task<IActionResult> GetCertificateFile(string serial)
@@ -284,43 +312,59 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// Returns the CA hierarchy tree with each CA's space, full certificate details, protocol configs, and service URLs.
-        /// Each CA carries <c>ocspResponder</c>: how it answers OCSP (<c>mode</c>), when every request for it
-        /// is refused, why (<c>problem</c>), and the responder certificate it points at
-        /// (<c>responderSerial</c>, <c>responderSubject</c>, <c>responderNotAfter</c>); null for a CA that is
-        /// disabled or has no certificate. <c>certificate.carriesDigitalSignature</c> says whether the CA
-        /// certificate's key usage includes digitalSignature; null when the certificate cannot be read.
-        /// Each of <c>protocolConfigs</c> carries <c>advisories</c>: every reason that protocol cannot serve
-        /// a request on this CA (<see cref="ModularCA.Shared.Enrollment.ProtocolRunnability.Blockers"/>),
-        /// empty when nothing is known to be wrong, and <c>certProfileInfrastructure</c>: whether the
-        /// certificate profile it names is kept for the system's own certificates
-        /// (<see cref="InfrastructureCertProfiles.InfrastructureIdsAsync"/>), and
-        /// <c>requestProfileId</c>, the request profile that holds its requests (null for none), and
-        /// <c>certProfileNotAllowed</c>, for an enabled ACME, EST, SCEP or CMP row on a CA the caller
-        /// holds <c>ca.manage</c> on, the MCA-CFG-022 sentence when that request profile does not
-        /// allow its certificate profile (advice only), as the protocol configuration page gives it;
-        /// null otherwise (<see cref="CertProfilesNotAllowedAsync"/>).
-        /// System Health lists the enabled ones that carry any advisory, and the protocol table
-        /// shows them as unable to run; it lists those with <c>certProfileNotAllowed</c> as well.
-        /// Each CA also carries <c>keyAdvisories</c> (<see cref="CaKeyPolicy.Advisories"/>): what an operator
-        /// should know about the CA's own key, today that an RSA key under 3072 bits should be replaced
-        /// before 2031, and the notices of <see cref="CaCryptoperiod.Advisories"/> about its certificate
-        /// and key over time (its certificate nearing its end, profiles asking for more time than it has
-        /// left, a key past the configured usage period, a certificate that outlives its parent's); each
-        /// has a <c>reason</c>, a <c>message</c>, a <c>severity</c> (<c>notice</c>, <c>warning</c>,
-        /// <c>critical</c>) and a short <c>title</c>. Empty otherwise. The CA page and System Health show
-        /// them. <c>cryptoperiod</c> carries the facts behind them (<see cref="CaCryptoperiodFacts"/>):
-        /// since when the key has signed, the certificate's validity, the latest end of validity among
-        /// the certificates it issued and whether that one is a service certificate of the CA's own,
-        /// and the longest validity its end-entity profiles allow. Each of <c>protocolConfigs</c>
-        /// names its request, certificate and signing profile.
-        /// System admins see all CAs; other users see only CAs belonging to their accessible spaces.
-        /// A parent CA outside the caller's fence is not identified anywhere in the answer
-        /// (<see cref="ParentsOutsideFenceAsync"/>): <c>parentCaId</c> is null and
-        /// <c>parentHidden</c> true, <c>cryptoperiod.parentName</c> and
-        /// <c>cryptoperiod.parentCertificateNotAfter</c> are null, and the "outlives its parent"
-        /// notice names no parent and gives no date of the parent's certificate.
+        /// Returns the tree of X.509 CAs the caller can see, each with its space, certificate, protocol settings, service address and the notices about its key and certificate.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// A caller who views certificates instance-wide sees every CA; any other caller sees the
+        /// CAs inside their spaces. SSH CAs are left out. A CA whose parent the caller cannot see
+        /// is placed at the top of the tree, beside the roots, and its parent is not identified
+        /// anywhere in the answer: <c>parentCaId</c> is null and <c>parentHidden</c> true,
+        /// <c>cryptoperiod.parentName</c> and <c>cryptoperiod.parentCertificateNotAfter</c> are
+        /// null, and the <c>CaCertificateOutlivesParent</c> notice says only that the parent's
+        /// certificate ends earlier or has ended.
+        /// </para>
+        /// <para>
+        /// Each CA carries <c>ocspResponder</c>: how it answers OCSP (<c>mode</c>: <c>delegated</c>,
+        /// <c>direct</c>, <c>none</c> or <c>off</c>), <c>problem</c>, the reason every OCSP request
+        /// for it is refused (null when it is answered), and the responder certificate it points at
+        /// (<c>responderSerial</c>, <c>responderSubject</c>, <c>responderNotAfter</c>, null when it
+        /// has none); null for a CA that is disabled or has no certificate.
+        /// <c>certificate.carriesDigitalSignature</c> says whether the CA certificate's key usage
+        /// includes digitalSignature (null when the certificate cannot be read); a CA without it
+        /// and without a CMP signer certificate signs CMP responses that OpenSSL-based clients
+        /// refuse. <c>keyAlgorithm</c> is the key algorithm read from the CA's certificate.
+        /// <c>spaceEnabled</c> is false while the CA's space is disabled, true for an instance CA;
+        /// while it or <c>isEnabled</c> is false the anonymous downloads of the CA's certificate
+        /// answer 503.
+        /// </para>
+        /// <para>
+        /// Each of <c>protocolConfigs</c>, for the protocols this instance serves, names its
+        /// request, certificate and signing profile and carries <c>advisories</c>, a code and
+        /// sentence for each reason the protocol cannot serve a request on this CA (the same
+        /// reasons as <c>GET /api/v1/admin/protocol-configs/{caId}</c>), or none; <c>certProfileInfrastructure</c>, true
+        /// when its certificate profile is kept for the system's own certificates;
+        /// <c>requestProfileId</c>, the request profile that holds its requests (null for none);
+        /// and <c>certProfileNotAllowed</c>, for an enabled ACME, EST, SCEP or CMP row on a CA the
+        /// caller holds <c>ca.manage</c> on, the advice (code <c>MCA-CFG-022</c>) given when that
+        /// request profile does not allow its certificate profile, null otherwise. System Health
+        /// lists the enabled ones that carry an advisory or that advice.
+        /// </para>
+        /// <para>
+        /// <c>keyAdvisories</c> lists what an operator should know about the CA's own key and
+        /// certificate, each with a <c>reason</c>, a <c>message</c>, a <c>severity</c>
+        /// (<c>notice</c>, <c>warning</c> or <c>critical</c>) and a short <c>title</c>: that an RSA
+        /// key under 3072 bits should be replaced before 2031; that the certificate is nearing its
+        /// end, that profiles ask for more time than it has left, that the key is past the
+        /// configured usage period, or that the certificate outlives its parent's; and
+        /// <c>CaChainNotVerifiedHere</c>, when the CA's chain has an Ed25519 or Ed448 key that this
+        /// host cannot check, so a certificate from the CA is refused at certificate sign-in, mTLS,
+        /// EST re-enrollment and SCEP renewal. <c>cryptoperiod</c> carries the facts behind them:
+        /// since when the key has signed, the certificate's validity and days remaining, the latest
+        /// end of validity among the certificates it issued, and the longest validity its
+        /// end-entity profiles allow.
+        /// </para>
+        /// </remarks>
         [HttpGet("hierarchy")]
         [Authorize(Policy = "CaAuditor")]
         [ProducesResponseType(200)]
@@ -427,6 +471,7 @@ namespace ModularCA.API.Controllers.v1.Admin
                     ca.Label,
                     ca.SpaceId,
                     SpaceName = ca.Space?.Name,
+                    SpaceEnabled = ca.Space == null || ca.Space.IsEnabled,
                     ca.Type,
                     IsRoot = ca.Type == "Root",
                     ca.IsDefault,
@@ -517,18 +562,48 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// Update CA properties. Runtime fields (Name, Label, IsDefault, IsEnabled) take effect immediately.
-        /// A new label must match the label pattern and carry no reserved prefix (400); a label or
-        /// name another CA of the instance has, soft-deleted CAs included, is a conflict (409), as is
-        /// a new label while anything references the current one: issued certificates, ACME accounts
-        /// or orders, or protocol audit records (<see cref="CaLabelRules.EnsureLabelChangeableAsync"/>,
-        /// 409 <see cref="ErrorCodes.CaLabelLocked"/> naming them). A label once used is fixed for good.
-        /// Making a CA the default clears the default on every other CA of the instance.
-        /// Enabling a CA whose key, or the key of a CA above it, is classical while its scope is in
-        /// PQC Only mode is allowed, and the answer carries an advisory in <c>advisories</c>: the CA
-        /// issues nothing new there (<see cref="PqcOnlyEnableAdvisoryAsync"/>).
-        /// Requires step-up MFA verification.
+        /// Changes a CA's name, label or default flag, or enables or disables it.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// Each field of the body (<c>name</c>, <c>label</c>, <c>isDefault</c>, <c>isEnabled</c>) is
+        /// optional; one left out is unchanged, and changes take effect at once. A new label must
+        /// match the label pattern and carry no reserved prefix (400). A label or name another CA of
+        /// the instance has, deleted CAs included, is 409, and so is a new label while anything
+        /// references the current one: issued certificates, ACME accounts or orders, or protocol
+        /// audit records (409 <c>MCA-RES-006</c>, naming them), so a label once used is fixed for
+        /// good. Making a CA the default clears the default on every other CA of the instance.
+        /// Enabling a CA whose key, or the key of a CA above it, is classical while its scope is in
+        /// PQC Only mode is allowed, with an advisory in <c>advisories</c>: the CA issues nothing
+        /// new there, and still publishes CRLs and answers OCSP.
+        /// </para>
+        /// <para>
+        /// "A disabled CA stops issuing, but continues responding and revoking through the protocols it has enabled." While a CA is
+        /// disabled it issues nothing, on any protocol or API, and the anonymous downloads of its
+        /// certificates (the short and the long addresses, EST <c>cacerts</c>, SCEP <c>GetCACert</c>)
+        /// are refused. Through each protocol switched on for it, it still takes revocation requests
+        /// (ACME revoke-cert, CMP <c>rr</c>) and answers about what exists (ACME order, authorization and
+        /// certificate reads, SCEP CertPoll, CMP <c>certConf</c>); a request that would issue is refused
+        /// saying the CA is not issuing. Its CRLs are still signed and served, and it answers OCSP while
+        /// its OCSP is on, with its delegated responder or, where the security policy allows, its own
+        /// key. Disabling therefore does not stop revocation publishing: to stop OCSP answers, switch
+        /// OCSP off for the CA or revoke its certificate. Disabling changes no protocol setting, and
+        /// signed-in downloads and revocation in the console keep working.
+        /// </para>
+        /// <para>
+        /// Needs <c>ca.manage</c> at system scope and a step-up token for <c>update-ca</c>, issued
+        /// for the CA's id, in the <c>X-MFA-Token</c> header (403 with <c>requiresStepUp: true</c>
+        /// without one). 404 for an unknown CA. Disabling a CA is accepted in every mode but DR
+        /// mode; any other change is refused with 503 unless the instance is in full mode.
+        /// </para>
+        /// <para>
+        /// The answer gives a <c>message</c>, <c>changes</c> (the fields that changed),
+        /// <c>reissueRequired</c> (always false) and <c>advisories</c>. A change writes a
+        /// <c>CaUpdated</c> audit entry.
+        /// </para>
+        /// </remarks>
+        /// <param name="id">The CA's id.</param>
+        /// <param name="request">The fields to change.</param>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
         [HttpPut("{id:guid}")]
         [Authorize(Policy = "SystemOperator")]
@@ -669,16 +744,25 @@ namespace ModularCA.API.Controllers.v1.Admin
             + "It still publishes CRLs and answers OCSP for the certificates it issued before.";
 
         /// <summary>
-        /// The key a new CA gets when its request names none, and what the create form
-        /// pre-selects: the instance's <c>CertPolicy.DefaultKeyFamily</c> (<c>Classical</c> or
-        /// <c>PostQuantum</c>) with the key algorithm and size it stands for
-        /// (<see cref="KeyFamilyDefaults.NewCaKey"/>). Open to any signed-in administrator, since a
-        /// space administrator creates CAs and cannot read the instance's settings. With
-        /// <paramref name="spaceId"/>, or <paramref name="scope"/> <c>instance</c>, the default for a CA of
-        /// that scope: post-quantum when the scope is in PQC Only mode, and <c>pqcOnly</c> true. A
-        /// space outside the caller's fence (<c>cert.view</c>) is answered as no scope, so nothing is
-        /// said about it.
+        /// Returns the key a new CA gets when its request names none.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// This is also the key the create form pre-selects. The answer gives
+        /// <c>defaultKeyFamily</c>, the instance's default key family set on the Settings page
+        /// (<c>Classical</c> or <c>PostQuantum</c>), the <c>keyAlgorithm</c> and <c>keySize</c> it
+        /// stands for (ECDSA 384, or ML-DSA-65 with size 0), and <c>pqcOnly</c>. Open to any
+        /// signed-in user, since a space administrator creates CAs without reading the instance's
+        /// settings.
+        /// </para>
+        /// <para>
+        /// With <c>spaceId</c>, or <c>scope=instance</c>, the answer is for a CA of that scope: when
+        /// the scope is in PQC Only mode the family is <c>PostQuantum</c> and <c>pqcOnly</c> is
+        /// true. A space outside those where the caller holds <c>cert.view</c> is answered as if no
+        /// scope were named, so nothing is said about it. A <c>tenantId</c> query key is refused
+        /// with 400.
+        /// </para>
+        /// </remarks>
         /// <param name="spaceId">The space the new CA would belong to.</param>
         /// <param name="scope"><c>instance</c> for an instance CA.</param>
         [HttpGet("key-defaults")]
@@ -704,12 +788,11 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// Create an intermediate CA signed by a parent CA. Requires step-up MFA verification.
         /// Open to a space administrator: <c>ca.manage</c> held space-wide for the target space,
         /// with a parent in that space or one the caller holds <c>ca.manage</c> on. The space
-        /// and parent come from the body, so the check is made here rather than by a route policy
-        /// (see <see cref="CaCreationAccess"/>). A parent that is disabled, revoked or outside its
-        /// validity is refused before any ceremony is opened, as is a name constraint
-        /// <see cref="NameConstraintRules"/> refuses (400). The body names the new CA's scope
+        /// and parent come from the body, so the check is made here rather than by a route policy.
+        /// A parent that is disabled, revoked or outside its validity is refused before any
+        /// ceremony is opened, as is a name constraint the name constraint rules refuse (400). The body names the new CA's scope
         /// explicitly, a space id or scope "instance"; neither is a 400. A body that names no key
-        /// algorithm gets the instance's default key (<see cref="GetKeyDefaults"/>).
+        /// algorithm gets the instance's default key (as <c>GET key-defaults</c> gives it).
         /// </summary>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpPost("create-intermediate")]
@@ -898,7 +981,7 @@ namespace ModularCA.API.Controllers.v1.Admin
 
             /// <summary>
             /// The reason codes of the validity warnings the administrator has read and accepts
-            /// (<see cref="CaKeyPolicy.ValidityAdvisories"/>). Today one warning has to be
+            /// Today one warning has to be
             /// acknowledged: <c>CaRsaKeyBelow3072Past2030</c>. Without it the call answers 409 with
             /// the warnings and renews nothing.
             /// </summary>
@@ -906,8 +989,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// Renews a CA's certificate over the key it has
-        /// (<c>docs/architecture/ca-certificate-renewal.md</c>): the same key, subject and
+        /// Renews a CA's certificate over the key it has: the same key, subject and
         /// extensions, a new serial and a new validity of <c>validityYears</c> from now (1 to 50; an
         /// intermediate's is shortened to its parent's certificate, and the response says so). A root
         /// signs its own; an intermediate's is signed by its parent CA of this instance. The earlier
@@ -1110,7 +1192,7 @@ namespace ModularCA.API.Controllers.v1.Admin
                 : BadRequest(new { error = $"The signer refused {what}: {refused.Message}", reason = refused.Reason.ToString() });
 
         /// <summary>
-        /// Gives a CA a new key (<c>docs/plans/ca-rekey-design.md</c>): the CA keeps its name, label
+        /// Gives a CA a new key: the CA keeps its name, label
         /// and subject; its parent certifies a new key of <c>keyAlgorithm</c> and <c>keySize</c> for
         /// <c>validityYears</c> (shortened to the parent's certificate). A root's new key certifies
         /// itself, and once it is staged two link certificates are signed (RFC 4210 4.4):
@@ -1455,12 +1537,12 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// What retiring key generation <paramref name="generation"/> of a CA would do, a dry run
-        /// (<c>docs/plans/ca-rekey-design.md</c>, section 6): the certificates the key issued that
+        /// What retiring key generation <paramref name="generation"/> of a CA would do, a dry run:
+        /// the certificates the key issued that
         /// are still valid, each with the reason it would be revoked with (<c>Superseded</c> for a
         /// leaf or the key's timestamp or CMP signer, <c>CessationOfOperation</c> for a child CA's
         /// certificate or a link certificate), a child CA's certificate with the count of unexpired
-        /// certificates below it (<c>validBelow</c>, totalled on the plan), which the retirement
+        /// certificates below it (<c>validBelow</c>, totaled on the plan), which the retirement
         /// proceeds over only with <c>acknowledgeOldChains</c>; what stops the retirement now
         /// (<c>blocking</c>: a child CA not yet certified again by the active key, or a key
         /// generation of a child CA left with no certificate but those this key signed while it
@@ -1505,8 +1587,8 @@ namespace ModularCA.API.Controllers.v1.Admin
         };
 
         /// <summary>
-        /// Retires key generation <paramref name="generation"/> of a CA, a key a re-key replaced
-        /// (<c>docs/plans/ca-rekey-design.md</c>, section 6). Irreversible: every certificate the key
+        /// Retires key generation <paramref name="generation"/> of a CA, a key a re-key replaced.
+        /// Irreversible: every certificate the key
         /// issued that is still valid is revoked (as in the dry run), its link certificates are
         /// withdrawn, it signs its last CRL (every unexpired revoked certificate it issued, valid
         /// until the latest of their expiry dates), and the signer then refuses the key for
@@ -1654,8 +1736,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         };
 
         /// <summary>
-        /// Withdraws one link certificate of a re-keyed root (<c>docs/plans/ca-rekey-design.md</c>,
-        /// section 5.3): it is revoked (cessation of operation), leaves the EST bundle and enrollment
+        /// Withdraws one link certificate of a re-keyed root: it is revoked (cessation of operation), leaves the EST bundle and enrollment
         /// chains, is no longer served at <c>/ca/{serial}</c>, and the CRL of the key that signed it is
         /// generated. Nothing else is revoked. 404 for a certificate that is not one of the CA's
         /// links; 409 when it is already withdrawn. Same rights and step-up as the re-key.
@@ -1763,7 +1844,7 @@ namespace ModularCA.API.Controllers.v1.Admin
             [Range(0, 16)]
             public int? PathLength { get; set; }
 
-            /// <summary>With <see cref="Reverse"/>, the path length of the cross-certificate over the other root's key; by default the depth of its hierarchy.</summary>
+            /// <summary>With <c>reverse</c>, the path length of the cross-certificate over the other root's key; by default the depth of its hierarchy.</summary>
             [Range(0, 16)]
             public int? ReversePathLength { get; set; }
 
@@ -1822,8 +1903,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// Cross-certifies this root by another root of the instance
-        /// (<c>docs/plans/ca-rekey-design.md</c>, section 8): the other root's active key signs a
+        /// Cross-certifies this root by another root of the instance: the other root's active key signs a
         /// <c>cA=TRUE</c> certificate over this root's active key, repeating this root's subject,
         /// subject key identifier, key usage and name constraints, with a path length (by default
         /// the depth of this root's hierarchy), valid <c>validityYears</c> (shortened to both root
@@ -2009,8 +2089,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// Withdraws one cross-certificate a root takes part in, as subject or issuer
-        /// (<c>docs/plans/ca-rekey-design.md</c>, sections 5.3 and 8): it is revoked (cessation of
+        /// Withdraws one cross-certificate a root takes part in, as subject or issuer: it is revoked (cessation of
         /// operation), the CRL of the root that signed it is generated and lists it, it leaves the
         /// EST bundle and enrollment chains, and it is no longer served at <c>/ca/{serial}</c>.
         /// Nothing else is revoked. 404 for a certificate that is not one of the root's
@@ -2066,15 +2145,29 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// Whether the chains served under a root (ACME, EST, SCEP, CMP and MSAE enrollment
-        /// answers, SCEP GetCACert, EST <c>cacerts</c>) carry one of its cross-certificates as the
-        /// bridge to the root that signed it; off when issued. One bridge is served per root:
-        /// turning a cross-certificate on turns off the root's other cross-certificates and its
-        /// re-key link (<c>linkInChains</c>), and turning a re-key link on turns this off. It stays
-        /// in the EST bundle and at <c>/ca/{serial}</c> either way. 404 unless the root is the
-        /// cross-certificate's subject; 409 to turn on a withdrawn one. Needs a system
-        /// administrator and step-up MFA bound to the CA.
+        /// Turns on or off the serving of a cross-certificate in the chains of the root it
+        /// certifies.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// With <c>inChains</c> true, the chains served under the root (the ACME, EST, SCEP, CMP and
+        /// MSAE enrollment answers, the SCEP <c>GetCACert</c> answer and EST <c>cacerts</c>) carry
+        /// this cross-certificate as the bridge to the root that signed it; it is off when issued.
+        /// One bridge is served per root: turning a cross-certificate on turns off the root's other
+        /// cross-certificates and its re-key link (<c>linkInChains</c>), and turning a re-key link
+        /// on turns this off. The cross-certificate stays in the EST bundle and at
+        /// <c>/ca/{serial}</c> either way.
+        /// </para>
+        /// <para>
+        /// Needs a system administrator (403) and a step-up token for <c>rekey-ca</c>, issued for
+        /// the CA's id, in the <c>X-MFA-Token</c> header (403 with <c>requiresStepUp: true</c>
+        /// without one). 404 for an unknown or SSH CA, and unless the root is the
+        /// cross-certificate's subject; 409 to turn on a withdrawn one. Refused with 503 unless the
+        /// instance is in full mode. The answer gives <c>caId</c>, <c>certificateId</c> and
+        /// <c>inChains</c>. Every attempt writes a <c>CaCrossCertificateInChainsChanged</c> audit
+        /// entry, a refused one marked as failed.
+        /// </para>
+        /// </remarks>
         /// <param name="caId">The root the cross-certificate certifies.</param>
         /// <param name="certificateId">The cross-certificate.</param>
         /// <param name="request">The switch.</param>
@@ -2116,8 +2209,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// Re-certifies an intermediate CA after its parent was re-keyed (<c>docs/plans/ca-rekey-design.md</c>,
-        /// R4): the parent's active key signs a certificate over the same key, subject and
+        /// Re-certifies an intermediate CA after its parent was re-keyed: the parent's active key signs a certificate over the same key, subject and
         /// extensions, ending when the current certificate ends (shortened to the parent's). The CA
         /// then chains to the parent's new certificate; the earlier certificate stays valid and is
         /// not revoked. Where the scope requires a key ceremony a <c>RenewCaCertificate</c> ceremony
@@ -2126,7 +2218,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// Same rights and step-up as a renewal.
         /// </summary>
         /// <param name="caId">The CA to re-certify.</param>
-        /// <param name="request">The acknowledgements.</param>
+        /// <param name="request">The warnings the administrator acknowledges.</param>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpPost("{caId:guid}/recertify")]
         [Authorize]
@@ -2351,7 +2443,7 @@ namespace ModularCA.API.Controllers.v1.Admin
 
         /// <summary>
         /// Shared space gate for CA certificate lookups. Returns true when the caller's
-        /// <see cref="SpaceFence"/> is instance-wide, or when the owning CA's scope is inside it
+        /// space fence is instance-wide, or when the owning CA's scope is inside it
         /// (an instance CA needs instance scope). An unbound cert is refused to everyone else.
         /// </summary>
         private async Task<bool> CallerCanSeeCaCertAsync(Guid certificateId)
@@ -2370,7 +2462,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// <summary>
         /// Create a new self-signed root CA. Requires step-up MFA verification. The body names the
         /// CA's scope explicitly, a space id or scope "instance"; neither is a 400. A name
-        /// constraint <see cref="NameConstraintRules"/> refuses is a 400, before any ceremony is opened.
+        /// constraint the name constraint rules refuse is a 400, before any ceremony is opened.
         /// </summary>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpPost("create-root")]
@@ -2512,24 +2604,37 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// Reissues a CA's delegated OCSP responder and/or TSA certificate.
+        /// Reissues a CA's own service certificates: its OCSP responder, timestamp (TSA) signer and
+        /// CMP signer certificates.
         /// </summary>
         /// <remarks>
         /// <para>
-        /// Use this rather than the generic certificate-reissue flow. That flow revokes the old
-        /// certificate and issues a replacement, but nothing updates
-        /// <c>CertificateAuthorities.OcspResponderCertificateId</c> — those pointers were only
-        /// ever written by bootstrap and by CA creation. The CA is left pointing at a revoked
-        /// certificate, the OCSP resolver filters revoked certificates out, finds nothing, and
-        /// refuses to fall back to CA-direct signing because a responder was configured. Every
-        /// request to that CA then answers <c>unauthorized</c>, and restarting does not help
-        /// because the stale pointer is in the database.
+        /// Use this, not the ordinary certificate reissue, which refuses these certificates: the CA
+        /// must be pointed at the replacement, or its OCSP answers would stop. This call issues
+        /// each certificate asked for, points the CA at it, stores its key, puts it in service at
+        /// once with no restart, and by default revokes the certificate it replaces as
+        /// <c>Superseded</c>. It also repairs a CA left pointing at a revoked responder
+        /// certificate, whose OCSP requests are answered <c>unauthorized</c> until then.
         /// </para>
         /// <para>
-        /// This action performs the whole operation: issue, repoint, write the key to the
-        /// keystore, register the identity in the runtime registry, and revoke the predecessor as
-        /// Superseded. It also repairs a CA already left in the broken state, which is its most
-        /// likely first use.
+        /// The body chooses: <c>reissueOcspResponder</c> (default true), <c>reissueTsa</c>,
+        /// <c>reissueCmpSigner</c> (the CMP signer is not issued when a CA is created; this issues
+        /// the first one too), and <c>revokeSuperseded</c> (default true; a predecessor already
+        /// revoked keeps its own reason and date). Choosing none is 400.
+        /// </para>
+        /// <para>
+        /// Needs <c>ca.manage</c> at system scope and on the CA (403), and a step-up token for
+        /// <c>reissue-infrastructure-certs</c>, issued for the CA's id, in the <c>X-MFA-Token</c>
+        /// header (403 with <c>requiresStepUp: true</c> without one). 404 for an unknown or deleted
+        /// CA. A refusal (a revoked CA, a key the instance cannot use) is answered with its
+        /// status, 400 when it has none of its own. Refused with 503 unless the instance is in full
+        /// mode.
+        /// </para>
+        /// <para>
+        /// The answer gives a <c>message</c>, <c>caLabel</c>, the new serials
+        /// (<c>newOcspResponderSerial</c>, <c>newTsaSerial</c>, <c>newCmpSignerSerial</c>, null
+        /// for one not reissued) and <c>supersededRevoked</c>, the serials revoked. Success and
+        /// failure both write a <c>CertificateReissued</c> audit entry.
         /// </para>
         /// </remarks>
         /// <param name="caId">The CA to operate on.</param>
@@ -2736,7 +2841,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// id names the seeded default. A profile must be an end-entity profile the CA may issue
         /// under that lists the usage the certificate exists for (400 otherwise). A profile that is
         /// not already one the system keeps for its own certificates and that anything else uses
-        /// (<see cref="InfrastructureCertProfiles.UsesBlockingNamingAsync"/>) is refused with 400 and
+        /// is refused with 400 and
         /// <c>MCA-RES-007</c>: naming it would refuse every request and issuance under it. Nothing is
         /// reissued: the choice applies the next time that certificate is issued. A profile named
         /// here cannot be deleted while it is named. Requires step-up MFA verification.
@@ -2835,20 +2940,20 @@ namespace ModularCA.API.Controllers.v1.Admin
 
     /// <summary>
     /// Request body for creating an intermediate Certificate Authority under an existing parent CA.
-    /// An unknown member (a pre-0.4.0 <c>tenantId</c>) is refused with 400, never read as no space.
+    /// An unknown member, such as <c>tenantId</c>, is refused with 400, never read as no space.
     /// </summary>
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     public class CreateIntermediateCaRequest
     {
-        /// <summary>Subject common name of the new CA certificate. Also becomes the CA's name, and its label when <see cref="Label"/> is omitted.</summary>
+        /// <summary>Subject common name of the new CA certificate. Also becomes the CA's name, and its label when <c>label</c> is omitted.</summary>
         [Required, MaxLength(256)]
         public string SubjectCN { get; set; } = string.Empty;
 
-        /// <summary>Subject organisation (O).</summary>
+        /// <summary>Subject organization (O).</summary>
         [MaxLength(256)]
         public string SubjectO { get; set; } = string.Empty;
 
-        /// <summary>Subject organisational unit (OU), optional.</summary>
+        /// <summary>Subject organizational unit (OU), optional.</summary>
         [MaxLength(256)]
         public string? SubjectOU { get; set; }
 
@@ -2866,17 +2971,17 @@ namespace ModularCA.API.Controllers.v1.Admin
 
         /// <summary>The CA that signs the new intermediate. It must have a certificate that is unrevoked and within its validity, and may not be the system signing CA.</summary>
         public Guid ParentCaId { get; set; }
-        /// <summary>Space that owns this CA. <see cref="Guid.Empty"/> reads as none; with none, <see cref="Scope"/> must be "instance".</summary>
+        /// <summary>Space that owns this CA. The all-zero id reads as none; with none, <c>scope</c> must be "instance".</summary>
         public Guid? SpaceId { get => _spaceId; set => _spaceId = value == Guid.Empty ? null : value; }
         private Guid? _spaceId;
-        /// <summary>"instance" for an instance CA (no <see cref="SpaceId"/>); omitted with a space.</summary>
+        /// <summary>"instance" for an instance CA (no <c>spaceId</c>); omitted with a space.</summary>
         [MaxLength(20)]
         public string? Scope { get; set; }
 
         /// <summary>
         /// Key algorithm of the new CA key: <c>RSA</c>, <c>ECDSA</c>, <c>Ed25519</c>, an ML-DSA or an SLH-DSA parameter set,
-        /// or a Composite ML-DSA algorithm by name. Left out, it is the instance's default (<c>CertPolicy.DefaultKeyFamily</c>):
-        /// <c>ECDSA</c> with <see cref="KeySize"/> (384 when that is left out too), or <c>ML-DSA-65</c>.
+        /// or a Composite ML-DSA algorithm by name. Left out, it is the instance's default key family:
+        /// <c>ECDSA</c> with <c>keySize</c> (384 when that is left out too), or <c>ML-DSA-65</c>.
         /// </summary>
         [Required, MaxLength(50)]
         public string KeyAlgorithm
@@ -2905,7 +3010,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// <summary>Requested validity in years from issuance; clamped to the parent CA certificate's expiry.</summary>
         public int ValidityYears { get; set; } = 10;
 
-        /// <summary>CA label, the path segment of its CRL, OCSP, AIA and enrollment URLs. Must match <c>^[a-z0-9][a-z0-9-]{0,62}$</c> without a reserved prefix; omitted, it is derived from <see cref="SubjectCN"/>.</summary>
+        /// <summary>CA label, the path segment of its CRL, OCSP, AIA and enrollment URLs. Must match <c>^[a-z0-9][a-z0-9-]{0,62}$</c> without a reserved prefix; omitted, it is derived from <c>subjectCN</c>.</summary>
         [MaxLength(255)]
         public string? Label { get; set; }
         /// <summary>Optional CA certificate profile ID. Defaults to "Main CA Certificate Profile" when not specified.</summary>
@@ -2928,27 +3033,27 @@ namespace ModularCA.API.Controllers.v1.Admin
         public List<string>? NameConstraintsPermitted { get; set; }
 
         /// <summary>
-        /// Optional list of excluded name subtrees, same format as <see cref="NameConstraintsPermitted"/>.
+        /// Optional list of excluded name subtrees, same format as <c>nameConstraintsPermitted</c>.
         /// </summary>
         public List<string>? NameConstraintsExcluded { get; set; }
     }
 
     /// <summary>
     /// Request body for creating a new self-signed root Certificate Authority.
-    /// An unknown member (a pre-0.4.0 <c>tenantId</c>) is refused with 400, never read as no space.
+    /// An unknown member, such as <c>tenantId</c>, is refused with 400, never read as no space.
     /// </summary>
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     public class CreateRootCaRequest
     {
-        /// <summary>Subject common name of the new CA certificate. Also becomes the CA's name, and its label when <see cref="Label"/> is omitted.</summary>
+        /// <summary>Subject common name of the new CA certificate. Also becomes the CA's name, and its label when <c>label</c> is omitted.</summary>
         [Required, MaxLength(256)]
         public string SubjectCN { get; set; } = string.Empty;
 
-        /// <summary>Subject organisation (O), optional.</summary>
+        /// <summary>Subject organization (O), optional.</summary>
         [MaxLength(256)]
         public string? SubjectO { get; set; }
 
-        /// <summary>Subject organisational unit (OU), optional.</summary>
+        /// <summary>Subject organizational unit (OU), optional.</summary>
         [MaxLength(256)]
         public string? SubjectOU { get; set; }
 
@@ -2964,17 +3069,17 @@ namespace ModularCA.API.Controllers.v1.Admin
         [MaxLength(256)]
         public string? SubjectC { get; set; }
 
-        /// <summary>Space that owns this CA. <see cref="Guid.Empty"/> reads as none; with none, <see cref="Scope"/> must be "instance".</summary>
+        /// <summary>Space that owns this CA. The all-zero id reads as none; with none, <c>scope</c> must be "instance".</summary>
         public Guid? SpaceId { get => _spaceId; set => _spaceId = value == Guid.Empty ? null : value; }
         private Guid? _spaceId;
-        /// <summary>"instance" for an instance CA (no <see cref="SpaceId"/>); omitted with a space.</summary>
+        /// <summary>"instance" for an instance CA (no <c>spaceId</c>); omitted with a space.</summary>
         [MaxLength(20)]
         public string? Scope { get; set; }
 
         /// <summary>
         /// Key algorithm of the new CA key: <c>RSA</c>, <c>ECDSA</c>, <c>Ed25519</c>, an ML-DSA or an SLH-DSA parameter set,
-        /// or a Composite ML-DSA algorithm by name. Left out, it is the instance's default (<c>CertPolicy.DefaultKeyFamily</c>):
-        /// <c>ECDSA</c> with <see cref="KeySize"/> (384 when that is left out too), or <c>ML-DSA-65</c>.
+        /// or a Composite ML-DSA algorithm by name. Left out, it is the instance's default key family:
+        /// <c>ECDSA</c> with <c>keySize</c> (384 when that is left out too), or <c>ML-DSA-65</c>.
         /// </summary>
         [Required, MaxLength(50)]
         public string KeyAlgorithm
@@ -3003,7 +3108,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// <summary>Validity of the self-signed certificate in years from issuance.</summary>
         public int ValidityYears { get; set; } = 25;
 
-        /// <summary>CA label, the path segment of its CRL, OCSP, AIA and enrollment URLs. Must match <c>^[a-z0-9][a-z0-9-]{0,62}$</c> without a reserved prefix; omitted, it is derived from <see cref="SubjectCN"/>.</summary>
+        /// <summary>CA label, the path segment of its CRL, OCSP, AIA and enrollment URLs. Must match <c>^[a-z0-9][a-z0-9-]{0,62}$</c> without a reserved prefix; omitted, it is derived from <c>subjectCN</c>.</summary>
         [MaxLength(255)]
         public string? Label { get; set; }
         /// <summary>Optional CA certificate profile ID. Defaults to "Main CA Certificate Profile" when not specified.</summary>
@@ -3027,7 +3132,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         public List<string>? NameConstraintsPermitted { get; set; }
 
         /// <summary>
-        /// Optional list of excluded name subtrees, same format as <see cref="NameConstraintsPermitted"/>.
+        /// Optional list of excluded name subtrees, same format as <c>nameConstraintsPermitted</c>.
         /// </summary>
         public List<string>? NameConstraintsExcluded { get; set; }
     }
@@ -3044,9 +3149,9 @@ namespace ModularCA.API.Controllers.v1.Admin
         public bool ReissueTsa { get; set; }
 
         /// <summary>
-        /// Issue or reissue the dedicated CMP message-signing certificate. Not issued at CA
-        /// creation; see <c>CertificateAuthorityEntity.CmpSigningCertificateId</c> for why one is
-        /// needed at all.
+        /// Issue or reissue the CA's CMP signer certificate, which signs its signature-protected
+        /// CMP responses. Not issued when a CA is created; without one those responses are signed
+        /// with the CA certificate, which OpenSSL refuses as a message signer.
         /// </summary>
         public bool ReissueCmpSigner { get; set; }
 

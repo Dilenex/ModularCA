@@ -11,7 +11,7 @@
 
 [Unit]
 Description=ModularCA update helper (installs a signed update the console staged)
-Documentation=https://github.com/edphemeral/modularCA
+Documentation=https://github.com/Dilenex/ModularCA
 # A request that keeps failing is not retried forever.
 StartLimitIntervalSec=600
 StartLimitBurst=5

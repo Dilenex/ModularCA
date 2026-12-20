@@ -25,8 +25,8 @@ import { rateLimitMessage } from './rateLimit';
 import { problemNotice } from './notices';
 import { ApiError, parseProblem, type ApiProblem } from './problem';
 import { restoreGateToasts } from './restoreGate';
-import { LAST_ACTIVITY_KEY, browserStorage, clearSignedOut, createActivityRecorder, isIdleSignOutEvent, markSignedOutIdle, markSignedOutReuse } from './activity';
-import { IDLE_TIMEOUT_KEY, createIdleTimer, readIdleTimeoutMinutes, writeIdleTimeoutMinutes, type IdleState } from './idleTimer';
+import { LAST_ACTIVITY_KEY, browserStorage, clearSignedOut, createActivityRecorder, isIdleSignOutEvent, isReuseMarker, markSignedOutIdle, markSignedOutReuse } from './activity';
+import { IDLE_TIMEOUT_KEY, createIdleTimer, effectiveIdleMinutes, readIdleTimeoutMinutes, writeIdleTimeoutMinutes, type IdleState } from './idleTimer';
 import type { NoticeInput, NoticeSeverity } from '@shared/notifications/notice';
 import { noteReported } from '@shared/notifications/reported';
 import { readCsrfCookie as readSharedCsrfCookie } from '@shared/csrf';
@@ -149,6 +149,26 @@ export function createAuthClient(config: AuthClientConfig) {
     const basename = config.basename;
     const loginPathConfig = config.loginPath ?? `${basename}/login`;
     const loginPath = () => (typeof loginPathConfig === 'function' ? loginPathConfig() : loginPathConfig);
+
+    /** Set once this client has sent the browser to sign-in: the first reason given decides where. */
+    let signingIn = false;
+
+    /**
+     * Sends the browser to the sign-in page. A session that ended for idleness (by this tab's
+     * timer, the server's refusal or another tab's marker) or by a refused renewal or a 401 keeps
+     * the page as `returnUrl`, which the sign-in page validates. The user's own sign-out and an
+     * end for refresh-token reuse, which signals a copied token, do not. Only the first call
+     * counts: the request that failed after a refused renewal must not undo the renewal's choice.
+     */
+    function goToSignIn(keepPlace: boolean): void {
+      if (signingIn) return;
+      signingIn = true;
+      const path = loginPath();
+      const here = (window.location.pathname ?? '') + (window.location.search ?? '');
+      window.location.href = !keepPlace || basename === '' || /[?&]returnUrl=/.test(path) || !here
+        ? path
+        : `${path}${path.includes('?') ? '&' : '?'}returnUrl=${encodeURIComponent(here)}`;
+    }
     const mfaSetupPath = config.mfaSetupPath ?? `${basename}/mfa-setup`;
     const globalToast: ToastFn = config.toast ?? (() => { /* no notifier configured */ });
 
@@ -369,16 +389,18 @@ export function createAuthClient(config: AuthClientConfig) {
         }
 
         if (resp.status === 400 || resp.status === 401 || resp.status === 403) {
+          let reuse = false;
           if (resp.status === 401) {
             const refusal = await bounded(resp.json()).catch(() => null);
             if (refusal?.code === 'SESSION_IDLE') {
               markSignedOutIdle(browserStorage(), typeof refusal.idleMinutes === 'number' ? refusal.idleMinutes : null);
             } else if (refusal?.code === REFRESH_TOKEN_REUSE_CODE) {
               markSignedOutReuse(browserStorage());
+              reuse = true;
             }
           }
           clearTokens();
-          window.location.href = loginPath();
+          goToSignIn(!reuse);
           return null;
         }
         throw new SessionRefreshError(resp.status);
@@ -585,7 +607,7 @@ export function createAuthClient(config: AuthClientConfig) {
         }
         if (!isStepUp) {
           clearTokens();
-          window.location.href = loginPath();
+          goToSignIn(true);
         }
         const errBody = await resp.json().catch(() => ({ error: 'Unauthorized' }));
         throw new Error(errBody.error || 'Unauthorized');
@@ -714,7 +736,7 @@ export function createAuthClient(config: AuthClientConfig) {
 
       if (resp.status === 401) {
         clearTokens();
-        window.location.href = loginPath();
+        goToSignIn(true);
         throw new Error('Unauthorized');
       }
 
@@ -910,7 +932,7 @@ export function createAuthClient(config: AuthClientConfig) {
         // Ignore — we're logging out client-side either way.
       }
       clearTokens();
-      window.location.href = loginPath();
+      goToSignIn(false);
     }
 
     /**
@@ -970,7 +992,7 @@ export function createAuthClient(config: AuthClientConfig) {
         } finally {
           ending = null;
         }
-        if (ended) window.location.href = loginPath();
+        if (ended) goToSignIn(reason === 'idle');
         else if (idleEnabled) idle.recompute();
       })();
       return ending;
@@ -990,6 +1012,20 @@ export function createAuthClient(config: AuthClientConfig) {
       return true;
     }
 
+    /**
+     * Puts an idle timeout just saved on the Settings page into force in this browser at once,
+     * rather than at the next renewal: `storedMinutes` is the value the server stored, run by the
+     * server's rule ({@link effectiveIdleMinutes}). It is stored where every tab of the origin
+     * reads it, so they all re-arm from the last input with the new limit. Nothing without a
+     * session or a number.
+     */
+    function applyIdleTimeout(storedMinutes: unknown): void {
+      const minutes = effectiveIdleMinutes(storedMinutes);
+      if (minutes === null || !getRefreshToken()) return;
+      writeIdleTimeoutMinutes(browserStorage(), minutes);
+      if (idleEnabled) idle.recompute();
+    }
+
     const detach: (() => void)[] = [];
     if (browser) {
       // The sign-in pages record no input: it would count toward a session nobody is using.
@@ -997,7 +1033,7 @@ export function createAuthClient(config: AuthClientConfig) {
       const onStorage = (e: StorageEvent) => {
         if (!idleEnabled) return;
         if (isIdleSignOutEvent(e.key, e.newValue)) {
-          window.location.href = loginPath();
+          goToSignIn(!isReuseMarker(e.newValue));
           return;
         }
         if (IDLE_KEYS.includes(e.key)) idle.recompute();
@@ -1130,6 +1166,7 @@ export function createAuthClient(config: AuthClientConfig) {
         apiPostWithMfa,
         apiPutWithMfa,
         apiDeleteWithMfa,
+        applyIdleTimeout,
         dispose,
         /** The idle timer, for the warning dialog (components/IdleWarning). */
         idle: {

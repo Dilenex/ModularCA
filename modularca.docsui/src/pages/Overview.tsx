@@ -1,12 +1,13 @@
 import { Link } from 'react-router-dom';
-import { Code, ConsoleLink, Notice, Ui, proseLinkClass } from '../components/DocBlocks';
+import { ConsoleLink, Notice, Ui, proseLinkClass } from '../components/DocBlocks';
+import type { DocPageProps } from '../components/pageProps';
 import { useRunningVersion } from '../useRunningVersion';
 
 const quickLinks = [
     {
         title: 'Quick Start',
-        description: 'What to do first on a new instance: from the first sign-in to a certificate authority that issues, renews and revokes.',
-        to: '/quick-start',
+        description: 'What to do first, for your role: running a new instance, operating its CAs, or requesting certificates of your own.',
+        to: ['/quick-start'],
         icon: (
             <svg aria-hidden="true" className="w-8 h-8 text-accent-ink" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M13 10V3L4 14h7v7l9-11h-7z" />
@@ -16,7 +17,7 @@ const quickLinks = [
     {
         title: 'API Reference',
         description: 'Every REST endpoint your account may read about, generated from the API itself. Always here, whether or not the interactive /swagger page is on.',
-        to: '/api/authentication',
+        to: ['/api/authentication'],
         icon: (
             <svg aria-hidden="true" className="w-8 h-8 text-accent-ink" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
@@ -25,8 +26,9 @@ const quickLinks = [
     },
     {
         title: 'UI Guide',
-        description: 'User guides for the Management Console and the User, Public, and Setup web interfaces.',
-        to: '/ui/admin',
+        description: 'Page-by-page guides to the console your account uses: the Management Console, the self-service side, and for administrators the public pages and the setup wizard.',
+        // The first of these the account may open.
+        to: ['/ui/admin', '/ui/user'],
         icon: (
             <svg aria-hidden="true" className="w-8 h-8 text-accent-ink" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
@@ -35,8 +37,8 @@ const quickLinks = [
     },
     {
         title: 'Architecture',
-        description: 'Deep dives into authentication flows, certificate issuance, CA hierarchy, and the instance and space model.',
-        to: '/architecture/auth-flow',
+        description: 'How the instance works: certificate issuance and, for whoever runs or audits it, sign-in, the CA hierarchy and the instance and space model.',
+        to: ['/architecture/auth-flow', '/architecture/certificate-issuance'],
         icon: (
             <svg aria-hidden="true" className="w-8 h-8 text-accent-ink" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M19.428 15.428a2 2 0 00-1.022-.547l-2.387-.477a6 6 0 00-3.86.517l-.318.158a6 6 0 01-3.86.517L6.05 15.21a2 2 0 00-1.806.547M8 4h8l-1 1v5.172a2 2 0 00.586 1.414l5 5c1.26 1.26.367 3.414-1.415 3.414H4.828c-1.782 0-2.674-2.154-1.414-3.414l5-5A2 2 0 009 10.172V5L8 4z" />
@@ -45,7 +47,13 @@ const quickLinks = [
     },
 ];
 
-export default function Overview() {
+export default function Overview({ canOpen }: DocPageProps) {
+    const may = (route: string) => (canOpen ? canOpen(route) : true);
+    // Each card leads to the first page of its section the account may open, and is left out when
+    // there is none, so no card leads to "Not available".
+    const cards = quickLinks
+        .map((link) => ({ ...link, href: link.to.find(may) }))
+        .filter((link): link is typeof link & { href: string } => link.href !== undefined);
     // Read by the shell after the session check; the docs' files carry no version.
     const running = useRunningVersion();
     return (
@@ -73,7 +81,7 @@ export default function Overview() {
                         <h3 className="text-sm font-semibold text-ink mb-2">Post-Quantum Cryptography</h3>
                         <p className="text-sm text-ink-muted">
                             ML-DSA and SLH-DSA keys for certificate authorities and for the certificates they
-                            issue, alongside RSA, ECDSA, Ed25519 and Ed448. From 0.4.7, Composite ML-DSA
+                            issue, alongside RSA, ECDSA, Ed25519 and Ed448. From 0.5.0, Composite ML-DSA
                             (RFC 10073) as an experimental option. Few clients validate any of these yet; see
                             below.
                         </p>
@@ -81,8 +89,11 @@ export default function Overview() {
                     <div className="p-4 bg-raised border border-line rounded-lg">
                         <h3 className="text-sm font-semibold text-ink mb-2">MFA Step-Up Verification</h3>
                         <p className="text-sm text-ink-muted">
-                            All sensitive operations (CA signing, key export, user management) require
-                            MFA step-up verification before execution.
+                            Sensitive operations ask for the second factor again before they run: revoking a
+                            certificate, approving a request or a ceremony, downloading a generated key, changing a
+                            CA, a profile, a user or a group, and backups. Making a request and issuing a
+                            certificate do not. An authenticator app or a security key answers; a client
+                            certificate never does.
                         </p>
                     </div>
                     <div className="p-4 bg-raised border border-line rounded-lg">
@@ -130,7 +141,7 @@ export default function Overview() {
                 <h2 className="text-2xl font-bold text-ink mb-4">Post-Quantum and Composite ML-DSA</h2>
                 <div className="space-y-3 text-sm text-ink-muted">
                     <p>
-                        A certificate authority can hold a post-quantum key: ML-DSA, SLH-DSA or, from 0.4.7,
+                        A certificate authority can hold a post-quantum key: ML-DSA, SLH-DSA or, from 0.5.0,
                         Composite ML-DSA, which is experimental. A composite key is one key made of an ML-DSA half
                         and a classical half (ECDSA, Ed25519 or RSA in the six the console offers). A signature made
                         with it verifies only when both halves do.
@@ -142,7 +153,7 @@ export default function Overview() {
                     </Notice>
                     <p>
                         Seen to work in December 2026: Edge 158 on Windows 11 build 26300.9974 opened the console
-                        of a 0.4.7 test build on Linux whose root is ML-DSA-87 and whose console certificate has an
+                        of a test build of 0.5.0 on Linux whose root is ML-DSA-87 and whose console certificate has an
                         ML-DSA-65 key, with the root in the Windows root store. Firefox 161 failed the handshake
                         with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SSL_ERROR_NO_CYPHER_OVERLAP</code>,
                         with or without the root imported. On December 16, 2026, Chrome on Windows 11 opened a console
@@ -172,68 +183,44 @@ export default function Overview() {
                 </div>
             </div>
 
-            {/* New in 0.4.6 */}
+            {/* New in 0.5.0 */}
             <div className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-4">New in 0.4.6</h2>
+                <h2 className="text-2xl font-bold text-ink mb-4">New in 0.5.0</h2>
                 <ul className="list-disc pl-5 space-y-2 text-sm text-ink-muted">
                     <li>
-                        <Ui>This documentation needs sign-in.</Ui> It opens from the book icon in the top bar of
-                        the console, in a new tab, and shows each account the pages for its role: administrator,
-                        operator, auditor or requester. An account that still has to set up its second factor
-                        cannot read it until it has.
+                        <Ui>An idle session warns before it ends.</Ui> After the idle time with no activity in any
+                        console tab, a dialog says you will be signed out in 60 seconds; <Ui>Stay signed in</Ui>{' '}
+                        keeps the session. <Ui>Logout</Ui> ends every session of your account, on every device.
                     </li>
                     <li>
-                        <Ui>ACME is a self-service page.</Ui> <ConsoleLink to="/user/acme">ACME</ConsoleLink>, under{' '}
-                        <Ui>CA Information</Ui>, shows a signed-in person the directory URL of each CA that offers
-                        them ACME, the endpoints that directory lists, and examples for certbot, acme.sh and
-                        win-acme. It says when a CA requires external account binding. It used to be a public page
-                        and no longer is.
+                        <Ui>Access badges.</Ui> A badge narrows what your session may do, worn from the Badge
+                        control in the top bar and made on the Badges tab of{' '}
+                        <ConsoleLink to="/user/account">My Account</ConsoleLink>. Taking one off asks for your
+                        second factor.
                     </li>
                     <li>
-                        <Ui>The console shows you around.</Ui> <Ui>Crash course</Ui>, on each dashboard, visits the
-                        pages used most. <Ui>Walkthrough</Ui>, beside a page heading, points out the parts of that
-                        page, and <Ui>Elaborate</Ui> on a stop goes through the parts of that section one at a time.
-                        None of them changes anything.
+                        <Ui>Post-quantum certificates go further.</Ui> ML-KEM encryption certificates, Composite
+                        ML-DSA keys (experimental), and PQC Only, a mode in which an instance or a space issues
+                        only post-quantum certificates. Request Certificate says when it applies.
                     </li>
                     <li>
-                        <Ui>An (i) beside a field says what the field is for.</Ui> It opens the explanation under
-                        the field when pressed, on{' '}
-                        <ConsoleLink to="/user/request">Request Certificate</ConsoleLink> and on the form that
-                        creates a certificate authority.
+                        <Ui>Operators approve, administrators manage.</Ui> The Operator role approves requests and
+                        key ceremonies, issues and revokes, and no longer changes CAs or their settings.
                     </li>
-                    <li>
-                        <Ui>The public pages say less.</Ui> Without sign-in, <Code>/public</Code> shows one sentence
-                        about the product, <Ui>CA Certificates</Ui> with the SHA-256 fingerprint of each, and{' '}
-                        <Ui>CRL Downloads</Ui>. It lists no enrollment protocol.
-                    </li>
-                    <li>
-                        <Ui>The console works on a phone.</Ui> Below a width of 768 pixels each row of a table
-                        becomes a card, with the remaining columns behind <Ui>All fields</Ui>.
-                    </li>
-                    <li>
-                        <Ui>Protocol Config has a map and defaults.</Ui> In the management console, the page
-                        shows which CA runs which protocol. Selecting a protocol with no CA selected sets what that protocol
-                        starts with on a CA created later, for the instance or for one space. A CA whose key is
-                        not RSA starts with SCEP off.
-                    </li>
-                    <li>
-                        <Ui>A CA key can be any of six SLH-DSA sets.</Ui> The form for a new certificate authority,
-                        the profile editor and the setup wizard offer the six SHA2 sets, and mark the three S sets
-                        as high compute. A profile that already exists is not changed.
-                    </li>
-                    <li>
-                        <Ui>Serial numbers are in whole octets.</Ui> A serial is stored and returned as upper-case
-                        hex in whole octets, as <Code>openssl x509 -serial</Code> prints it: <Code>02C06F</Code>,
-                        not <Code>2C06F</Code>. A search, an address or an API call takes either form.
-                    </li>
+                    {may('/whats-new') && (
+                        <li>
+                            <Link to="/whats-new" className={proseLinkClass}>What&apos;s New in 0.5.0</Link> lists
+                            what changes for administrators, and what to check after the upgrade.
+                        </li>
+                    )}
                 </ul>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-10">
-                {quickLinks.map((link) => (
+                {cards.map((link) => (
                     <Link
                         key={link.title}
-                        to={link.to}
+                        to={link.href}
                         className="block p-6 bg-raised border border-line rounded-lg hover:border-accent transition-colors"
                     >
                         <div className="mb-3">{link.icon}</div>

@@ -34,6 +34,62 @@ public sealed class SettingsPersistence(
     private volatile IReadOnlyDictionary<string, string>? _secretBaseline;
     private volatile IReadOnlyList<string> _waitingForRestart = [];
     private volatile IReadOnlyList<string> _leftOutOfFile = [];
+    private volatile IReadOnlyList<string> _storedSinceSnapshot = [];
+    private readonly SemaphoreSlim _gate = new(1, 1);
+
+    /// <summary>How long a settings save waits for another one on this node before it gives up.</summary>
+    public static readonly TimeSpan HoldWait = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// Takes the one gate of this node's settings: whoever changes the running configuration
+    /// holds it from the change until the change is saved or put back, so no two writers
+    /// interleave. With <paramref name="wait"/>, a caller that cannot have it in that time gets
+    /// <see cref="SettingsRefusedException"/> with <see cref="SettingsRefusal.Busy"/>; without,
+    /// it waits until <paramref name="cancellationToken"/> fires. Dispose the result to release it.
+    /// </summary>
+    /// <exception cref="SettingsRefusedException">Another settings save held the gate for all of <paramref name="wait"/>.</exception>
+    public async Task<IAsyncDisposable> HoldAsync(TimeSpan? wait, CancellationToken cancellationToken = default)
+    {
+        if (wait is { } limit)
+        {
+            if (!await _gate.WaitAsync(limit, cancellationToken))
+                throw new SettingsRefusedException(SettingsRefusal.Busy,
+                    "Another settings save is in progress on this node. Nothing was changed; try again in a moment.");
+        }
+        else
+        {
+            await _gate.WaitAsync(cancellationToken);
+        }
+        return new Hold(_gate);
+    }
+
+    /// <summary>One holding of the gate; released once.</summary>
+    private sealed class Hold(SemaphoreSlim gate) : IAsyncDisposable
+    {
+        private int _released;
+
+        /// <inheritdoc />
+        public ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _released, 1) == 0)
+                gate.Release();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    /// <summary>
+    /// Whether the setting at <paramref name="path"/> (a dotted path such as
+    /// <c>LdapAuth.Host</c>, or a section) is kept in the settings store, by the catalog's tags:
+    /// every setting under it is one the store holds. Anything else is kept in this host's
+    /// <c>config.yaml</c>.
+    /// </summary>
+    public bool IsStored(string path)
+    {
+        var stored = StoredPaths().ToHashSet(StringComparer.Ordinal);
+        var under = SettingsCatalog.Definitions
+            .Where(d => d.Path == path || d.Path.StartsWith(path + ".", StringComparison.Ordinal)).ToList();
+        return StoreInUse && under.Count > 0 && under.All(d => stored.Contains(d.Path));
+    }
 
     /// <summary>
     /// The keys of secrets stored since this process started that it is not running on: it
@@ -59,6 +115,7 @@ public sealed class SettingsPersistence(
     {
         _snapshot = snapshot;
         _secretBaseline = secretBaseline;
+        _storedSinceSnapshot = [];
     }
 
     /// <summary>
@@ -132,6 +189,8 @@ public sealed class SettingsPersistence(
         if (_snapshot is { } snapshot)
             paths.AddRange(SettingsRuntime.CoveredSecrets(environment.EnvSourcedPaths)
                 .Where(d => snapshot.Secrets.ContainsKey(d.Key)).Select(d => d.Path));
+        // Secrets stored by a save whose store could not be read back: kept out of the file all the same.
+        paths.AddRange(_storedSinceSnapshot.Where(p => !paths.Contains(p)));
         return paths;
     }
 
@@ -139,15 +198,60 @@ public sealed class SettingsPersistence(
     /// Saves the configuration as it stands in memory: changed instance-wide settings to
     /// <paramref name="store"/> when the store is in use, then the file.
     /// </summary>
+    /// <remarks>The caller holds the gate (<see cref="HoldAsync"/>).</remarks>
     /// <exception cref="SettingsRefusedException">The store refused a value; neither the store nor the file was changed.</exception>
+    /// <exception cref="SettingsSaveUnfinishedException">
+    /// The settings moved to the store, it took its part, and a later step failed: reading it
+    /// back (the file is still written), or writing <c>config.yaml</c>
+    /// (<see cref="SettingsSaveUnfinishedException.FileNotWritten"/>).
+    /// </exception>
+    /// <exception cref="Exception">Before the settings moved, <c>config.yaml</c> could not be written: nothing was saved.</exception>
     public async Task SaveAsync(ISettingsStore store, SettingsActor actor, string? reason = null, CancellationToken cancellationToken = default)
     {
-        if (StoreInUse && _secretBaseline is { } baseline)
-            (_snapshot, _secretBaseline) = await SettingsRuntime.SaveWithSecretsAsync(
-                store, config, environment.EnvSourcedPaths, baseline, actor, SettingsSource.Api, reason, cancellationToken);
-        else if (StoreInUse)
-            _snapshot = await SettingsRuntime.SaveAsync(store, config, environment.EnvSourcedPaths, actor, SettingsSource.Api, reason, cancellationToken);
-        WriteFile();
+        if (!StoreInUse)
+        {
+            WriteFile();
+            return;
+        }
+
+        SettingsSaveUnfinishedException? readBack = null;
+        var baselineBefore = _secretBaseline;
+        try
+        {
+            if (baselineBefore != null)
+                (_snapshot, _secretBaseline) = await SettingsRuntime.SaveWithSecretsAsync(
+                    store, config, environment.EnvSourcedPaths, baselineBefore, actor, SettingsSource.Api, reason, cancellationToken);
+            else
+                _snapshot = await SettingsRuntime.SaveAsync(store, config, environment.EnvSourcedPaths, actor, SettingsSource.Api, reason, cancellationToken);
+            _storedSinceSnapshot = [];
+        }
+        catch (SettingsSaveUnfinishedException ex)
+        {
+            readBack = ex;
+            if (baselineBefore != null)
+            {
+                // What was stored is known without reading it back: the secrets that differ from
+                // the baseline. They are stored now, so they stay out of the file and are not
+                // stored again by the next save as if someone had changed them.
+                var held = SettingsRuntime.SecretBaseline(config, environment.EnvSourcedPaths);
+                var written = held.Where(s => baselineBefore.GetValueOrDefault(s.Key) != s.Value)
+                    .Select(s => SettingsCatalog.Find(s.Key)?.Path).OfType<string>();
+                _storedSinceSnapshot = [.. _storedSinceSnapshot.Union(written)];
+                _secretBaseline = held;
+            }
+        }
+
+        try
+        {
+            WriteFile();
+        }
+        catch (Exception ex)
+        {
+            throw new SettingsSaveUnfinishedException(
+                "The settings change was stored, and config.yaml on this host could not be written.", ex, fileNotWritten: true);
+        }
+        if (readBack != null)
+            throw readBack;
     }
 
     /// <summary>

@@ -173,7 +173,7 @@ public sealed class CompositeRequestIntakeTests
         Assert.Equal(ErrorCodes.CsrUnreadable, atAcme.Code);
         Assert.True(AcmeOrderService.RefusesTheCsr(atAcme));
         Assert.False(AcmeOrderService.RefusesTheCsr(new InvalidRequestException("another refusal")));
-        Assert.Equal(nameof(AcmeOrderStatus.Invalid), lane.W.Db.AcmeOrders.Single(o => o.Id == order.Id).Status);
+        Assert.Equal(nameof(AcmeOrderStatus.Ready), lane.W.Db.AcmeOrders.Single(o => o.Id == order.Id).Status);
 
         var atEst = await Assert.ThrowsAsync<InvalidRequestException>(() => EnrollAsync(lane, csr, name));
         Assert.Equal(400, atEst.Status);
@@ -225,7 +225,7 @@ public sealed class CompositeRequestIntakeTests
         var atAcme = await Assert.ThrowsAsync<ProfileValidationException>(
             () => acme.FinalizeAsync(order.Id, CompositeProtocols.Base64Url(csr), "https://ca.lab.example", lane.Ca));
         Assert.Equal(CompositeLane.MlDsa44EcdsaP256, atAcme.SuppliedValue);
-        Assert.Equal(nameof(AcmeOrderStatus.Invalid), lane.W.Db.AcmeOrders.Single(o => o.Id == order.Id).Status);
+        Assert.Equal(nameof(AcmeOrderStatus.Ready), lane.W.Db.AcmeOrders.Single(o => o.Id == order.Id).Status);
 
         Assert.Equal(certificatesBefore, lane.W.Db.Certificates.Count());
     }

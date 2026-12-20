@@ -9,7 +9,8 @@ namespace ModularCA.Core.Services.SchedulerJobs;
 
 /// <summary>
 /// Scheduled job that observes certificates that have passed their <c>NotAfter</c> and
-/// emits a single <c>ExpiredCertificatesRevoked</c> audit row per cron tick.
+/// emits a single <c>ExpiredCertificatesCounted</c> audit row per cron tick (<c>ExpiredCertificatesRevoked</c>
+/// before 0.5.0, a name that said what the job never did).
 /// <para>
 /// Audit #36: this job replaces the old <c>CertExpireService</c>, which ran on every
 /// 30 s scheduler poll and therefore emitted duplicate audit rows continuously while
@@ -54,12 +55,14 @@ public class CertExpireJob : SingletonCronJob
     public override string Name => "CertExpire";
 
     /// <summary>
-    /// Cron expression for the expired-certificate sweep. Returns <see cref="string.Empty"/>
-    /// when <see cref="CertPolicyConfig.Enabled"/> is false so the base
+    /// Cron expression for the expired-certificate count. Returns <see cref="string.Empty"/>
+    /// when <see cref="CertPolicyConfig.ExpireCheckEnabled"/> is false so the base
     /// <see cref="SingletonCronJob.TickAsync"/> treats the job as disabled and writes no state.
+    /// The certificate policy's own switch (<see cref="CertPolicyConfig.Enabled"/>) does not
+    /// govern this job.
     /// </summary>
     protected override string CronExpression =>
-        _config.CertPolicy.Enabled
+        _config.CertPolicy.ExpireCheckEnabled
             ? _config.CertPolicy.ExpireCheckSchedule
             : string.Empty;
 
@@ -74,7 +77,7 @@ public class CertExpireJob : SingletonCronJob
 
     /// <summary>
     /// Counts expired-but-not-revoked certificates and emits an
-    /// <c>ExpiredCertificatesRevoked</c> audit row when the count is non-zero. Does not
+    /// <c>ExpiredCertificatesCounted</c> audit row when the count is non-zero. Does not
     /// mutate certificate rows — see class-level remarks for the rationale. Exceptions
     /// propagate to <see cref="SchedulerJobRunner"/> for metrics/audit/alert handling.
     /// </summary>
@@ -100,7 +103,7 @@ public class CertExpireJob : SingletonCronJob
 
         if (expiredCount > 0)
         {
-            await _audit.LogAsync(AuditActionType.ExpiredCertificatesRevoked, null, SchedulerService.AuditActor,
+            await _audit.LogAsync(AuditActionType.ExpiredCertificatesCounted, null, SchedulerService.AuditActor,
                 details: new { Count = expiredCount, Note = "Observed expired certificates (NotAfter < now). No revocation write — CRLs exclude expired entries per RFC 5280 §3.3." });
         }
     }

@@ -49,8 +49,14 @@ public class UserCertSignRequestController(
     private readonly IHeldKeyService _heldKeys = heldKeys;
 
     /// <summary>
-    /// Lists all certificate signing requests submitted by the authenticated user, ordered by most recent first.
+    /// Lists the certificate requests the caller has submitted, newest first.
     /// </summary>
+    /// <remarks>
+    /// Each row has the request id, <c>subjectDN</c>, <c>status</c>, <c>submittedAt</c>, the
+    /// certificate and signing profile ids, <c>issuedCertificateSerial</c> (null until a
+    /// certificate is issued), <c>keyHeld</c> (whether the CA still holds a key it generated for
+    /// the request) and <c>heldKeyDeliveredAt</c> (when that key was downloaded, if it was).
+    /// </remarks>
     [HttpGet]
     [Authorize(Policy = "CaUser")]
     public async Task<IActionResult> GetMyRequests()
@@ -82,12 +88,31 @@ public class UserCertSignRequestController(
     }
 
     /// <summary>
-    /// Downloads the caller's issued request as one PKCS#12: the certificate, its chain and the
-    /// private key the CA held for it, under the caller's password. The held key is deleted in
-    /// the same save. The request must belong to the caller; step-up MFA is required as for
-    /// certificate export. Answers 409 with the reason when the certificate is not issued yet,
-    /// the key was already delivered, or no key was ever held.
+    /// Downloads the certificate, its chain and the private key the CA generated for one of the
+    /// caller's requests as one PKCS#12 file.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// For a request whose key pair the server generated, once its certificate is issued. The
+    /// file is protected with the password in the body (8 to 256 characters). The key can be
+    /// downloaded once: the CA deletes it in the same step, and the delivery is audited. Needs a
+    /// step-up for exporting a certificate, issued for the request id.
+    /// </para>
+    /// <para>
+    /// Answers the file as <c>application/x-pkcs12</c>. 404 when the request does not exist or
+    /// is not the caller's; 400 for a password that is too short; 409 with <c>error</c> and
+    /// <c>outcome</c> when the certificate is not issued yet, the key was already delivered, or
+    /// no key was ever held. Refused with 503 in DR mode.
+    /// </para>
+    /// <para>
+    /// A post-quantum key (ML-DSA, SLH-DSA, ML-KEM or Composite ML-DSA) is written with PBES2
+    /// (PBKDF2 with HMAC-SHA-256 and AES-256-CBC) for the key and the certificates and an
+    /// HMAC-SHA-256 MAC, each with 200,000 iterations. Any other key is written in the older form
+    /// most readers take: 3DES for the key, 40-bit RC2 for the certificates and a SHA-1 MAC. The
+    /// key can instead be taken encrypted to one of the caller's ML-KEM certificates from
+    /// <c>POST /api/v1/user/requests/{id}/key-cms</c>; the two are one delivery.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
     [HttpPost("{id:guid}/pkcs12")]
     [Authorize(Policy = "CaUser")]
@@ -104,13 +129,35 @@ public class UserCertSignRequestController(
     }
 
     /// <summary>
-    /// The other form of the one delivery: the private key the CA held for the caller's issued
-    /// request, encrypted to one of the caller's own ML-KEM-768 or ML-KEM-1024 certificates (a key
-    /// they made and proved by challenge), as CMS AuthEnvelopedData (<c>application/cms</c>). The
-    /// held key is deleted in the same save; after this or the PKCS#12 download the key is gone.
-    /// Same rights as <see cref="DownloadPkcs12"/>; 400 with the reason when the recipient
-    /// certificate is refused (<see cref="KemRecipientResolver"/>).
+    /// Downloads the private key the CA generated for one of the caller's issued requests,
+    /// encrypted as CMS to one of the caller's own ML-KEM certificates.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The other form of the one delivery of <c>POST /api/v1/user/requests/{id}/pkcs12</c>: the
+    /// same step-up (a token for <c>export-cert</c>, issued for the request id, in the
+    /// <c>X-MFA-Token</c> header), the same refusals (404 for an unknown request or another
+    /// account's, 409 when the certificate is not issued yet, the key was already delivered or no
+    /// key was ever held, 503 in DR mode) and the same audit entry, naming the delivery form and
+    /// the recipient serial. The CA deletes the held key in the same step, so after either
+    /// download it holds no copy.
+    /// </para>
+    /// <para>
+    /// The recipient, named by <c>recipientSerial</c>, must be a certificate this instance issued
+    /// to one of the caller's requests for an ML-KEM-768 or ML-KEM-1024 key the caller made and
+    /// proved with <c>POST /api/v1/user/requests/kem/challenge</c>, with <c>keyEncipherment</c>,
+    /// unrevoked and within its validity; <c>GET /api/v1/user/requests/kem-recipients</c> lists
+    /// them. Otherwise 400 with <c>error</c> and <c>outcome</c> set to <c>RecipientRefused</c>, and the
+    /// key stays held.
+    /// </para>
+    /// <para>
+    /// Answers <c>application/cms</c>, DER, named after the certificate's common name with
+    /// <c>-key.p7m</c>: a CMS <c>AuthEnvelopedData</c> (RFC 5083) holding the one private key,
+    /// without the certificate or its chain.
+    /// </para>
+    /// </remarks>
+    /// <param name="id">The request whose held key is downloaded.</param>
+    /// <param name="request">The serial number of the recipient certificate (<c>recipientSerial</c>).</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
     [HttpPost("{id:guid}/key-cms")]
     [Authorize(Policy = "CaUser")]
@@ -127,10 +174,15 @@ public class UserCertSignRequestController(
     }
 
     /// <summary>
-    /// The caller's own certificates a held key may be encrypted to (<see cref="KemRecipientResolver.EligibleAsync"/>):
-    /// ML-KEM-768 or ML-KEM-1024, issued here to the caller's request proven by challenge, unrevoked
-    /// and within validity. Own rows only.
+    /// Lists the caller's own certificates that a held private key may be encrypted to.
     /// </summary>
+    /// <remarks>
+    /// Only the caller's: certificates this instance issued to the caller's requests proven with
+    /// the ML-KEM challenge, for an ML-KEM-768 or ML-KEM-1024 key with <c>keyEncipherment</c>,
+    /// unrevoked and within validity. Each row is <c>serialNumber</c>, <c>subject</c>,
+    /// <c>algorithm</c> and <c>notAfter</c>, latest expiry first, and is one
+    /// <c>POST /api/v1/user/requests/{id}/key-cms</c> accepts.
+    /// </remarks>
     [HttpGet("kem-recipients")]
     [Authorize(Policy = "CaUser")]
     public async Task<IActionResult> GetKemRecipients()
@@ -142,11 +194,25 @@ public class UserCertSignRequestController(
     }
 
     /// <summary>
-    /// Generates a certificate signing request with a key pair the server generates. The
-    /// private key is held on the request until the certificate is issued and downloaded as
-    /// PKCS#12 from <c>{id}/pkcs12</c>; it is not in this response. The request names its
-    /// request profile (400 without one) and is held to it (<see cref="RequestProfileEnforcement"/>).
+    /// Submits a certificate request for a key pair the server generates, from a subject name.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Needs <c>cert.request</c> on the CA of the signing profile. The request names its request
+    /// profile in <c>requestProfileId</c> (400 without one), and its subject and names are held
+    /// to that profile's rules: a refusal is 400 with code <c>MCA-CFG-022</c> and the reason. A
+    /// certificate profile the system keeps for its own certificates (a CA's OCSP responder, TSA
+    /// or CMP signer profile) is refused with 400 and code <c>MCA-CFG-025</c>.
+    /// </para>
+    /// <para>
+    /// Answers <c>csrId</c> (the request id), <c>csr</c> (the request in PEM) and
+    /// <c>keyHeld</c>. The private key is not in the answer: the CA holds it until the
+    /// certificate is issued, and hands it over once, with the certificate, from
+    /// <c>POST /api/v1/user/requests/{id}/pkcs12</c>. An ML-KEM key cannot sign a request, so
+    /// for one the request holds the public key instead and <c>csr</c> is empty. A subject that
+    /// is not a distinguished name is 400. Refused with 503 in maintenance and DR mode.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost]
     [Authorize]
@@ -173,10 +239,29 @@ public class UserCertSignRequestController(
         + "The CA holds the private key until the certificate is issued; download the certificate and key as one .pfx from My Requests once it is approved.";
 
     /// <summary>
-    /// Submits a CSR the requester generated. The request names its request profile (400 without
-    /// one); the CSR's names, with the overrides applied, are held to it, and the fields it
-    /// fixes or gives a default for are added to the overrides.
+    /// Submits a certificate signing request (CSR) the requester made with their own key.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Needs <c>cert.request</c> on the CA of the signing profile. The request names its request
+    /// profile in <c>requestProfileId</c> (400 without one). The CSR's names, with
+    /// <c>subjectOverrides</c> and <c>sanOverrides</c> applied, are held to that profile's rules
+    /// (400 with code <c>MCA-CFG-022</c> and the reason otherwise), and the subject fields the
+    /// profile fixes or gives a default for are added. A certificate profile the system keeps for
+    /// its own certificates is refused with 400 and code <c>MCA-CFG-025</c>.
+    /// </para>
+    /// <para>
+    /// The CSR must be signed by the key it asks to have certified. One that cannot be read is
+    /// refused with 400 and code <c>MCA-REQ-005</c>, one whose signature does not verify with
+    /// <c>MCA-REQ-001</c>, and one over an ML-KEM key, which cannot sign, with
+    /// <c>MCA-REQ-006</c> (request such a key from <c>request-with-key</c>, or prove it with
+    /// <c>POST /api/v1/user/requests/kem/challenge</c>); nothing is stored. For a Composite
+    /// ML-DSA key both halves of the signature must verify.
+    /// </para>
+    /// <para>
+    /// Answers 200 with no body. Refused with 503 in maintenance and DR mode.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("upload")]
     [Authorize]
@@ -203,13 +288,35 @@ public class UserCertSignRequestController(
         "Certificate request submitted for your ML-KEM key. The CA never had the private key, so there is no .pfx: download the certificate from My Certificates once it is issued.";
 
     /// <summary>
-    /// The first step of proving possession of an ML-KEM key the holder made (a challenge
-    /// specific to this product; no standard defines one outside CMP). The key, given as PEM or
-    /// base64 DER, is decoded through <see cref="ModularCA.Shared.Signing.KeyCodec"/> (FIPS 203 input checks; 400 for a
-    /// malformed or non-ML-KEM key), encapsulated to, and answered with the ciphertext and a token
-    /// sealing the shared secret, the key's hash, the caller and a ten-minute expiry
-    /// (<see cref="KemPossessionChallenge"/>). Nothing is stored. Needs <c>cert.request</c> on any CA.
+    /// Starts a certificate request for an ML-KEM key the caller made: encapsulates to the key and
+    /// answers a challenge that proves the caller holds its private key.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The first of two steps; the second is <c>POST /api/v1/user/requests/kem</c>. This
+    /// challenge is specific to this product: no standard defines a proof of possession for an
+    /// ML-KEM key outside CMP. Needs <c>cert.request</c> on any CA. Nothing is stored.
+    /// </para>
+    /// <para>
+    /// <c>subjectPublicKeyInfo</c> is the ML-KEM-512, ML-KEM-768 or ML-KEM-1024 public key as
+    /// PEM or base64 DER. It is decoded with the FIPS 203 input checks: a key that cannot be
+    /// read, has algorithm parameters, has the wrong length or fails the check is refused with
+    /// 400 and code <c>MCA-REQ-005</c>, a key that is not ML-KEM with 400 and code
+    /// <c>MCA-REQ-000</c>.
+    /// </para>
+    /// <para>
+    /// Answers <c>token</c> (an opaque string to send back unchanged), <c>ciphertext</c> (the
+    /// ML-KEM ciphertext in base64), <c>algorithm</c> and <c>expiresAt</c>, ten minutes ahead.
+    /// To answer, decapsulate the ciphertext with the private key and compute
+    /// <c>proof = HMAC-SHA-256(shared secret, token)</c> over the token's ASCII bytes. The token
+    /// seals the shared secret, a hash of the key, the caller's account and the expiry; only this
+    /// instance can open it.
+    /// </para>
+    /// <para>
+    /// This path and the second step share a budget of 30 requests per 5 minutes per address
+    /// (429 beyond). Refused with 503 in maintenance and DR mode.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("kem/challenge")]
     [Authorize]
@@ -231,16 +338,37 @@ public class UserCertSignRequestController(
     }
 
     /// <summary>
-    /// The second step: a request for a certificate over the holder's ML-KEM key, with the token
-    /// and <c>proof = HMAC-SHA-256(shared secret, token)</c>. The token is opened and checked
-    /// (this instance's, unexpired, the caller's, for this key) and the proof compared in
-    /// constant time (<see cref="KemPossessionChallenge.Check"/>); 400 with MCA-REQ-007 otherwise.
-    /// The names and profiles are held to the request profile as request-with-key holds them,
-    /// then the row is written by <see cref="ICsrService.SubmitKeyEstablishmentRequestAsync"/>
-    /// with proof <c>KemChallenge</c> and no held key; the challenge is spent once, through the
-    /// atomic replay guard, only after every other check passed. Audited as CsrSubmitted with the
-    /// key algorithm; the token, proof and secret are never recorded.
+    /// Submits a certificate request for an ML-KEM key the caller made, with the answer to its
+    /// challenge.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The second step after <c>POST /api/v1/user/requests/kem/challenge</c>. Send the
+    /// <c>token</c> unchanged, the same <c>subjectPublicKeyInfo</c>, and
+    /// <c>proof = HMAC-SHA-256(shared secret, token)</c> (64 hexadecimal characters or base64).
+    /// The token must be one this instance issued, unaltered and unexpired, to the calling
+    /// account for this key, and the proof must match (compared in constant time); otherwise 400
+    /// with code <c>MCA-REQ-007</c> and the reason. A token is accepted once: using it again is
+    /// refused the same way.
+    /// </para>
+    /// <para>
+    /// Needs <c>cert.request</c> on the CA of the signing profile, and a <c>requestProfileId</c>
+    /// (400 without one). There is no CSR, so <c>subjectOverrides</c> and <c>sanOverrides</c>,
+    /// with the fields the request profile fixes or defaults, are the whole subject and all the
+    /// names; they are held to the request profile, and an empty subject or a name that is not
+    /// valid is 400. A refusal there leaves the token unused, so the corrected request can send
+    /// it again within its ten minutes.
+    /// </para>
+    /// <para>
+    /// The request waits for approval like any other. It stores the public key and no private
+    /// key: the CA never had it, so <c>POST /api/v1/user/requests/{id}/pkcs12</c> answers 409.
+    /// Download the issued certificate from the certificate endpoints. Audited as a submitted
+    /// request with the key algorithm; the token, proof and shared secret are never recorded.
+    /// Answers <c>message</c>, <c>requestId</c>, <c>keyHeld</c> (false),
+    /// <c>certificateIssued</c> (false) and <c>algorithm</c>. Refused with 503 in maintenance and
+    /// DR mode.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("kem")]
     [Authorize]
@@ -303,14 +431,38 @@ public class UserCertSignRequestController(
     }
 
     /// <summary>
-    /// Requests a certificate with a server-generated key pair. The server generates the key,
-    /// builds a PKCS#10 CSR and submits it for approval; the certificate is NOT issued
-    /// immediately, an admin must approve and issue it. The private key is held on the request
-    /// under Data Protection until then, and delivered once as PKCS#12 with the certificate
-    /// from <c>{id}/pkcs12</c>; it is not in this response. For an ML-KEM key, which cannot sign
-    /// a CSR, the request holds the public key instead
-    /// (<see cref="ICsrService.GenerateKeyEstablishmentRequestAsync"/>) and <c>csr</c> is null.
+    /// Submits a certificate request for a key pair the server generates, from subject fields.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The server generates the key, builds a PKCS#10 request signed with it and submits it. No
+    /// certificate is issued by this call: an administrator approves and issues it. The private
+    /// key is not in the answer; the CA holds it, encrypted, until the certificate is issued and
+    /// hands it over once, with the certificate, from
+    /// <c>POST /api/v1/user/requests/{id}/pkcs12</c>.
+    /// </para>
+    /// <para>
+    /// Needs <c>cert.request</c> on the CA of the signing profile. <c>subject</c> holds the
+    /// subject fields by name (at least one), <c>sans</c> the subject alternative names, and
+    /// <c>keyAlgorithm</c> with <c>keySize</c> the key; <c>GET /api/v1/user/requests/key-options</c>
+    /// lists what the profiles accept. The subject and names are held to the request profile in
+    /// <c>requestProfileId</c>, which also supplies the fields it fixes or gives a default for.
+    /// Answers 400 for an empty subject, a missing profile id, an unknown signing profile, a CA
+    /// in a space the caller cannot reach, an unsupported key algorithm, or a name that is not
+    /// valid; a request profile refusal is 400 with code <c>MCA-CFG-022</c>, and a certificate
+    /// profile the system keeps for its own certificates 400 with code <c>MCA-CFG-025</c>.
+    /// </para>
+    /// <para>
+    /// For an ML-KEM-512, ML-KEM-768 or ML-KEM-1024 key, for an encryption certificate, no CSR
+    /// is made, because the key cannot sign: the request holds the public key and <c>csr</c> is
+    /// null.
+    /// </para>
+    /// <para>
+    /// Answers <c>message</c>, <c>requestId</c>, <c>keyHeld</c> (true),
+    /// <c>certificateIssued</c> (false) and <c>csr</c>, the request the server built in PEM.
+    /// Refused with 503 in maintenance and DR mode.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("request-with-key")]
     [Authorize]
@@ -459,10 +611,26 @@ public class UserCertSignRequestController(
     }
 
     /// <summary>
-    /// Pre-flight: the keys the CA may generate for a request under a signing profile and
-    /// certificate profile, and the ones the pair refuses with the reason for each. Needs
-    /// <c>cert.request</c> on the signing profile's CA, inside the caller's space fence.
+    /// Lists the keys the CA may generate for a request under a signing profile and certificate
+    /// profile, and the ones the pair refuses, with the reason for each.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A check for a request form; nothing is stored. Needs <c>cert.request</c> on the signing
+    /// profile's CA. 404 when either profile does not exist or the CA is in a space the caller
+    /// cannot reach.
+    /// </para>
+    /// <para>
+    /// Answers <c>signingProfileName</c>, <c>certProfileName</c>, <c>options</c> (the accepted
+    /// keys, each <c>algorithm</c>, <c>keySize</c> and <c>signatureAlgorithm</c>),
+    /// <c>refused</c> (each <c>algorithm</c>, <c>keySize</c> and <c>reason</c>),
+    /// <c>constraints</c> (the issuing CA's name, its name constraints, the key usages and
+    /// extended key usages, the validity bounds and whether a wildcard name is allowed),
+    /// <c>preferred</c> (the key a form selects first), <c>defaultKeyFamily</c> and
+    /// <c>pqcOnly</c>. When the CA is in a scope in PQC Only mode, every classical key is among
+    /// the refused ones.
+    /// </para>
+    /// </remarks>
     /// <param name="signingProfileId">The signing profile the request would name.</param>
     /// <param name="certProfileId">The certificate profile the request would name.</param>
     /// <param name="keyOptions">Resolves the answer.</param>
@@ -494,8 +662,16 @@ public class UserCertSignRequestController(
     }
 
     /// <summary>
-    /// Parses a PEM-encoded CSR and returns subject, SANs, key info, and signature validation.
+    /// Reads a PEM certificate signing request and returns its subject, names, key and whether
+    /// its signature verifies.
     /// </summary>
+    /// <remarks>
+    /// Nothing is stored. Needs <c>cert.request</c> on any CA. 400 for an empty or malformed
+    /// request; when it parses but is not valid, 400 with <c>error</c> and <c>details</c>. A
+    /// request over a Composite ML-DSA key is read with the composite's name as its key and
+    /// signature algorithm, and is valid only when both halves of its signature verify. Allowed
+    /// in every instance mode.
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("parse-csr")]
     [Authorize]
@@ -520,13 +696,25 @@ public class UserCertSignRequestController(
     }
 
     /// <summary>
-    /// Validates parsed CSR subject and SAN fields against a request profile's rules.
-    /// Preview only (nothing is stored), but the patterns are operator-authored and the values are
-    /// caller-supplied, so matching goes through <see cref="ProfileRegex"/> under a bounded timeout.
-    /// A pattern that times out or does not compile is reported as an error against the profile —
-    /// never as "valid" — so a broken profile is visible here instead of previewing as a pass.
-    /// Requirements and per-type SAN rules are compared ignoring case (<see cref="RequestProfileRules"/>), as issuance compares them.
+    /// Checks subject fields and subject alternative names against a request profile's rules, as
+    /// a preview before a request is submitted.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Nothing is stored. Needs <c>cert.request</c> on any CA. The rules are the profile's after
+    /// inheritance, the ones issuance applies; requirements and name types are compared ignoring
+    /// case, as issuance compares them. A pattern in the profile that does not compile or takes
+    /// too long to match is reported as an error naming the profile, never as valid. 404 when
+    /// the request profile does not exist or is in a space the caller cannot reach. Allowed in
+    /// every instance mode.
+    /// </para>
+    /// <para>
+    /// Answers <c>valid</c>, <c>fieldResults</c> (each <c>field</c>, <c>status</c>,
+    /// <c>message</c>) and <c>sanResults</c> (each <c>type</c>, <c>value</c>, <c>status</c>,
+    /// <c>message</c>). A status is <c>valid</c>, <c>warning</c> or <c>error</c>, and
+    /// <c>valid</c> is false when any result is an error.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("validate-against-profile")]
     [Authorize]

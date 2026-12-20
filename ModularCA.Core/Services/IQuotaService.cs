@@ -41,7 +41,7 @@ public class QuotaStatus
     /// <summary>Maximum certificates allowed. 0 means unlimited.</summary>
     public int MaxCertificates { get; set; }
 
-    /// <summary>Maximum pending CSRs allowed. 0 means unlimited.</summary>
+    /// <summary>A limit on pending certificate requests, stored and shown but not enforced: nothing refuses a request over it. 0 = none.</summary>
     public int MaxPendingRequests { get; set; }
 
     /// <summary>Number of active (non-revoked, non-expired) certificates issued by this CA.</summary>

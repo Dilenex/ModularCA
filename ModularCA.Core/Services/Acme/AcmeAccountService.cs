@@ -68,7 +68,7 @@ public class AcmeAccountService(ModularCADbContext db) : IAcmeAccountService
         if (caId == null)
             return null;
         return await _db.CertificateAuthorities.AsNoTracking()
-            .FirstOrDefaultAsync(c => c.Id == caId && c.IsEnabled);
+            .FirstOrDefaultAsync(c => c.Id == caId);
     }
 
     /// <inheritdoc />

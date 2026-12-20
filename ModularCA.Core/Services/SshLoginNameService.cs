@@ -540,13 +540,10 @@ public sealed class SshLoginNameService : ISshLoginNameService
         var ids = caKeyIds.ToList();
         if (ids.Count == 0)
             return [];
-        page = Math.Max(1, page);
-        pageSize = Math.Clamp(pageSize, 1, ISshLoginNameService.MaxCertificatePageSize);
-        var skip = (long)(page - 1) * pageSize;
-        if (skip > int.MaxValue)
+        var window = ListPage.Of(page, pageSize, ISshLoginNameService.MaxCertificatePageSize);
+        if (window.Skip == null)
             return [];
-        var rows = await SshCaService.Ordered(_db.SshCertificates.AsNoTracking().Where(c => ids.Contains(c.SshCaKeyId)), sort)
-            .Skip((int)skip).Take(pageSize)
+        var rows = await window.Apply(SshCaService.Ordered(_db.SshCertificates.AsNoTracking().Where(c => ids.Contains(c.SshCaKeyId)), sort))
             .ToListAsync(cancellationToken);
         return await DescribeAsync(rows, cancellationToken);
     }

@@ -80,7 +80,7 @@ namespace ModularCA.Database.Migrations
             var p1 = RecordedTwice("Certificates", "CertificateId", "SerialNumber", "Issuer");
             migrationBuilder.FailIf(p1.Condition,
                 "The Certificates table holds {0} serial number(s) stored more than once under one issuer in different "
-                + $"spellings. The rows, by CertificateId with the serial each holds (the first {Listed} groups): {{1}}. From 0.4.6 "
+                + $"spellings. The rows, by CertificateId with the serial each holds (the first {Listed} groups): {{1}}. From 0.5.0 "
                 + "a serial is stored in whole octets, so the rows of a group would hold the same text, which the unique index "
                 + "on serial and issuer refuses; and a row left as it is would not be found when OCSP, EST, SCEP, MSAE or an "
                 + "mTLS sign-in asks whether the certificate is revoked. No released build writes a serial in two spellings: "
@@ -91,7 +91,7 @@ namespace ModularCA.Database.Migrations
             var p2 = RecordedTwice("RevokedSerialTombstones", "Id", "SerialNumber", "CaCertificateId");
             migrationBuilder.FailIf(p2.Condition,
                 "The RevokedSerialTombstones table holds {0} revoked serial(s) stored more than once for one CA certificate "
-                + $"in different spellings. The rows, by Id with the serial each holds (the first {Listed} groups): {{1}}. From 0.4.6 "
+                + $"in different spellings. The rows, by Id with the serial each holds (the first {Listed} groups): {{1}}. From 0.5.0 "
                 + "a serial is stored in whole octets, so the rows of a group would hold the same text, which the unique index "
                 + "on CA certificate and serial refuses; and a row left as it is would not be found when OCSP asks whether "
                 + "the serial is revoked. No released build writes a serial in two spellings: the rows of a group are one "
@@ -102,7 +102,7 @@ namespace ModularCA.Database.Migrations
             var p3 = RecordedTwice("TrustAnchors", "Id", "SerialNumber", "Issuer");
             migrationBuilder.FailIf(p3.Condition,
                 "The TrustAnchors table holds {0} serial number(s) stored more than once under one issuer in different "
-                + $"spellings. The rows, by Id with the serial each holds (the first {Listed} groups): {{1}}. From 0.4.6 a serial "
+                + $"spellings. The rows, by Id with the serial each holds (the first {Listed} groups): {{1}}. From 0.5.0 a serial "
                 + "is stored in whole octets, so the rows of a group would hold the same text, which the unique index on "
                 + "serial and issuer refuses. No released build writes a serial in two spellings: the rows of a group are "
                 + "one trust anchor recorded twice." + Remedy,

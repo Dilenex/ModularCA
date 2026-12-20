@@ -648,6 +648,17 @@ public sealed class SshLoginNameEndpointTests
         Assert.Empty(await List(names, page: int.MaxValue, pageSize: 200));
         Assert.Equal(200, ISshLoginNameService.MaxCertificatePageSize);
 
+        // The per-key list bounds page and pageSize the same way: a page size below 1 is one row,
+        // above the ceiling the ceiling, and a page whose offset overflows is empty, not the first.
+        static async Task<string[]> PerKey(object controller, Guid key, int page, int pageSize)
+            => KeyIds(Json(await Call(controller, "GetCertificates", key, page, pageSize, "keyId")).EnumerateArray().ToList());
+        Assert.Equal(new[] { "alice" }, await PerKey(admin, w.Ca.Id, 1, 0));
+        Assert.Equal(new[] { "alice" }, await PerKey(admin, w.Ca.Id, 1, -1));
+        Assert.Equal(new[] { "alice", "svc:ci" }, await PerKey(admin, w.Ca.Id, 0, 2));
+        Assert.Equal(3, (await PerKey(admin, w.Ca.Id, 1, 100_000)).Length);
+        Assert.Empty(await PerKey(admin, w.Ca.Id, int.MaxValue, 200));
+        Assert.Empty(await PerKey(admin, w.Ca.Id, int.MaxValue, 50));
+
         // A caller who views only Lab SSH is listed only what is there, whatever key is named.
         var auditor = NamesController(w.Node, w.Node.AddUser("lab-auditor", w.Node.GroupOf(lab, "auditor").Id));
         Assert.Equal(onLab.Id, (await List(auditor)).Single().GetProperty("id").GetGuid());

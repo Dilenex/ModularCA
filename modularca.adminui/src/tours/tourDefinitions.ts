@@ -164,6 +164,7 @@ export const TOURS: Tour[] = [
             },
             {
                 target: 'dashboard-stats',
+                group: true,
                 title: 'The counters',
                 text: 'The counters cover the scope chosen in the top bar, and each opens its list; you see those whose page you can open. Expiring, Expired and Pending Requests lead to the lists to act on.',
             },

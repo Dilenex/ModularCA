@@ -42,7 +42,10 @@ Because this is PKI software, we are especially interested in reports involving:
   of groups and roles, and step-up MFA).
 - Certificate issuance, validation, path-building, or revocation flaws
   (CRL/OCSP, name constraints, EKU/key-usage, profile enforcement).
-- Protocol-handler vulnerabilities (ACME, SCEP, EST, CMP, OCSP, TSA, SSH CA).
+- Protocol-handler vulnerabilities (ACME, SCEP, EST, CMP, OCSP, TSA, SSH CA,
+  Windows autoenrollment (MSAE), including its Kerberos parsing).
+- Release-package signing and the host update helper that installs a signed package as root.
+- The local connection a ModularCA Hub uses to manage an instance.
 - Private-key exposure, keystore/HSM handling, or weaknesses in key generation,
   encryption, or the key-ceremony quorum.
 - Audit-trail tampering or integrity bypass (the audit hash chain).

@@ -63,25 +63,63 @@ public class AcmeAccountController(
     }
 
     /// <summary>
-    /// Create or retrieve an ACME account (RFC 8555 §7.3).
-    /// The existing-account fast path rejects deactivated accounts and returns an account already
-    /// bound to a CA without asking for an external account binding (RFC 8555 §7.3.1: a key that
-    /// has an account gets that account, <c>onlyReturnExisting</c> or not); the request is signed
-    /// by the account's own key, so it tells the caller nothing about anyone else's, and nothing is
-    /// created, bound or spent. The Location header echoes the
-    /// CA label from the route and the account record stores the label. A new account is bound
-    /// to the CA the route addresses (the default CA on the label-less routes), whose EAB policy
-    /// applies; an existing key addresses the CA its account is bound to (see
-    /// <see cref="AcmeJwsActionFilter"/>). An existing account the upgrade left unbound is bound
-    /// here to the route's CA, under that CA's EAB policy as a new account would be. A CA that
-    /// does not serve ACME (<see cref="AcmeCaPolicy.RefusalAsync"/>) is refused. An EAB key binds
-    /// one account: it is claimed atomically (<see cref="AcmeEabKeyClaim"/>) in the transaction
-    /// that creates or binds the account, and a request that loses the claim to a concurrent one
-    /// is refused with <c>unauthorized</c> and changes nothing.
+    /// Registers an ACME account for the key that signs the request, or returns the account that
+    /// key already has (ACME newAccount, RFC 8555 section 7.3).
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// No sign-in: the request is a JWS (<c>application/jose+json</c>) signed by the account key
+    /// and carrying it as <c>jwk</c>, with a fresh nonce. The payload may hold <c>contact</c>,
+    /// <c>termsOfServiceAgreed</c>, <c>onlyReturnExisting</c> and
+    /// <c>externalAccountBinding</c>. A new account is bound to the CA the route addresses (the
+    /// default CA on <c>/api/v1/acme/new-account</c>) and is used at that CA only; an account
+    /// for another CA needs its own key. The answer is the account (<c>id</c>, <c>status</c>,
+    /// <c>contact</c>, <c>termsOfServiceAgreed</c>, <c>createdAt</c>) with its URL in
+    /// <c>Location</c>: 201 for a new account, written to the ACME audit tab as
+    /// <c>AccountRegistered</c>.
+    /// </para>
+    /// <para>
+    /// A key that already has an account gets that account with 200, whether or not
+    /// <c>onlyReturnExisting</c> is set, and nothing is created or spent; a deactivated one is
+    /// refused (403 <c>unauthorized</c>). At a route whose label names another CA than the one the
+    /// account is bound to, the key is refused (403 <c>unauthorized</c>); the label-less route
+    /// addresses the account's own CA. An account bound to no CA, which an upgrade can leave, is
+    /// bound here to the route's CA, under that CA's binding rule as a new
+    /// account would be (<c>AccountBound</c> on the ACME audit tab). With
+    /// <c>onlyReturnExisting</c> and no account for the key: 400 <c>accountDoesNotExist</c>.
+    /// </para>
+    /// <para>
+    /// When the instance publishes a Terms of Service URL (ACME Policies), a new account must set
+    /// <c>termsOfServiceAgreed</c> (400 <c>malformed</c> otherwise). When ACME Policies or the CA's
+    /// own ACME configuration requires an external account binding, the payload must carry one
+    /// (RFC 8555 section 7.3.4): a JWS signed with HS256 by an EAB key an administrator created,
+    /// <c>kid</c> its key ID, over the account key. 400 <c>externalAccountRequired</c> without
+    /// one, 400 <c>malformed</c> for one that cannot be read or covers another key, and 403
+    /// <c>unauthorized</c> for an unknown key ID, a key bound to another CA (answered as unknown),
+    /// a key that has expired or is already used, and a signature that does not verify; 500
+    /// <c>serverInternal</c> when the signer cannot open the key. An EAB key binds one account:
+    /// of two requests with the same key, one succeeds and the other is refused as already used,
+    /// and creates nothing.
+    /// </para>
+    /// <para>
+    /// 404 <c>malformed</c> when no enabled CA answers the route, and 403 <c>unauthorized</c>,
+    /// with the reason, for a CA that does not serve ACME (an SSH CA, one of the system's own CAs,
+    /// or ACME not switched on for it). At a CA that is disabled, or in a disabled space, a
+    /// registration is refused with 403 <c>unauthorized</c> saying the CA is not issuing, while
+    /// <c>onlyReturnExisting</c> still returns an account already registered at that CA and creates
+    /// or binds nothing. A JWS that cannot be verified is 400
+    /// (<c>badNonce</c>, <c>badSignatureAlgorithm</c>, <c>badPublicKey</c> or <c>malformed</c>),
+    /// and another content type 415. Each answer from the JWS check on, refusals included, carries
+    /// a fresh <c>Replay-Nonce</c>. 503 in DR
+    /// mode, while ACME is switched off for the instance, and while the signer is locked or
+    /// unreachable.
+    /// </para>
+    /// </remarks>
+    /// <returns>The account.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
     [HttpPost("new-account")]
     [AcmeJws(AllowNewAccount = true)]
+    [AcmeServedOutOfService(OnlyReturnExisting = true)]
     public async Task<IActionResult> NewAccount()
     {
         var jws = GetJws();
@@ -95,7 +133,12 @@ public class AcmeAccountController(
 
         if (HttpContext.Items[AcmeJwsActionFilter.AddressedCaItem] is not CertificateAuthorityEntity addressedCa)
             return AcmeError(404, "urn:ietf:params:acme:error:malformed", "No enabled CA serves this ACME directory.");
-        if (await AcmeCaPolicy.RefusalAsync(_db, addressedCa) is { } notServed)
+        // A CA out of service answers onlyReturnExisting, a lookup that creates and binds nothing
+        // (CaServiceRule); a registration there is refused.
+        var outOfService = await CaServiceRule.OutOfServiceAsync(_db, addressedCa);
+        if (outOfService && !payload.OnlyReturnExisting)
+            return AcmeError(403, "urn:ietf:params:acme:error:unauthorized", CaServiceRule.NotIssuing);
+        if (await (outOfService ? AcmeCaPolicy.ServiceRefusalAsync(_db, addressedCa) : AcmeCaPolicy.RefusalAsync(_db, addressedCa)) is { } notServed)
             return AcmeError(403, "urn:ietf:params:acme:error:unauthorized", notServed);
 
         // Global setting OR the addressed CA's own AcmeRequireEab. The per-CA flag was stored
@@ -117,6 +160,8 @@ public class AcmeAccountController(
                 // or one of another CA, still needs a valid, unused binding where this CA requires
                 // one; binding the unbound one spends it.
                 var boundCaId = await _accountService.GetBoundCaIdAsync(existing.Id);
+                if (outOfService && boundCaId != addressedCa.Id)
+                    return AcmeError(403, "urn:ietf:params:acme:error:unauthorized", CaServiceRule.NotIssuing);
                 Guid? existingEabKeyId = null;
                 if (eabRequired && boundCaId != addressedCa.Id)
                 {
@@ -233,16 +278,43 @@ public class AcmeAccountController(
     }
 
     /// <summary>
-    /// Get or update an existing account (RFC 8555 §7.3.2). A deactivation (§7.3.6) cancels the
-    /// account's pending work as an administrator's does (<see cref="IAcmeAccountService.DeactivateAsync"/>)
-    /// and is audited under the CA the account is bound to, in the main audit log and as an <c>AccountDeactivated</c> row on
-    /// the ACME tab, beside the account's <c>AccountRegistered</c>. Any other update (a change of
-    /// contact) is an <c>AccountUpdated</c> row on the ACME tab.
+    /// Reads, updates or deactivates an ACME account (ACME account update and deactivation, RFC
+    /// 8555 sections 7.3.2 and 7.3.6).
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// No sign-in: the request is a JWS signed with the account's own key, identified by its
+    /// account URL as <c>kid</c>, and it must be the account in the path (403 <c>unauthorized</c>
+    /// otherwise). An empty payload (POST-as-GET) reads the account; it is answered in every
+    /// instance mode. A payload with <c>status</c> set to <c>deactivated</c> deactivates it; any other
+    /// payload replaces its <c>contact</c> list when it carries one. Each answers 200 with the
+    /// account (<c>id</c>,
+    /// <c>status</c>, <c>contact</c>, <c>termsOfServiceAgreed</c>, <c>createdAt</c>).
+    /// </para>
+    /// <para>
+    /// A deactivation is final: every later request signed by the key is refused, the account's
+    /// pending and ready orders become invalid with their pending authorizations and challenges,
+    /// and its certificates are not revoked. It is written to the audit log
+    /// (<c>AcmeAccountDeactivated</c>) and to the ACME audit tab (<c>AccountDeactivated</c>), under
+    /// the CA the account is bound to. Of two deactivations at once, the second is refused as a
+    /// request from a deactivated account (403 <c>unauthorized</c>). A change of contact is
+    /// written to the ACME audit tab as <c>AccountUpdated</c>, without the addresses.
+    /// </para>
+    /// <para>
+    /// 400 <c>malformed</c> for a payload that cannot be read and for a <c>kid</c> that names no
+    /// account. A request from a deactivated account, or one bound to another CA than the route
+    /// names, is 403 <c>unauthorized</c>; a JWS that cannot be verified is 400, and another
+    /// content type 415. A change (not a read) is refused with 503 in DR mode; 503 also while ACME
+    /// is switched off for the instance, and while the signer is locked or unreachable.
+    /// </para>
+    /// </remarks>
+    /// <param name="id">The account's id, the last segment of its account URL.</param>
+    /// <returns>The account as it now is.</returns>
     // An empty payload (POST-as-GET) reads the account and is answered in every mode. A change
     // to the account asks the gate itself.
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact, AnsweredByAction = true)]
     [HttpPost("account/{id:guid}")]
+    [AcmeServedOutOfService]
     [AcmeJws]
     public async Task<IActionResult> UpdateAccount(Guid id)
     {
@@ -323,18 +395,40 @@ public class AcmeAccountController(
     }
 
     /// <summary>
-    /// Account key rollover (RFC 8555 §7.3.5). Replacing the key replaces the account's only
-    /// credential, and it used to leave no record at all. A rollover is now audited in the main
-    /// audit log (<c>AcmeAccountKeyChanged</c>, with the old and new key thumbprints) and as an
-    /// <c>AccountKeyChanged</c> row on the ACME tab; a refused one is an unsuccessful
-    /// <c>KeyChangeRefused</c> row on the ACME tab carrying the reason the client was given.
-    /// The new key is the one in the inner JWS header; the inner payload carries <c>account</c>
-    /// and <c>oldKey</c>, and a <c>newKey</c> member is optional and must match the header. A new
-    /// key that already belongs to another account is answered 409 with that account's URL in
-    /// <c>Location</c> (RFC 8555 §7.3.5), the concurrent case included.
+    /// Replaces an ACME account's key with a new one (ACME keyChange, RFC 8555 section 7.3.5).
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// No sign-in: the outer JWS is signed with the account's current key, identified by its
+    /// account URL as <c>kid</c>. Its payload is an inner JWS signed with the new key, which its
+    /// protected header carries as <c>jwk</c> (not <c>kid</c>), with <c>url</c> the URL this
+    /// request is posted to. The inner payload carries <c>account</c>, the account URL, and
+    /// <c>oldKey</c>, the current key; a <c>newKey</c> member is optional and must match the
+    /// header's key. Answers 200 with no body; from then on only the new key signs for the account.
+    /// </para>
+    /// <para>
+    /// 400 <c>malformed</c> when the inner JWS or its payload is missing a member, cannot be read,
+    /// or names another URL or account, and when the new key is the current one; 400
+    /// <c>badPublicKey</c> for a new key that is not a valid JWK of a supported type in canonical
+    /// form. 403 <c>unauthorized</c> when <c>oldKey</c> is not the account's current key, and when
+    /// the inner signature does not verify with the new key. 409 when the new key already belongs
+    /// to another account, with
+    /// that account's URL in <c>Location</c>, including when another request took the key a
+    /// moment before.
+    /// </para>
+    /// <para>
+    /// A rollover is written to the audit log (<c>AcmeAccountKeyChanged</c>, with the old and new
+    /// key thumbprints) and to the ACME audit tab (<c>AccountKeyChanged</c>); one refused for a
+    /// reason above is a failed <c>KeyChangeRefused</c> row on the ACME audit tab with the reason the client was
+    /// given. A request from a deactivated account is 403 <c>unauthorized</c>; an outer JWS that
+    /// cannot be verified is 400, and another content type 415. 503 in DR mode, while ACME is
+    /// switched off for the instance, and while the signer is locked or unreachable.
+    /// </para>
+    /// </remarks>
+    /// <returns>An empty 200 when the key is replaced.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
     [HttpPost("key-change")]
+    [AcmeServedOutOfService]
     [AcmeJws]
     public async Task<IActionResult> KeyChange()
     {

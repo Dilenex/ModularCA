@@ -1,3 +1,4 @@
+using ModularCA.Core;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -44,26 +45,37 @@ public class AdminAcmeController(
     private const string Capability = Capabilities.CaManage;
 
     /// <summary>
-    /// The ACME directory of each CA the caller manages that could serve ACME (not an SSH CA, not
-    /// a reserved <c>system-</c> CA), ordered by name, as
-    /// <c>{ protocolEnabledInstanceWide, externalAccountRequiredInstanceWide, directories: [...] }</c>.
-    /// Each directory carries <c>caId</c>, <c>caName</c>, <c>caLabel</c>, <c>spaceId</c>,
-    /// <c>spaceName</c>; <c>clientAddress</c>, the absolute directory URL clients are pointed at
-    /// (<see cref="ProtocolClientAddress"/>, null for a CA without a label); <c>state</c>, whether
-    /// the directory answers: <c>answering</c>, <c>offInstanceWide</c> (the ACME feature flag is
-    /// off), <c>offForCa</c> (<see cref="AcmeCaPolicy.RefusalAsync"/> refuses the CA: disabled,
-    /// or ACME not enabled for it) or <c>cannotRun</c> (the directory answers but every order is
-    /// refused, <see cref="ProtocolRunnability.Blockers"/>), with <c>reasons</c>, the sentences
-    /// that say why; and <c>eabRequired</c>, whether a new account there needs an external account
-    /// binding (<see cref="AcmeCaPolicy.EabRequiredAsync"/>, the rule new-account enforces and the
-    /// directory announces), with <c>eabRequiredByCa</c>, the CA's own setting. In PQC Only mode
-    /// a CA whose key or chain is classical is <c>cannotRun</c>, as on the protocol configuration
-    /// page. <c>stockClientsRefused</c> says why certbot, acme.sh, Caddy and Traefik, which make
-    /// RSA or ECDSA keys, are refused every order there (<see cref="AcmeStockClientKeys.Refusal"/>:
-    /// PQC Only, the algorithm policy, or the key list of the certificate profile ACME issues under),
-    /// null when they can be issued; it reports what issuance does and changes nothing. PQC Only
-    /// mode is read once per scope.
+    /// Lists the ACME directory of each CA the caller manages, with whether it answers and where
+    /// ACME clients are pointed.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Lists the CAs on which the caller holds <c>ca.manage</c> that could serve ACME (not an SSH
+    /// CA, not one of the system's own CAs with a <c>system-</c> label), ordered by name. The
+    /// answer has <c>protocolEnabledInstanceWide</c>, whether the ACME feature flag is on;
+    /// <c>externalAccountRequiredInstanceWide</c>, whether ACME Policies requires an external
+    /// account binding at every CA; and <c>directories</c>.
+    /// </para>
+    /// <para>
+    /// Each directory carries <c>caId</c>, <c>caName</c>, <c>caLabel</c>, <c>spaceId</c>,
+    /// <c>spaceName</c>; <c>clientAddress</c>, the absolute directory URL to give an ACME client
+    /// (null for a CA without a label); <c>state</c>, with <c>reasons</c>, the sentences that say
+    /// why: <c>answering</c>; <c>offInstanceWide</c>, the ACME feature flag is off;
+    /// <c>offForCa</c>, the CA is disabled or ACME is not switched on for it; or
+    /// <c>cannotRun</c>, the directory answers but every order is refused (for example the CA's
+    /// certificate is revoked or expired, its ACME configuration lacks a signing or certificate
+    /// profile, or PQC Only is on and the CA's key or chain is classical).
+    /// </para>
+    /// <para>
+    /// <c>eabRequired</c> says whether a new account there needs an external account binding, by
+    /// the rule new-account enforces and the directory announces, and <c>eabRequiredByCa</c>
+    /// whether the CA's own ACME configuration asks for it. <c>stockClientsRefused</c> says why
+    /// certbot, acme.sh, Caddy and Traefik, which make RSA or ECDSA keys, would be refused every
+    /// order there (PQC Only, the algorithm policy, or the key list of the certificate profile
+    /// ACME issues under), and is null when they can be issued for. Reading changes nothing.
+    /// </para>
+    /// </remarks>
+    /// <returns>The directories.</returns>
     [HttpGet("directories")]
     [Authorize(Policy = "CaOperator")]
     public async Task<IActionResult> ListDirectories()
@@ -213,8 +225,9 @@ public class AdminAcmeController(
     {
         await currentUser.EnsureLoadedAsync();
         if (currentUser.User == null) return Unauthorized();
-        page = Math.Max(1, page);
-        pageSize = Math.Clamp(pageSize, 1, 100);
+        var window = ListPage.Of(page, pageSize);
+        page = window.Page;
+        pageSize = window.PageSize;
         var visible = await authService.GetAccessibleCaIdsAsync(currentUser.User.Id, Capability);
         var unbound = await authService.HasScopeCapabilityAsync(currentUser.User.Id, null, Capability);
 
@@ -243,8 +256,7 @@ public class AdminAcmeController(
         }
 
         var total = await query.CountAsync();
-        var list = await query.OrderByDescending(a => a.CreatedAt).ThenBy(a => a.Id)
-            .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync();
+        var list = await window.Apply(query.OrderByDescending(a => a.CreatedAt).ThenBy(a => a.Id)).ToListAsync();
 
         var ids = list.Select(a => a.Id).ToList();
         var caIdsOfList = list.Where(a => a.CertificateAuthorityId != null).Select(a => a.CertificateAuthorityId!.Value).Distinct().ToList();
@@ -290,24 +302,34 @@ public class AdminAcmeController(
             totalCount = total,
             page,
             pageSize,
-            totalPages = (int)Math.Ceiling((double)total / pageSize),
+            totalPages = window.TotalPages(total),
         });
     }
 
     /// <summary>
-    /// Deactivates ACME account <paramref name="id"/> as an administrator: the same deactivation
-    /// its client can ask for (RFC 8555 section 7.3.6, <see cref="IAcmeAccountService.DeactivateAsync"/>),
-    /// so every request signed by its key is refused from now on and its pending orders,
-    /// authorizations and challenges become invalid; its certificates are not revoked. The
-    /// account's status becomes <c>revoked</c>, the status RFC 8555 section 7.1.2 gives a
-    /// deactivation by the server. An account of a CA the caller does not manage, or one that does
-    /// not exist, is 404; one already deactivated, by an earlier call or by one that won a race
-    /// with this one, is 409 (<c>MCA-RES-021</c>), and only the call that deactivated it audits. Needs step-up MFA
-    /// for <c>deactivate-acme-account</c> bound to the account's id. Audited in the main audit log
-    /// (<c>AcmeAccountDeactivated</c>, with the administrator as actor) and on the ACME tab
-    /// (<c>AccountDeactivatedByAdministrator</c>).
+    /// Deactivates an ACME account as an administrator.
     /// </summary>
-    /// <param name="id">The account.</param>
+    /// <remarks>
+    /// <para>
+    /// The same deactivation the account's client can ask for (RFC 8555 section 7.3.6): every
+    /// request signed by its key is refused from then on, and its pending and ready orders become
+    /// invalid with their pending authorizations and challenges. Its certificates are not
+    /// revoked. The account's status becomes <c>revoked</c>, the status RFC 8555 gives an account
+    /// the server deactivated. Answers 200 with <c>{ id, status }</c>.
+    /// </para>
+    /// <para>
+    /// Needs <c>ca.manage</c> on the CA the account is bound to (at system scope for an account
+    /// bound to no CA), and a step-up token for <c>deactivate-acme-account</c> issued for the
+    /// account's id. 403 for a caller without <c>ca.manage</c> on any CA. 404 (<c>MCA-RES-000</c>) for an account that
+    /// does not exist and for one of a CA the caller does not manage, with the same answer. 409
+    /// (<c>MCA-RES-021</c>) for an account already deactivated, by its client or by another call
+    /// that came first; only the call that deactivated it is audited. Written to the audit log
+    /// (<c>AcmeAccountDeactivated</c>, with the administrator as actor) and to the ACME audit tab
+    /// (<c>AccountDeactivatedByAdministrator</c>). Refused with 503 in DR mode.
+    /// </para>
+    /// </remarks>
+    /// <param name="id">The account's id.</param>
+    /// <returns>The account's id and its new status.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpPost("accounts/{id:guid}/deactivate")]
     [RequireCaCapability(Capability, CaTarget.AnyCa)]

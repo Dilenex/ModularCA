@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { API_BASE, apiGet, authClient } from '../api/client';
 import { createDpopProof } from '@shared-auth/api/dpop';
 import { csrfHeader } from '@shared/csrf';
-import { consumeReturnUrl, homeFor, type PortalUser } from '../portal';
+import { consumeReturnUrl, homeFor, signInPathKeepingReturn, type PortalUser } from '../portal';
 import { useNavigate } from 'react-router-dom';
 
 /**
@@ -59,12 +59,12 @@ const MfaCallback: React.FC = () => {
                 localStorage.removeItem('mfaSetupRequired');
                 setShowDisclaimer(true);
             })
-            .catch(() => navigate('/login?error=exchange_failed', { replace: true }));
+            .catch(() => navigate(signInPathKeepingReturn('/login', 'exchange_failed'), { replace: true }));
             return;
         }
 
         // No valid code parameter — redirect to login
-        navigate('/login?error=mfa_failed', { replace: true });
+        navigate(signInPathKeepingReturn('/login', 'mfa_failed'), { replace: true });
     }, [navigate]);
 
     if (showDisclaimer) {

@@ -4,6 +4,7 @@
  * earlier keeps what it has stored and is offered them here. Nothing in this module changes a
  * setting: it words the offer.
  */
+import { MINIMUM_IDLE_MINUTES } from '@shared-auth/api/idleTimer';
 
 /** The maximum session lifetime a new install gets, in hours (SP 800-63B, AAL2 and AAL3). */
 export const RECOMMENDED_SESSION_HOURS = 12;
@@ -73,8 +74,8 @@ export function sessionMaximumAdvice(hours: unknown): string | null {
  * rule the server applies: a refresh token expires `refreshTokenDays` after it is issued, or when
  * the session reaches its maximum, whichever comes first.
  */
-/** The shortest idle timeout other than 0 (SessionLifetime.MinimumIdleMinutes on the server). */
-export const MINIMUM_IDLE_MINUTES = 5;
+/** The shortest idle timeout other than 0, as the client's idle timer applies it. */
+export { MINIMUM_IDLE_MINUTES };
 
 /**
  * The amber note for an idle timeout stored below the minimum (before it existed), which the

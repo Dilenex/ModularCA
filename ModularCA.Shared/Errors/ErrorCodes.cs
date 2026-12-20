@@ -400,6 +400,12 @@ public static class ErrorCodes
     public const string CertificateRetired = "MCA-RES-008";
 
     /// <summary>
+    /// A renewal is not issued because the certificate it renews was revoked or put on hold after
+    /// the request was made.
+    /// </summary>
+    public const string RenewedCertificateRevoked = "MCA-RES-026";
+
+    /// <summary>
     /// The certificate's revocation state does not allow the change: it is already revoked
     /// permanently, already on hold, or not on hold when a release was asked for. See
     /// <see cref="CertificateRevocationStateException"/>.
@@ -591,6 +597,35 @@ public static class ErrorCodes
     /// </para>
     /// </summary>
     public const string ValidityExceedsSpaceCeiling = "MCA-ISS-005";
+
+    /// <summary>
+    /// Issuance was refused because the certificate would end later than the certificate
+    /// profile's maximum validity allows, measured from its start. The profile is never shortened
+    /// to: only the space ceiling and the issuing CA's own end shorten a request.
+    /// </summary>
+    public const string ValidityExceedsProfileMaximum = "MCA-ISS-006";
+
+    /// <summary>
+    /// Issuance was refused because the certificate would be valid for less time than the
+    /// certificate profile's minimum validity.
+    /// </summary>
+    public const string ValidityBelowProfileMinimum = "MCA-ISS-007";
+
+    /// <summary>
+    /// Issuance was refused because the window left once every limit was applied (the profile,
+    /// the space ceiling, the issuing CA's start and end) would leave the certificate expired, or
+    /// all but expired, when it is issued: an expiry in the past, or before the issuing CA's start.
+    /// </summary>
+    public const string ValidityWindowUnusable = "MCA-ISS-008";
+
+    /// <summary>
+    /// Whether <paramref name="code"/> refuses a certificate for its validity period: longer than
+    /// the certificate profile's maximum or the space ceiling, shorter than the profile's minimum,
+    /// shorter than that minimum because the issuing CA ends first, or no usable window at all.
+    /// </summary>
+    /// <param name="code">An error code, or null.</param>
+    public static bool IsValidityRefusal(string? code) => code is ValidityExceedsProfileMaximum
+        or ValidityBelowProfileMinimum or ValidityExceedsSpaceCeiling or IssuingCaExpiresTooSoon or ValidityWindowUnusable;
 
     // ---- LIC: the installation is not licensed for what was asked --------------------------
     //

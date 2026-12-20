@@ -27,4 +27,16 @@ public interface IAcmeAccountRateLimiter
     /// leaves it.
     /// </summary>
     Task<TimeSpan?> FailedValidationRetryAfterAsync(Guid accountId);
+
+    /// <summary>
+    /// Reads the new-order budget without recording anything: null while the account may place an
+    /// order, otherwise how long until the oldest order in the window leaves it.
+    /// </summary>
+    Task<TimeSpan?> NewOrderRetryAfterAsync(Guid accountId);
+
+    /// <summary>
+    /// Reads the finalize budget without recording anything: null while the account may finalize,
+    /// otherwise how long until the oldest finalize in the window leaves it.
+    /// </summary>
+    Task<TimeSpan?> FinalizeRetryAfterAsync(Guid accountId);
 }

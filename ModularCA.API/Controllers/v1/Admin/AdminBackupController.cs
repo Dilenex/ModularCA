@@ -128,13 +128,24 @@ public class AdminBackupController(
     }
 
     /// <summary>
-    /// Lists the archives in the configured backup directory, newest first: this instance's
-    /// backups and archives uploaded from the console (<see cref="BackupArchiveFiles.List"/>).
-    /// Each entry says whether it was uploaded and what is known of its integrity: what the
-    /// verification job recorded for a backup, or the header check an upload passed
-    /// (<see cref="BackupArchiveFiles.VerificationOf"/>).
+    /// Lists the archives in the backup directory, newest first: this instance's backups and
+    /// archives uploaded from the console.
     /// </summary>
-    /// <returns>An array of archive metadata: name, size, creation time, encrypted, uploaded and verification.</returns>
+    /// <remarks>
+    /// <para>
+    /// Each entry has <c>fileName</c>, <c>sizeBytes</c>, <c>createdUtc</c>, <c>encrypted</c>
+    /// (an <c>.enc</c> archive), <c>uploaded</c> (taken in by upload, named
+    /// <c>modularca-upload-*.enc</c>) and <c>verification</c>: <c>state</c> (<c>passed</c>,
+    /// <c>failed</c> or <c>unchecked</c>), <c>checkedAtUtc</c>, <c>issues</c> when it failed, and
+    /// <c>source</c>: <c>job</c> for what the backup verification job recorded of a backup,
+    /// <c>upload</c> for the header check an uploaded archive passed when it was taken in.
+    /// Links are never listed. An empty array when the directory does not exist yet.
+    /// </para>
+    /// <para>
+    /// Writes a <c>BackupListed</c> audit record with the count.
+    /// </para>
+    /// </remarks>
+    /// <returns>The archives, newest first.</returns>
     [HttpGet]
     public async Task<IActionResult> ListBackups()
     {
@@ -169,16 +180,24 @@ public class AdminBackupController(
     }
 
     /// <summary>
-    /// Streams an encrypted archive from the backup directory as a file download. Requires
-    /// step-up MFA (<c>download-backup</c>). Only a name <see cref="ListBackups"/> returns is
-    /// accepted, its full path must lie directly in the backup directory
-    /// (<see cref="BackupArchiveFiles.Find"/>), and only an encrypted <c>.enc</c> archive is
-    /// released: a plain <c>.zip</c> left by an old version is refused. The file is streamed from
-    /// disk, never held in memory. Every download and every refusal is audited with the caller,
-    /// the archive, its size and the source address.
+    /// Downloads an encrypted archive from the backup directory.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The body names the archive in <c>fileName</c>, exactly as the list returns it: a bare file
+    /// name lying directly in the backup directory. Only an encrypted <c>.enc</c> archive is
+    /// released; a plain <c>.zip</c> is refused with 400. 404 for a name that is not a listed
+    /// archive, and for one removed before it could be read. The file is streamed with
+    /// <c>Cache-Control: no-store</c>.
+    /// </para>
+    /// <para>
+    /// Needs a step-up token for <c>download-backup</c>. Every download and every refusal writes a
+    /// <c>BackupDownloaded</c> audit record with the caller, the archive, its size and the source
+    /// address.
+    /// </para>
+    /// </remarks>
     /// <param name="request">The archive's file name.</param>
-    /// <returns>The archive as <c>application/octet-stream</c>; 404 for a name that is not an archive here, 400 for a plain archive.</returns>
+    /// <returns>The archive, as <c>application/octet-stream</c>.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("download")]
     [RequireStepUp(StepUpOps.DownloadBackup)]
@@ -242,21 +261,32 @@ public class AdminBackupController(
     }
 
     /// <summary>
-    /// Takes in a backup archive (multipart, one file part named <c>archive</c>) and keeps it in
-    /// the backup directory as <c>modularca-upload-&lt;stem&gt;.enc</c>
-    /// (<see cref="BackupArchiveFiles.StoredNameForUpload"/>), where the list shows it and the
-    /// restore flow can restore it; uploading restores nothing. Requires step-up MFA
-    /// (<c>upload-backup</c>). The uploaded file must be named as an encrypted archive is
-    /// (<c>modularca-backup-&lt;stem&gt;.enc</c>), must not be larger than
-    /// <see cref="BackupArchiveFiles.MaxUploadBytes"/>, must start with the header of a current
-    /// encrypted archive (<see cref="BackupArchiveFiles.CheckUploadedArchive"/>; nothing is
-    /// decrypted), and is never written over an archive already there. The body is streamed to a
-    /// temporary file in the backup directory and moved into place only once it passes, so a
-    /// refused upload keeps nothing. Form binding is off, so the body reaches this action unread.
-    /// Every upload and every refusal is audited.
+    /// Uploads an encrypted backup archive into the backup directory, ready to restore from.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Send <c>multipart/form-data</c> with one file part named <c>archive</c> and nothing else.
+    /// The file must keep the name it was downloaded with, <c>modularca-backup-&lt;stem&gt;.enc</c>
+    /// (or <c>modularca-upload-&lt;stem&gt;.enc</c>), the stem letters, digits and hyphens; it is
+    /// kept as <c>modularca-upload-&lt;stem&gt;.enc</c>, where the list shows it and a restore can
+    /// use it. Uploading restores nothing, and retention never prunes an uploaded archive.
+    /// </para>
+    /// <para>
+    /// The archive must be at most 2 GiB and start with the header of a current encrypted
+    /// archive; nothing is decrypted. It is received into a temporary file and kept only once it
+    /// passes, so a refused upload leaves nothing behind. Refusals: 400 for a body that is not
+    /// such a form, a wrong name, a file that is not an encrypted archive, or an upload that ended
+    /// early; 409 when the backup directory does not exist yet (create a backup first) or an
+    /// archive of the kept name is already there, which is never replaced; 413 for more than
+    /// 2 GiB; 507 when the volume has less than twice the upload's size free.
+    /// </para>
+    /// <para>
+    /// Needs a step-up token for <c>upload-backup</c>. Every upload and every refusal writes a
+    /// <c>BackupUploaded</c> audit record.
+    /// </para>
+    /// </remarks>
     /// <param name="cancellationToken">Cancels the upload.</param>
-    /// <returns>The name the archive is kept under, its size and the uploaded name; 400, 409, 413 or 507 with the reason when refused.</returns>
+    /// <returns><c>{ fileName, uploadedName, sizeBytes }</c>: the name the archive is kept under, the name it was sent with, and its size.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("upload")]
     [RequireStepUp(StepUpOps.UploadBackup)]
@@ -373,15 +403,24 @@ public class AdminBackupController(
     }
 
     /// <summary>
-    /// Deletes an archive uploaded from the console (<c>modularca-upload-*.enc</c>), which
-    /// retention never prunes. Requires step-up MFA (<c>delete-backup-upload</c>). The name is
-    /// checked as the download checks it (<see cref="BackupArchiveFiles.Find"/>): a bare name that
-    /// <see cref="ListBackups"/> returns, lying directly in the backup directory. A backup this
-    /// instance made is refused (400): retention removes those. Every deletion and every refusal is
-    /// audited (<c>BackupUploadDeleted</c>) with the caller, the archive, its size and the source address.
+    /// Deletes an archive uploaded from the console.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The body names the archive in <c>fileName</c>, exactly as the list returns it. Only an
+    /// uploaded archive (<c>modularca-upload-*.enc</c>) is deleted here, since retention never
+    /// prunes one; a backup this instance made is refused with 400, as its retention setting
+    /// removes those. 404 for a name that is not a listed archive; 500 when the file could not be
+    /// removed (check the backup directory's permissions).
+    /// </para>
+    /// <para>
+    /// Needs a step-up token for <c>delete-backup-upload</c>. Every deletion and every refusal
+    /// writes a <c>BackupUploadDeleted</c> audit record with the caller, the archive, its size and
+    /// the source address.
+    /// </para>
+    /// </remarks>
     /// <param name="request">The archive's file name.</param>
-    /// <returns>The deleted name and its size; 404 for a name that is not an archive here, 400 for a backup the instance made, 500 when the file could not be removed.</returns>
+    /// <returns><c>{ fileName, sizeBytes }</c> of the deleted archive.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("delete-upload")]
     [RequireStepUp(StepUpOps.DeleteBackupUpload)]
@@ -441,14 +480,27 @@ public class AdminBackupController(
     private static string? Truncated(string? name) => name is { Length: > 120 } ? name[..120] : name;
 
     /// <summary>
-    /// Issues a single-use restore-confirmation token after returning a manifest summary so
-    /// the admin UI can show the operator what would be restored before the destructive call.
-    /// Replaces the trivially-bypassable static <c>X-Confirm-Restore</c> header.
-    /// The token is bound to the requesting user and the specific archive filename, expires
-    /// after 5 minutes, and is consumed atomically by <see cref="RestoreBackup"/>.
+    /// Describes an archive before a restore and issues the single-use token the restore needs.
     /// </summary>
-    /// <param name="request">Restore request containing the target archive filename.</param>
-    /// <returns>A one-time confirmation token plus a manifest summary.</returns>
+    /// <remarks>
+    /// <para>
+    /// The body needs only <c>fileName</c>, an archive exactly as the list names it: a bare file
+    /// name lying directly in the backup directory, not a link (400 when missing, 404 for any other
+    /// name). The answer has <c>confirmationToken</c>, <c>expiresInSeconds</c> (300),
+    /// <c>fileName</c>, <c>sizeBytes</c>, <c>createdUtc</c>, <c>encrypted</c>, <c>manifest</c>
+    /// and <c>manifestNote</c>. Nothing is decrypted here, so <c>manifest</c> is the manifest of a
+    /// plain archive and null for an encrypted one; <c>manifestNote</c> then says why it is null
+    /// (encrypted, or no readable manifest), and is null when <c>manifest</c> is given.
+    /// </para>
+    /// <para>
+    /// The token is good for five minutes, for this caller and this archive only, as it is now (its
+    /// size and last write time), and for one <c>POST /api/v1/admin/backup/restore</c>. Nothing is
+    /// changed. Needs a step-up token for <c>restore-backup</c>. A refused name is written to the
+    /// audit log as a failed <c>BackupRestored</c>.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The archive to restore, in <c>fileName</c>.</param>
+    /// <returns>The confirmation token and what is known of the archive.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("preview-restore")]
     [RequireStepUp(StepUpOps.RestoreBackup)]
@@ -461,29 +513,45 @@ public class AdminBackupController(
         if (string.IsNullOrWhiteSpace(request?.FileName))
             return BadRequest(new { error = "fileName is required" });
 
-        var sanitized = Path.GetFileName(request.FileName);
-        var backupDir = ResolveBackupDirectory();
-        var archivePath = Path.Combine(backupDir, sanitized);
-        if (!System.IO.File.Exists(archivePath))
-            return NotFound(new { error = $"Backup file not found: {sanitized}" });
+        // Only an archive the list names: a bare name, no link, nothing else in the directory. It is
+        // opened once, and what is said about it is read through that handle.
+        var opened = OpenListedArchive(request.FileName);
+        if (opened == null)
+            return await RestoreRefused(request.FileName, StatusCodes.Status404NotFound, NoSuchArchive, preview: true);
+        var (fileInfo, held, stamp) = opened.Value;
+        var sanitized = fileInfo.Name;
 
-        var fileInfo = new FileInfo(archivePath);
-        var manifest = BackupVerificationJob.ReadManifest(fileInfo);
+        var encrypted = sanitized.EndsWith(".enc", StringComparison.OrdinalIgnoreCase);
         object? manifestObj = null;
-        if (manifest != null)
+        string? manifestNote = null;
+        using (held)
         {
-            try
+            if (encrypted)
             {
-                manifestObj = JsonSerializer.Deserialize<JsonElement>(manifest.Value.GetRawText());
+                manifestNote = "The archive is encrypted, so its manifest is read only when the restore decrypts it.";
             }
-            catch { /* best effort */ }
+            else
+            {
+                var manifest = BackupVerificationJob.ReadManifest(held);
+                if (manifest != null)
+                {
+                    try
+                    {
+                        manifestObj = JsonSerializer.Deserialize<JsonElement>(manifest.Value.GetRawText());
+                    }
+                    catch { /* best effort */ }
+                }
+                if (manifestObj == null)
+                    manifestNote = "No manifest could be read from the archive.";
+            }
         }
 
-        // Issue a one-time token bound to (user, file). Stored in the distributed cache
-        // with a short TTL so a leaked token cannot be replayed long after the preview call.
+        // Issue a one-time token bound to (user, file, its size and last write). Stored in the
+        // distributed cache with a short TTL so a leaked token cannot be replayed long after the
+        // preview call, and refused by the restore if the file changed in the meantime.
         var token = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
         var cacheKey = $"restore-token:{_currentUser.User.Id}:{token}";
-        var payload = JsonSerializer.Serialize(new { fileName = sanitized });
+        var payload = JsonSerializer.Serialize(new { fileName = sanitized, sizeBytes = stamp.Size, lastWriteTicks = stamp.LastWriteTicks });
         await _cache.SetStringAsync(cacheKey, payload, new Microsoft.Extensions.Caching.Distributed.DistributedCacheEntryOptions
         {
             AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(5)
@@ -494,11 +562,72 @@ public class AdminBackupController(
             confirmationToken = token,
             expiresInSeconds = 300,
             fileName = sanitized,
-            sizeBytes = fileInfo.Length,
+            sizeBytes = stamp.Size,
             createdUtc = fileInfo.CreationTimeUtc,
-            encrypted = sanitized.EndsWith(".enc", StringComparison.OrdinalIgnoreCase),
-            manifest = manifestObj
+            encrypted,
+            manifest = manifestObj,
+            manifestNote,
         });
+    }
+
+    /// <summary>The refusal for a name that is not an archive the list shows.</summary>
+    private const string NoSuchArchive = "No archive of that name is in the backup directory.";
+
+    /// <summary>The size and last write time (UTC ticks) of an archive, which its restore token is bound to.</summary>
+    internal readonly record struct ArchiveStamp(long Size, long LastWriteTicks);
+
+    /// <summary>
+    /// Finds <paramref name="fileName"/> as the list names it (<see cref="BackupArchiveFiles.Find"/>),
+    /// opens it for reading with writes and deletion shut out while the handle is held, and returns
+    /// it with the size and last write time read through that handle; null when the name is not a
+    /// listed archive, it cannot be opened, or the path no longer leads to the file opened (replaced
+    /// between the lookup and the open, or by a link). The caller disposes the stream.
+    /// </summary>
+    /// <param name="fileName">The name as the caller sent it.</param>
+    private (FileInfo Info, FileStream Held, ArchiveStamp Stamp)? OpenListedArchive(string? fileName)
+    {
+        var backupDir = ResolveBackupDirectory();
+        var found = BackupArchiveFiles.Find(backupDir, fileName);
+        if (found == null)
+            return null;
+        FileStream held;
+        try
+        {
+            held = new FileStream(found.FullName, FileMode.Open, FileAccess.Read, FileShare.Read);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+        var stamp = new ArchiveStamp(RandomAccess.GetLength(held.SafeFileHandle), System.IO.File.GetLastWriteTimeUtc(held.SafeFileHandle).Ticks);
+        // Looked up again with the handle held: still a listed archive, not a link, and the same size
+        // and last write as the file the handle has.
+        var again = BackupArchiveFiles.Find(backupDir, fileName);
+        if (again == null || again.Length != stamp.Size || again.LastWriteTimeUtc.Ticks != stamp.LastWriteTicks)
+        {
+            held.Dispose();
+            return null;
+        }
+        return (found, held, stamp);
+    }
+
+    /// <summary>
+    /// Records a refused restore preview or restore in the audit log, as a failed
+    /// <c>BackupRestored</c> naming the requested archive (cut to 120 characters), and answers with
+    /// <paramref name="status"/>.
+    /// </summary>
+    private async Task<IActionResult> RestoreRefused(string? requested, int status, string error, bool preview)
+    {
+        await _audit.LogAsync(
+            AuditActionType.BackupRestored,
+            _currentUser.User?.Id,
+            _currentUser.User?.Username,
+            targetEntityType: "Backup",
+            targetEntityId: Truncated(requested),
+            sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString(),
+            success: false,
+            errorMessage: (preview ? "Restore preview refused: " : "Restore refused: ") + error);
+        return StatusCode(status, new { error });
     }
 
     /// <summary>
@@ -537,19 +666,52 @@ public class AdminBackupController(
     }
 
     /// <summary>
-    /// Restores the application from a previously created backup archive.
-    /// The backup file must exist in the configured backup directory.
-    /// Requires step-up MFA verification AND a single-use confirmation token from
-    /// <see cref="PreviewRestore"/>.
-    /// While the restore runs, this node answers nothing but its health and the console's files
-    /// (<see cref="NodeRestoreGate"/>); it is refused (409), with nothing changed, when the node's
-    /// own running requests and jobs do not end in time. After a restore that changed anything
-    /// the answer says the node is restarting (<c>restarting</c>, or <c>stopping</c> after one
-    /// that failed part way), and whether the signer service must be restarted
-    /// (<c>signerRestartRequired</c>); the process ends shortly after the answer is sent.
+    /// Restores the instance from a backup archive in the backup directory.
     /// </summary>
-    /// <param name="request">The request body containing the backup filename and confirmation token.</param>
-    /// <returns>A success message or error details.</returns>
+    /// <remarks>
+    /// <para>
+    /// The body: <c>fileName</c>; <c>confirmationToken</c>, from
+    /// <c>POST /api/v1/admin/backup/preview-restore</c> for the same caller and archive;
+    /// <c>restoreAudit</c>, true to replace this instance's audit history with the archive's (for
+    /// an instance whose own history is lost; by default the live history is kept and the restore
+    /// recorded in it); <c>acceptKeysSetAside</c>, true to accept setting aside CA keys this host
+    /// holds and the archive does not; and <c>password</c>, the backup password, needed only for an
+    /// archive encrypted under a stored password that this host's password key no longer opens.
+    /// </para>
+    /// <para>
+    /// 400 for a missing <c>fileName</c> or <c>confirmationToken</c>, a token that is unknown,
+    /// expired, already spent or issued for another archive, and for an archive that changed (size or
+    /// last write time) since the preview. 404 when the name is not an archive the list names
+    /// (removed, or replaced by a link); that refusal does not spend the token. Both refusals are
+    /// written to the audit log. The archive is held open from the check until the restore has read
+    /// it, and it is decrypted and its manifest, contents and database version checked before
+    /// anything is changed.
+    /// While the restore runs this node answers nothing but its health and the console's files.
+    /// 409, with nothing changed, while another node serves from the same database or another
+    /// restore runs, when this node's own requests and jobs do not end in time, when the restore
+    /// would set aside keys and <c>acceptKeysSetAside</c> is not set (with the list in
+    /// <c>keysSetAside</c>), and for an archive the restore refuses (unencrypted, or of a database
+    /// version this build cannot take); the <c>verdict</c> says why. 500 with nothing changed for
+    /// another failure.
+    /// </para>
+    /// <para>
+    /// After a restore that changed anything the node ends its process once the answer is sent.
+    /// On success the answer has <c>message</c>, <c>fileName</c>, <c>verdict</c>,
+    /// <c>restarting: true</c> (the node restarts by itself) and <c>signerRestartRequired</c>
+    /// (true with a remote signer, which must be restarted too); sign in again once the node
+    /// answers. A restore that failed after changing the instance, or applied but could not queue
+    /// its marker for the signer's journal, answers 500 with <c>stopping: true</c>: the node stops
+    /// and is not started again by its service manager until the operator acts on the
+    /// <c>error</c> and <c>verdict</c>.
+    /// </para>
+    /// <para>
+    /// Needs a step-up token for <c>restore-backup</c>. Allowed in every instance mode, since a
+    /// restore is how an instance in DR mode is repaired. Writes a <c>BackupRestored</c> audit
+    /// record, and on success raises a critical <c>BackupRestored</c> security alert.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The archive, the confirmation token and the restore's options.</param>
+    /// <returns>The restore's outcome and whether the node and the signer restart.</returns>
     // A restore is how an instance in DR mode is repaired, so it is not held to full mode.
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("restore")]
@@ -567,32 +729,39 @@ public class AdminBackupController(
         if (string.IsNullOrWhiteSpace(request.ConfirmationToken))
             return BadRequest(new { error = "confirmationToken is required. Call /api/v1/admin/backup/preview-restore first." });
 
+        // Only an archive the list names: a bare name, no link, nothing else in the directory,
+        // compared as sent so it is never cut down to a different file's. It is opened and held,
+        // shut to writers and deletion, until the restore has read it. A name refused here does
+        // not spend the token.
+        var sanitized = request.FileName;
+        var opened = OpenListedArchive(sanitized);
+        if (opened == null)
+            return await RestoreRefused(sanitized, StatusCodes.Status404NotFound, NoSuchArchive, preview: false);
+        var (archive, heldArchive, stamp) = opened.Value;
+        using var heldForRestore = heldArchive;
+        var archivePath = archive.FullName;
+
         var cachedPayload = await ConsumeRestoreTokenAsync(_cache, _replayGuard, _currentUser.User.Id, request.ConfirmationToken);
         if (cachedPayload == null)
             return BadRequest(new { error = "Invalid or expired confirmation token. Re-call /api/v1/admin/backup/preview-restore." });
 
-        // Sanitize: only allow filenames, no path traversal
-        var sanitized = Path.GetFileName(request.FileName);
-        var backupDir = ResolveBackupDirectory();
-        var archivePath = Path.Combine(backupDir, sanitized);
-
         // Confirm the token was issued for THIS archive — not just any archive the user could
-        // see. Prevents bait-and-switch where preview is on file A and restore is on file B.
+        // see. Prevents bait-and-switch where preview is on file A and restore is on file B, and a
+        // file replaced under the same name since the preview.
         try
         {
             using var doc = JsonDocument.Parse(cachedPayload);
             var tokenFile = doc.RootElement.GetProperty("fileName").GetString();
             if (!string.Equals(tokenFile, sanitized, StringComparison.Ordinal))
                 return BadRequest(new { error = "Confirmation token does not match the supplied fileName." });
+            if (doc.RootElement.GetProperty("sizeBytes").GetInt64() != stamp.Size
+                || doc.RootElement.GetProperty("lastWriteTicks").GetInt64() != stamp.LastWriteTicks)
+                return await RestoreRefused(sanitized, StatusCodes.Status400BadRequest,
+                    "Invalid or expired confirmation token. The archive changed since the preview: preview it again.", preview: false);
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
         {
             return BadRequest(new { error = "Confirmation token payload is corrupt." });
-        }
-
-        if (!System.IO.File.Exists(archivePath))
-        {
-            return NotFound(new { error = $"Backup file not found: {sanitized}" });
         }
 
         // Run restore with schema check but skip interactive confirmation (API mode).
@@ -904,7 +1073,8 @@ public class AdminBackupController(
     /// Sets a stored password for backup encryption, switching the system into
     /// <c>StoredPassword</c> mode. Derives a KEK from the password via scrypt and writes it
     /// to the password key file. The password itself is never persisted, logged, or echoed back.
-    /// Requires step-up MFA verification with operation token <c>set-backup-password</c>.
+    /// Requires step-up MFA verification with operation token <c>set-backup-password</c>. 409
+    /// when another settings save kept this node's settings for 15 seconds.
     /// </summary>
     /// <param name="request">Request body containing the new password.</param>
     /// <returns>Success message with the new mode, or an error response.</returns>
@@ -943,9 +1113,8 @@ public class AdminBackupController(
         }
 
         // Update the in-memory config and persist to config.yaml so future process restarts pick it up.
-        if (_config.Backup != null)
-            _config.Backup.EncryptionMode = "StoredPassword";
-        TryPersistConfig();
+        if (await SetEncryptionModeAsync("StoredPassword") is { } busy)
+            return busy;
 
         // Audit — NEVER include request.Password in the details object or any log call.
         await _audit.LogAsync(
@@ -964,6 +1133,7 @@ public class AdminBackupController(
     /// Requires the random key file (<c>backup.key</c>) to already exist — if it is missing,
     /// the caller must bootstrap or regenerate it first. Deletes the password key file on success.
     /// Requires step-up MFA verification with operation token <c>change-backup-encryption-mode</c>.
+    /// 409 when another settings save kept this node's settings for 15 seconds.
     /// </summary>
     /// <returns>Success message with the new mode, or an error response.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
@@ -989,9 +1159,8 @@ public class AdminBackupController(
             catch (Exception ex) { Serilog.Log.Warning(ex, "Failed to delete password key file"); }
         }
 
-        if (_config.Backup != null)
-            _config.Backup.EncryptionMode = "RandomKey";
-        TryPersistConfig();
+        if (await SetEncryptionModeAsync("RandomKey") is { } busy)
+            return busy;
 
         await _audit.LogAsync(
             AuditActionType.ConfigUpdated,
@@ -1005,7 +1174,7 @@ public class AdminBackupController(
     }
 
     /// <summary>
-    /// Persists the current <see cref="SystemConfig"/> to <c>config/config.yaml</c> through
+    /// Sets the backup encryption mode and persists the current <see cref="SystemConfig"/> to <c>config/config.yaml</c> through
     /// <see cref="ModularCA.Shared.Utils.ConfigYamlWriter"/>, as every other settings page does:
     /// without the <c>DB</c> section, which <c>db.yaml</c> owns, with environment-sourced secrets
     /// held back, and in place, so the file keeps its owner, group and mode (on a split install
@@ -1013,15 +1182,22 @@ public class AdminBackupController(
     /// applies for the running process even if the YAML file is read-only (e.g. container
     /// deployments). A request without the settings services
     /// (<see cref="SettingsServicesMissingException"/>) is not such a failure and is not
-    /// swallowed: it fails the request.
+    /// swallowed: it fails the request. The mode is set and written under the settings gate; null,
+    /// or the 409 to answer when another settings save kept the gate.
     /// </summary>
-    private void TryPersistConfig()
+    private async Task<IActionResult?> SetEncryptionModeAsync(string mode)
     {
+        var (hold, busy) = await ConfigSave.HoldAsync(HttpContext);
+        if (busy != null)
+            return busy;
+        await using var heldGate = hold;
+        if (_config.Backup != null)
+            _config.Backup.EncryptionMode = mode;
         try
         {
             var configYamlPath = Path.Combine(AppContext.BaseDirectory, "config", "config.yaml");
             if (!System.IO.File.Exists(configYamlPath))
-                return;
+                return null;
             // The encryption mode names a key file on this host, so the file alone is written.
             ConfigSave.WriteFile(HttpContext, _config, _envOverlay);
         }
@@ -1030,6 +1206,7 @@ public class AdminBackupController(
             // Don't fail the request — the in-memory config change took effect.
             Serilog.Log.Warning(ex, "Failed to persist backup encryption mode to config.yaml — change is in-memory only until next save");
         }
+        return null;
     }
 
     /// <summary>
@@ -1072,7 +1249,7 @@ public class AdminBackupController(
 }
 
 /// <summary>
-/// Request body naming one archive in the backup directory (the download endpoint).
+/// Request body naming one archive in the backup directory, for a download or a deletion.
 /// </summary>
 public class BackupFileRequest
 {
@@ -1086,18 +1263,15 @@ public class BackupFileRequest
 public class RestoreRequest
 {
     /// <summary>
-    /// The filename of the backup archive to restore (e.g. "modularca-backup-20260410-020000.zip").
-    /// Must be a file in the configured backup directory.
+    /// The file name of the archive to restore, as the list returns it. Must be a file in the
+    /// backup directory.
     /// </summary>
     public string FileName { get; set; } = string.Empty;
 
     /// <summary>
-    /// Optional backup password for disaster-recovery restoration of <c>StoredPassword</c>-mode
-    /// archives. Only consulted when the archive header indicates <c>StoredPassword</c> mode AND
-    /// either (a) <c>config/backup-password.key</c> is missing, or (b) the file on disk was rotated
-    /// and no longer matches the salt embedded in this specific archive. Leave blank for
-    /// <c>RandomKey</c> archives, legacy archives, or when the current password file is expected
-    /// to decrypt the archive normally.
+    /// Optional backup password, for an archive encrypted in <c>StoredPassword</c> mode that this
+    /// host's backup password key cannot open: the key is missing, or the password was changed
+    /// since the archive was made. Leave it blank otherwise.
     /// </summary>
     public string? Password { get; set; }
 
@@ -1110,9 +1284,9 @@ public class RestoreRequest
     public bool AcceptKeysSetAside { get; set; }
 
     /// <summary>
-    /// Single-use confirmation token returned by the <c>/preview-restore</c> endpoint.
-    /// Bound to the requesting user and the specific <see cref="FileName"/>; consumed atomically
-    /// by the restore call. Required for the destructive restore endpoint, ignored by preview.
+    /// Single-use confirmation token returned by <c>POST /api/v1/admin/backup/preview-restore</c>,
+    /// bound to the caller and to <c>fileName</c> and spent by the restore. Required by the
+    /// restore, ignored by the preview.
     /// </summary>
     public string? ConfirmationToken { get; set; }
 

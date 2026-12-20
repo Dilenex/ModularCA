@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-    HEALTH_CARDS, attentionItems, backupView, cardOfHash, cardStates, certificateLine, crlLine, healthHeadline, healthPath, healthyCards,
+    CERTIFICATE_POLICY_OFF, HEALTH_CARDS, attentionItems, backupView, cardOfHash, cardStates, certificateLine, crlLine, healthHeadline, healthPath, healthyCards,
     hoursAgo, keystoreFacts, type Fetched, type HealthInputs,
 } from '@adminui/pages/systemHealthModel';
 import { INSTANCE_MODE_PATH } from '@adminui/pages/instanceMode';
@@ -13,7 +13,7 @@ const failed: Fetched<never> = { ok: false, error: 'HTTP 500' };
 
 /** One CA's current CRL as /crl-schedules/current sends it: on schedule and valid for days. */
 const crlRow = (over: Record<string, unknown> = {}): any => ({
-    caId: 'ca-1', caName: 'Root', caEnabled: true, crlServed: true, caCertificateId: 'cert-1', caCertificateSerial: '01',
+    caId: 'ca-1', caName: 'Root', caEnabled: true, caCertificateId: 'cert-1', caCertificateSerial: '01',
     caCertificateNotAfter: '2099-01-01T00:00:00Z', keyGeneration: null, scheduleId: 's-1', scheduleName: 'Root CRL', scheduleEnabled: true,
     updateInterval: '0 */6 * * *', nextRunUtc: '2099-01-01T06:00:00Z', fullScheduleCount: 1, hasDelta: false,
     crlNumber: 7, entryCount: 0, thisUpdate: '2026-12-16T06:00:00Z', nextUpdate: '2099-01-01T06:00:00Z', ...over,
@@ -180,6 +180,23 @@ describe('the Needs attention list', () => {
         expect(items.find((i) => i.text.startsWith("The console's TLS"))!.to).toBe('/webtls');
     });
 
+    it('warns in amber that the certificate policy is switched off, says what is not enforced in 20 to 40 words, and links to its Settings card', () => {
+        const off = ok({ ...healthyReady, checks: { ...healthyReady.checks, certificatePolicy: { enabled: false } } });
+        const items = attentionItems(calm({ health: off }));
+        expect(items).toEqual([{ key: 'certificate-policy-off', tone: 'warn', card: 'checks', ...CERTIFICATE_POLICY_OFF }]);
+        expect(items[0].to).toBe('/settings?tab=Certificates');
+        expect(items[0].detail).toMatch(/minimum RSA key size, required SANs, forbidden algorithms or algorithm sunset rules/);
+        const words = `${items[0].text} ${items[0].detail}`.split(/\s+/).length;
+        expect(words).toBeGreaterThanOrEqual(20);
+        expect(words).toBeLessThanOrEqual(40);
+        expect(healthHeadline(off, items).tone).toBe('warn');
+
+        const on = ok({ ...healthyReady, checks: { ...healthyReady.checks, certificatePolicy: { enabled: true } } });
+        expect(attentionItems(calm({ health: on }))).toEqual([]);
+        // An older server that does not report it says nothing either.
+        expect(attentionItems(calm())).toEqual([]);
+    });
+
     it('still says a status the sub-checks do not explain', () => {
         expect(attentionItems(calm({ health: ok({ status: 'degraded', checks: healthyReady.checks }) })))
             .toEqual([expect.objectContaining({ key: 'readiness', tone: 'warn', text: 'The readiness check reports degraded' })]);
@@ -220,11 +237,10 @@ describe('the Needs attention list', () => {
         ]);
     });
 
-    it('leaves out a CA whose CRL protocol is off and one whose certificate has expired, but not a disabled one', () => {
+    it('leaves out a CA whose certificate has expired, but not a disabled one', () => {
         const lapsed = { scheduleEnabled: false, nextUpdate: '2020-01-01T00:00:00Z' };
         expect(attentionItems(calm({
             crlSchedules: ok([
-                crlRow({ ...lapsed, caCertificateId: 'b', crlServed: false }),
                 crlRow({ ...lapsed, caCertificateId: 'c', caCertificateNotAfter: '2021-01-01T00:00:00Z' }),
             ]),
         }))).toEqual([]);

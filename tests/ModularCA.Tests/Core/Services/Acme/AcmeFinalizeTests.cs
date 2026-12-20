@@ -360,7 +360,7 @@ public class AcmeFinalizeTests
         var h = Build();
         var order = ReadyOrder(h, caLabel: "lab");
 
-        await Assert.ThrowsAsync<InvalidOperationException>(
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(
             () => h.Service.FinalizeAsync(order.Id, CsrFor("device-01.example.com"), "https://ca.example.com", h.ProdCa));
 
         Assert.Equal(nameof(AcmeOrderStatus.Invalid), (await h.Db.AcmeOrders.FindAsync(order.Id))!.Status);
@@ -376,14 +376,14 @@ public class AcmeFinalizeTests
     {
         var h = Build();
         var legacy = ReadyOrder(h, caLabel: null);
-        await Assert.ThrowsAsync<InvalidOperationException>(
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(
             () => h.Service.FinalizeAsync(legacy.Id, CsrFor("device-01.example.com"), "https://ca.example.com", h.ProdCa));
 
         var unlabelled = new CertificateAuthorityEntity { Id = Guid.NewGuid(), Name = "Unlabelled", IsEnabled = true };
         h.Db.CertificateAuthorities.Add(unlabelled);
         h.Db.SaveChanges();
         var order = ReadyOrder(h, caLabel: null);
-        await Assert.ThrowsAsync<InvalidOperationException>(
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(
             () => h.Service.FinalizeAsync(order.Id, CsrFor("device-01.example.com"), "https://ca.example.com", unlabelled));
         Assert.Empty(h.Issuance.IssuedCsrIds);
     }
@@ -421,7 +421,7 @@ public class AcmeFinalizeTests
         });
         var order = ReadyOrder(h);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(
             () => h.Service.FinalizeAsync(order.Id, CsrFor("device-01.example.com"), "https://ca.example.com", h.ProdCa));
 
         var audited = Assert.Single(h.Audit.Entries);
@@ -436,12 +436,35 @@ public class AcmeFinalizeTests
         var h = Build();
         var order = ReadyOrder(h);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(
             () => h.Service.FinalizeAsync(order.Id, CsrFor("device-01.example.com"), "https://ca.example.com", h.LabCa));
 
         Assert.Equal(nameof(AcmeOrderStatus.Invalid), (await h.Db.AcmeOrders.FindAsync(order.Id))!.Status);
         Assert.Empty(await h.Db.CertificateRequests.ToListAsync());
         Assert.Empty(h.Issuance.IssuedCsrIds);
+    }
+
+    /// <summary>
+    /// A refusal a corrected CSR can get past leaves the order ready, and the client finalizes it
+    /// again with the corrected CSR: the order is issued once, then valid.
+    /// </summary>
+    [Fact]
+    public async Task A_ready_order_is_finalized_again_with_a_corrected_csr()
+    {
+        var h = Build();
+        var order = ReadyOrder(h);
+
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(
+            () => h.Service.FinalizeAsync(order.Id, CsrFor("elsewhere.example.com"), "https://ca.example.com", h.ProdCa));
+        Assert.Equal(nameof(AcmeOrderStatus.Ready), (await h.Db.AcmeOrders.FindAsync(order.Id))!.Status);
+
+        var dto = await h.Service.FinalizeAsync(order.Id, CsrFor("device-01.example.com"), "https://ca.example.com", h.ProdCa);
+
+        Assert.Equal("valid", dto.Status);
+        Assert.Single(h.Issuance.IssuedCsrIds);
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(
+            () => h.Service.FinalizeAsync(order.Id, CsrFor("device-01.example.com"), "https://ca.example.com", h.ProdCa));
+        Assert.Single(h.Issuance.IssuedCsrIds);
     }
 
     [Fact]
@@ -450,10 +473,10 @@ public class AcmeFinalizeTests
         var h = Build();
         var order = ReadyOrder(h);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(
             () => h.Service.FinalizeAsync(order.Id, CsrFor("elsewhere.example.com"), "https://ca.example.com", h.ProdCa));
 
-        Assert.Equal(nameof(AcmeOrderStatus.Invalid), (await h.Db.AcmeOrders.FindAsync(order.Id))!.Status);
+        Assert.Equal(nameof(AcmeOrderStatus.Ready), (await h.Db.AcmeOrders.FindAsync(order.Id))!.Status);
         Assert.Empty(await h.Db.CertificateRequests.ToListAsync());
     }
 
@@ -477,7 +500,7 @@ public class AcmeFinalizeTests
         });
         var order = ReadyOrder(h);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(
             () => h.Service.FinalizeAsync(order.Id, CsrFor("device-01.example.com"), "https://ca.example.com", h.ProdCa));
 
         Assert.Empty(h.Issuance.IssuedCsrIds);
@@ -504,7 +527,7 @@ public class AcmeFinalizeTests
         await h.Db.SaveChangesAsync();
         var order = ReadyOrder(h);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(
             () => h.Service.FinalizeAsync(order.Id, CsrFor("device-01.example.com"), "https://ca.example.com", h.ProdCa));
 
         Assert.Empty(await h.Db.CertificateRequests.ToListAsync());
@@ -526,7 +549,7 @@ public class AcmeFinalizeTests
         order.ExpiresAt = DateTime.UtcNow.AddMinutes(-1);
         await h.Db.SaveChangesAsync();
 
-        await Assert.ThrowsAsync<InvalidOperationException>(
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(
             () => h.Service.FinalizeAsync(order.Id, CsrFor("device-01.example.com"), "https://ca.example.com", h.ProdCa));
 
         Assert.Empty(h.Issuance.IssuedCsrIds);
@@ -550,7 +573,7 @@ public class AcmeFinalizeTests
         });
         await h.Db.SaveChangesAsync();
 
-        await Assert.ThrowsAsync<InvalidOperationException>(
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(
             () => h.Service.FinalizeAsync(order.Id, CsrFor("device-01.example.com"), "https://ca.example.com", h.ProdCa));
 
         Assert.Empty(h.Issuance.IssuedCsrIds);
@@ -567,7 +590,7 @@ public class AcmeFinalizeTests
         var h = Build();
         var order = ReadyOrder(h);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(
             () => h.Service.FinalizeAsync(order.Id, CsrFor("elsewhere.example.com"), "https://ca.example.com", h.ProdCa));
 
         var audited = Assert.Single(h.Audit.Entries);
@@ -582,7 +605,7 @@ public class AcmeFinalizeTests
     /// after any other finalize refusal, and one FinalizeRefused row names the rule.
     /// </summary>
     [Fact]
-    public async Task A_key_outside_the_system_policy_is_refused_before_the_pipeline_and_the_order_goes_invalid()
+    public async Task A_key_outside_the_system_policy_is_refused_before_the_pipeline_and_the_order_stays_ready()
     {
         var h = Build();
         var order = ReadyOrder(h);
@@ -599,7 +622,7 @@ public class AcmeFinalizeTests
         Assert.StartsWith("[KeyAlgorithmPolicy] The subject key (RSA 1024)", Assert.Single(refusal.Violations));
         Assert.Empty(await h.Db.CertificateRequests.ToListAsync());
         Assert.Empty(h.Issuance.IssuedCsrIds);
-        Assert.Equal(nameof(AcmeOrderStatus.Invalid), (await h.Db.AcmeOrders.FindAsync(order.Id))!.Status);
+        Assert.Equal(nameof(AcmeOrderStatus.Ready), (await h.Db.AcmeOrders.FindAsync(order.Id))!.Status);
         var audited = Assert.Single(h.Audit.Entries);
         Assert.Equal("FinalizeRefused", audited.Operation);
         Assert.Contains("KeyAlgorithmPolicy", audited.Error);
@@ -614,7 +637,7 @@ public class AcmeFinalizeTests
         order.Status = nameof(AcmeOrderStatus.Pending);
         await h.Db.SaveChangesAsync();
 
-        await Assert.ThrowsAsync<InvalidOperationException>(
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(
             () => h.Service.FinalizeAsync(order.Id, CsrFor("device-01.example.com"), "https://ca.example.com", h.ProdCa));
 
         Assert.Contains("not ready", Assert.Single(h.Audit.Entries).Error);
@@ -649,7 +672,7 @@ public class AcmeFinalizeTests
             ModularCA.Tests.Api.InstanceCeremonyEndpointTests.Fake<IAcmeAccountRateLimiter>.Create(),
             h.Audit, new ModularCA.Shared.Models.Config.SystemConfig());
 
-        await Assert.ThrowsAsync<InvalidOperationException>(
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(
             () => service.RespondAsync(challenge.Id, "thumbprint", "https://ca.example.com"));
 
         Assert.Equal(nameof(AcmeChallengeStatus.Pending), (await h.Db.AcmeChallenges.FindAsync(challenge.Id))!.Status);
@@ -753,7 +776,7 @@ public class AcmeFinalizeTests
         Assert.StartsWith($"[{AcmeOrderService.CsrSubjectRuleName}]", Assert.Single(refusal.Violations));
         Assert.Empty(h.Issuance.IssuedCsrIds);
         Assert.Empty(await h.Db.CertificateRequests.ToListAsync());
-        Assert.Equal(nameof(AcmeOrderStatus.Invalid), (await h.Db.AcmeOrders.FindAsync(order.Id))!.Status);
+        Assert.Equal(nameof(AcmeOrderStatus.Ready), (await h.Db.AcmeOrders.FindAsync(order.Id))!.Status);
         Assert.Equal("FinalizeRefused", Assert.Single(h.Audit.Entries).Operation);
     }
 
@@ -780,7 +803,7 @@ public class AcmeFinalizeTests
         var h = Build();
         var order = ReadyOrder(h);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => h.Service.FinalizeAsync(order.Id,
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(() => h.Service.FinalizeAsync(order.Id,
             CsrWithSubject(Name([(CommonName, "device-01.example.com,O=Evil")])), "https://ca.example.com", h.ProdCa));
 
         Assert.Empty(h.Issuance.IssuedCsrIds);
@@ -794,7 +817,7 @@ public class AcmeFinalizeTests
         var h = Build();
         var order = ReadyOrder(h);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => h.Service.FinalizeAsync(order.Id,
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(() => h.Service.FinalizeAsync(order.Id,
             CsrWithSubject(Name([(CommonName, "evil.example.net, CN=device-01.example.com")])), "https://ca.example.com", h.ProdCa));
 
         Assert.Empty(h.Issuance.IssuedCsrIds);
@@ -850,7 +873,7 @@ public class AcmeFinalizeTests
             await first.SaveChangesAsync();
         }
 
-        var refusal = await Assert.ThrowsAsync<InvalidOperationException>(
+        var refusal = await Assert.ThrowsAnyAsync<InvalidOperationException>(
             () => h.Service.FinalizeAsync(order.Id, CsrFor("device-01.example.com"), "https://ca.example.com", h.ProdCa));
 
         Assert.Contains("not ready", refusal.Message);

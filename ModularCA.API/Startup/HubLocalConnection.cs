@@ -63,6 +63,7 @@ public static class HubLocalConnection
             (store, actor, reason, cancellationToken) => persistence.SaveAsync(store, actor, reason, cancellationToken),
             InstanceVersion())
         {
+            HoldSettings = cancellationToken => persistence.HoldAsync(SettingsPersistence.HoldWait, cancellationToken),
             Inventory = cancellationToken => ReadInventoryAsync(node.Services, config, cancellationToken),
             // The identifier the start stored, read where a backup's manifest reads it.
             InstanceId = cancellationToken => InstanceIdentity.ReadAsync(ModularCA.Shared.Utils.PostgresConnection.Build(config.DB.App), cancellationToken),

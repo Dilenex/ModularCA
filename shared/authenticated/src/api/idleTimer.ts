@@ -11,7 +11,7 @@
  * `storage` event, the tab becoming visible, the page shown again).
  */
 
-/** localStorage key holding the idle timeout in force, in minutes (0 = none), as the server last sent it. */
+/** localStorage key holding the idle timeout in force, in minutes (0 = none), as the server last sent it or the Settings page last saved it. */
 export const IDLE_TIMEOUT_KEY = 'modularca.idleTimeoutMinutes';
 
 /** The warning comes this long before the sign-out. */
@@ -38,6 +38,20 @@ export function readIdleTimeoutMinutes(storage: Store | null): number | null {
     } catch {
         return null;
     }
+}
+
+/** The shortest idle timeout other than 0 (SessionLifetime.MinimumIdleMinutes on the server). */
+export const MINIMUM_IDLE_MINUTES = 5;
+
+/**
+ * The idle timeout in force for a stored value, by the server's rule (SessionIdle.Effective):
+ * 0 (none) for 0 or less, otherwise at least {@link MINIMUM_IDLE_MINUTES}. Null when `stored` is
+ * not a number.
+ */
+export function effectiveIdleMinutes(stored: unknown): number | null {
+    const minutes = typeof stored === 'number' ? stored : Number.NaN;
+    if (!Number.isFinite(minutes)) return null;
+    return minutes <= 0 ? 0 : Math.max(Math.round(minutes), MINIMUM_IDLE_MINUTES);
 }
 
 /** Stores the idle timeout the server sent; null removes it. */

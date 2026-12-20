@@ -14,7 +14,7 @@ import type { CardSpec } from '@shared/cardLayout';
 import { CardLayout } from '@shared/components/CardLayout';
 
 const INVISIBLE_TITLE = 'An OID arc above 2^63-1; Windows drops this template silently. Set a readable OID.';
-const UNOFFERED_TITLE = 'Made before 0.4.7 without an OID. Only a request naming it gets it; saving it once offers it to every Windows client.';
+const UNOFFERED_TITLE = 'Made before 0.5.0 without an OID. Only a request naming it gets it; saving it once offers it to every Windows client.';
 const APPROVAL_TITLE = 'Every enrollment waits in the approval queue; the client polls until it is issued.';
 
 /**

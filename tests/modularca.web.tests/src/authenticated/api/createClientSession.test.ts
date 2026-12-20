@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAuthClient, RENEW_BEFORE_EXPIRY_MS, RENEW_JITTER_MS, SessionRefreshError } from '@shared-auth/api/createClient';
-import { LAST_ACTIVITY_KEY, IDLE_WARNING_ATTRIBUTE, readSignedOut } from '@shared-auth/api/activity';
+import { LAST_ACTIVITY_KEY, IDLE_WARNING_ATTRIBUTE, SIGNED_OUT_KEY, readSignedOut } from '@shared-auth/api/activity';
 import { IDLE_TIMEOUT_KEY } from '@shared-auth/api/idleTimer';
 import { runWithOneStepUp } from '@shared-auth/api/stepUpBatch';
 
@@ -33,6 +33,8 @@ function makeLocks() {
 }
 
 const MIN = 60_000;
+/** The sign-in page, keeping the page the session ended on. */
+const BACK_HERE = '/login?returnUrl=%2Fadmin%2Fdashboard';
 const json = (status: number, body: unknown) =>
     new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
@@ -220,7 +222,7 @@ describe('a 401 in flight', () => {
 
         expect(calls('/api/v1/thing')).toHaveLength(2);
         expect(storage.getItem('authToken')).toBeNull();
-        expect(win.location.href).toBe('/login');
+        expect(win.location.href).toBe(BACK_HERE);
     });
 
     it('a download is retried once too', async () => {
@@ -296,7 +298,7 @@ describe('a reload while a renewal is in flight', () => {
         expect(win.location.href).toBe('/admin/dashboard');
     });
 
-    it('a reuse refusal ends the session and leaves the reason for the sign-in page', async () => {
+    it('a reuse refusal ends the session, leaves the reason for the sign-in page and keeps no page to return to', async () => {
         await reloadDuringRenewal(() => json(401, { error: 'Token family compromised. Please log in again.', code: 'REFRESH_TOKEN_REUSE' }));
 
         expect(storage.getItem('refreshToken')).toBeNull();
@@ -309,7 +311,7 @@ describe('a reload while a renewal is in flight', () => {
 
         expect(storage.getItem('refreshToken')).toBeNull();
         expect(readSignedOut(storage)).toBeNull();
-        expect(win.location.href).toBe('/login');
+        expect(win.location.href).toBe(BACK_HERE);
     });
 });
 
@@ -370,7 +372,7 @@ describe('the idle timer', () => {
         expect(storage.getItem('refreshToken')).toBeNull();
         expect(storage.getItem(IDLE_TIMEOUT_KEY)).toBeNull();
         expect(readSignedOut(storage)).toEqual({ reason: 'idle', minutes: 5 });
-        expect(win.location.href).toBe('/login');
+        expect(win.location.href).toBe(BACK_HERE);
         expect(phases).toEqual(['warning', 'expired', 'off']);
         expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/auth/logout'))).toBe(false);
     });
@@ -407,7 +409,7 @@ describe('the idle timer', () => {
         await vi.advanceTimersByTimeAsync(0);
 
         expect(sessionEnds()).toHaveLength(1);
-        expect(win.location.href).toBe('/login');
+        expect(win.location.href).toBe(BACK_HERE);
     });
 
     it('the keypress that wakes an expired session is not recorded, and signs out', async () => {
@@ -424,7 +426,7 @@ describe('the idle timer', () => {
 
         expect(storage.getItem(LAST_ACTIVITY_KEY)).toBe(before);
         expect(sessionEnds()).toHaveLength(1);
-        expect(win.location.href).toBe('/login');
+        expect(win.location.href).toBe(BACK_HERE);
     });
 
     it('trusted input before the deadline keeps the session, and moves it in every tab', async () => {
@@ -516,7 +518,7 @@ describe('the idle timer', () => {
         newClient();
         await vi.advanceTimersByTimeAsync(0);
         expect(sessionEnds()).toHaveLength(1);
-        expect(win.location.href).toBe('/login');
+        expect(win.location.href).toBe(BACK_HERE);
     });
 
     it('a key held down counts once, not on every repeat', async () => {
@@ -563,5 +565,150 @@ describe('the idle timer', () => {
         expect(sessionEnds()).toHaveLength(0);
         expect(storage.getItem('refreshToken')).toBe('rt-1');
         expect(win.location.href).toBe('/admin/dashboard');
+    });
+});
+
+describe('a changed idle timeout', () => {
+    const sessionEnds = () => calls('/auth/session/end');
+
+    it('a saved timeout is in force at once, in this tab and the others, and warns before the sign-out', async () => {
+        fetchMock.mockImplementation(async () => new Response(null, { status: 204 }));
+        seed(60 * MIN, 30, 0);
+        const client = newClient();
+        await vi.advanceTimersByTimeAsync(MIN);
+
+        client.applyIdleTimeout(5);
+        expect(storage.getItem(IDLE_TIMEOUT_KEY)).toBe('5');
+        expect(client.idle.state().phase).toBe('active');
+        expect(client.idle.state().deadline).toBe(Number(storage.getItem(LAST_ACTIVITY_KEY)) + 5 * MIN);
+
+        await vi.advanceTimersByTimeAsync(3 * MIN);
+        expect(client.idle.state().phase).toBe('warning');
+        expect(sessionEnds()).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(MIN);
+        expect(sessionEnds()).toHaveLength(1);
+        expect(readSignedOut(storage)).toEqual({ reason: 'idle', minutes: 5 });
+        expect(win.location.href).toBe(BACK_HERE);
+    });
+
+    it('a saved value runs by the server\'s rule: below the minimum as the minimum, 0 as none', () => {
+        seed(60 * MIN, 30, 0);
+        const client = newClient();
+        client.applyIdleTimeout(3);
+        expect(storage.getItem(IDLE_TIMEOUT_KEY)).toBe('5');
+        client.applyIdleTimeout(0);
+        expect(storage.getItem(IDLE_TIMEOUT_KEY)).toBe('0');
+        expect(client.idle.state().phase).toBe('off');
+        client.applyIdleTimeout(undefined);
+        expect(storage.getItem(IDLE_TIMEOUT_KEY)).toBe('0');
+        client.applyIdleTimeout(15);
+        expect(client.idle.state().phase).toBe('active');
+    });
+
+    it('without a session nothing is stored', () => {
+        const client = newClient();
+        client.applyIdleTimeout(5);
+        expect(storage.getItem(IDLE_TIMEOUT_KEY)).toBeNull();
+    });
+
+    it('a renewal that brings a lower timeout with less than a minute left warns for what remains', async () => {
+        fetchMock.mockImplementation(async (url: string) => url.endsWith('/auth/refresh') ? rotated(5) : new Response(null, { status: 204 }));
+        seed(MIN, 30, 4.5 * MIN);
+        const client = newClient();
+        expect(client.idle.state().phase).toBe('active');
+
+        await client.apiGet('/api/v1/a');
+        expect(storage.getItem(IDLE_TIMEOUT_KEY)).toBe('5');
+        expect(client.idle.state().phase).toBe('warning');
+        expect(client.idle.state().deadline).toBe(Date.now() + 30_000);
+        expect(sessionEnds()).toHaveLength(0);
+
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(sessionEnds()).toHaveLength(1);
+        expect(win.location.href).toBe(BACK_HERE);
+    });
+
+    it('a renewal that brings a higher timeout during the warning closes it', async () => {
+        fetchMock.mockImplementation(async (url: string) => url.endsWith('/auth/refresh') ? rotated(30) : new Response(null, { status: 204 }));
+        seed(MIN, 5, 4.5 * MIN);
+        const client = newClient();
+        expect(client.idle.state().phase).toBe('warning');
+
+        await client.apiGet('/api/v1/a');
+        expect(client.idle.state().phase).toBe('active');
+        await vi.advanceTimersByTimeAsync(MIN);
+        expect(sessionEnds()).toHaveLength(0);
+    });
+
+    it('a timeout switched on by a renewal counts from the last input', async () => {
+        fetchMock.mockImplementation(async (url: string) => url.endsWith('/auth/refresh') ? rotated(5) : new Response(null, { status: 204 }));
+        seed(MIN, 0, 2 * MIN);
+        const client = newClient();
+        expect(client.idle.state().phase).toBe('off');
+
+        await client.apiGet('/api/v1/a');
+        expect(client.idle.state().phase).toBe('active');
+        expect(client.idle.state().deadline).toBe(Date.now() + 3 * MIN);
+    });
+});
+
+describe('the server ends an idle session', () => {
+    it('as the client\'s own idle sign-out does: the same notice and the page kept for after sign-in', async () => {
+        fetchMock.mockImplementation(async (url: string) => url.endsWith('/auth/refresh')
+            ? json(401, { error: 'Session expired due to inactivity', code: 'SESSION_IDLE', idleMinutes: 5 })
+            : json(401, {}));
+        seed(MIN, 30, 6 * MIN);
+        const client = newClient();
+
+        await client.apiGet('/api/v1/a').catch(() => undefined);
+
+        expect(storage.getItem('refreshToken')).toBeNull();
+        expect(storage.getItem(IDLE_TIMEOUT_KEY)).toBeNull();
+        expect(readSignedOut(storage)).toEqual({ reason: 'idle', minutes: 5 });
+        expect(win.location.href).toBe(BACK_HERE);
+        expect(client.idle.state().phase).toBe('off');
+    });
+
+    it('the other tabs go to sign-in the same way', () => {
+        seed(60 * MIN, 5, 0);
+        newClient();
+        const marker = JSON.stringify({ reason: 'idle', minutes: 5, at: Date.now() });
+        storage.setItem(SIGNED_OUT_KEY, marker);
+        dispatch('storage', { key: SIGNED_OUT_KEY, newValue: marker });
+        expect(win.location.href).toBe(BACK_HERE);
+    });
+
+    it('a reuse marker sends the other tabs to plain sign-in, keeping no page', () => {
+        seed(60 * MIN, 5, 0);
+        newClient();
+        const marker = JSON.stringify({ reason: 'reuse', at: Date.now() });
+        storage.setItem(SIGNED_OUT_KEY, marker);
+        dispatch('storage', { key: SIGNED_OUT_KEY, newValue: marker });
+        expect(win.location.href).toBe('/login');
+    });
+
+    it('Logout goes to plain sign-in', async () => {
+        fetchMock.mockImplementation(async () => new Response(null, { status: 204 }));
+        seed(60 * MIN, 5, 0);
+        await newClient().apiLogout();
+        expect(storage.getItem('refreshToken')).toBeNull();
+        expect(win.location.href).toBe('/login');
+    });
+
+    it('a login path that already names a returnUrl (the documentation app\'s) is used as it is', () => {
+        seed(60 * MIN, 5, 0);
+        const docsLogin = '/login?returnUrl=%2Fdocs%2Fconsole-guide';
+        clients.push(createAuthClient({ basename: '/docs', loginPath: () => docsLogin }));
+        const marker = JSON.stringify({ reason: 'idle', minutes: 5, at: Date.now() });
+        dispatch('storage', { key: SIGNED_OUT_KEY, newValue: marker });
+        expect(win.location.href).toBe(docsLogin);
+    });
+
+    it('the page kept carries its query', async () => {
+        win.location.search = '?tab=security';
+        fetchMock.mockImplementation(async () => json(401, { code: 'SESSION_IDLE', idleMinutes: 5 }));
+        seed(MIN, 5, 0);
+        await newClient().apiGet('/api/v1/a').catch(() => undefined);
+        expect(win.location.href).toBe('/login?returnUrl=%2Fadmin%2Fdashboard%3Ftab%3Dsecurity');
     });
 });

@@ -29,26 +29,32 @@ public class UserRequestProfileController(
     private readonly ICurrentUserService _currentUser = currentUser;
 
     /// <summary>
-    /// Returns the request profiles the caller could submit a certificate request under: those a
-    /// signing profile they may submit against goes with (<see cref="SubmittableProfiles"/>). That
-    /// is every unbound profile and the profiles of the CAs the caller holds <c>cert.request</c>
-    /// on that have a signing profile; group membership without <c>cert.request</c> lists nothing,
-    /// and the rule is the same for a system administrator. Each row names, in
-    /// <c>CertProfiles</c>, the leaf certificate profiles it designates that such a signing
-    /// profile's CA admits; a designated profile of another CA or space is left out, since a
-    /// submission naming it is refused, and so is one the system keeps for its own certificates
-    /// (<see cref="InfrastructureCertProfiles.EnsureRequestableAsync"/>). A row may name none: the form says so.
-    /// <para>
-    /// A row's <c>CertificateAuthorityId</c> is the CA it is bound to, null when unbound, and each
-    /// entry of <c>CertProfiles</c> carries the certificate profile's own scope
-    /// (<c>SpaceId</c>, <c>CertificateAuthorityId</c>). With the CA fields of
-    /// <c>GET /api/v1/user/signing-profiles</c> that is what the request form needs to offer, for
-    /// one chosen CA, exactly what a submission against it takes: the rows
-    /// <see cref="RequestProfileEnforcement.BindingAdmits"/> admits for that CA, and of each row's
-    /// certificate profiles those <see cref="ModularCA.Core.Authorization.CertProfileScope.Admits(Guid?, Guid?, Guid, Guid?)"/>
-    /// admits for it.
-    /// </para>
+    /// Lists the request profiles the caller can submit a certificate request under, with the
+    /// certificate profiles each one offers.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A profile is listed when the caller has a signing profile to submit against that goes with
+    /// it: an unbound request profile when the caller holds <c>cert.request</c> on any CA that has
+    /// a signing profile, and a profile bound to a CA when they hold it on that CA. Membership of a CA's group without <c>cert.request</c> lists nothing, and the rule is the
+    /// same for a system administrator.
+    /// </para>
+    /// <para>
+    /// Each row carries the rules in force after inheritance (the ones issuance applies),
+    /// <c>certificateAuthorityId</c> (the CA it is bound to, null when unbound) and, in
+    /// <c>certProfiles</c>, the leaf certificate profiles it names that the caller can request
+    /// under, each with its id, name and its own scope (<c>spaceId</c> and
+    /// <c>certificateAuthorityId</c>, both null for an instance-wide profile). A certificate
+    /// profile of a CA or space the caller cannot submit to is left out, and so is one the system
+    /// keeps for its own certificates. A row may name none.
+    /// </para>
+    /// <para>
+    /// For one chosen CA (its id and space from <c>GET /api/v1/user/signing-profiles</c>), a
+    /// submission takes the request profiles bound to that CA or to none, and of their
+    /// certificate profiles the instance-wide ones and those of the CA's space whose CA is
+    /// unset or that CA.
+    /// </para>
+    /// </remarks>
     [HttpGet]
     public async Task<IActionResult> GetAccessibleRequestProfiles()
     {

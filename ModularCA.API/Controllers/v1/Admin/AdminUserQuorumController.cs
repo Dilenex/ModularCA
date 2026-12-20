@@ -32,11 +32,26 @@ public class AdminUserQuorumController(
     IControlledUserCeremonyService controlledUserSvc) : ControllerBase
 {
     /// <summary>
-    /// Returns the system quorum, the instance's CA-level quorum with the instance CAs, and every
-    /// space and CA with its override and effective value. Effective: scope = override ?? 1;
-    /// CA = override (capped at its scope) ?? scope. The instance's CA-level quorum is the value
-    /// the system tenant held before 0.4.0; it is distinct from the system quorum.
+    /// Returns the user quorum at every scope: the system, the instance, each space and each CA.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The user quorum is the number of approvals a controlled-user ceremony (promoting, demoting
+    /// or deleting a privileged user) needs. It is separate from the key-ceremony quorum. A parent
+    /// scope is a ceiling, not a floor: a CA may require fewer approvals than its space, never
+    /// more.
+    /// </para>
+    /// <para>
+    /// The answer has <c>system</c> (<c>quorum</c>, the system quorum, set with the security
+    /// policy); <c>instance</c>, the quorum for the instance CAs, which is separate from the
+    /// system quorum; and <c>spaces</c>, by name. The instance and each space carry <c>id</c>
+    /// (null for the instance), <c>name</c>, <c>override</c> (null when none is set),
+    /// <c>effective</c> (the override, or 1) and <c>cas</c>, the CAs of that scope that are not
+    /// deleted, each with <c>id</c>, <c>name</c>, <c>label</c>, <c>override</c> and
+    /// <c>effective</c>: its override capped at its scope's effective value, or its scope's value
+    /// when it has none.
+    /// </para>
+    /// </remarks>
     [HttpGet]
     public async Task<IActionResult> Get()
     {
@@ -77,10 +92,24 @@ public class AdminUserQuorumController(
     }
 
     /// <summary>
-    /// Sets (or clears, when null) the instance's CA-level user quorum, the ceiling for instance
-    /// CAs. Step-up gated. System-super applies directly; any other caller opens an
-    /// InstancePolicyChange ceremony (202 + ceremonyId).
+    /// Sets or clears the user quorum for the instance CAs.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>quorum</c> is the new value, at least 1 (400 otherwise), or null to clear it so that the
+    /// effective value is 1. It is the ceiling for the instance CAs' own values. 404 when no
+    /// security policy is configured.
+    /// </para>
+    /// <para>
+    /// A system super-administrator's change applies at once: 200 with <c>quorum</c>, audited as
+    /// <c>SecurityPolicyUpdated</c>. Anyone else's change opens a policy-change ceremony for the
+    /// instance and answers 202 with <c>ceremonyId</c>, <c>requiresCeremony</c> and
+    /// <c>message</c>; 409 when one is already pending for the instance, or when it could never
+    /// reach its quorum. Sending the current value opens no ceremony and answers 200. 401,
+    /// with nothing changed, when the caller's account cannot be loaded.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The new value, or null.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("instance")]
     [RequireStepUp(StepUpOps.UpdateSpaceSettings)]
@@ -110,10 +139,26 @@ public class AdminUserQuorumController(
     }
 
     /// <summary>
-    /// Sets (or clears, when null) a space's user-quorum override. Step-up gated like the space
-    /// settings save. System-super applies directly; any other caller opens a SpacePolicyChange
-    /// ceremony (202 + ceremonyId), mirroring <c>AdminSpaceController.UpdateSettings</c>.
+    /// Sets or clears one space's user quorum.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>quorum</c> is the new value, at least 1 (400 otherwise), or null to clear it so that the
+    /// effective value is 1. It is the ceiling for the space's CAs. A space that does not exist is
+    /// 404.
+    /// </para>
+    /// <para>
+    /// A system super-administrator's change applies at once: 200 with <c>id</c> and
+    /// <c>quorum</c>, audited as <c>SpaceUpdated</c>. Anyone else's change opens a policy-change
+    /// ceremony for the space, as saving the space's settings does, and answers 202 with
+    /// <c>ceremonyId</c>, <c>requiresCeremony</c> and <c>message</c>; 409 when one is already
+    /// pending for the space, or when it could never reach its quorum. Sending the current value
+    /// opens no ceremony and answers 200. 401, with nothing changed, when the caller's account
+    /// cannot be loaded.
+    /// </para>
+    /// </remarks>
+    /// <param name="id">The space's id.</param>
+    /// <param name="request">The new value, or null.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("space/{id:guid}")]
     [RequireStepUp(StepUpOps.UpdateSpaceSettings, "id")]
@@ -142,11 +187,25 @@ public class AdminUserQuorumController(
     }
 
     /// <summary>
-    /// Sets (or clears, when null) a CA's user-quorum override. Rejects a value above its scope's
-    /// effective quorum — the space (or, for an instance CA, the instance) is the ceiling.
-    /// Step-up gated; system-super applies directly, any other caller opens a policy-change
-    /// ceremony on the CA's scope (202 + ceremonyId).
+    /// Sets or clears one CA's user quorum.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>quorum</c> is the new value, at least 1 and no more than the effective value of the CA's
+    /// space (or of the instance, for an instance CA), else 400; or null, so that the CA takes its
+    /// scope's value. A CA that does not exist is 404.
+    /// </para>
+    /// <para>
+    /// A system super-administrator's change applies at once: 200 with <c>id</c> and
+    /// <c>quorum</c>, audited as <c>CaUpdated</c>. Anyone else's change opens a policy-change
+    /// ceremony for the CA's space or the instance, and answers 202 with <c>ceremonyId</c>,
+    /// <c>requiresCeremony</c> and <c>message</c>; 409 when one is already pending there, or when
+    /// it could never reach its quorum. Sending the current value opens no ceremony
+    /// and answers 200. 401, with nothing changed, when the caller's account cannot be loaded.
+    /// </para>
+    /// </remarks>
+    /// <param name="id">The CA's id.</param>
+    /// <param name="request">The new value, or null.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("ca/{id:guid}")]
     [RequireStepUp(StepUpOps.UpdateSpaceSettings, "id")]

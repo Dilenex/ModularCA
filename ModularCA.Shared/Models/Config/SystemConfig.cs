@@ -1776,7 +1776,11 @@ namespace ModularCA.Shared.Models.Config
     /// </summary>
     public class CertPolicyConfig
     {
-        /// <summary>Whether the certificate policy engine is enabled.</summary>
+        /// <summary>
+        /// Whether the certificate policy is enforced at issuance: the minimum RSA key size,
+        /// required SANs, forbidden algorithms and sunset rules. The scheduler's expired-certificate
+        /// count has its own switch, <see cref="ExpireCheckEnabled"/>.
+        /// </summary>
         [Setting(SettingClass.InstanceWide, SettingReload.Live)]
         public bool Enabled { get; set; } = true;
 
@@ -1840,11 +1844,19 @@ namespace ModularCA.Shared.Models.Config
         public DefaultKeyFamily DefaultKeyFamily { get; set; } = DefaultKeyFamily.Classical;
 
         /// <summary>
-        /// Cron expression controlling when <c>CertExpireJob</c> sweeps for certificates
-        /// that have passed their <c>NotAfter</c> and auto-revokes them. Default
-        /// <c>0 1 * * *</c> — daily at 01:00 UTC. Previous behaviour (run every poll cycle)
-        /// emitted an <c>ExpiredCertificatesRevoked</c> audit row every 30 seconds while
-        /// any expired cert was sitting on disk.
+        /// Whether the scheduler's expired-certificate count (<c>CertExpireJob</c>) runs: it counts
+        /// the certificates past their <c>NotAfter</c> that are not revoked and writes one audit
+        /// entry with the count. It is the job's own switch and nothing else: turning it off stops
+        /// only that count, and the certificate policy (<see cref="Enabled"/>) is enforced at
+        /// issuance either way. Default true.
+        /// </summary>
+        [Setting(SettingClass.InstanceWide, SettingReload.Live)]
+        public bool ExpireCheckEnabled { get; set; } = true;
+
+        /// <summary>
+        /// Cron expression controlling when <c>CertExpireJob</c> counts the certificates that have
+        /// passed their <c>NotAfter</c>; it revokes nothing. Default <c>0 1 * * *</c>, daily at
+        /// 01:00 UTC.
         /// </summary>
         [Setting(SettingClass.InstanceWide, SettingReload.Live)]
         public string ExpireCheckSchedule { get; set; } = "0 1 * * *";

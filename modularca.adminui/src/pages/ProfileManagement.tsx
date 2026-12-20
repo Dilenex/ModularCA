@@ -20,7 +20,7 @@ import { AlgorithmSummary, KeyPolicySummary } from './profiles/KeyPolicyEditor';
 import RequestProfilesTab from './RequestProfiles';
 import { Capabilities, StepUpOps } from '@shared/generated';
 import { useAuth } from '../context/AuthContext';
-import { isInstanceWideCertProfile, isUnboundSigningProfile, mayChangeProfile } from './profiles/instanceWide';
+import { isInstanceWideCertProfile, isUnboundRequestProfile, isUnboundSigningProfile, mayChangeProfile } from './profiles/instanceWide';
 import { useEkuCatalog } from '../hooks/useOidCatalog';
 import { NewProfileButton } from './profiles/NewProfileButton';
 import { PROFILE_KINDS, PROFILE_TYPES, isLegacyProfileSearch, profileListSearch, profileTypeFromSearch, profileTypeOf, type ProfileKindTab, type ProfileType } from './profiles/profileRoutes';
@@ -554,6 +554,8 @@ const SshRequestProfilesTab: React.FC<{ newDisabled: string | null; header: Reac
             .finally(() => { if (current()) setLoading(false); });
     };
     const del = useProfileDelete('ssh-request', (id) => `/api/v1/admin/ssh/profiles/request/${id}`, StepUpOps.DeleteSshProfile, load);
+    const { can } = useAuth();
+    const systemCaManage = can(Capabilities.CaManage);
 
     // Reload on every scope switch; the previous scope's rows go at once.
     useEffect(() => {
@@ -588,7 +590,7 @@ const SshRequestProfilesTab: React.FC<{ newDisabled: string | null; header: Reac
     ];
 
     const bulkActions: DataTableBulkAction<any>[] = [
-        { label: 'Delete', single: true, variant: 'danger', onClick: (rows) => del.ask(rows[0], rows[0].id) },
+        { label: 'Delete', single: true, variant: 'danger', onClick: (rows) => del.ask(rows[0], rows[0].id), enabledFor: (p) => mayChangeProfile(isUnboundRequestProfile(p), systemCaManage) },
     ];
 
     const resolveNames = (idsJson: any, items: any[]) => parseJsonArray(idsJson).map((id) => items.find((i) => i.id === id)?.name || id);

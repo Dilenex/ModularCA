@@ -53,15 +53,40 @@ public class InfraController(
     // ───────────────────────── Certificate Lifecycle ─────────────────────────
 
     /// <summary>
-    /// Issues a certificate from a PEM-encoded CSR. Uploads the CSR, auto-approves it,
-    /// and immediately issues the certificate. Returns the certificate with an id field
-    /// suitable for Terraform state tracking.
-    /// Returns 400 on invalid input or issuance failure (InvalidOperationException),
-    /// 502 when issuance succeeds but the follow-up state read fails (to prevent
-    /// Terraform retry causing double-issue), and 500 on unknown server-side anomalies. A
-    /// certificate profile the system keeps for its own certificates is 400 with
-    /// <c>MCA-CFG-025</c> before the request row is written (<see cref="InfrastructureCertProfiles.RequestRefusalAsync"/>).
+    /// Issues a certificate from a PEM-encoded CSR, at once and with no approval step.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// For infrastructure-as-code tools such as Terraform and Ansible. Authenticated by an
+    /// integration API key in the <c>X-API-Key</c> header, not a session: 503 while the integration
+    /// API is off or has no key, 401 for a missing or wrong key, 403 for a key scoped outside the
+    /// integration's own scope. A key reaches the CAs of its scope: every CA, the instance's own
+    /// CAs (<c>instance</c>), or one space's.
+    /// </para>
+    /// <para>
+    /// The body takes <c>csr</c> (PEM PKCS#10), <c>certProfileId</c>, <c>signingProfileId</c>,
+    /// and optionally <c>subjectOverrides</c> (subject attributes such as CN or O that replace the
+    /// CSR's) and <c>sanOverrides</c> (a list of <c>type</c> and <c>value</c> that replaces the
+    /// CSR's SANs). The certificate is recorded as a request with no requesting user.
+    /// </para>
+    /// <para>
+    /// 400 when <c>csr</c>, <c>certProfileId</c> or <c>signingProfileId</c> is missing. For a key
+    /// restricted to a scope, 403 when the signing profile's issuing CA is outside the scope or
+    /// cannot be determined. 400 with <c>MCA-CFG-025</c> for a certificate profile the system keeps
+    /// for its own certificates, before anything is recorded. 400 with a generic message when the
+    /// CSR, the profiles, their validity limits or the issuing CA refuse the request (the cause goes
+    /// to the server log), and 500 for any
+    /// other failure. 502 when the certificate was issued but could not be read back: fetch it by
+    /// serial rather than retry, which would issue a second one.
+    /// </para>
+    /// <para>
+    /// Answers 200 with <c>id</c> (the serial, for Terraform state), <c>serialNumber</c>,
+    /// <c>subjectDn</c>, <c>issuer</c>, <c>notBefore</c>, <c>notAfter</c>, <c>pem</c>,
+    /// <c>chainPem</c> (the issuers up to the root, without the certificate), <c>revoked</c> and
+    /// <c>subjectAlternativeNames</c>. Refused with 503 while the instance is in maintenance or DR
+    /// mode.
+    /// </para>
+    /// </remarks>
     /// <param name="request">The certificate issuance request containing the CSR and profile IDs.</param>
     /// <returns>The issued certificate details including PEM, chain, and metadata.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
@@ -141,11 +166,22 @@ public class InfraController(
     }
 
     /// <summary>
-    /// Retrieves certificate details by serial number. Returns the certificate with
-    /// full PEM and chain data suitable for Terraform state refresh. A certificate outside the
-    /// key's space scope is answered 404, exactly as one that does not exist
-    /// (<see cref="CertificateInScopeBySerialAsync"/>).
+    /// Returns a certificate by serial number, with its PEM and chain, for a Terraform state
+    /// refresh.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Authenticated by an integration API key in the <c>X-API-Key</c> header (503 while the
+    /// integration API is off or has no key, 401 for a missing or wrong key, 403 for a key scoped
+    /// outside the integration's own scope).
+    /// </para>
+    /// <para>
+    /// The answer has the fields the issue call returns, and <c>revocationReason</c> when the
+    /// certificate is revoked. 404 for a certificate that does not exist, and with the same answer
+    /// for one outside the key's scope: issued by a CA of another space, or one whose issuing CA
+    /// cannot be determined.
+    /// </para>
+    /// </remarks>
     /// <param name="serial">The serial number of the certificate.</param>
     /// <returns>The certificate details, or 404 if it is missing or outside the key's scope.</returns>
     [HttpGet("certificates/{serial}")]
@@ -174,27 +210,38 @@ public class InfraController(
     }
 
     /// <summary>
-    /// Revokes a certificate by serial number. Idempotent: revoking a certificate already revoked
-    /// permanently returns success and changes nothing. The optional reason defaults to
-    /// "unspecified"; any other value must be the name of an RFC 5280 reason
-    /// (<see cref="TryParseRevocationReason"/>), or the request is refused with 400 and
-    /// <see cref="ErrorCodes.RequestInvalid"/>.
-    /// <para>
-    /// A certificate on hold is revoked permanently with the reason given, under the same rules as
-    /// the admin revoke (RFC 5280 §5.3.1, <see cref="ICertificateRevocationService.RevokeCertificateAsync(Guid?, string?, ModularCA.Shared.Enums.RevocationReason, DateTime?)"/>);
-    /// the response carries <c>previousReason</c> = <c>CertificateHold</c>. Asking for
-    /// <c>certificateHold</c> on a certificate already on hold returns success and changes nothing,
-    /// in keeping with the endpoint's idempotence. A revocation state that changed under the request
-    /// answers 409 with <see cref="ErrorCodes.CertificateRevocationState"/>. A revocation the
-    /// signer's journal does not record changes nothing and answers 503 with
-    /// <see cref="ErrorCodes.RevocationNotJournaled"/> and a Retry-After.
-    /// </para>
-    /// A certificate outside the key's space scope is answered 404, exactly as one that does not
-    /// exist, before anything about its state is said (<see cref="CertificateInScopeBySerialAsync"/>).
-    /// The revocation acts on the ID of the certificate that lookup and scope check found, not on
-    /// the serial again; a certificate gone by the time it runs is answered with the same 404 and
-    /// body as one that never existed.
+    /// Revokes a certificate by serial number; repeating the call changes nothing.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Authenticated by an integration API key in the <c>X-API-Key</c> header (503 while the
+    /// integration API is off or has no key, 401 for a missing or wrong key, 403 for a key scoped
+    /// outside the integration's own scope).
+    /// </para>
+    /// <para>
+    /// The optional body is <c>{ "reason": "..." }</c>: an RFC 5280 reason by name, in any case
+    /// (<c>keyCompromise</c>, <c>superseded</c>, <c>cessationOfOperation</c>, ...), and
+    /// <c>unspecified</c> when left out. A number, a comma list or any other name is 400 with
+    /// <c>MCA-REQ-000</c>, listing the accepted names.
+    /// </para>
+    /// <para>
+    /// A certificate already revoked for good answers 200 with its reason and changes nothing. A
+    /// certificate on hold is revoked for good with the reason given, as an administrator's revoke
+    /// does, and the answer carries <c>previousReason</c> set to <c>CertificateHold</c>; asking for
+    /// <c>certificateHold</c> on a certificate already on hold answers 200 and changes nothing.
+    /// The answer has <c>id</c>, <c>serialNumber</c>, <c>revoked</c>, <c>revocationReason</c> and
+    /// <c>message</c>, and after a revocation <c>previousReason</c>.
+    /// </para>
+    /// <para>
+    /// 404 for a certificate that does not exist, and with the same answer for one outside the
+    /// key's scope or one that is gone by the time the revocation runs; the scope is checked before
+    /// anything about the certificate's state is said. 409 with <c>MCA-RES-009</c> when its
+    /// revocation state changed under the request. 503 with <c>MCA-SGN-001</c> and a
+    /// <c>Retry-After</c> when the signer's journal did not record the revocation: nothing changed,
+    /// and the same request succeeds once the journal records again. 500 for any other failure.
+    /// Refused with 503 while the instance is in DR mode.
+    /// </para>
+    /// </remarks>
     /// <param name="serial">The serial number of the certificate to revoke.</param>
     /// <param name="request">Optional revocation reason.</param>
     /// <returns>Confirmation of revocation with the certificate's current state.</returns>
@@ -290,18 +337,34 @@ public class InfraController(
     }
 
     /// <summary>
-    /// Renews a certificate by serial number. Creates a new certificate request based on the
-    /// original certificate's subject, SANs, and profile configuration, then issues it immediately.
-    /// Returns the new certificate with Terraform-compatible id and PEM output.
-    /// Returns 404 when the source certificate is missing or outside the key's space scope
-    /// (the two are indistinguishable, and the scope is checked before anything is said about the
-    /// certificate's state), 400 for invalid renewal input (e.g. revoked source, missing profile),
-    /// 409 for a retired source or for a CA's OCSP responder, TSA or CMP signer
-    /// (<see cref="ErrorCodes.CaServiceCertificateReissue"/>, reissued from the CA's page instead), 502 when renewal succeeds but the follow-up state read fails (to
-    /// prevent Terraform retry causing double-issue), and 500 on unknown server-side anomalies.
-    /// A certificate under a profile the system keeps for its own certificates that the system did
-    /// not issue is 400 with <c>MCA-CFG-025</c> (<see cref="InfrastructureCertProfiles.RequestRefusalAsync"/>).
+    /// Renews a certificate by serial number: issues a new one with the same subject, SANs and
+    /// profiles, at once.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Authenticated by an integration API key in the <c>X-API-Key</c> header (503 while the
+    /// integration API is off or has no key, 401 for a missing or wrong key, 403 for a key scoped
+    /// outside the integration's own scope). The profiles are the certificate's own, or those of
+    /// the request it was issued for.
+    /// </para>
+    /// <para>
+    /// 404 for a certificate that does not exist, and with the same answer for one outside the
+    /// key's scope; the scope is checked before anything about the certificate's state is said.
+    /// 400 for a revoked certificate (one on hold included) and when its profiles cannot be
+    /// determined. 409 with <c>MCA-RES-008</c> for a retired certificate, and 409 with
+    /// <c>MCA-RES-017</c> for a CA's own OCSP responder, timestamp or CMP signer certificate,
+    /// which is reissued from the CA's page. 400 with <c>MCA-CFG-025</c> for a certificate under a
+    /// profile the system keeps for its own certificates that the system did not issue. 502 when the
+    /// new certificate was issued but could not be read back: fetch it by serial rather than retry,
+    /// which would issue another. A refusal the renewal itself makes (the profile's validity
+    /// limits, the issuing CA, the space) answers 400 (409 for a conflict) with a fixed
+    /// <c>error</c> and its <c>code</c>. 500 for any other failure.
+    /// </para>
+    /// <para>
+    /// Answers 200 with the new certificate, in the fields the issue call returns. Refused with 503
+    /// while the instance is in maintenance or DR mode.
+    /// </para>
+    /// </remarks>
     /// <param name="serial">The serial number of the certificate to renew.</param>
     /// <returns>The newly issued certificate details.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
@@ -383,6 +446,11 @@ public class InfraController(
                 SubjectAlternativeNames = newCertInfo.SubjectAlternativeNames
             });
         }
+        catch (RequestValidationException ex)
+        {
+            Log.Warning(ex, "Infrastructure certificate renewal refused for serial {Serial}", serial);
+            return StatusCode(ex.Status, new { error = "Certificate renewal refused: the certificate's profiles or its issuing CA do not permit the renewal.", code = ex.Code });
+        }
         catch (Exception ex)
         {
             Log.Error(ex, "Infrastructure certificate renewal failed for serial {Serial}", serial);
@@ -427,11 +495,17 @@ public class InfraController(
     // ───────────────────────── Profile Read Endpoints��────────────────────────
 
     /// <summary>
-    /// Lists the certificate profiles inside the key's space scope. Used by Terraform data sources
-    /// to discover available profiles for certificate issuance. A profile bound to no CA is
-    /// instance-wide configuration and is listed to every key whose scope is valid; one bound to a
-    /// CA is listed only when that CA is inside the scope (<see cref="ProfileCaInScope"/>).
+    /// Lists the certificate profiles the API key may issue under, for Terraform data sources.
     /// </summary>
+    /// <remarks>
+    /// Authenticated by an integration API key in the <c>X-API-Key</c> header (503 while the
+    /// integration API is off or has no key, 401 for a missing or wrong key, 403 for a key scoped
+    /// outside the integration's own scope). A key that reaches every CA sees every profile. A key
+    /// restricted to a space or to the instance sees the profiles bound to a CA of its scope and
+    /// those bound to no CA, which are instance-wide; a key whose configured scope is neither a
+    /// space id nor <c>instance</c> sees none. Each profile has the fields of the console's
+    /// certificate profile list; <c>inUse</c> is always false here.
+    /// </remarks>
     /// <returns>The certificate profiles inside the key's scope.</returns>
     [HttpGet("cert-profiles")]
     public async Task<IActionResult> ListCertProfiles()
@@ -442,11 +516,16 @@ public class InfraController(
     }
 
     /// <summary>
-    /// Lists the signing profiles inside the key's space scope: those whose issuing CA is inside
-    /// it. Used by Terraform data sources to discover available signing profiles for certificate
-    /// issuance. A key restricted to a space or to the instance does not see a profile with no
-    /// issuer, which it could not issue under (<see cref="VerifySigningProfileSpaceAsync"/>).
+    /// Lists the signing profiles the API key may issue under, for Terraform data sources.
     /// </summary>
+    /// <remarks>
+    /// Authenticated by an integration API key in the <c>X-API-Key</c> header (503 while the
+    /// integration API is off or has no key, 401 for a missing or wrong key, 403 for a key scoped
+    /// outside the integration's own scope). A key that reaches every CA sees every profile. A key
+    /// restricted to a space or to the instance sees the profiles whose issuing CA is in its scope,
+    /// and not one with no issuing CA, which it could not issue under. Each profile has the fields of
+    /// the console's signing profile list; <c>inUse</c> is always false here.
+    /// </remarks>
     /// <returns>The signing profiles inside the key's scope.</returns>
     [HttpGet("signing-profiles")]
     public async Task<IActionResult> ListSigningProfiles()

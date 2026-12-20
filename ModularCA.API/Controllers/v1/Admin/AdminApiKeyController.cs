@@ -38,7 +38,7 @@ public class AdminApiKeyController(IApiKeyService keys, ICurrentUserService curr
 
     /// <summary>
     /// Creates a key. The response carries the key itself in <c>key</c>, and this is the only
-    /// time it is shown. Requires step-up MFA (<see cref="StepUpOps.CreateApiKey"/>).
+    /// time it is shown. Requires step-up MFA (<c>create-api-key</c>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
@@ -73,7 +73,7 @@ public class AdminApiKeyController(IApiKeyService keys, ICurrentUserService curr
 
     /// <summary>
     /// Revokes a key. It stops working at once and stays in the list. Requires step-up MFA
-    /// (<see cref="StepUpOps.RevokeApiKey"/>).
+    /// (<c>revoke-api-key</c>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpDelete("{id:guid}")]

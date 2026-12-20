@@ -166,7 +166,7 @@ public class AdminServiceIdentityController(
 
 /// <summary>
 /// Body for creating a service identity. Exactly one of the scope fields, or neither for a system
-/// identity. An unknown member (a pre-0.4.0 <c>tenantId</c>) is refused with 400, never read as no space.
+/// identity. An unknown member (such as <c>tenantId</c>) is refused with 400, never read as no space.
 /// </summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public class ServiceIdentityRequest

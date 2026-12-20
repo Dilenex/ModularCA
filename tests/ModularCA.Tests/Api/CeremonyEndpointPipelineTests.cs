@@ -122,6 +122,33 @@ public sealed class CeremonyEndpointPipelineTests
             return await (Task<IActionResult>)method.Invoke(controller, args)!;
         }
 
+        /// <summary>
+        /// Sends <c>GET /api/v1/admin/security-policy/administrators</c> as <paramref name="actor"/>:
+        /// 403 when the controller's authorization policy refuses, otherwise the action's own result.
+        /// </summary>
+        public async Task<IActionResult> SendAdministratorsRead(Guid actor)
+        {
+            var claims = new List<Claim> { new("sub", actor.ToString()), new(ClaimTypes.NameIdentifier, actor.ToString()) };
+            var http = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity(claims, "test")) };
+            http.Request.Method = HttpMethods.Get;
+            http.Request.Path = "/api/v1/admin/security-policy/administrators";
+            var accessor = new HttpContextAccessor { HttpContext = http };
+            var badges = new AccessBadgeContext(Db, accessor);
+            var groupAuth = new CaGroupAuthorizationService(Db, NullLogger<CaGroupAuthorizationService>.Instance, null, accessor, badges);
+            var controlled = new ControlledUserCeremonyService(Db, Ceremonies, null!, NullLogger<ControlledUserCeremonyService>.Instance, badges);
+
+            var type = ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Admin.AdminSecurityPolicyController");
+            var method = type.GetMethod("Administrators")!;
+            if (!await PolicyAllows(type, method, http, groupAuth, accessor))
+                return new StatusCodeResult(403);
+
+            var controller = Activator.CreateInstance(type,
+                Db, InstanceCeremonyEndpointTests.Fake<ISecurityPolicyService>.Create(), Audit, new CurrentUserStub(actor), controlled, groupAuth,
+                new SpacePolicyChangeService(Db, Ceremonies, NullLogger<SpacePolicyChangeService>.Instance), Cache)!;
+            type.GetProperty("ControllerContext")!.SetValue(controller, new ControllerContext { HttpContext = http });
+            return await (Task<IActionResult>)method.Invoke(controller, [])!;
+        }
+
         private async Task<bool> PolicyAllows(Type controller, MethodInfo action, HttpContext http, CaGroupAuthorizationService groupAuth, IHttpContextAccessor accessor)
         {
             var attributes = controller.GetCustomAttributes(true).Concat(action.GetCustomAttributes(true)).ToList();
@@ -157,6 +184,24 @@ public sealed class CeremonyEndpointPipelineTests
         var page = ((ObjectResult)result).Value!;
         return ((System.Collections.IEnumerable)page.GetType().GetProperty("items")!.GetValue(page)!).Cast<object>()
             .Select(o => (Guid)o.GetType().GetProperty("Id")!.GetValue(o)!).ToList();
+    }
+
+    /// <summary>
+    /// The single-administrator read as routed: a signed-in plain user, a system operator, a system
+    /// auditor and a CA administrator are refused with 403 by the controller's policy; the super
+    /// and a system administrator get 200. The action carries no filter a direct call would skip.
+    /// </summary>
+    [Fact]
+    public async Task The_administrators_read_answers_administrators_only()
+    {
+        var w = new World();
+        var type = ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Admin.AdminSecurityPolicyController");
+        Assert.Empty(type.GetMethod("Administrators")!.GetCustomAttributes(true).OfType<IFilterMetadata>());
+
+        foreach (var user in new[] { w.W.Plain, w.W.Operator, w.W.Auditor, w.W.A1AdminUser })
+            Assert.Equal(403, Status(await w.SendAdministratorsRead(user)));
+        foreach (var user in new[] { w.W.Super, w.W.SystemAdmin })
+            Assert.Equal(200, Status(await w.SendAdministratorsRead(user)));
     }
 
     [Fact]
@@ -247,6 +292,28 @@ public sealed class CeremonyEndpointPipelineTests
         // An eligible approver may reject it.
         Assert.Equal(200, Status(await w.Send(w.W.A1AdminUser, null, "Reject", id, w.StepUp(w.W.A1AdminUser, StepUpOps.RejectCeremony, id))));
         Assert.Equal("Rejected", w.Db.KeyCeremonies.Single(c => c.Id == id).Status);
+    }
+
+    /// <summary>
+    /// Every refusal the ceremony service makes of an approval (the initiator approving, a second
+    /// approval by the same account, a ceremony no longer pending) is 400; the service raises no
+    /// other refusal on approval, so the action maps no other.
+    /// </summary>
+    [Fact]
+    public async Task An_approval_the_ceremony_refuses_is_400()
+    {
+        var w = new World();
+        var ceremony = await w.Ceremonies.InitiateAsync("CreateRootCA", "root", string.Empty, w.W.Super, "super",
+            $"{{\"SpaceId\":\"{w.W.SpaceA}\"}}", quorumOverride: 2);
+        var id = ceremony.Id;
+        Task<IActionResult> Approve(Guid user) => w.Send(user, null, "Approve", id, w.StepUp(user, StepUpOps.ApproveCeremony, id));
+
+        Assert.Equal(400, Status(await Approve(w.W.Super)));
+        Assert.Equal(200, Status(await Approve(w.W.SystemAdmin)));
+        Assert.Equal(400, Status(await Approve(w.W.SystemAdmin)));
+        w.Db.KeyCeremonies.Single(c => c.Id == id).Status = "Rejected";
+        w.Db.SaveChanges();
+        Assert.Equal(400, Status(await Approve(w.W.SystemAdmin)));
     }
 
     [Fact]

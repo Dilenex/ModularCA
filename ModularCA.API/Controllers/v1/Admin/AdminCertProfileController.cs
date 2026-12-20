@@ -20,8 +20,8 @@ namespace ModularCA.API.Controllers.v1.Admin;
 /// <summary>
 /// Admin endpoints for managing certificate profiles (extension templates, validity constraints,
 /// algorithm restrictions, and CT log configuration).
-/// Every list, read and write enforces the caller's <see cref="SpaceFence"/>
-/// (<see cref="SpaceFence.AllowsProfile"/>): there is no query filter behind it.
+/// Every list, read and write enforces the caller's space fence
+///: there is no query filter behind it.
 /// </summary>
 [ApiController]
 [Route("api/v1/admin/cert-profiles")]
@@ -43,7 +43,7 @@ public class AdminCertProfileController(
 
     /// <summary>
     /// Returns all certificate profiles with resolved EKU friendly names.
-    /// The caller sees the profiles inside their <see cref="SpaceFence"/>: their spaces'
+    /// The caller sees the profiles inside their space fence: their spaces'
     /// profiles, the unbound instance-wide ones, and those bound to an instance CA only with
     /// instance scope; a caller who is not a system admin also only those they hold a
     /// <c>profile.*</c> grant for. A <paramref name="spaceId"/> view shows that space's profiles
@@ -51,7 +51,7 @@ public class AdminCertProfileController(
     /// </summary>
     /// <param name="caId">Optional certificate authority ID to filter profiles by CA scope.</param>
     /// <param name="isCaProfile">Optional filter: true returns only CA profiles, false returns only leaf profiles, null returns all.</param>
-    /// <param name="spaceId">Optional space view. The pre-0.4.0 <c>tenantId</c> is refused (400).</param>
+    /// <param name="spaceId">Optional space view. A <c>tenantId</c> parameter is refused (400).</param>
     [HttpGet]
     [Authorize(Policy = "CaAuditor")]
     [RefuseQueryKey("tenantId", "spaceId")]
@@ -106,19 +106,47 @@ public class AdminCertProfileController(
     }
 
     /// <summary>
-    /// Creates a new certificate profile with key usage, EKU, validity, algorithm constraints,
-    /// and optional inheritance configuration. Validates that the target
-    /// CA (when supplied) is inside the caller's <see cref="SpaceFence"/> and
-    /// populates <c>CertProfileEntity.SpaceId</c> from it (null for an instance CA). An
-    /// inheritance parent outside the fence is not found. <c>CtLogIds</c> that are not a JSON array
-    /// of existing CT log ids are refused with 400 (<see cref="CtLogIdsErrorAsync"/>). A key usage
-    /// or extended key usage the OID catalog does not hold is refused with 400
-    /// (<c>MCA-PRF-002</c>, naming it), whether the field is a JSON array or a comma-separated list.
-    /// An end-entity profile whose key usages leave every key it allows nothing it can perform is
-    /// refused with 400 (<c>MCA-CFG-024</c>), and a default validity outside the profile's limits,
-    /// or on a CA profile or a profile the application finds by name, with 400 (<c>MCA-PRF-003</c>).
-    /// Needs <c>ca.manage</c> on the CA, or at system scope for a profile that names none.
+    /// Creates a certificate profile: key usages, validity limits, allowed keys and signatures,
+    /// Certificate Transparency, expiry warnings and inheritance.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Needs <c>ca.manage</c> on the CA named by <c>certificateAuthorityId</c>, or at system scope
+    /// for a profile that names none, which is instance-wide; and a step-up token for
+    /// <c>create-cert-profile</c> in the <c>X-MFA-Token</c> header. A profile bound to a CA belongs
+    /// to that CA's space (to the instance for an instance CA). 403 for a CA that does not exist or
+    /// that the caller holds no <c>ca.manage</c> on.
+    /// </para>
+    /// <para>
+    /// The body takes <c>name</c>, <c>description</c>, <c>isCaProfile</c>, <c>keyUsages</c> and
+    /// <c>extendedKeyUsages</c> (a JSON array or a comma-separated list of names or OIDs from the
+    /// OID catalog; <c>anyExtendedKeyUsage</c> is refused), <c>validityPeriodMin</c>,
+    /// <c>validityPeriodMax</c> and <c>validityPeriodDefault</c> (ISO 8601 durations such as
+    /// <c>P90D</c>; with no default a certificate gets the maximum), <c>allowedKeyAlgorithms</c>,
+    /// <c>allowedKeySizes</c> and <c>allowedSignatureAlgorithms</c> (JSON arrays as text),
+    /// <c>allowWildcard</c>, <c>ctEnabled</c> and <c>ctLogIds</c> (a JSON array of CT log ids),
+    /// the expiry warning settings (<c>expiryWarningPercent</c>, <c>expiryWarningMaxWindow</c>,
+    /// <c>expiryAlertPercent</c>, <c>expiryAlertMaxWindow</c>, <c>expiryNeverWarn</c>,
+    /// <c>expiryWarningOverridesParent</c>), <c>certificateAuthorityId</c>, <c>inheritsFromId</c>
+    /// and <c>inheritanceEnabled</c>. A CA profile always carries the key usages a CA needs.
+    /// </para>
+    /// <para>
+    /// 400 for <c>ctLogIds</c> that is not a JSON array of existing CT log ids. 400 with
+    /// <c>MCA-PRF-001</c> for invalid expiry warning settings; with <c>MCA-PRF-002</c> for a key
+    /// usage or extended key usage the OID catalog does not hold, named in the message; with
+    /// <c>MCA-CFG-024</c> for an end-entity profile whose key usages leave every key it allows
+    /// nothing it can perform; with <c>MCA-PRF-003</c> for a default validity that is not a positive
+    /// duration, lies outside the limits, or is set on a CA profile or on a profile the application
+    /// finds by name; with <c>MCA-POL-006</c> when the profile's scope is in PQC Only mode and it
+    /// allows a classical key or signature algorithm, or lists no key algorithm and inherits
+    /// nothing. An inheritance parent that does not exist or that the caller cannot manage is 404;
+    /// one of another space, or bound to another CA, is 400.
+    /// </para>
+    /// <para>
+    /// Answers 201 with the profile. The creation is written to the audit log. Refused with 503
+    /// unless the instance is in full mode.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
     [Authorize]
@@ -150,23 +178,44 @@ public class AdminCertProfileController(
     }
 
     /// <summary>
-    /// Updates an existing certificate profile by ID with new constraint values
-    /// and optional inheritance configuration. An inheritance parent outside the caller's
-    /// <see cref="SpaceFence"/> is not found. Moving the profile to another CA, or unbinding it,
-    /// needs ca.manage on the new CA (or across the profile's scope) and a CA of the profile's
-    /// own scope (<see cref="CaBindingAccess"/>). <c>CtLogIds</c> that are not a JSON array of
-    /// existing CT log ids are refused with 400 (<see cref="CtLogIdsErrorAsync"/>). An instance-wide
-    /// profile needs ca.manage at system scope (403, <see cref="InstanceWideRefusalAsync"/>).
-    /// Invalid expiry warning settings are refused (400, <c>MCA-PRF-001</c>), and so is a key
-    /// usage or extended key usage the update adds that the OID catalog does not hold (400,
-    /// <c>MCA-PRF-002</c>), and so is one that leaves every key the profile allows no key usage it
-    /// can perform (400, <c>MCA-CFG-024</c>), and a default validity the limits the update leaves do
-    /// not hold (400, <c>MCA-PRF-003</c>). When the expiry
-    /// warning settings or the inheritance change, the live certificates of the profile and of the
-    /// profiles inheriting from it get their warning instants re-computed; the audit entry records
-    /// how many (<c>ExpiryWarningsRecomputed</c>).
-    /// Requires step-up MFA verification via the X-MFA-Token header.
+    /// Updates a certificate profile.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The body is the one the create call takes, and every field is replaced; a body without
+    /// <c>validityPeriodDefault</c> keeps the stored default, and an explicit null clears it. Needs
+    /// <c>ca.manage</c> on the profile's CA, and a step-up token for <c>update-cert-profile</c>,
+    /// issued for this profile, in the <c>X-MFA-Token</c> header (403 with <c>requiresStepUp</c>
+    /// without one). A profile bound to no CA is instance-wide and is changed only by a holder of
+    /// <c>ca.manage</c> at system scope, as creating one needs (403 otherwise). 404 for a profile that does not exist or is outside the spaces where the caller
+    /// holds <c>ca.manage</c>.
+    /// </para>
+    /// <para>
+    /// A new <c>certificateAuthorityId</c> must be a CA of the profile's own space on which the
+    /// caller holds <c>ca.manage</c>: 404 for a CA that does not exist or that the caller cannot
+    /// manage, 403 without <c>ca.manage</c> on it, 400 for a CA of another space. Removing the CA
+    /// needs <c>ca.manage</c> across the profile's space, or at system scope for a profile with
+    /// none (403).
+    /// </para>
+    /// <para>
+    /// The checks of the create call apply, with the same status codes and error codes, to what
+    /// the update leaves: <c>ctLogIds</c>, expiry warning settings (<c>MCA-PRF-001</c>), key
+    /// usages the update adds that the OID catalog does not hold (<c>MCA-PRF-002</c>), key usages
+    /// no allowed key can perform (<c>MCA-CFG-024</c>), the default validity (<c>MCA-PRF-003</c>),
+    /// PQC Only mode (<c>MCA-POL-006</c>, for a classical algorithm the update adds or a profile
+    /// with classical entries moved to such a scope) and a changed inheritance parent. 409 with
+    /// <c>MCA-RES-007</c> for a change that would leave something unable to be issued: renaming a
+    /// profile the application finds by name, changing its kind or binding it to one CA; or making a
+    /// profile a CA issues its timestamp, OCSP responder or CMP signer certificate from lose the
+    /// usage that certificate needs, or binding it to another CA.
+    /// </para>
+    /// <para>
+    /// Answers 204. When the expiry warning settings or the inheritance change, the expiry warning
+    /// times of the live certificates of the profile and of the profiles inheriting from it are
+    /// computed again in the same save; the audit log entry records how many. The change raises a
+    /// security alert. Refused with 503 unless the instance is in full mode.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id}")]
     [Authorize(Policy = "CaAdmin")]
@@ -176,7 +225,7 @@ public class AdminCertProfileController(
         if (currentUser.User == null)
             return Unauthorized();
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.UpdateCertProfile, id.ToString()))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         var current = await db.CertProfiles.AsNoTracking()
             .Where(p => p.Id == id)
@@ -203,13 +252,27 @@ public class AdminCertProfileController(
     }
 
     /// <summary>
-    /// Deletes a certificate profile by its GUID. A profile outside the caller's ca.manage
-    /// <see cref="SpaceFence"/> is not found (404), as on update, and an instance-wide one needs
-    /// ca.manage at system scope (403, <see cref="InstanceWideRefusalAsync"/>). A profile
-    /// anything still uses, or one with history, is refused (409, <c>MCA-RES-007</c>) naming the
-    /// users the caller may see and counting the others (<see cref="ProfileUsage"/>).
-    /// Requires step-up MFA verification via the X-MFA-Token header.
+    /// Deletes a certificate profile that nothing uses and that has no history.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Needs <c>ca.manage</c> on the profile's CA, and a step-up token for
+    /// <c>delete-cert-profile</c>, issued for this profile, in the <c>X-MFA-Token</c> header (403
+    /// with <c>requiresStepUp</c> without one). A profile bound to no CA is instance-wide and is
+    /// deleted only by a holder of <c>ca.manage</c> at system scope (403 otherwise). 404 for a profile that does not exist or is outside the
+    /// spaces where the caller holds <c>ca.manage</c>.
+    /// </para>
+    /// <para>
+    /// 409 with <c>MCA-RES-007</c> for a profile the application finds by name, while anything uses
+    /// the profile (the users the usage read lists: a CA's own timestamp, OCSP responder or CMP
+    /// signer certificate, a CA's protocols, protocol defaults for new CAs, certificate templates,
+    /// request profiles, signing profiles that allow it, profiles inheriting from it, usable
+    /// enrollment credentials, open requests), or when past requests or issued certificates name
+    /// it, which keeps those records true. The message names up to five users the caller may see
+    /// and counts the rest. Answers 204. The deletion is written to the audit log and raises a
+    /// security alert. Refused with 503 unless the instance is in full mode.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{id}")]
     [Authorize(Policy = "CaAdmin")]
@@ -219,7 +282,7 @@ public class AdminCertProfileController(
         if (currentUser.User == null)
             return Unauthorized();
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.DeleteCertProfile, id.ToString()))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         var current = await db.CertProfiles.AsNoTracking()
             .Where(p => p.Id == id)
@@ -239,7 +302,7 @@ public class AdminCertProfileController(
 
     /// <summary>
     /// Retrieves a single certificate profile by GUID, including resolved EKU names
-    /// and inheritance fields. A profile outside the caller's <see cref="SpaceFence"/> is not found:
+    /// and inheritance fields. A profile outside the caller's space fence is not found:
     /// the policy admits an unbound profile for anyone holding the capability on any CA.
     /// </summary>
     [HttpGet("{id}")]
@@ -253,10 +316,28 @@ public class AdminCertProfileController(
     }
 
     /// <summary>
-    /// What uses the certificate profile (<see cref="ProfileUsage"/>): its "Used by" list, and why
-    /// it cannot be deleted, if it cannot. Users in spaces outside the caller's
-    /// <see cref="SpaceFence"/> are counted, not named. A profile outside the fence is not found.
+    /// Returns what uses a certificate profile, and why it cannot be deleted when it cannot.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The console's "Used by" list. The answer has <c>users</c>, each with <c>kind</c>
+    /// (<c>CaCertificate</c> for a CA's own timestamp, OCSP responder or CMP signer certificate,
+    /// <c>Protocol</c>, <c>ProtocolDefault</c> for a protocol default for new CAs,
+    /// <c>Template</c>, <c>RequestProfile</c>, <c>SigningProfile</c>, <c>ChildCertProfile</c> for
+    /// a profile inheriting from it), <c>id</c>, <c>name</c>, <c>detail</c> and <c>off</c> (a
+    /// protocol switched off, which still keeps the profile from deletion); <c>hiddenUsers</c>, the
+    /// users in spaces where the caller does not hold <c>cert.view</c>, counted and not named; the
+    /// counts <c>openRequests</c>, <c>enrollmentTokens</c> (usable enrollment credentials),
+    /// <c>pastRequests</c> and <c>issuedCertificates</c>; <c>systemPurpose</c>, what the
+    /// application finds the profile by name for, or null; and <c>deleteBlockedReason</c>, the
+    /// sentence a delete would be refused with, or null when it can be deleted. OCSP configurations
+    /// issue nothing under a profile and are never users.
+    /// </para>
+    /// <para>
+    /// 404 for a profile that does not exist or is outside the spaces where the caller holds
+    /// <c>cert.view</c>.
+    /// </para>
+    /// </remarks>
     /// <param name="id">The certificate profile.</param>
     [HttpGet("{id}/usage")]
     [Authorize(Policy = "CaAuditor")]
@@ -272,7 +353,7 @@ public class AdminCertProfileController(
     /// <summary>
     /// Returns the effective (merged) certificate profile after resolving inheritance
     /// from parent profiles. Useful for previewing the actual constraints that will apply. A
-    /// profile outside the caller's <see cref="SpaceFence"/> is not found.
+    /// profile outside the caller's space fence is not found.
     /// </summary>
     /// <param name="id">The GUID of the certificate profile to resolve.</param>
     [HttpGet("{id}/resolved")]

@@ -140,6 +140,8 @@ export interface RestorePreview {
     createdUtc: string;
     encrypted: boolean;
     manifest?: unknown;
+    /** Why there is no manifest to show: an encrypted archive's is read only when the restore decrypts it. */
+    manifestNote?: string | null;
 }
 
 /**

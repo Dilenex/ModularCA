@@ -90,10 +90,6 @@ public class LoginRateLimitMiddleware
         ["/api/v1/setup/database/test"] = (5, 5),
         ["/api/v1/setup/database/save"] = (3, 10),
         ["/api/v1/setup/initialize"] = (3, 10),
-        // Hardening: cap brute-force of the one-time setup token. Same budget as the
-        // other auth-style endpoints so a rotating client cannot spray guesses at the
-        // 256-bit token without tripping the per-IP 429.
-        ["/api/v1/setup/validate-token"] = (10, 5),
         // Anonymous, and each report is written to the log with up to 8 KB of the sender's text.
         // A page that breaks the policy reports a handful of times; the budget leaves room for
         // many browsers behind one address and stops a sender from filling the log.
@@ -107,12 +103,14 @@ public class LoginRateLimitMiddleware
     /// <summary>
     /// Rate-limited GET paths. The mTLS redirect sign-ins are browser navigations, so they arrive
     /// as GET and would pass the POST table untouched; each one checks a client certificate and
-    /// can mint a session.
+    /// can mint a session. The setup token check is a GET too.
     /// </summary>
     private static readonly Dictionary<string, (int maxAttempts, int windowMinutes)> RateLimitedGetPaths = new()
     {
         ["/api/v1/auth/mtls/login-redirect"] = (10, 5),
         ["/api/v1/auth/mtls/verify-redirect"] = (25, 5),
+        // Caps guessing of the one-time setup token: 10 per address in 5 minutes, as its action says.
+        ["/api/v1/setup/validate-token"] = (10, 5),
     };
 
     /// <summary>

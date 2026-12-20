@@ -112,7 +112,7 @@ public sealed class CompositeProtocolEnrollmentTests(ITestOutputHelper output)
 
         Assert.Equal(ErrorCodes.CsrSignatureInvalid, refusal.Code);
         Assert.True(AcmeOrderService.RefusesTheCsr(refusal));
-        Assert.Equal(nameof(AcmeOrderStatus.Invalid), lane.W.Db.AcmeOrders.Single(o => o.Id == order.Id).Status);
+        Assert.Equal(nameof(AcmeOrderStatus.Ready), lane.W.Db.AcmeOrders.Single(o => o.Id == order.Id).Status);
         Assert.Equal(certificatesBefore, lane.W.Db.Certificates.Count());
         Assert.Null(await service.DownloadCertificateAsync(order.Id));
     }
@@ -256,7 +256,7 @@ public sealed class CompositeProtocolEnrollmentTests(ITestOutputHelper output)
         foreach (var index in changedAt)
         {
             using var changed = System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadCertificate(CompositeLane.WithBitFlipped(der, index));
-            var notThisCas = await Assert.ThrowsAsync<InvalidOperationException>(
+            var notThisCas = await Assert.ThrowsAnyAsync<InvalidOperationException>(
                 () => est.SimpleReenrollAsync(Base64(csr), lane.Ca.Label, "10.0.0.5", changed, isAuthenticated: false, callerUsername: null));
             Assert.Equal("Client certificate does not chain to the CA being enrolled against.", notThisCas.Message);
         }

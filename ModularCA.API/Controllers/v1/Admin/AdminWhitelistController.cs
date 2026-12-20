@@ -57,7 +57,7 @@ public class AdminWhitelistController(
     private readonly SystemConfig _config = config;
 
     /// <summary>
-    /// Lists the whitelist rows inside the caller's <see cref="SpaceFence"/>, ordered for admin
+    /// Lists the whitelist rows inside the caller's space fence, ordered for admin
     /// UI display: a CA's rules follow its CA's scope, and the global rules (no CA) are instance
     /// configuration, which needs instance scope. No step-up MFA is required for read
     /// operations — callers still need the <c>CaOperator</c> policy to reach the endpoint.
@@ -78,7 +78,7 @@ public class AdminWhitelistController(
 
     /// <summary>
     /// Whether a rule of CA <paramref name="caId"/> (null for a global rule, read as the
-    /// instance) is inside the caller's cert.revoke <see cref="SpaceFence"/>. A rule whose CA is gone is not.
+    /// instance) is inside the caller's cert.revoke space fence. A rule whose CA is gone is not.
     /// </summary>
     private async Task<bool> InFenceAsync(Guid? caId, CancellationToken ct)
     {
@@ -94,7 +94,7 @@ public class AdminWhitelistController(
 
     /// <summary>
     /// Fetches a single whitelist rule by its primary key. Returns 404 if no row
-    /// with the supplied identifier exists inside the caller's <see cref="SpaceFence"/>.
+    /// with the supplied identifier exists inside the caller's space fence.
     /// </summary>
     /// <param name="id">The whitelist rule identifier.</param>
     /// <param name="ct">Cancellation token propagated from the HTTP request.</param>
@@ -110,14 +110,26 @@ public class AdminWhitelistController(
     }
 
     /// <summary>
-    /// The caller's own address as the enforcement middleware sees it
-    /// (<see cref="IpWhitelistMiddleware.ClientAddress"/>, after the trusted-proxy step), whether
-    /// the master switch is on, and how the live rules treat that address on the admin console
-    /// and sign-in. Read-only; same authorization as the list. A deciding rule outside the
-    /// caller's <see cref="SpaceFence"/> is not named.
+    /// Returns the caller's own address as IP access lists see it, and how the live rules treat
+    /// it on the console and at sign-in.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>address</c> is the address enforcement uses, after forwarded headers from a trusted
+    /// proxy are applied. <c>enforcing</c> says whether the master switch is on, and
+    /// <c>snapshotLoaded</c> whether the rules are loaded. <c>surfaces</c> holds one entry for
+    /// each path probed (the console <c>/admin/</c>, the admin API, sign-in and token refresh),
+    /// with its <c>surface</c> (<c>admin</c> or <c>auth</c>), <c>path</c>, <c>decision</c>,
+    /// whether an exempt path covers it, whether the caller is <c>denied</c> there now, and
+    /// <c>ruleName</c>, the deciding rule, null when that rule belongs to a space outside the
+    /// caller's reach.
+    /// </para>
+    /// <para>
+    /// Changes nothing and is not audited. Needs the same access as the rule list.
+    /// </para>
+    /// </remarks>
     /// <param name="ct">Cancellation token propagated from the HTTP request.</param>
-    /// <returns>200 OK with a <see cref="WhitelistCallerResponse"/>.</returns>
+    /// <returns>The caller's address and how it is treated.</returns>
     [HttpGet("caller")]
     [Authorize(Policy = "CaOperator")]
     public async Task<IActionResult> Caller(CancellationToken ct)
@@ -150,16 +162,27 @@ public class AdminWhitelistController(
     }
 
     /// <summary>
-    /// Tests an address against a path with the real matcher and the live rules: whether it is
-    /// let in, the rule that decides (or none, which lets it in) and every step probed. Also says
-    /// whether the master switch is on and whether an exempt path covers the path, either of which
-    /// lets every address in. Read-only and not audited, like the list it shares authorization
-    /// with. Steps decided by a rule outside the caller's <see cref="SpaceFence"/> are not named.
+    /// Tests an address against a path with the live IP access list rules.
     /// </summary>
-    /// <param name="address">An IPv4 or IPv6 address, parsed by <see cref="WhitelistLockout.TryParseAddress"/>.</param>
+    /// <remarks>
+    /// <para>
+    /// Answers whether the address is let in (<c>allowed</c>), the matcher's <c>decision</c>, the
+    /// deciding <c>rule</c> (none lets it in) and every step probed (<c>steps</c>). It also says whether the master switch is on (<c>enforcing</c>) and
+    /// whether an exempt path covers the path (<c>exempt</c>): either lets every address in. A
+    /// rule belonging to a space outside the caller's reach is not named; <c>ruleHidden</c> says
+    /// when the deciding rule is one.
+    /// </para>
+    /// <para>
+    /// 400 for an address that is not one IPv4 address with four decimal parts or one IPv6
+    /// address (no prefix length, scope id or spaces), and for a path that does not start with
+    /// <c>/</c>, holds spaces, a query string or a fragment, or is longer than 2048 characters.
+    /// Changes nothing and is not audited. Needs the same access as the rule list.
+    /// </para>
+    /// </remarks>
+    /// <param name="address">The IPv4 or IPv6 address to test, such as <c>192.0.2.10</c>.</param>
     /// <param name="path">A request path starting with <c>/</c>, without a query string.</param>
     /// <param name="ct">Cancellation token propagated from the HTTP request.</param>
-    /// <returns>200 OK with a <see cref="WhitelistEvaluationResponse"/>, or 400 for a bad address or path.</returns>
+    /// <returns>The decision and how it was reached.</returns>
     [HttpGet("evaluate")]
     [Authorize(Policy = "CaOperator")]
     public async Task<IActionResult> EvaluateAddress([FromQuery] string? address, [FromQuery] string? path, CancellationToken ct)
@@ -212,7 +235,7 @@ public class AdminWhitelistController(
     /// Previews a change for self-lock-out without making it: whether the proposed rules, master
     /// switch or exempt paths would refuse the caller's own address on the admin console or
     /// sign-in where it is let in today. The console calls this while a change is edited, to warn,
-    /// and before saving, to ask for the acknowledgement the write endpoints require. Changes
+    /// and before saving, to ask for the acknowledgment the write endpoints require. Changes
     /// nothing and needs no step-up.
     /// </summary>
     /// <param name="request">The proposed change.</param>
@@ -263,8 +286,8 @@ public class AdminWhitelistController(
 
     /// <summary>
     /// The 409 for a change that would lock the caller out, or null when it would not or the
-    /// request carries the acknowledgement. Checked before step-up, so the token is not spent on
-    /// a refusal the console then repeats with the acknowledgement.
+    /// request carries the acknowledgment. Checked before step-up, so the token is not spent on
+    /// a refusal the console then repeats with the acknowledgment.
     /// </summary>
     private async Task<IActionResult?> RefuseLockoutAsync(WhitelistChange change, bool acknowledged, CancellationToken ct)
     {
@@ -331,14 +354,9 @@ public class AdminWhitelistController(
     /// Creates a new whitelist rule. Requires a step-up MFA token for the
     /// <c>create-whitelist</c> operation. The request is validated for scope-shape
     /// consistency (e.g. <c>Protocol</c> scope requires both <c>CertificateAuthorityId</c>
-    /// and <c>Protocol</c>) and every CIDR must parse cleanly via
-    /// <see cref="CidrMatcher.ParseNetworks(IEnumerable{string})"/>. Conflicts with
-    /// the unique <c>(Scope, CertificateAuthorityId, Protocol)</c> index are
-    /// surfaced as 409 with a fixed, sanitised error body — Audit Item #24: the
-    /// underlying <see cref="DbUpdateException"/> inner message is logged via
-    /// <see cref="ILogger"/> for operator diagnostics but never returned to the
-    /// caller, since EF/MySQL inner messages can leak FK / constraint / index names
-    /// and occasionally connection metadata into admin browser history.
+    /// and <c>Protocol</c>) and every CIDR must parse. A rule for a scope, CA and protocol
+    /// that already has one is answered 409 with a fixed message; the database's own error
+    /// is logged, never returned.
     /// </summary>
     /// <param name="request">The create request body.</param>
     /// <param name="mfaToken">Step-up MFA token from the <c>X-MFA-Token</c> header.</param>
@@ -377,7 +395,7 @@ public class AdminWhitelistController(
         }
 
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.CreateWhitelist, null))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         if (inputError != null)
             return BadRequest(new { error = inputError });
@@ -468,7 +486,7 @@ public class AdminWhitelistController(
         }
 
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.UpdateWhitelist, id.ToString()))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         if (request == null)
             return BadRequest(new { error = "Request body is required." });
@@ -550,7 +568,7 @@ public class AdminWhitelistController(
             return refusal;
 
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.DeleteWhitelist, id.ToString()))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         // Peek at the row first so we can distinguish "system default" from "not found"
         // after the service refuses to delete. GetByIdAsync reads directly from the DB.
@@ -613,7 +631,7 @@ public class AdminWhitelistController(
 
         // One token covers the batch — validated for the operation with a null target.
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.DeleteWhitelist, null))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         if (request?.Ids == null || request.Ids.Count == 0)
             return BadRequest(new { error = "At least one id is required." });
@@ -671,7 +689,7 @@ public class AdminWhitelistController(
 
         // One token covers the batch — validated for the operation with a null target.
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.UpdateWhitelist, null))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         if (request?.Ids == null || request.Ids.Count == 0)
             return BadRequest(new { error = "At least one id is required." });

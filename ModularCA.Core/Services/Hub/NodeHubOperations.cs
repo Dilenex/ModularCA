@@ -145,6 +145,12 @@ public sealed class NodeHubOperations(
     /// </summary>
     public Func<CancellationToken, Task<InstanceIdReading>>? InstanceId { get; init; }
 
+    /// <summary>
+    /// Takes the node's settings gate (<c>SettingsPersistence.HoldAsync</c>), held from a change
+    /// to the running configuration until it is saved or put back; null in a test with no gate.
+    /// </summary>
+    public Func<CancellationToken, Task<IAsyncDisposable>>? HoldSettings { get; init; }
+
     private volatile string? _storedInstanceId;
 
     /// <inheritdoc/>
@@ -348,6 +354,7 @@ public sealed class NodeHubOperations(
         if (newTokenSha256.Length != 32)
             throw new ArgumentException("A SHA-256 is 32 bytes.", nameof(newTokenSha256));
 
+        await using var hold = HoldSettings == null ? null : await HoldSettings(cancellationToken);
         var previous = config.Hub.AffiliationTokenSha256;
         var hadOne = !string.IsNullOrWhiteSpace(previous);
         await using var scope = scopes.CreateAsyncScope();
@@ -361,6 +368,10 @@ public sealed class NodeHubOperations(
         {
             await saveSettings(scope.ServiceProvider.GetRequiredService<ISettingsStore>(), new SettingsActor(null, Actor),
                 hadOne ? "The hub replaced its affiliation token" : "The hub gave its first affiliation token", cancellationToken);
+        }
+        catch (SettingsSaveUnfinishedException)
+        {
+            // The token was kept, and only config.yaml or reading the store back failed: it is in force.
         }
         catch
         {

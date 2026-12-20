@@ -648,6 +648,12 @@ const RestoreSection: React.FC<{ backups: BackupEntry[]; choice: RestoreChoice |
                                         <dd>{line.label === 'Taken' ? formatDate(line.value) : line.value}</dd>
                                     </React.Fragment>
                                 ))}
+                                {summary.length === 0 && preview.manifestNote && (
+                                    <>
+                                        <dt className="text-ink-muted">Contents</dt>
+                                        <dd>{preview.manifestNote}</dd>
+                                    </>
+                                )}
                             </dl>
                             <p className="text-crit text-xs">
                                 This will overwrite the application database, keystores, and configuration

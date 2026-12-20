@@ -67,24 +67,48 @@ public class AdminProtocolDefaultsController(
     }
 
     /// <summary>
-    /// Sets one protocol's default for a scope: the instance when the body names no space. The
-    /// certificate profile must be a leaf profile bound to no CA, not one the application keeps
-    /// for its own certificates, and instance-wide or of the space itself (400 otherwise; an
-    /// infrastructure profile, <see cref="InfrastructureCertProfiles.WhyInfrastructureAsync"/>,
-    /// with code <c>MCA-CFG-025</c>); null leaves the profile to the built-in rule. <c>enabled</c>
-    /// left out keeps the switch as it stands: the scope's own row's value, or, for a scope with no
-    /// row yet, the value it inherits (<see cref="Get"/>'s <c>enabled</c>); an explicit
-    /// <c>false</c> turns it off. <c>requestProfileId</c> must name an unbound request profile
-    /// (400, <c>MCA-CFG-039</c>, worded alike for one that does not exist and one bound to a CA);
-    /// left out or null keeps it as <c>enabled</c> is kept, and the all-zero id sets none. It is
-    /// ignored for OCSP. For ACME, EST, SCEP and CMP, a new row, or one whose certificate or
-    /// request profile changes, that names both must pair them as the request profile allows (400,
-    /// <c>MCA-CFG-022</c>, naming the allowed profiles a new CA of the scope could use), and its
-    /// request profile must still exist (400, <c>MCA-CFG-039</c>); a row saved with its stored pair unchanged still saves, and a null
-    /// certificate profile follows the request profile (<see cref="ProtocolDefaults.ResolveAsync"/>). Requires a step-up token for <c>update-protocol-config</c> whose
-    /// target is the space id, or <c>instance</c>. Answers with the scope's defaults as
-    /// <see cref="Get"/> does.
+    /// Sets what one protocol starts with on CAs created from now on, for the instance or for one
+    /// space.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The body's <c>spaceId</c> names the space; left out, null or the all-zero id, the default is
+    /// the instance's. The protocol is one of ACME, EST, SCEP, CMP, MSAE and OCSP, in any case
+    /// (400 for another). CAs that exist are not changed. The answer is the scope's defaults, as
+    /// <c>GET /api/v1/admin/protocol-defaults</c> gives them. The change is written to the audit
+    /// log (<c>ProtocolConfigUpdated</c>).
+    /// </para>
+    /// <para>
+    /// <c>enabled</c> left out keeps the switch as it stands: the scope's own value, or, for a
+    /// scope with none yet, the one it inherits; an explicit <c>false</c> turns it off.
+    /// <c>certProfileId</c> must be a leaf profile bound to no CA, not one the system keeps for
+    /// its own certificates, and instance-wide or of the space itself (400 otherwise, with
+    /// <c>MCA-CFG-025</c> for a profile the system keeps for its own certificates; a profile of
+    /// another space is answered as not found). Null leaves the choice to the request profile's
+    /// designated profile, else the built-in rule. <c>requestProfileId</c> must name a request
+    /// profile bound to no CA (400, <c>MCA-CFG-039</c>, worded alike for one that does not exist
+    /// and one bound to a CA); left out or null it is kept as <c>enabled</c> is, and the all-zero
+    /// id sets none. Both profiles are ignored for OCSP.
+    /// </para>
+    /// <para>
+    /// For ACME, EST, SCEP and CMP, a new default, or one whose certificate or request profile
+    /// changes, that names both must pair them as the request profile allows (400,
+    /// <c>MCA-CFG-022</c>, naming the allowed profiles a new CA of the scope could use); a default
+    /// saved with its stored pair unchanged still saves. An unknown member in the body is refused
+    /// with 400.
+    /// </para>
+    /// <para>
+    /// The instance's defaults need a system administrator; a space's, a system administrator or a
+    /// holder of <c>ca.manage</c> in that space (403 otherwise). 404 for a space that does not
+    /// exist, told only to a caller who would be allowed there. Needs a step-up token for
+    /// <c>update-protocol-config</c> issued for the space's id, or for <c>instance</c> (403 with
+    /// <c>requiresStepUp</c> without one). Refused unless the instance is in full mode.
+    /// </para>
+    /// </remarks>
+    /// <param name="protocol">The protocol: ACME, EST, SCEP, CMP, MSAE or OCSP.</param>
+    /// <param name="request">The scope and the values to set.</param>
+    /// <param name="mfaToken">The step-up token, sent as the <c>X-MFA-Token</c> header.</param>
+    /// <returns>The scope's defaults after the change.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{protocol}")]
     public async Task<IActionResult> Put(string protocol, [FromBody] ProtocolDefaultUpdateRequest request,
@@ -95,7 +119,7 @@ public class AdminProtocolDefaultsController(
         if (ProtocolDefaults.Canonical(protocol) is not { } name)
             return BadRequest(new { error = $"'{protocol}' is not a protocol with a per-CA configuration. Use one of: {string.Join(", ", ProtocolDefaults.Protocols)}." });
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(cache, HttpContext, mfaToken, StepUpOps.UpdateProtocolConfig, TargetOf(spaceId)))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         CertProfileEntity? profile = null;
         if (request.CertProfileId is Guid certProfileId && ProtocolDefaults.TakesProfile(name))
@@ -177,11 +201,28 @@ public class AdminProtocolDefaultsController(
     }
 
     /// <summary>
-    /// Removes a space's own default for one protocol, so the instance's applies again; with no
-    /// space, removes the instance's, so the built-in rule applies. Removing a row that is not
-    /// there changes nothing. Requires the same step-up token as <see cref="Put"/>. Answers with
-    /// the scope's defaults as <see cref="Get"/> does.
+    /// Removes a space's or the instance's own default for one protocol, so the one above it
+    /// applies again.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// With <c>spaceId</c>, the space's own default is removed and the instance's applies to its
+    /// new CAs; without it, the instance's is removed and the built-in rule applies (the protocol
+    /// switched on, under the built-in choice of certificate profile). Removing a default that is not
+    /// there changes nothing and is not audited; a removal is written to the audit log
+    /// (<c>ProtocolConfigUpdated</c>). CAs that exist are not changed. The answer is the scope's
+    /// defaults, as <c>GET /api/v1/admin/protocol-defaults</c> gives them.
+    /// </para>
+    /// <para>
+    /// 400 for a protocol other than ACME, EST, SCEP, CMP, MSAE and OCSP, and for a
+    /// <c>tenantId</c> query key. Who may call it, the 403 and 404 answers and the step-up token
+    /// are as for setting a default. Refused unless the instance is in full mode.
+    /// </para>
+    /// </remarks>
+    /// <param name="protocol">The protocol: ACME, EST, SCEP, CMP, MSAE or OCSP.</param>
+    /// <param name="spaceId">The space whose own default is removed; absent for the instance's.</param>
+    /// <param name="mfaToken">The step-up token for <c>update-protocol-config</c>, issued for the space's id or for <c>instance</c>, sent as the <c>X-MFA-Token</c> header.</param>
+    /// <returns>The scope's defaults after the change.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{protocol}")]
     [RefuseQueryKey("tenantId", "spaceId")]
@@ -193,7 +234,7 @@ public class AdminProtocolDefaultsController(
         if (ProtocolDefaults.Canonical(protocol) is not { } name)
             return BadRequest(new { error = $"'{protocol}' is not a protocol with a per-CA configuration. Use one of: {string.Join(", ", ProtocolDefaults.Protocols)}." });
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(cache, HttpContext, mfaToken, StepUpOps.UpdateProtocolConfig, TargetOf(spaceId)))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         var row = await db.ProtocolDefaults.FirstOrDefaultAsync(d => d.SpaceId == spaceId && d.Protocol == name);
         if (row != null)
@@ -257,9 +298,9 @@ public class AdminProtocolDefaultsController(
 }
 
 /// <summary>
-/// Request body for setting one protocol's default for new CAs. An unknown member, such as the
-/// name the space key had before 0.4.0, is refused with 400, never read as no space, which would
-/// write the instance's default.
+/// Request body for setting one protocol's default for new CAs. An unknown member, such as
+/// <c>tenantId</c>, is refused with 400 rather than read as no space, which would write the
+/// instance's default.
 /// </summary>
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
 public class ProtocolDefaultUpdateRequest

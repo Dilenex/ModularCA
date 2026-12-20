@@ -1,6 +1,8 @@
 # Packaging ModularCA for Ubuntu
 
-Target: **Ubuntu 24.04 (noble)**, distributed as a **bare `.deb`** — no apt repository, no PPA.
+Target: **Ubuntu 24.04 (noble)**, as a **bare `.deb`** — no apt repository, no PPA. No release
+publishes the `.deb`: a release carries the Linux tarball, the Windows zip, `SHA256SUMS` and
+`SHA256SUMS.sig`. Build the package from a release's tarball with `--from-tarball`.
 
 ```
 ./scripts/build-deb.sh                 # publish, then package
@@ -21,7 +23,7 @@ the configuration to deploy to a box you expect to debug on: a minified stack li
 `te.map is not a function` at `index-DbKwh5kT.js:14` costs most of a day to trace on a deployed
 host, and a filename with a line number costs minutes. The IL is identical, because
 `Directory.Build.props` sets `Optimize=true` for Staging — without it the SDK would fall through to
-its Debug-side defaults for any configuration it does not recognise by name, and the artifact would
+its Debug-side defaults for any configuration it does not recognize by name, and the artifact would
 quietly carry unoptimized code while looking like a release build.
 
 The two archives are named differently on purpose. Knowing which one is on a host is the entire
@@ -37,7 +39,7 @@ Requires [nfpm](https://nfpm.goreleaser.com/install/), a single static binary. N
 toolchain is needed, which is what lets this run from Windows git-bash as well as from Linux.
 
 ```
-sudo apt install ./dist/modularca_0.1.0~rc3-1_amd64.deb
+sudo apt install ./dist/modularca_<deb version>-1_amd64.deb    # for VERSION 0.4.7-dev.1.16: modularca_0.4.7~dev.1.16-1_amd64.deb
 ```
 
 ---
@@ -59,15 +61,15 @@ stages it under `share/ssh-krl/` and refuses a file with a carriage return; `ins
 
 Inside `/opt/modularca` the program files are root's: dpkg writes them `root:root`, and `postinst`
 gives back to root any directory of the package an older `postinst` had given to the service
-account. The service account owns only the runtime directories, `config/`, `keystores/`, `logs/`
-and `backups/` (`RUNTIME_DIRS` in `postinst` and `install.sh`). `postinst` creates one that is
+account. The service account owns only the runtime directories, `config/`, `keystores/`, `logs/`,
+`backups/` and `updates/` (`RUNTIME_DIRS` in `postinst` and `install.sh`). `postinst` creates one that is
 missing and hands over one dpkg left root-owned, and otherwise never changes them, so a split
 install's `modularca-signer` keeps `keystores/` and `keystore.yaml` across upgrades.
 
 That is a consequence of the application, not a packaging preference. Config, keystores, logs and
 backups all resolve from `AppContext.BaseDirectory` — **84 call sites**, with no override — and the
-systemd unit's `ProtectSystem=strict` plus `ReadWritePaths=` naming those four directories is
-built around that.
+systemd unit's `ProtectSystem=strict` plus `ReadWritePaths=` naming those five directories and
+the signer journal's home, `signer/journal`, is built around that.
 A genuine `/etc` + `/var/lib` + `/usr/lib` split needs the application to learn a base-path
 override first; it is not something the package can impose from outside.
 
@@ -84,7 +86,7 @@ Conffiles were rejected on purpose. `config.yaml` and `db.yaml` hold the databas
 JWT signing secret, and dpkg keeps hashes and backup copies of every conffile in its own
 bookkeeping under `/var/lib/dpkg`. Worse, the upgrade prompt — *keep the local version or take the
 maintainer's?* — offers, in one keystroke, to replace a working CA's identity with defaults. The
-seed-if-absent behaviour gives the useful half of conffiles with none of that.
+seed-if-absent behavior gives the useful half of conffiles with none of that.
 
 The consequence: the real config is not a package file at all. dpkg does not track it, diff it,
 prompt about it, or remove it.
@@ -242,10 +244,11 @@ installs on 22.04.
 
 ## Version ordering
 
-`VERSION` reads `0.1.0-rc3`. dpkg compares `0.1.0-rc3` as **greater** than `0.1.0`, so shipping it
-unchanged would make the eventual release look like a downgrade and apt would decline to install
-over the candidate. `build-deb.sh` rewrites it to `0.1.0~rc3`; a tilde sorts before everything,
-including the empty string, which is exactly what a pre-release means.
+A pre-release `VERSION` such as `0.4.7-dev.1.16` would compare as **greater** than `0.4.7` in
+dpkg, so shipping it unchanged would make the eventual release look like a downgrade and apt would
+decline to install over the candidate. `build-deb.sh` rewrites the first hyphen to a tilde,
+`0.4.7~dev.1.16`; a tilde sorts before everything, including the empty string, which is exactly
+what a pre-release means. The output is `dist/modularca_<deb version>-1_amd64.deb`.
 
 ## The tarball is still the other path
 

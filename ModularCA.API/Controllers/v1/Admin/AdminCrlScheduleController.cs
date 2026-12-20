@@ -20,7 +20,7 @@ namespace ModularCA.API.Controllers.v1.Admin
     /// Admin endpoints for managing CRL generation schedules and configurations.
     /// Mutations require step-up MFA via <c>X-MFA-Token</c> and enforce the standard
     /// space fence: the schedule's owning CA must be inside the caller's
-    /// <see cref="SpaceFence"/>. Audit events are emitted on both success and failure
+    /// space fence. Audit events are emitted on both success and failure
     /// paths so cross-space probes are recorded.
     /// </summary>
     [ApiController]
@@ -44,7 +44,7 @@ namespace ModularCA.API.Controllers.v1.Admin
 
         /// <summary>
         /// Resolves a CRL schedule's owning CA + space from its <paramref name="taskId"/>
-        /// and verifies the caller's <see cref="SpaceFence"/> for <paramref name="capability"/>
+        /// and verifies the caller's space fence for <paramref name="capability"/>
         /// admits that space. Returns the (CaId, SpaceId) tuple on success, or null when the
         /// schedule is missing, the CA is unresolvable or deleted, or the request is outside the fence.
         /// </summary>
@@ -74,7 +74,7 @@ namespace ModularCA.API.Controllers.v1.Admin
 
         /// <summary>
         /// Lists every CRL scheduled job whose owning CA is inside the caller's
-        /// <see cref="SpaceFence"/> (a space they belong to, or the instance when they have
+        /// space fence (a space they belong to, or the instance when they have
         /// instance scope; everything when instance-wide).
         /// </summary>
         [HttpGet]
@@ -104,14 +104,31 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// The current full CRL of every X.509 CA the caller may see, one row per CA (and one per
-        /// earlier key still publishing after a re-key): its number, entry count, thisUpdate and
-        /// nextUpdate as stored, the full schedule that signs it and its last run, the current delta
-        /// CRL's number and nextUpdate, and the distribution point address. Nothing is signed by
-        /// this read. Fenced like <see cref="GetAll"/>. The last run's error text, a server
-        /// message, is given only for the CAs the caller holds <c>ca.manage</c> on; on the others
-        /// the result alone says the run failed.
+        /// Lists the current full CRL of every X.509 CA the caller may see, with the schedule that
+        /// signs it.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// One row per CA, and one more for each earlier key that still publishes a CRL after a
+        /// re-key, for the CAs in the spaces where the caller holds <c>cert.view</c> (every CA for a
+        /// caller with it instance-wide). Nothing is signed by this read.
+        /// </para>
+        /// <para>
+        /// Each row gives the CA (<c>caId</c>, <c>caName</c>, <c>caEnabled</c>), the CA certificate
+        /// the CRL is kept under (<c>caCertificateId</c>, <c>caCertificateSerial</c>,
+        /// <c>caCertificateNotAfter</c>) and <c>keyGeneration</c> (null for the active key); the
+        /// full schedule (<c>scheduleId</c>, <c>scheduleName</c>, <c>scheduleEnabled</c>,
+        /// <c>updateInterval</c>, <c>nextRunUtc</c>), <c>fullScheduleCount</c> and <c>hasDelta</c>;
+        /// the current full CRL (<c>crlNumber</c>, <c>entryCount</c>, <c>thisUpdate</c>,
+        /// <c>nextUpdate</c>, null when none was published) and delta CRL (<c>deltaCrlNumber</c>,
+        /// <c>deltaNextUpdate</c>); the schedule's last run (<c>lastRunUtc</c>,
+        /// <c>lastRunResult</c>: <c>success</c>, <c>failed</c>, <c>cancelled</c> or
+        /// <c>skipped</c>); and <c>distributionPointUrl</c>, the CRL address the CA writes into its
+        /// certificates (null without a public base URL). The last run's error text
+        /// (<c>lastRunError</c>) is given only for the CAs the caller holds <c>ca.manage</c> on; for
+        /// the others the result alone says the run failed.
+        /// </para>
+        /// </remarks>
         [HttpGet("current")]
         [Authorize(Policy = "CaAuditor")]
         public async Task<IActionResult> GetCurrent()
@@ -140,12 +157,32 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// Creates a new CRL scheduled job. Requires <c>CaAdmin</c> (<c>ca.manage</c>) + step-up MFA
-        /// (<see cref="StepUpOps.CreateCrlSchedule"/>) and verifies the caller can
-        /// access the target CA's space. A second full schedule for the CA certificate, or a
-        /// second delta one, is refused with 409 (<see cref="ErrorCodes.CrlScheduleDuplicate"/>).
-        /// Audit fires on success and on the refusal paths.
+        /// Creates a CRL schedule for a CA certificate.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The body gives <c>name</c>, <c>description</c>, <c>caCertificateId</c>,
+        /// <c>updateInterval</c> (a cron expression such as <c>0 */6 * * *</c>, required),
+        /// <c>overlapPeriod</c> (how long a CRL stays valid after the next one is due, from 0 to
+        /// 30 days; at least 10 minutes are applied), <c>isDelta</c> for a delta CRL schedule, and
+        /// <c>deltaInterval</c>. A CA certificate has at most one full and one delta schedule: a
+        /// second of either kind is refused with 409 <c>MCA-RES-018</c>; change the existing one
+        /// instead. 400 for an interval that is not a valid cron expression or an overlap out of
+        /// range.
+        /// </para>
+        /// <para>
+        /// Needs <c>ca.manage</c> on the CA and a step-up token for <c>create-crl-schedule</c> in
+        /// the <c>X-MFA-Token</c> header (403 with <c>requiresStepUp: true</c> without one). 404
+        /// for an unknown CA certificate and for a CA outside the spaces where the caller holds
+        /// <c>ca.manage</c>. Refused with 503 unless the instance is in full mode.
+        /// </para>
+        /// <para>
+        /// Answers 201 with the schedule and its address. Writes a <c>CrlScheduleCreated</c> audit
+        /// entry; a refusal for an unknown or out-of-reach CA, or for a second schedule, is
+        /// recorded as failed.
+        /// </para>
+        /// </remarks>
+        /// <param name="request">The schedule to create.</param>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpPost]
         [Authorize]
@@ -220,7 +257,7 @@ namespace ModularCA.API.Controllers.v1.Admin
 
         /// <summary>
         /// Updates a CRL scheduled job. Requires <c>CaAdmin</c> (<c>ca.manage</c>) + step-up MFA
-        /// (<see cref="StepUpOps.UpdateCrlSchedule"/>) and enforces the space fence.
+        /// (<c>update-crl-schedule</c>) and enforces the space fence.
         /// Captures before/after snapshots in the audit payload so changes to schedule
         /// cadence/overlap/delta config are reviewable. Failure paths (cross-space or
         /// missing schedule) emit a failure audit row. Turning a schedule from full to delta or
@@ -273,7 +310,7 @@ namespace ModularCA.API.Controllers.v1.Admin
 
         /// <summary>
         /// Toggles the enabled flag on a CRL scheduled job. Requires <c>CaAdmin</c> (<c>ca.manage</c>) +
-        /// step-up MFA (<see cref="StepUpOps.ToggleCrlSchedule"/>) and enforces the
+        /// step-up MFA (<c>toggle-crl-schedule</c>) and enforces the
         /// space fence. Toggling is treated as a sensitive operation because disabling
         /// CRL generation silently degrades revocation freshness for an entire CA.
         /// </summary>
@@ -310,13 +347,24 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// Deletes a CRL scheduled job under which no CRL was ever published, such as a duplicate
-        /// made by mistake. Requires <c>CaAdmin</c> (<c>ca.manage</c>) + step-up MFA
-        /// (<see cref="StepUpOps.DeleteCrlSchedule"/>) and enforces the space fence. A schedule
-        /// with CRLs is refused with 409 (<see cref="ErrorCodes.CrlScheduleHasCrls"/>); disable
-        /// it instead. Captures the deleted resource's identifying fields in the audit payload so
-        /// deletes are reviewable after the row is gone. Failure paths emit a failure audit row.
+        /// Deletes a CRL schedule under which no CRL was ever published, such as one made by
+        /// mistake.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// A schedule that has published CRLs is refused with 409 <c>MCA-RES-019</c>: turn it off
+        /// instead. Needs <c>ca.manage</c> on the schedule's CA and a step-up token for
+        /// <c>delete-crl-schedule</c>, issued for the schedule's id, in the <c>X-MFA-Token</c>
+        /// header (403 with <c>requiresStepUp: true</c> without one). 404 for an unknown schedule
+        /// and for one whose CA is outside the spaces where the caller holds <c>ca.manage</c>.
+        /// Refused with 503 unless the instance is in full mode.
+        /// </para>
+        /// <para>
+        /// Answers 204. Writes a <c>CrlScheduleDeleted</c> audit entry with what the schedule was,
+        /// a refused attempt marked as failed.
+        /// </para>
+        /// </remarks>
+        /// <param name="id">The schedule's id.</param>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpDelete("{id:guid}")]
         [Authorize(Policy = "CaAdmin")]
@@ -380,7 +428,7 @@ namespace ModularCA.API.Controllers.v1.Admin
 
         /// <summary>
         /// Applies a batch of enable/disable/delete actions across several CRL schedules behind a
-        /// SINGLE step-up token (<see cref="StepUpOps.BulkCrlSchedule"/>, batch-scoped / no target),
+        /// SINGLE step-up token (<c>bulk-crl-schedule</c>, batch-scoped / no target),
         /// so a multi-row selection on the Distribution page prompts for MFA exactly once instead of
         /// once per row. Each action is fenced independently (missing / cross-space rows are skipped,
         /// not failed) and the batch never aborts on a single error; a per-id summary is returned.
@@ -403,7 +451,7 @@ namespace ModularCA.API.Controllers.v1.Admin
             // ONE BulkCrlSchedule token (no target) authorizes the whole batch — a selection can
             // span CAs, so the token cannot be bound to a single schedule/CA id.
             if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.BulkCrlSchedule))
-                return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+                return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
             var results = new List<object>();
             int ok = 0, skipped = 0, failed = 0;

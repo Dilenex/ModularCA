@@ -447,7 +447,7 @@ instance's floor stays however many there are.
   `Backup.RetentionCount`. The archives are the files `modularca-backup-*.enc` and
   `modularca-backup-*.zip` directly in the backup directory, ordered by the file's creation time.
   Nothing else there is touched; a pre-restore snapshot (`pre-restore-*.enc`, or `.zip` from
-  builds before 0.4.7) is not one of them.
+  builds before 0.5.0) is not one of them.
 - **The newest archive is never deleted**, whatever is asked: not by `keep`, which cannot be
   below 1, and not by `maxAgeDays`, however old the newest is.
 - **The instance's floor holds.** An archive younger than `Backup.MinimumRetentionDays` (3 days

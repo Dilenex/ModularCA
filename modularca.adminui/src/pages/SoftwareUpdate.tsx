@@ -16,7 +16,7 @@ import {
     outcomeBadge, refusalNotice, requestersFromAudit, resultWords, runByWords, runsFromAudit, shouldPollUpdate, signatureWords, startApplyFollow,
     type ApplyFollowState, type BackupArchive, type StagedUpdate, type UpdateRun, type UpdateStatus,
 } from './softwareUpdateModel';
-import { softwareUpdateCards } from './softwareUpdateLayout';
+import { EARLIER_UPDATE_COLUMNS, softwareUpdateCards } from './softwareUpdateLayout';
 import { CardLayout } from '@shared/components/CardLayout';
 
 const STATUS_PATH = '/api/v1/admin/update';
@@ -425,11 +425,11 @@ const SoftwareUpdate: React.FC = () => {
                     <table className="text-sm text-left">
                         <thead>
                             <tr className="text-xs text-ink-muted border-b border-line">
-                                <th scope="col" className="py-1.5 pr-4 font-semibold">Outcome</th>
-                                <th scope="col" className="py-1.5 pr-4 font-semibold">Versions</th>
-                                <th scope="col" className="py-1.5 pr-4 font-semibold">Finished</th>
-                                <th scope="col" className="py-1.5 pr-4 font-semibold">Signature</th>
-                                <th scope="col" className="py-1.5 pr-4 font-semibold">Run by</th>
+                                <th scope="col" className="py-1.5 pr-4 font-semibold" style={{ minWidth: EARLIER_UPDATE_COLUMNS.outcome }}>Outcome</th>
+                                <th scope="col" className="py-1.5 pr-4 font-semibold" style={{ minWidth: EARLIER_UPDATE_COLUMNS.versions }}>Versions</th>
+                                <th scope="col" className="py-1.5 pr-4 font-semibold" style={{ minWidth: EARLIER_UPDATE_COLUMNS.finished }}>Finished</th>
+                                <th scope="col" className="py-1.5 pr-4 font-semibold" style={{ minWidth: EARLIER_UPDATE_COLUMNS.signature }}>Signature</th>
+                                <th scope="col" className="py-1.5 pr-4 font-semibold" style={{ minWidth: EARLIER_UPDATE_COLUMNS.runBy }}>Run by</th>
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-line">
@@ -440,7 +440,7 @@ const SoftwareUpdate: React.FC = () => {
                                 return (
                                     <tr key={run.requestId ?? `${run.finishedAt}-${i}`} className="align-top">
                                         <td className="py-1.5 pr-4">
-                                            <StatusBadge status={badge.tone} label={badge.label} />
+                                            <span className="whitespace-nowrap"><StatusBadge status={badge.tone} label={badge.label} /></span>
                                             {why && <div className="mt-1 text-xs text-ink-muted max-w-xs">{why}</div>}
                                         </td>
                                         <td className="py-1.5 pr-4 whitespace-nowrap text-ink">{run.fromVersion || 'unknown'} to {run.toVersion || 'unknown'}</td>

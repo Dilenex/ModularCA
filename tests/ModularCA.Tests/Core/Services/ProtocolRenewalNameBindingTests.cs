@@ -64,6 +64,14 @@ public class ScepRenewalSanBindingTests
     }
 
     [Fact]
+    public void A_name_of_one_type_does_not_cover_the_same_value_of_another()
+    {
+        // The value alone used to be compared, so a signer's e-mail address covered a UPN.
+        Assert.Equal("UPN:a@corp.example", ScepService.FirstSanNotHeldBySigner(["UPN:a@corp.example"], ["Email:a@corp.example"]));
+        Assert.Null(ScepService.FirstSanNotHeldBySigner(["rfc822:a@corp.example"], ["Email:a@corp.example"]));
+    }
+
+    [Fact]
     public void Case_differences_in_a_hostname_do_not_reject_a_healthy_renewal()
     {
         Assert.Null(ScepService.FirstSanNotHeldBySigner(

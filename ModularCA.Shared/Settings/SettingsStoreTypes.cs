@@ -90,6 +90,19 @@ public enum SettingsRefusal
     WrittenOnce,
 }
 
+/// <summary>
+/// A settings save whose stored part stands, and a step after it failed: reading the settings
+/// store back after the change was written to it, or writing <c>config.yaml</c> after the
+/// settings moved to the store. What the store was to hold is stored; with
+/// <see cref="FileNotWritten"/> the settings this host keeps in its file were not saved. The inner
+/// exception says what failed.
+/// </summary>
+public sealed class SettingsSaveUnfinishedException(string message, Exception inner, bool fileNotWritten = false) : Exception(message, inner)
+{
+    /// <summary>Whether <c>config.yaml</c> could not be written, so the settings it holds were not saved.</summary>
+    public bool FileNotWritten { get; } = fileNotWritten;
+}
+
 /// <summary>A settings write that was refused. Nothing was changed.</summary>
 public sealed class SettingsRefusedException(SettingsRefusal reason, string message, string? key = null) : Exception(message)
 {

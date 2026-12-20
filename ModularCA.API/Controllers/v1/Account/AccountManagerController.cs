@@ -35,13 +35,23 @@ namespace ModularCA.API.Controllers.v1.Account
         private readonly ModularCADbContext _db = db;
 
         /// <summary>
-        /// Returns the authenticated caller's own profile. This is the read side of this
-        /// controller's <c>PUT</c>, and the endpoint both self-service account pages use.
+        /// Returns the caller's own account: profile, password state and group memberships.
         /// </summary>
         /// <remarks>
-        /// <c>GetUserById</c> throws when the user is missing rather than returning null, so the
-        /// old <c>if (user == null) return NotFound()</c> was unreachable and a caller whose row had
-        /// been deleted mid-session got a 500 instead. Catching the miss keeps that case a 404.
+        /// <para>
+        /// The read side of <c>PUT /api/v1/account</c>, and what the account pages of both consoles
+        /// show. The answer has <c>id</c>, <c>username</c>, <c>email</c>, <c>displayName</c>,
+        /// <c>firstName</c>, <c>lastName</c>, <c>isActive</c>, <c>isLocked</c>,
+        /// <c>lockoutEndUtc</c> (the end of a lockout after failed sign-ins),
+        /// <c>failedLoginAttempts</c>, <c>mfaEnrolledAt</c>, <c>passwordSource</c>
+        /// (<c>Inherit</c>, <c>Local</c> or <c>Directory</c>), <c>passwordNeverExpires</c>,
+        /// <c>passwordChangeOnNextLogon</c>, <c>passwordExpiration</c>, <c>createdAt</c>,
+        /// <c>lastLoginAt</c> and <c>groups</c>, each with <c>groupId</c>, <c>groupName</c>,
+        /// <c>displayName</c> and <c>templateName</c>.
+        /// </para>
+        /// <para>
+        /// 404 when the account was deleted while the session was open.
+        /// </para>
         /// </remarks>
         [HttpGet]
         public async Task<IActionResult> GetUserInfo()
@@ -57,7 +67,7 @@ namespace ModularCA.API.Controllers.v1.Account
         /// <summary>
         /// Updates the authenticated user's OWN profile. Display name, first name and last name are
         /// updated freely. Changing the email address additionally requires a step-up MFA token
-        /// (<see cref="StepUpOps.ChangeEmail"/>) because email is an identity/recovery field. Username
+        /// (<c>change-email</c>) because email is an identity/recovery field. Username
         /// is immutable here — it is the login identity and is managed by administrators only. A null
         /// field is left unchanged; only fields that actually differ are written. A field holding a
         /// control character is refused with 400.
@@ -87,7 +97,7 @@ namespace ModularCA.API.Controllers.v1.Account
             if (!string.IsNullOrEmpty(newEmail) && !string.Equals(newEmail, user.Email, StringComparison.OrdinalIgnoreCase))
             {
                 if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.ChangeEmail, user.Id.ToString()))
-                    return StatusCode(403, new { error = "MFA re-verification required to change your email address. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+                    return StatusCode(403, new { error = "MFA re-verification required to change your email address. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
                 if (!MailAddress.TryCreate(newEmail, out _))
                     return BadRequest(new { error = "That email address is not valid." });
@@ -149,9 +159,8 @@ namespace ModularCA.API.Controllers.v1.Account
         /// via the X-MFA-Token header to prevent unauthorized password changes from hijacked sessions.
         /// A successful change rotates the security stamp and drops its cached copy, so every JWT
         /// issued before it stops working at once rather than when the cache entry expires.
-        /// Audit findings #32: emits <see cref="AuditActionType.UserPasswordChanged"/> with
-        /// <c>success=false</c> when the underlying call returns false or throws — restoring the
-        /// credential-stuffing signal that previously only fired on successful changes. A Directory
+        /// A failed change is audited as a failed password change, as a successful one is audited
+        /// as a change. A Directory
         /// account, whose password lives in the directory, is answered 409 with an explanation
         /// before any step-up, and the refusal is audited the same way.
         /// </summary>
@@ -186,7 +195,7 @@ namespace ModularCA.API.Controllers.v1.Account
 
             // Require step-up MFA verification
             if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.ChangePassword))
-                return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+                return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
             bool result;
             try
@@ -242,12 +251,24 @@ namespace ModularCA.API.Controllers.v1.Account
         }
 
         /// <summary>
-        /// Returns the authenticated user's MFA enrollment status, including
-        /// which methods are configured and their details. Only mTLS credentials that would
-        /// authenticate are listed (<see cref="MtlsCredentialStatus.UsableAsync"/>): one that is expired,
-        /// whose certificate is revoked, on hold or no longer on record, or whose issuing CA or a CA
-        /// above it is revoked, on hold, disabled or deleted, is left out.
+        /// Returns the second factors the caller has set up: authenticator app, security keys and client certificates.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The answer has <c>totp</c> (<c>enrolled</c>, <c>deviceName</c>, <c>registeredAt</c>,
+        /// <c>lastUsedAt</c>), <c>webauthn</c> (<c>enrolled</c> and <c>credentials</c>, each with
+        /// <c>id</c>, <c>deviceName</c>, <c>registeredAt</c> and <c>lastUsedAt</c>, newest first),
+        /// <c>mtls</c> (<c>enrolled</c> and <c>credentials</c>, each with <c>id</c>,
+        /// <c>deviceName</c>, <c>serialNumber</c>, <c>issuedAt</c>, <c>expiresAt</c> and
+        /// <c>signingCaId</c>, newest first) and <c>hasStepUpCapability</c>, true when the account
+        /// has an authenticator app or a security key, the factors step-up accepts.
+        /// </para>
+        /// <para>
+        /// Only client certificates that would sign in are listed: one that has expired, whose
+        /// certificate is revoked, on hold or no longer on record, or whose issuing CA or a CA above
+        /// it is revoked, on hold, disabled or deleted, is left out.
+        /// </para>
+        /// </remarks>
         [HttpGet("mfa")]
         public async Task<IActionResult> GetMfaStatus()
         {
@@ -286,8 +307,8 @@ namespace ModularCA.API.Controllers.v1.Account
 
     /// <summary>
     /// Request body for self-service account profile updates (<c>PUT /api/v1/account</c>). Every field
-    /// is optional; a null field is left unchanged. Changing <see cref="Email"/> requires a step-up MFA
-    /// token. Username is intentionally absent — it is not self-editable.
+    /// is optional; a null field is left unchanged. Changing <c>email</c> requires a step-up MFA
+    /// token. There is no username field: a user cannot change their own.
     /// </summary>
     public class UpdateAccountProfileRequest
     {

@@ -15,14 +15,23 @@ public static class AcmeCaPolicy
     public const string SystemLabelPrefix = "system-";
 
     /// <summary>
-    /// Why <paramref name="ca"/> does not serve ACME, or null when it does. Refused: a disabled or
-    /// deleted CA, an SSH CA, a CA with a reserved <c>system-</c> label, and a CA without an
+    /// Why <paramref name="ca"/> does not serve ACME issuance, or null when it does. Refused: a CA out
+    /// of service, disabled or in a disabled space (<see cref="CaServiceRule"/>), a deleted CA, an SSH CA, a CA with a reserved <c>system-</c> label, and a CA without an
     /// enabled ACME configuration (a missing row counts as not enabled).
     /// </summary>
     public static async Task<string?> RefusalAsync(ModularCADbContext db, CertificateAuthorityEntity ca, CancellationToken ct = default)
+        => await CaServiceRule.OutOfServiceAsync(db, ca, ct) ? $"CA '{ca.Label ?? ca.Name}' is not issuing: it, or the space that holds it, is disabled." : await ServiceRefusalAsync(db, ca, ct);
+
+    /// <summary>
+    /// Why <paramref name="ca"/> answers no ACME request at all, or null when it answers those a CA
+    /// out of service still answers (<see cref="CaServiceRule"/>: revocation and reads of what
+    /// exists). As <see cref="RefusalAsync"/>, without the enabled state: a deleted CA, an SSH CA,
+    /// a reserved <c>system-</c> label, or ACME not switched on for the CA.
+    /// </summary>
+    public static async Task<string?> ServiceRefusalAsync(ModularCADbContext db, CertificateAuthorityEntity ca, CancellationToken ct = default)
     {
         var name = ca.Label ?? ca.Name;
-        if (!ca.IsEnabled || ca.IsDeleted)
+        if (ca.IsDeleted)
             return $"CA '{name}' is disabled.";
         if (ca.IsSshCa)
             return $"CA '{name}' is an SSH CA and does not serve ACME.";

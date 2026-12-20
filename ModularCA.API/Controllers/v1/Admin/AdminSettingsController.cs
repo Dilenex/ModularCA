@@ -52,7 +52,7 @@ public class AdminSettingsController(
     /// taken and none is returned. This node keeps signing and accepting sessions with the
     /// secret it started with; each node uses the new one from its next start, when access
     /// tokens signed with the old one are refused. Requires step-up MFA
-    /// (<see cref="StepUpOps.RotateJwtSecret"/>).
+    /// (<c>rotate-jwt-secret</c>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("jwt-secret/rotate")]

@@ -79,17 +79,56 @@ public class AdminKeyCeremonyController : ControllerBase
     }
 
     /// <summary>
-    /// Initiates a new key ceremony for CA creation (<c>CreateRootCA</c> or <c>CreateIntermediateCA</c>).
-    /// Requires step-up MFA verification. Operation types with their own initiation path
-    /// (controlled-user changes, space policy changes, CA revocation, SSH CAs) are refused with 400:
-    /// those paths classify, validate and scope the ceremony, which this generic body cannot.
-    /// The parameters name the CA's scope explicitly: a space id, or scope "instance" (400 otherwise).
-    /// The label, name and CA certificate profile are checked now (<see cref="RefuseCaCreationParametersAsync"/>),
-    /// so a ceremony that could never execute is not put to the approvers. A control character in
-    /// the description, target id or a parameter text field is refused with 400. A ceremony too
-    /// few other accounts could approve is refused with 409 and nothing is opened
-    /// (<see cref="ModularCA.API.Services.CeremonyRefusalResponse"/>).
+    /// Opens a key ceremony to create a root or intermediate CA.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>operationType</c> is <c>CreateRootCA</c> or <c>CreateIntermediateCA</c>; any other type is
+    /// refused with 400, because other ceremonies (a CA revocation, an SSH CA, a policy change, a
+    /// change to a privileged account) are opened from their own pages. <c>parameters</c> is
+    /// required and is locked once the ceremony is open: approvers review exactly what will be
+    /// made. It carries the subject (<c>subjectCN</c>, <c>subjectO</c>, <c>subjectOU</c>,
+    /// <c>subjectL</c>, <c>subjectST</c>, <c>subjectC</c>), <c>keyAlgorithm</c> and
+    /// <c>keySize</c>, <c>validityYears</c>, <c>label</c>, <c>publicBaseUrl</c>, the name
+    /// constraints (<c>nameConstraintsPermitted</c>, <c>nameConstraintsExcluded</c>), and for an
+    /// intermediate <c>parentCaId</c> and optionally <c>certProfileId</c>, the CA certificate
+    /// profile. It names the CA's scope: a <c>spaceId</c>, or <c>scope: "instance"</c>, exactly one
+    /// of the two (400 otherwise). With no key algorithm named the key is ECDSA P-384, or ML-DSA-65
+    /// when the instance's default key family is post-quantum.
+    /// </para>
+    /// <para>
+    /// Needs a step-up token for <c>initiate-ceremony</c> in the <c>X-MFA-Token</c> header (403
+    /// with <c>requiresStepUp: true</c> without one), and the right to create that CA directly
+    /// (403 otherwise): a root CA needs a system administrator; an intermediate needs
+    /// <c>ca.manage</c> across the CA's scope (space-wide, or at system scope for an instance CA),
+    /// an existing <c>parentCaId</c>, and <c>ca.manage</c> on the parent when it belongs to another
+    /// space.
+    /// </para>
+    /// <para>
+    /// The parameters are checked now with the rules execution applies, so a ceremony that could
+    /// never execute is not put to the approvers: 400 for a control character in the description,
+    /// target id or a text field, a public base URL that is not an absolute http or https URL with
+    /// a host (<c>MCA-REQ-008</c>), an RSA key under 3072 bits or another key a new CA may not have,
+    /// a name constraint that is not valid, an invalid or reserved label, a key the certificate
+    /// policy or the parent's profiles do not allow (with <c>remediation</c> when a profile's list
+    /// is the cause), or, where PQC Only is on, a key or a parent chain that is not post-quantum
+    /// (<c>MCA-POL-002</c>, <c>MCA-POL-003</c>); 409 for a label or name another CA has; 404 for a
+    /// CA certificate profile outside the new CA's scope.
+    /// </para>
+    /// <para>
+    /// The ceremony opens as <c>Pending</c> with the quorum of its scope (at least one approval;
+    /// the initiator never counts) and must be approved within 24 hours. When fewer accounts other
+    /// than the caller could approve it than the quorum needs, nothing is opened and the answer is
+    /// 409 with <c>MCA-CFG-021</c>, <c>requiredApprovals</c>, <c>eligibleApprovers</c>,
+    /// <c>requirementScope</c> and <c>canDisableRequirement</c>. The answer is the new ceremony:
+    /// <c>id</c>, <c>operationType</c>, <c>description</c>, <c>targetEntityId</c>,
+    /// <c>requiredApprovals</c>, <c>currentApprovals</c>, <c>status</c>, <c>createdAt</c>,
+    /// <c>expiresAt</c> and a <c>message</c>. Writes a <c>KeyCeremonyInitiated</c> audit entry and
+    /// raises an alert. Refused with 503 unless the instance is in full mode.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The operation type, an optional description and target id, and the CA's parameters.</param>
+    /// <param name="mfaToken">The step-up token for <c>initiate-ceremony</c>, sent as the <c>X-MFA-Token</c> header.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
     [Authorize]
@@ -104,7 +143,7 @@ public class AdminKeyCeremonyController : ControllerBase
                 _cache, HttpContext, mfaToken, StepUpOps.InitiateCeremony))
             return StatusCode(403, new
             {
-                error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.",
+                error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction,
                 requiresStepUp = true
             });
 
@@ -256,28 +295,44 @@ public class AdminKeyCeremonyController : ControllerBase
     internal const string FamilyCa = "CaCreation", FamilyPolicy = "PolicyChange", FamilyControlledUser = "ControlledUserChange";
 
     /// <summary>
-    /// One page of the key ceremonies the caller may see, newest first, as
-    /// <c>{ items, totalCount, page, pageSize, totalPages, counts }</c>. System admins see all
-    /// ceremonies; system-wide <c>ca.approve</c> holders see every other ceremony, and space-wide
-    /// holders those of their space(s); a <c>ca.manage</c> holder also sees the ones they started
-    /// (see <c>CanAccessCeremonyAsync</c>). Controlled-user ceremonies are shown only to a system
-    /// admin, their initiator, and whoever holds a tier that could approve them (see
-    /// <c>CanAccessCeremonyAsync</c>), all under the worn badge. The filters, the paging and every
-    /// count apply to those ceremonies only, so neither a row nor a count tells of one the caller
-    /// may not see. <c>counts</c> gives <c>needsMyAction</c> (pending ones the caller may approve
-    /// and approved ones they may execute), <c>pending</c> and <c>all</c>, whatever the filters.
-    /// Each row carries <c>canApprove</c> and <c>canExecute</c> for the caller, for a ceremony they
-    /// may not approve the reason (<c>approvalRefusal</c>), and for a pending one whether it can
-    /// still reach its quorum (<c>quorumReachable</c>), how many approvals it still needs
-    /// (<c>approvalsStillNeeded</c>) and how many accounts could still give one
-    /// (<c>eligibleApprovers</c>), as <see cref="GetById"/> reports them. <c>viewer</c> says which
-    /// families the caller could ever see (<c>families</c>) and ever approve (<c>approves</c>), the
-    /// CAs they approve for through a grant on that CA alone (<c>cas</c>) and how far their
-    /// privileged-account approvals reach (<c>reach</c>), from their own grants alone
-    /// (<see cref="ViewerAsync"/>), so the page offers and describes only those. Authorization is per ceremony, so the route carries plain <c>[Authorize]</c>: a
-    /// CA-scoped policy cannot resolve a CA here.
+    /// Lists one page of the key ceremonies the caller may see, newest first.
     /// </summary>
-    /// <param name="status">Optional: only ceremonies in this status (Pending, Approved, Rejected, Executed, Cancelled, Expired).</param>
+    /// <remarks>
+    /// <para>
+    /// Who sees what, under the badge the caller wears: a ceremony that changes a privileged
+    /// account is never shown to that account, and is seen by a system administrator, its
+    /// initiator and whoever holds a tier that could approve it. Any other ceremony is seen by a
+    /// system administrator, by a holder of <c>ca.approve</c> across its scope
+    /// (space-wide in its space, or at system scope for an instance ceremony), by a holder of
+    /// <c>ca.approve</c> on the existing CA of that space it acts on, and by its initiator while
+    /// they hold <c>ca.manage</c> there. The filters, the paging and every count apply to those
+    /// ceremonies only, so neither a row nor a count tells of one the caller may not see. Pending
+    /// and approved ceremonies past their deadline are marked <c>Expired</c> before the list is
+    /// read.
+    /// </para>
+    /// <para>
+    /// The answer is <c>{ items, totalCount, page, pageSize, totalPages, counts, viewer }</c>.
+    /// <c>counts</c> gives <c>needsMyAction</c> (pending ones the caller may approve and approved
+    /// ones they may execute), <c>pending</c> and <c>all</c>, whatever the filters. Each item
+    /// carries <c>id</c>, <c>operationType</c>, <c>ceremonyType</c>, <c>description</c>,
+    /// <c>targetEntityId</c>, the initiator (<c>initiatedByUserId</c>,
+    /// <c>initiatedByUsername</c>), <c>requiredApprovals</c>, <c>currentApprovals</c>,
+    /// <c>status</c>, <c>createdAt</c>, <c>expiresAt</c>, <c>executedAt</c>, the approval records
+    /// (<c>approvalsJson</c>), <c>canApprove</c> and <c>canExecute</c> for the caller, the reason
+    /// the caller may not approve it (<c>approvalRefusal</c>, when there is one), and for a pending
+    /// ceremony whether it can still reach its quorum (<c>quorumReachable</c>), how many approvals
+    /// it still needs (<c>approvalsStillNeeded</c>) and how many accounts could still give one
+    /// (<c>eligibleApprovers</c>); those three are null for a ceremony that is not pending.
+    /// </para>
+    /// <para>
+    /// <c>viewer</c> describes the caller from their own grants, naming no ceremony: the families
+    /// they could ever see (<c>families</c>) and approve (<c>approves</c>), the names of the CAs
+    /// whose ceremonies they approve only through a grant on that CA (<c>cas</c>), and how far
+    /// their approvals of privileged-account changes reach (<c>reach</c>: <c>admin</c>,
+    /// <c>manager</c>, <c>mixed</c>, or null).
+    /// </para>
+    /// </remarks>
+    /// <param name="status">Optional: only ceremonies in this status (<c>Pending</c>, <c>Approved</c>, <c>Rejected</c>, <c>Executed</c>, <c>Cancelled</c>, <c>Expired</c>).</param>
     /// <param name="view"><c>mine</c>: those that need the caller's action; <c>pending</c>: pending ones; anything else: all.</param>
     /// <param name="family">Optional: <c>CaCreation</c> (CA and SSH CA operations), <c>PolicyChange</c> (security settings of the instance or a space) or <c>ControlledUserChange</c> (privileged accounts).</param>
     /// <param name="page">1-based page. Defaults to 1.</param>
@@ -288,8 +343,9 @@ public class AdminKeyCeremonyController : ControllerBase
     {
         await _currentUser.EnsureLoadedAsync();
         if (_currentUser.User == null) return Unauthorized();
-        page = Math.Max(1, page);
-        pageSize = Math.Clamp(pageSize, 1, 100);
+        var window = ModularCA.Core.ListPage.Of(page, pageSize);
+        page = window.Page;
+        pageSize = window.PageSize;
 
         // Expire stale ceremonies before listing
         await _ceremonySvc.ExpireStaleCeremoniesAsync();
@@ -314,7 +370,7 @@ public class AdminKeyCeremonyController : ControllerBase
                 "pending" => c.Status == "Pending",
                 _ => true,
             }).ToList();
-        var pageRows = filtered.Skip((page - 1) * pageSize).Take(pageSize).ToList();
+        var pageRows = window.Apply(filtered.AsEnumerable()).ToList();
 
         var guard = new CeremonyQuorumGuard(_db);
         var reachMap = new Dictionary<Guid, CeremonyReach?>();
@@ -352,7 +408,7 @@ public class AdminKeyCeremonyController : ControllerBase
             totalCount = filtered.Count,
             page,
             pageSize,
-            totalPages = (int)Math.Ceiling((double)filtered.Count / pageSize),
+            totalPages = window.TotalPages(filtered.Count),
             counts = new
             {
                 needsMyAction = ceremonies.Count(NeedsAction),
@@ -521,15 +577,24 @@ public class AdminKeyCeremonyController : ControllerBase
     }
 
     /// <summary>
-    /// Retrieves full detail for a single key ceremony, including the approval records, whether the
-    /// caller may execute it (<c>canExecute</c>), and for a controlled-user ceremony the named scope
-    /// of its affected tier (<c>tierScope</c>) and why the caller may not approve it
-    /// (<c>approvalRefusal</c>), if so. A pending ceremony also reports
-    /// whether it can still reach its quorum (<c>quorumReachable</c>), from the approvals it still
-    /// needs (<c>approvalsStillNeeded</c>) and the accounts that could still give one
-    /// (<c>eligibleApprovers</c>, see <see cref="CeremonyQuorumGuard"/>); all three are null otherwise.
-    /// Enforces space-level access: only system admins or space-level CA admins can view.
+    /// Returns one key ceremony in full, with what the caller may do with it.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The caller must be able to see the ceremony under the rule of the list (403 otherwise); 404
+    /// for an unknown id.
+    /// </para>
+    /// <para>
+    /// The answer carries the fields of a list item, with the same meaning, and also
+    /// <c>parametersJson</c>, the parameters locked when the ceremony was opened, and
+    /// <c>tierScope</c>, for a change to a privileged account the scope of the tier it affects
+    /// (null for any other ceremony). <c>approvalRefusal</c> says why the caller may not approve a
+    /// privileged-account or policy change, when that is so; <c>quorumReachable</c>,
+    /// <c>approvalsStillNeeded</c> and <c>eligibleApprovers</c> are given for a pending ceremony
+    /// only.
+    /// </para>
+    /// </remarks>
+    /// <param name="id">The ceremony's id.</param>
     [HttpGet("{id:guid}")]
     public async Task<IActionResult> GetById(Guid id)
     {
@@ -575,15 +640,26 @@ public class AdminKeyCeremonyController : ControllerBase
     }
 
     /// <summary>
-    /// Reports whether a key ceremony the caller opened in a scope could be approved: the scope's
-    /// requirement and quorum, and how many accounts other than the caller could approve
-    /// (<c>eligibleApprovers</c>, holders of <c>ca.approve</c>, see <see cref="CeremonyQuorumGuard"/>). The scope is the space
-    /// in the route, or the instance without one. The console reads it to warn before the
-    /// requirement is turned on where nobody else could approve, and to say beside the setting how
-    /// many can approve. Needs a system administrator (<c>system.manage</c> at system scope), the
-    /// only accounts that may change the requirement of either scope (403 otherwise); an unknown
-    /// space is 404.
+    /// Reports whether a CA key ceremony the caller opened in a scope could reach its quorum.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The scope is the space in the route, or the instance without one. The answer gives
+    /// <c>scope</c> (<c>instance</c> or <c>space</c>), <c>spaceId</c>, the scope's requirement
+    /// (<c>requireKeyCeremony</c>) and quorum (<c>requiredApprovals</c>, at least 1),
+    /// <c>eligibleApprovers</c>, the number of accounts other than the caller that could approve a
+    /// CA ceremony there, and <c>reachable</c>, whether that number meets the quorum. An eligible
+    /// approver can sign in (active, not locked, not a service identity) and holds
+    /// <c>system.manage</c> or <c>ca.approve</c> at system scope, or <c>ca.approve</c> space-wide in
+    /// the space. The console reads it to warn before the requirement is turned on where nobody
+    /// else could approve, and to say beside the setting how many can approve.
+    /// </para>
+    /// <para>
+    /// Needs a system administrator, the only account that may change the requirement of either
+    /// scope (403 otherwise); 404 for an unknown space.
+    /// </para>
+    /// </remarks>
+    /// <param name="spaceId">The space; left out for the instance.</param>
     [HttpGet("approvers")]
     [HttpGet("approvers/{spaceId:guid}")]
     public async Task<IActionResult> Approvers([FromRoute] Guid? spaceId = null)
@@ -613,29 +689,39 @@ public class AdminKeyCeremonyController : ControllerBase
     }
 
     /// <summary>
-    /// Whether key ceremonies are required in a scope, for the Ceremonies page to say when they
-    /// are off: the requirement (<c>requireKeyCeremony</c>) and quorum (<c>requiredApprovals</c>)
-    /// of the space in the route, or of the instance without one. Open to a system administrator
-    /// and to a holder of <c>ca.manage</c> or <c>ca.approve</c> across the scope (space-wide for a
-    /// space, at system scope for the instance), who is held to it, and for a space to a holder of
-    /// <c>ca.approve</c> on one of its X.509 CAs, who may approve that CA's ceremonies; 403 for anyone else,
-    /// before the space is looked up, so a space out of reach is not confirmed to exist. Only a system administrator, who may
-    /// change the requirement (<c>canChange</c>), is also told how many accounts other than the
-    /// caller could approve (<c>eligibleApprovers</c>, <c>reachable</c>, as <see cref="Approvers"/>
-    /// reports them); both are null for anyone else. An unknown space is 404.
+    /// Reports whether key ceremonies are required in a scope, and with what quorum.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The scope is the space in the route, or the instance without one. The Ceremonies page
+    /// reads it to say when ceremonies are off. Open to a system administrator; to a holder of
+    /// <c>ca.manage</c> or <c>ca.approve</c> across the scope (space-wide for a space, at system
+    /// scope for the instance); and, for a space, to a holder of <c>ca.approve</c> on one of its
+    /// X.509 CAs. Anyone else gets 403 before the space is looked up, so a space out of reach is
+    /// not confirmed to exist; 404 for an unknown space.
+    /// </para>
+    /// <para>
+    /// The answer gives <c>scope</c> (<c>instance</c> or <c>space</c>), <c>spaceId</c>,
+    /// <c>spaceName</c>, <c>requireKeyCeremony</c>, <c>requiredApprovals</c> (at least 1) and
+    /// <c>canChange</c>, true for a system administrator, the only account that may change the
+    /// requirement. A system administrator is also told how many accounts other than the caller
+    /// could approve a CA ceremony there (<c>eligibleApprovers</c>) and whether that meets the
+    /// quorum (<c>reachable</c>), counted as the approvers call counts them; both are null for
+    /// anyone else.
+    /// </para>
     /// <para>
     /// A system administrator is also told about their own changes to privileged accounts, which
-    /// no <c>RequireKeyCeremony</c> switch governs: <c>callerIsSuper</c>, true when they are
+    /// the requirement switch does not govern: <c>callerIsSuper</c>, true when they are
     /// system-super under the badge they wear, whose changes apply at once and open no ceremony;
-    /// <c>privilegedApprovers</c>, the accounts other than the caller that the ceremony guard's
-    /// eligibility function counts at the system-admin tier with no target
-    /// (<see cref="CeremonyQuorumGuard.SystemTierChangeApproversAsync"/>), an upper bound for a
-    /// change to a system administrator and not a decision for any one change; and
-    /// <c>privilegedRequiredApprovals</c>, the instance's user quorum. A non-super's change opens
-    /// a ceremony or is refused with 409 depending on who it is about. All three are null for
-    /// anyone else. Read only: nothing here changes who may approve.
+    /// <c>privilegedApprovers</c>, the number of other accounts that could approve a change to an
+    /// instance-wide privileged account, an upper bound for any one change rather than a decision
+    /// about it; and <c>privilegedRequiredApprovals</c>, the instance's quorum for changes to
+    /// privileged accounts. A change by anyone else opens a ceremony or is refused with 409,
+    /// depending on whom it is about. All three are null for anyone but a system administrator.
+    /// Nothing here changes who may approve.
     /// </para>
-    /// </summary>
+    /// </remarks>
+    /// <param name="spaceId">The space; left out for the instance.</param>
     [HttpGet("requirement")]
     [HttpGet("requirement/{spaceId:guid}")]
     public async Task<IActionResult> Requirement([FromRoute] Guid? spaceId = null)
@@ -727,14 +813,31 @@ public class AdminKeyCeremonyController : ControllerBase
     }
 
     /// <summary>
-    /// Approves a pending key ceremony. Requires step-up MFA verification.
-    /// Self-approval is forbidden: the initiator cannot approve their own ceremony. A CA ceremony
-    /// needs <c>ca.approve</c> across its scope (<see cref="CanAccessCeremonyAsync"/>). A controlled-user
-    /// ceremony the caller may not approve is 403 with the reason: no approving tier, or, for a
-    /// promotion, a recent reset by the caller of the credentials of an account it promotes. A
-    /// policy-change ceremony needs admin rank at its scope (403 for an operator of that scope).
-    /// When approvals reach the quorum threshold, the ceremony transitions to Approved status.
+    /// Records the caller's approval of a pending key ceremony.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// 404 for an unknown ceremony; 403 when the caller cannot see it (the rule of the list), and
+    /// 403 with the reason when they may not approve it: a change to a privileged account needs a
+    /// tier that covers the tier it affects, and on a promotion the caller must not have recently
+    /// reset the credentials of the account it promotes; a policy change needs an administrator of
+    /// its scope (<c>system.manage</c> space-wide in its space, or at system scope for the
+    /// instance), so an operator of that scope may see it but not approve it. Then needs a step-up
+    /// token for <c>approve-ceremony</c>, issued for this ceremony's id, in the
+    /// <c>X-MFA-Token</c> header (403 with <c>requiresStepUp: true</c> without one).
+    /// </para>
+    /// <para>
+    /// 400 when the ceremony is not pending, has passed its 24-hour approval deadline (it is then
+    /// marked <c>Expired</c>), was started by the caller (the initiator never approves their own
+    /// ceremony), or already has the caller's approval. When the approvals reach the quorum, the
+    /// ceremony becomes <c>Approved</c> and must be executed within 7 days. The answer gives
+    /// <c>id</c>, <c>currentApprovals</c>, <c>requiredApprovals</c>, <c>status</c> and a
+    /// <c>message</c>. Writes a <c>KeyCeremonyApproved</c> audit entry. Refused with 503 unless
+    /// the instance is in full mode.
+    /// </para>
+    /// </remarks>
+    /// <param name="id">The ceremony's id.</param>
+    /// <param name="mfaToken">The step-up token for <c>approve-ceremony</c>, sent as the <c>X-MFA-Token</c> header.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("{id:guid}/approve")]
     public async Task<IActionResult> Approve(
@@ -760,7 +863,7 @@ public class AdminKeyCeremonyController : ControllerBase
                 _cache, HttpContext, mfaToken, StepUpOps.ApproveCeremony, id.ToString()))
             return StatusCode(403, new
             {
-                error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.",
+                error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction,
                 requiresStepUp = true
             });
 
@@ -786,22 +889,32 @@ public class AdminKeyCeremonyController : ControllerBase
         {
             return BadRequest(new { error = ex.Message });
         }
-        catch (UnauthorizedAccessException ex)
-        {
-            return StatusCode(403, new { error = ex.Message });
-        }
     }
 
     /// <summary>
-    /// Rejects a pending key ceremony, immediately setting its status to Rejected.
-    /// Now step-up gated so an attacker with a hijacked admin
-    /// session cannot silently reject legitimate ceremonies as a DOS against the
-    /// key-rotation workflow. A controlled-user ceremony can be rejected only by a system admin or
-    /// by someone holding a tier that could approve it, including one barred from approving it as
-    /// a resetter, and never by the user it changes. A policy-change ceremony is rejected under the
-    /// approval rule, <see cref="PolicyApprovalRefusalAsync"/> (403 for an operator of its scope),
-    /// except by its initiator, who may withdraw it.
+    /// Rejects a pending key ceremony, which ends it at once.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// One rejection is enough: the ceremony becomes <c>Rejected</c> whatever approvals it has.
+    /// 404 for an unknown ceremony; 403 when the caller cannot see it (the rule of the list).
+    /// Anyone who can see a CA ceremony may reject it, its initiator included. A
+    /// policy change is rejected only by an administrator of its scope, as for approval, or by its
+    /// initiator, who may withdraw it (403 otherwise). A change to a privileged account is
+    /// rejected only by a system administrator or by a holder of a tier that could approve it,
+    /// even one barred from approving it after a credential reset, and never by the account it
+    /// changes (403). Then needs a step-up token for <c>reject-ceremony</c>, issued for this
+    /// ceremony's id, in the <c>X-MFA-Token</c> header (403 with <c>requiresStepUp: true</c>
+    /// without one).
+    /// </para>
+    /// <para>
+    /// 400 when the ceremony is not pending. The answer gives <c>id</c>, <c>status</c> and a
+    /// <c>message</c>. Writes a <c>KeyCeremonyRejected</c> audit entry. Refused with 503 unless the
+    /// instance is in full mode.
+    /// </para>
+    /// </remarks>
+    /// <param name="id">The ceremony's id.</param>
+    /// <param name="mfaToken">The step-up token for <c>reject-ceremony</c>, sent as the <c>X-MFA-Token</c> header.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("{id:guid}/reject")]
     public async Task<IActionResult> Reject(Guid id, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
@@ -829,7 +942,7 @@ public class AdminKeyCeremonyController : ControllerBase
                 _cache, HttpContext, mfaToken, StepUpOps.RejectCeremony, id.ToString()))
             return StatusCode(403, new
             {
-                error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.",
+                error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction,
                 requiresStepUp = true
             });
 
@@ -874,7 +987,7 @@ public class AdminKeyCeremonyController : ControllerBase
                 _cache, HttpContext, mfaToken, StepUpOps.CancelCeremony, id.ToString()))
             return StatusCode(403, new
             {
-                error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.",
+                error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction,
                 requiresStepUp = true
             });
 
@@ -900,23 +1013,71 @@ public class AdminKeyCeremonyController : ControllerBase
     }
 
     /// <summary>
-    /// Executes an approved key ceremony, triggering the actual CA creation.
-    /// Only the initiator or an approver may execute, while they still reach the ceremony
-    /// (<see cref="CanAccessCeremonyAsync"/>); the recorded approvals are not checked again.
-    /// Parameters are locked from initiation.
-    /// A label or name another CA took meanwhile is 409, an invalid or reserved label 400, and a
-    /// CA certificate profile outside the new CA's scope 404. A CA or SSH CA that PQC Only mode
-    /// refuses (the mode was turned on after the ceremony was approved) is 400 with its
-    /// <c>MCA-POL</c> code, and the ceremony stays Approved. A controlled-user password reset
-    /// returns the temporary password it generates (<c>temporaryPassword</c>) in this response only,
-    /// to the caller who executes it; it is not stored, audited or shown again.
-    /// An approved ceremony past its execution deadline (<see cref="KeyCeremonyEntity.ExpiresAt"/>)
-    /// is expired, audited and refused with 409 (<c>ceremonyExpired: true</c>).
-    /// A <c>RevokeCa</c> ceremony whose revocation the signer's journal does not record changes
-    /// nothing, is audited with <c>success=false</c>, answers 503 with
-    /// <see cref="ModularCA.Shared.Errors.ErrorCodes.RevocationNotJournaled"/> and stays approved.
-    /// Requires step-up MFA verification.
+    /// Executes an approved key ceremony: performs the operation it was approved for.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The operation runs with the parameters locked when the ceremony was opened. Only its
+    /// initiator or one of its approvers may execute it, while they can still see it (403
+    /// otherwise); a change to a privileged account also needs the caller to still hold a tier
+    /// that covers it (403). 404 for an unknown ceremony. Needs a step-up token for
+    /// <c>execute-ceremony</c>, issued for this ceremony's id, in the <c>X-MFA-Token</c> header
+    /// (403 with <c>requiresStepUp: true</c> without one). Refused with 503 unless the instance is
+    /// in full mode.
+    /// </para>
+    /// <para>
+    /// 409 when the ceremony is not <c>Approved</c>, while another request is executing it, and
+    /// when it was approved but not executed within 7 days: it is then marked <c>Expired</c>, the
+    /// expiry is audited, and the answer carries <c>ceremonyExpired: true</c>; a new ceremony must
+    /// be opened. 500 when its approval records cannot be read, which is audited and needs an
+    /// operator to look.
+    /// </para>
+    /// <para>
+    /// What runs, by <c>operationType</c>: <c>CreateRootCA</c> and <c>CreateIntermediateCA</c>
+    /// create the CA (answer <c>newCa</c> with its <c>id</c>, <c>name</c>, <c>label</c> and
+    /// <c>type</c>); <c>CreateSshCa</c> creates the SSH CA (<c>newSshCaKey</c>);
+    /// <c>DeleteSshCa</c> disables the SSH CA and revokes its certificates;
+    /// <c>RenewCaCertificate</c> renews or re-certifies a CA's certificate over its key, leaving
+    /// the earlier certificate valid (<c>caId</c>, <c>certificateId</c>, <c>serialNumber</c>,
+    /// <c>previousSerialNumber</c>, <c>notAfter</c>); <c>RekeyCa</c> stages the CA's new key, and
+    /// activates it when the ceremony asked for that (<c>generation</c>, <c>state</c>, the new
+    /// certificate, <c>incomplete</c>, and <c>activationError</c> when the activation was refused
+    /// and the key stays staged); <c>RetireCaKey</c> retires a key generation and signs its last
+    /// CRL (<c>revoked</c>, <c>finalCrlNumber</c>, <c>finalCrlNextUpdate</c>, <c>validBelow</c>);
+    /// <c>CrossCertifyCa</c> issues the planned cross-certificates, executed only by a system
+    /// administrator (403 otherwise; answer <c>crossCertificates</c>); <c>RevokeCa</c> revokes the
+    /// CA certificate (<c>certificateId</c>, <c>serialNumber</c>, <c>newStatus</c>,
+    /// <c>reason</c>, <c>crlNumber</c>, <c>alsoSerialNumbers</c>); <c>SpacePolicyChange</c> and
+    /// <c>InstancePolicyChange</c> apply the policy change (<c>result</c>, with the values before
+    /// and after); <c>ControlledUserChange</c> applies the change to the privileged account
+    /// (<c>result</c>). Every answer has <c>id</c>, <c>status: "Executed"</c> and a
+    /// <c>message</c>. An unknown operation type is 400.
+    /// </para>
+    /// <para>
+    /// A password reset of a privileged account returns the temporary password it generates
+    /// (<c>temporaryPassword</c>) in this response only, with <c>Cache-Control: no-store</c>; it
+    /// is not stored, audited or shown again.
+    /// </para>
+    /// <para>
+    /// When the operation is refused, the ceremony stays <c>Approved</c>, to be executed again
+    /// once the cause is fixed; a re-key, key retirement or cross-certification that stopped part
+    /// way is completed by the next execution. A label or name another CA took meanwhile is 409,
+    /// an invalid or reserved label 400, a CA certificate profile outside the new CA's scope 404,
+    /// and a key or chain that PQC Only refuses, turned on after the approval, 400 with its
+    /// <c>MCA-POL</c> code. A change to a privileged account refused at execution is 409 and
+    /// audited, with <c>ceremonyExpired</c> saying whether the ceremony expired meanwhile. 503 when
+    /// the signer is locked or cannot hold the key. A <c>RevokeCa</c>
+    /// ceremony whose revocation the signer's journal does not record changes nothing: 503 with
+    /// <c>MCA-SGN-001</c>, <c>remediation</c> and <c>mayReappear</c>, a <c>Retry-After</c> of 30
+    /// seconds, and an audit entry marked as failed.
+    /// </para>
+    /// <para>
+    /// A successful execution marks the ceremony <c>Executed</c> and writes a
+    /// <c>KeyCeremonyExecuted</c> audit entry, with the operation's own entry where it has one.
+    /// </para>
+    /// </remarks>
+    /// <param name="id">The ceremony's id.</param>
+    /// <param name="mfaToken">The step-up token for <c>execute-ceremony</c>, sent as the <c>X-MFA-Token</c> header.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("{id:guid}/execute")]
     public async Task<IActionResult> Execute(Guid id, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
@@ -1671,7 +1832,7 @@ public class AdminKeyCeremonyController : ControllerBase
     /// <summary>
     /// Writes the audit rows and raises the alerts the direct account endpoints do, for an account
     /// change (password reset, MFA reset, identity update) applied by a controlled-user ceremony,
-    /// including <see cref="AuditActionType.UserPasswordSourceChanged"/> with the old and new value
+    /// including <c>UserPasswordSourceChanged</c> with the old and new value
     /// when an identity update changed the password source. Nothing written carries the temporary
     /// password.
     /// </summary>
@@ -1751,7 +1912,7 @@ public class AdminKeyCeremonyController : ControllerBase
 /// </summary>
 public class InitiateCeremonyRequest
 {
-    /// <summary>The type of operation (e.g., CreateRootCA, CreateIntermediateCA, RevokeCA).</summary>
+    /// <summary>The operation: <c>CreateRootCA</c> or <c>CreateIntermediateCA</c>.</summary>
     [Required, MaxLength(100)]
     public string OperationType { get; set; } = string.Empty;
 
@@ -1759,13 +1920,13 @@ public class InitiateCeremonyRequest
     [MaxLength(1000)]
     public string? Description { get; set; }
 
-    /// <summary>The ID of the target entity (e.g., CA ID). Empty for new entity creation.</summary>
+    /// <summary>Optional: the id of what the ceremony acts on; usually left empty when a CA is created.</summary>
     [MaxLength(500)]
     public string? TargetEntityId { get; set; }
 
     /// <summary>
-    /// Structured CA creation parameters. Serialized to JSON and locked at initiation time.
-    /// Approvers review these parameters; they cannot be modified after initiation.
+    /// The new CA's parameters, locked when the ceremony is opened: approvers review them, and
+    /// they cannot be changed afterwards. Required.
     /// </summary>
     public ModularCA.Shared.Models.KeyCeremonyParameters? Parameters { get; set; }
 }

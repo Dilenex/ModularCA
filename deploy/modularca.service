@@ -14,7 +14,7 @@
 
 [Unit]
 Description=ModularCA Certificate Authority
-Documentation=https://github.com/edphemeral/modularCA
+Documentation=https://github.com/Dilenex/ModularCA
 # The CA cannot serve issuance, OCSP or CRL without its database. Ordering only —
 # add Requires= if the DB is local and the service should not start without it.
 After=network-online.target postgresql.service

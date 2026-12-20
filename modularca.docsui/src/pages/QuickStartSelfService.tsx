@@ -81,6 +81,13 @@ export default function QuickStartSelfService() {
                         <Ui>Welcome</Ui> and shows the cards <Ui>Active Certificates</Ui>, <Ui>Expiring</Ui> and{' '}
                         <Ui>Revoked</Ui>.
                     </p>
+                    <p>
+                        <Ui>How long you stay signed in.</Ui> After a time with no activity in any console tab (30
+                        minutes unless your administrator set another), the console signs you out. A minute before,
+                        a dialog titled <Ui>Idle sign-out</Ui> counts down: select <Ui>Stay signed in</Ui> to keep
+                        working. <Ui>Logout</Ui>, at the foot of the sidebar, ends every session of your account, on
+                        this device and every other.
+                    </p>
                 </Step>
 
                 <Step number={2} title="Request a certificate" id="request">
@@ -91,12 +98,14 @@ export default function QuickStartSelfService() {
                     <ol className="list-decimal pl-5 space-y-2">
                         <li>
                             <Ui>Step 1: CA and Profiles</Ui>. Choose the <Ui>Certificate Authority</Ui>, then a{' '}
-                            <Ui>Request Profile</Ui>, a <Ui>Signing Profile</Ui> and a <Ui>Certificate Profile</Ui>.
+                            <Ui>Request Profile</Ui>, a <Ui>Certificate Profile</Ui> and a <Ui>Signing Profile</Ui>.
                             When there is only one CA you can request from, it is already filled in. With several, the
                             form starts on the default CA, marked &ldquo;(default)&rdquo;, when you can request from it;
                             otherwise it starts empty. The card{' '}
                             <Ui>What These Profiles Allow</Ui> shows the rules your request is held to. A{' '}
-                            <Ui>Requires Approval</Ui> badge means the request will wait for an administrator.
+                            <Ui>Requires Approval</Ui> badge means the request must also be formally approved before
+                            it can be issued. If the form says &ldquo;No CA has a signing profile you can request
+                            against.&rdquo;, ask an administrator to add you to a group on the CA you need.
                         </li>
                         <li>
                             <Ui>Step 2: Key</Ui>. Choose one of <Ui>Paste CSR</Ui>, <Ui>Upload CSR File</Ui> or{' '}
@@ -110,8 +119,13 @@ export default function QuickStartSelfService() {
                         </li>
                     </ol>
                     <p>
-                        An <Ui>(i)</Ui> beside each of the four fields of step 1, and beside each of the three ways
-                        of supplying a key, opens a short explanation underneath it.
+                        The line under each field says what the field is for.
+                    </p>
+                    <p>
+                        <Ui>Post-quantum only.</Ui> Where the CA is in PQC Only mode, a notice under the profiles
+                        says that only ML-DSA, SLH-DSA, Composite ML-DSA and ML-KEM keys are accepted and that
+                        classical keys are not offered. The RSA command below then makes a CSR the CA refuses: make
+                        your key with one of those algorithms, or use <Ui>Generate Key Pair</Ui>.
                     </p>
                     <p>
                         <Ui>With a CSR.</Ui> Make the key and the certificate signing request on the machine that
@@ -165,8 +179,8 @@ export default function QuickStartSelfService() {
                         <Ui>Recent Requests</Ui>.
                     </p>
                     <p>
-                        Some requests wait for an administrator to approve them, and stay pending until one does.
-                        There is nothing for you to do meanwhile. A row that was turned down opens to &ldquo;This
+                        Every request waits until an operator of the CA issues it; a request whose profile requires
+                        approval is approved first. There is nothing for you to do meanwhile. A row that was turned down opens to &ldquo;This
                         request was rejected by an administrator&rdquo;.
                     </p>
                     <p>
@@ -245,8 +259,7 @@ export default function QuickStartSelfService() {
                         request with the same subject, names and profile as the certificate; you are not asked for
                         anything else, and the existing certificate is left unchanged.{' '}
                         <Ui>It worked when</Ui> the console says &ldquo;Renewal request submitted&rdquo; and takes
-                        you to your requests. Depending on the profile, the new request may wait for an
-                        administrator&rsquo;s approval, as in step 3.
+                        you to your requests. The new request waits for an operator to issue it, as in step 3.
                     </p>
                     <p>
                         <Ui>Revoke.</Ui> Revoke a certificate when its private key may have been exposed or it is no
@@ -256,8 +269,9 @@ export default function QuickStartSelfService() {
                         &ldquo;Certificate revoked&rdquo; and the row&rsquo;s status reads <Ui>Revoked</Ui>.
                     </p>
                     <Notice tone="warn">
-                        Revocation is permanent and cannot be undone. The certificate stops being trusted once the
-                        next certificate revocation list is published.
+                        Revocation is permanent and cannot be undone. The CA publishes a new certificate revocation
+                        list at once; systems that cached the earlier list, or an earlier OCSP answer, stop trusting
+                        the certificate when their copy is refreshed.
                     </Notice>
                     <p>
                         <Ui>Check what other systems are told.</Ui> With OpenSSL you can ask the CA&rsquo;s OCSP
@@ -294,10 +308,11 @@ export default function QuickStartSelfService() {
                     </p>
                     <p>None of them changes anything: a tour points and never acts.</p>
                     <p>
-                        More: the <DocLink to="/ui/user">User UI guide</DocLink>, and{' '}
+                        More: the <DocLink to="/ui/user">Self-Service guide</DocLink>, and{' '}
                         <DocLink to="/architecture/certificate-issuance">Certificate Issuance</DocLink> for how a
-                        request becomes a certificate. This documentation opens from the book icon in the top bar
-                        of the console; it needs your sign-in and shows the pages for your role.
+                        request becomes a certificate. This documentation opens from the book icon beside ModularCA at
+                        the top of the console&rsquo;s sidebar (in the menu on a phone); it needs your sign-in and
+                        shows the pages for your role.
                     </p>
                 </Step>
             </StepList>

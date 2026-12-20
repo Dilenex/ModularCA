@@ -145,12 +145,14 @@ public sealed class SchedulerJobRegistry : ISchedulerJobRegistry
                     return job.RunAsync(ct);
                 }),
 
-            // ---- CertExpire: CertPolicy.ExpireCheckSchedule + CertPolicy.Enabled -----------
+            // ---- CertExpire: CertPolicy.ExpireCheckSchedule + CertPolicy.ExpireCheckEnabled --
+            // Its own switch: CertPolicy.Enabled is the issuance-time policy, which this job does
+            // not run, so switching the job off must not switch the policy off.
             ["CertExpire"] = new JobEntry(
                 getCron: cfg => cfg.CertPolicy.ExpireCheckSchedule,
                 setCron: (cfg, value) => cfg.CertPolicy.ExpireCheckSchedule = value,
-                isEnabled: cfg => cfg.CertPolicy.Enabled,
-                setEnabled: (cfg, v) => cfg.CertPolicy.Enabled = v,
+                isEnabled: cfg => cfg.CertPolicy.ExpireCheckEnabled,
+                setEnabled: (cfg, v) => cfg.CertPolicy.ExpireCheckEnabled = v,
                 invokeAsync: (sp, ct) =>
                 {
                     var job = sp.GetRequiredService<CertExpireJob>();

@@ -25,6 +25,9 @@ public class ReleaseVersionTests
     [InlineData("0.4.7-dev.1.4", "0.4.7-dev.1.10", -1)]
     [InlineData("0.4.7-dev.1.4", "0.4.7", -1)]
     [InlineData("0.4.7", "0.4.6-dev.9", 1)]
+    [InlineData("0.5.0-dev.1.1", "0.4.7-dev.1.16", 1)]
+    [InlineData("0.5.0-dev.1.1", "0.4.5", 1)]
+    [InlineData("0.5.0", "0.4.7-dev.1.16", 1)]
     [InlineData("0.4.8+abc", "0.4.8+def", 0)]
     public void Versions_compare_in_release_order(string left, string right, int expected)
     {

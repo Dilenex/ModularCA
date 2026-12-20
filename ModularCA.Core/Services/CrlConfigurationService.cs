@@ -215,11 +215,6 @@ namespace ModularCA.Core.Services
                 .ToDictionaryAsync(j => j.JobName);
             var distributionPoints = await DistributionPointsAsync(
                 heads, cas.ToDictionary(ca => ca.Id, ca => ca.Label), certificates.ToDictionary(c => c.Key, c => c.Value.SerialNumber));
-            var crlOff = (await _db.CaProtocolConfigs.AsNoTracking()
-                    .Where(p => caIdList.Contains(p.CaId) && p.Protocol == "CRL" && !p.IsEnabled)
-                    .Select(p => p.CaId)
-                    .ToListAsync())
-                .ToHashSet();
 
             var counts = await EntryCountsAsync(latest.Values
                 .Where(c => c.Id is Guid)
@@ -242,7 +237,6 @@ namespace ModularCA.Core.Services
                     CaId = caId,
                     CaName = ca.Name,
                     CaEnabled = ca.IsEnabled,
-                    CrlServed = !crlOff.Contains(caId),
                     CaCertificateId = certificateId,
                     CaCertificateSerial = certificate?.SerialNumber,
                     CaCertificateNotAfter = certificate == null ? null : Utc(certificate.NotAfter),

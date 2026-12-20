@@ -60,16 +60,6 @@ public class AdminSchedulerController(
         new(StringComparer.OrdinalIgnoreCase) { "SkipMissed", "RunOnce", "RunAll" };
 
     /// <summary>
-    /// Serializes the read-modify-write-persist sequence across the three PUT handlers
-    /// that mutate <c>SystemConfig</c> and call <see cref="PersistSystemConfigAsync"/>. Without
-    /// this lock, two concurrent operator edits can interleave the in-memory mutation and
-    /// the YAML serialization, producing torn output where one writer's mutation is
-    /// overwritten by the other's serialized snapshot. Static so the lock survives across
-    /// requests (controllers are scoped per-request in ASP.NET Core).
-    /// </summary>
-    private static readonly SemaphoreSlim _persistLock = new(1, 1);
-
-    /// <summary>
     /// Returns scheduler-wide health: current lease holder, hardcoded poll interval,
     /// and the operator-tunable globals (lease TTL, missed-run policy, default job
     /// timeout, consecutive-failure alert threshold).
@@ -98,16 +88,25 @@ public class AdminSchedulerController(
     }
 
     /// <summary>
-    /// Returns the unified list of system jobs from the registry, joined with the
-    /// persistent <c>SchedulerJobStates</c> rows so each entry includes cron + enabled
-    /// + timeout + last-run telemetry + next-run projection. <c>lastRunUtc</c> is when the
-    /// last run started; <c>nextRunUtc</c> is when the scheduler will next run the job under
-    /// the current cron and missed-run policy (<see cref="SingletonCronJob.NextRun"/>), in the
-    /// past while an owed run waits for the next poll. <c>overdueSinceUtc</c> is the occurrence
-    /// an enabled job has missed (<see cref="SingletonCronJob.OverdueSince"/>, with
-    /// <see cref="SingletonCronJob.OverdueGrace"/> for its timeout), null when it is not overdue:
-    /// never for a job that is off, held by the instance's mode, or has never started.
+    /// Lists the system jobs with their schedule, switch, timeout, last run and next run.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Each entry has <c>name</c>, <c>cronExpression</c>, <c>enabled</c>,
+    /// <c>timeoutSeconds</c>, <c>lastRunUtc</c> (when the last run started), <c>lastResult</c>,
+    /// <c>lastDurationMs</c>, <c>lastError</c>, <c>consecutiveFailureCount</c>,
+    /// <c>nextRunUtc</c> and <c>overdueSinceUtc</c>. <c>nextRunUtc</c> is when the scheduler next
+    /// runs the job under its schedule and the missed-run policy; it lies in the past while an
+    /// owed run waits for the next poll, and is null when the schedule is empty or not a cron
+    /// expression.
+    /// </para>
+    /// <para>
+    /// <c>overdueSinceUtc</c> is the scheduled run an enabled job has missed, allowing for the
+    /// poll, the lease and the job's timeout; null when it is not overdue, and always null for a
+    /// job that is off, held by the instance's mode, or has never started.
+    /// </para>
+    /// </remarks>
+    /// <returns>Every system job.</returns>
     [HttpGet("jobs")]
     public async Task<IActionResult> ListJobs()
     {
@@ -168,7 +167,8 @@ public class AdminSchedulerController(
     /// <summary>
     /// Updates the cron expression and/or per-job timeout for a registered system job.
     /// Cron is validated via NCrontab before persistence; an invalid expression returns
-    /// 400 without mutating anything.
+    /// 400 without mutating anything. 409 when another settings save kept this node's settings
+    /// for 15 seconds.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("jobs/{name}")]
@@ -209,7 +209,9 @@ public class AdminSchedulerController(
         string? afterCron;
         int afterTimeout;
 
-        await _persistLock.WaitAsync(HttpContext.RequestAborted);
+        var (settingsHold, settingsBusy) = await ConfigSave.HoldAsync(HttpContext);
+        if (settingsBusy != null)
+            return settingsBusy;
         try
         {
             beforeCron = _registry.GetCron(name);
@@ -230,7 +232,8 @@ public class AdminSchedulerController(
         }
         finally
         {
-            _persistLock.Release();
+            if (settingsHold != null)
+                await settingsHold.DisposeAsync();
         }
 
         await _currentUser.EnsureLoadedAsync();
@@ -257,13 +260,31 @@ public class AdminSchedulerController(
     }
 
     /// <summary>
-    /// Toggles the enabled state for a registered system job by writing the corresponding
-    /// <c>SystemConfig</c> boolean (e.g. <c>Backup.CreateOnSchedule</c>,
-    /// <c>AutoRenewal.Enabled</c>). Continuous-throttle jobs (AcmeCleanup, TlsRenewal)
-    /// have no operator-tunable toggle and return 400. Reuses
-    /// <c>StepUpOps.UpdateSchedulerJob</c> because operator intent is the same as a cron
-    /// edit — flipping how the job behaves on the next tick.
+    /// Turns a system job on or off.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The body is <c>{ enabled }</c>. A job's switch is the setting that governs it, so the
+    /// change shows on that setting too: <c>BackupCreation</c> and <c>BackupVerification</c> the
+    /// scheduled backup and its verification, <c>AuditRetention</c> audit retention,
+    /// <c>AutoRenewal</c> automatic renewal, <c>Compliance</c> the compliance scan,
+    /// <c>CertExpiryNotification</c> the expiry warning emails, <c>LdapGroupSync</c> LDAP group
+    /// sync, and <c>CertExpire</c> the expired-certificate count
+    /// (<c>CertPolicy.ExpireCheckEnabled</c>); the certificate policy itself is enforced at
+    /// issuance whether that job runs or not. The jobs that always run (<c>AcmeCleanup</c>,
+    /// <c>ProtocolCleanup</c>, <c>SshLoginNameSweep</c>, <c>TlsRenewal</c>) have no switch: 400.
+    /// Applies from the next poll.
+    /// </para>
+    /// <para>
+    /// 404 for an unknown job; 400 without a body. Needs a step-up token for
+    /// <c>update-scheduler-job</c>, issued for this job; 503 unless the instance is in full
+    /// mode. 500 when the change could not be saved, and 409 when another settings save kept this
+    /// node's settings for 15 seconds. Writes a <c>SchedulerJobUpdated</c> audit
+    /// record with the value before and after. Answers <c>{ name, enabled }</c>.
+    /// </para>
+    /// </remarks>
+    /// <param name="name">The job's name, as the list gives it.</param>
+    /// <param name="request">The new state.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("jobs/{name}/enabled")]
     [RequireStepUp(StepUpOps.UpdateSchedulerJob, "name")]
@@ -277,7 +298,9 @@ public class AdminSchedulerController(
         bool beforeEnabled;
         bool afterEnabled;
 
-        await _persistLock.WaitAsync(HttpContext.RequestAborted);
+        var (settingsHold, settingsBusy) = await ConfigSave.HoldAsync(HttpContext);
+        if (settingsBusy != null)
+            return settingsBusy;
         try
         {
             beforeEnabled = await _registry.GetEnabledAsync(name);
@@ -292,7 +315,8 @@ public class AdminSchedulerController(
         }
         finally
         {
-            _persistLock.Release();
+            if (settingsHold != null)
+                await settingsHold.DisposeAsync();
         }
 
         await _currentUser.EnsureLoadedAsync();
@@ -549,7 +573,8 @@ public class AdminSchedulerController(
     /// <summary>
     /// Updates scheduler-wide configuration: lease TTL, missed-run policy, default
     /// job timeout, consecutive-failure alert threshold. Validates each field
-    /// independently so a malformed request never partially mutates state.
+    /// independently so a malformed request never partially mutates state. 409 when another
+    /// settings save kept this node's settings for 15 seconds.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("config")]
@@ -575,7 +600,9 @@ public class AdminSchedulerController(
         object before;
         object after;
 
-        await _persistLock.WaitAsync(HttpContext.RequestAborted);
+        var (settingsHold, settingsBusy) = await ConfigSave.HoldAsync(HttpContext);
+        if (settingsBusy != null)
+            return settingsBusy;
         try
         {
             before = new
@@ -608,7 +635,8 @@ public class AdminSchedulerController(
         }
         finally
         {
-            _persistLock.Release();
+            if (settingsHold != null)
+                await settingsHold.DisposeAsync();
         }
 
         await _currentUser.EnsureLoadedAsync();
@@ -632,7 +660,8 @@ public class AdminSchedulerController(
     /// Throws on write failure so callers can surface the failure as 500 to the operator
     /// instead of silently returning 200 — a swallowed warning produced misleading "saved"
     /// UX in earlier revisions. The in-memory mutation is left in place either way; the
-    /// operator can retry once the underlying file-permission / disk issue is resolved.
+    /// operator can retry once the underlying file-permission / disk issue is resolved. The
+    /// caller holds the settings gate (<see cref="ConfigSave.HoldAsync"/>) from the change on.
     /// </summary>
     private async Task PersistSystemConfigAsync()
     {

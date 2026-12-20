@@ -6,7 +6,8 @@
 //
 // Which unit an operation belongs to is said explicitly in api-reference-units.json, by
 // controller or by operation, and an operation that lands in no unit or in two fails the
-// generation: nothing reaches a wider audience by default, and nothing silently drops out.
+// generation: nothing reaches a wider audience by default, and nothing silently drops out. A
+// British spelling in any text the reference shows fails it too (BRITISH_SPELLINGS).
 //
 // Pure functions only; scripts/generate-api-reference.mjs reads and writes the files.
 
@@ -236,6 +237,83 @@ export function assignUnits(operations, units) {
     return { unitOf, problems };
 }
 
+/**
+ * British spellings the reference must not show, each with the American spelling to write
+ * instead. Whole words only, in any case.
+ */
+export const BRITISH_SPELLINGS = Object.freeze({
+    acknowledgement: 'acknowledgment', acknowledgements: 'acknowledgments',
+    analyse: 'analyze', analysed: 'analyzed',
+    authorise: 'authorize', authorised: 'authorized', authorises: 'authorizes', authorising: 'authorizing', authorisation: 'authorization',
+    behaviour: 'behavior', behaviours: 'behaviors',
+    cancelled: 'canceled', cancelling: 'canceling',
+    canonicalise: 'canonicalize', canonicalised: 'canonicalized',
+    catalogue: 'catalog', centre: 'center', colour: 'color', defence: 'defense',
+    enrol: 'enroll', enrolment: 'enrollment', enrolments: 'enrollments',
+    favour: 'favor', fulfil: 'fulfill',
+    honour: 'honor', honours: 'honors', honoured: 'honored', honouring: 'honoring',
+    initialise: 'initialize', initialised: 'initialized',
+    labelled: 'labeled', labelling: 'labeling',
+    licence: 'license', licences: 'licenses',
+    modelled: 'modeled', modelling: 'modeling',
+    normalise: 'normalize', normalised: 'normalized',
+    organisation: 'organization', organisations: 'organizations', organisational: 'organizational',
+    prioritise: 'prioritize', prioritised: 'prioritized',
+    recognise: 'recognize', recognised: 'recognized',
+    sanitise: 'sanitize', sanitised: 'sanitized',
+    serialise: 'serialize', serialised: 'serialized',
+    signalled: 'signaled', summarise: 'summarize', synchronise: 'synchronize',
+    totalled: 'totaled', utilise: 'utilize',
+});
+
+/**
+ * The British spellings in a text of the reference, as `[found, american]` pairs. Text between
+ * backticks or double quotes is skipped: it is a value, a name or a path quoted as it is (a stored
+ * status `Cancelled`, the enum member `KeyCeremonyCancelled`), not the reference's own words.
+ *
+ * @param {string | undefined} text
+ * @returns {[string, string][]}
+ */
+export function britishSpellingsIn(text) {
+    if (typeof text !== 'string') return [];
+    const prose = text.replace(/`[^`]*`/g, ' ').replace(/"[^"\n]*"/g, ' ');
+    const found = [];
+    for (const [word] of prose.matchAll(/[A-Za-z]+/g)) {
+        const american = BRITISH_SPELLINGS[word.toLowerCase()];
+        if (american) found.push([word, american]);
+    }
+    return found;
+}
+
+/** Every summary and description an operation or a schema shows, with where it is. */
+function textsOf(value, where, into) {
+    if (Array.isArray(value)) { for (const v of value) textsOf(v, where, into); return into; }
+    if (!value || typeof value !== 'object') return into;
+    for (const [key, v] of Object.entries(value)) {
+        if (key === 'enum') continue;
+        if ((key === 'summary' || key === 'description') && typeof v === 'string') into.push([where, v]);
+        else textsOf(v, where, into);
+    }
+    return into;
+}
+
+/** One problem per British spelling in the texts of the built units. */
+export function spellingProblems(units) {
+    const problems = [];
+    for (const unit of Object.values(units)) {
+        const texts = [];
+        for (const op of unit.operations) textsOf(op, keyOf(op.method ?? '', op.path ?? ''), texts);
+        for (const [name, schema] of Object.entries(unit.schemas)) textsOf(schema, `the schema ${name}`, texts);
+        for (const [where, text] of texts) {
+            for (const [found, american] of britishSpellingsIn(text)) {
+                const problem = `${where} says "${found}": write "${american}" (the reference uses American spelling).`;
+                if (!problems.includes(problem)) problems.push(problem);
+            }
+        }
+    }
+    return problems;
+}
+
 const methodRank = (m) => { const i = METHODS.indexOf(m); return i < 0 ? METHODS.length : i; };
 const byPathThenMethod = (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : methodRank(a.method) - methodRank(b.method));
 
@@ -302,6 +380,7 @@ export function buildReference(openapi, mapping, manual, unitIds, options = {}) 
         collectRefs(unit.operations, components, refs);
         unit.schemas = Object.fromEntries([...refs].sort().map((name) => [name, components[name]]));
     }
+    problems.push(...spellingProblems(units));
 
     const all = Object.values(units).flatMap((u) => u.operations);
     return {

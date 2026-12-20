@@ -274,9 +274,9 @@ not built.
 A system certificate from a very old install that carries the OCSP-signing usage would be
 refused by the signer, which signs no CA certificate with it.
 
-### Re-key of the system signing CA (0.4.7)
+### Re-key of the system signing CA (0.5.0)
 
-From 0.4.7 the system signing CA can also be given a new key (`docs/plans/ca-rekey-design.md`,
+From 0.5.0 the system signing CA can also be given a new key (`docs/plans/ca-rekey-design.md`,
 section 9.1): it is re-keyed as a root with no link certificates, never to a Composite ML-DSA
 key, and activation designates the new key the system key. The move happens at the signer's
 next start, before it serves. The same dependencies, after that start:

@@ -89,6 +89,12 @@ export default function QuickStart() {
                 instance to a certificate authority that issues, renews and revokes. Each step says what to do,
                 where in the console, and what you see when it worked.
             </p>
+            <p className="text-ink-muted mb-4">
+                The steps need a system administrator, such as the account setup made. An administrator of one space
+                or one CA does not see System Health, Backup &amp; Restore, Users or Settings. Operators have{' '}
+                <DocLink to="/quick-start/operator">a Quick Start of their own</DocLink>; what changed in this
+                version is in <DocLink to="/whats-new">What&apos;s New in 0.5.0</DocLink>.
+            </p>
             <div className="mb-10">
                 <Notice>
                     The console asks for your second factor again before sensitive actions, such as creating a CA,
@@ -128,22 +134,24 @@ export default function QuickStart() {
 
                 <Step number={2} title="Check that the instance is healthy" id="health">
                     <p>
-                        Open <ConsoleLink to="/admin/health">System Health</ConsoleLink>. The <Ui>Health Checks</Ui>{' '}
-                        card gives one overall status and a row for each part: <Ui>Database</Ui>,{' '}
-                        <Ui>Audit Database</Ui>, <Ui>Keystore</Ui>, <Ui>Signer</Ui>, <Ui>TLS Certificate</Ui> and{' '}
-                        <Ui>Disk Space</Ui>.
+                        Open <ConsoleLink to="/admin/health">System Health</ConsoleLink>. A headline at the top gives the
+                        server&rsquo;s status, or how many things need attention, and <Ui>Needs attention</Ui> lists
+                        each, with a link to where it is fixed. The cards with nothing to report fold into one{' '}
+                        <Ui>Healthy</Ui> line; select it to open them.
                     </p>
                     <p>
-                        <Ui>It is healthy when</Ui> the overall status reads <Ui>Healthy</Ui> and the signer line
-                        reads &ldquo;unlocked&rdquo; with a count of keys. A signer that reads &ldquo;locked&rdquo;
+                        The <Ui>Health Checks</Ui> card has a row for each part: <Ui>Database</Ui>,{' '}
+                        <Ui>Audit Database</Ui>, <Ui>Keystore</Ui>, <Ui>Signer</Ui>, <Ui>Signer Journal</Ui>,{' '}
+                        <Ui>TLS Certificate</Ui> and <Ui>Disk Space</Ui>.
+                    </p>
+                    <p>
+                        <Ui>It is healthy when</Ui> Needs attention lists nothing but the backup (below), and the signer
+                        line reads &ldquo;unlocked&rdquo; with a count of keys. A signer that reads &ldquo;locked&rdquo;
                         cannot issue anything.
                     </p>
                     <p>
-                        On the same page, the <Ui>Disaster Recovery</Ui> card shows <Ui>Last Backup</Ui> as{' '}
-                        <Ui>Never</Ui> until the first backup exists (step 8). The{' '}
-                        <ConsoleLink to="/admin/dashboard">Dashboard</ConsoleLink> repeats the essentials: its{' '}
-                        <Ui>System Health</Ui> strip shows <Ui>Database</Ui> as &ldquo;Connected&rdquo;, above counters
-                        for total, active, expiring, expired and revoked certificates.
+                        Until the first backup exists (step 8), <Ui>Backups</Ui> reads <Ui>None</Ui>, in red, with
+                        &ldquo;No backup has been made.&rdquo;, and Needs attention lists it.
                     </p>
                 </Step>
 
@@ -241,7 +249,7 @@ export default function QuickStart() {
                             starts on the default CA, marked &ldquo;(default)&rdquo;. Then choose the{' '}
                             <Ui>Request Profile</Ui> &ldquo;Web Server (ACME)&rdquo; and the{' '}
                             <Ui>Certificate Profile</Ui> &ldquo;TLS Server&rdquo;. The <Ui>Signing Profile</Ui> follows
-                            the CA. The <Ui>(i)</Ui> beside each of the four fields says what it is for.
+                            the CA. The line under each field says what it is for.
                         </li>
                         <li>
                             Under <Ui>Step 2: Key</Ui>, keep <Ui>Paste CSR</Ui> and paste the contents of the{' '}
@@ -264,9 +272,17 @@ export default function QuickStart() {
                         with <Ui>PEM</Ui>, <Ui>DER</Ui> or <Ui>Full Chain</Ui>.
                     </p>
                     <Notice>
-                        You can approve your own request only if setup was told that one person administers the
-                        instance. Otherwise the console answers &ldquo;You cannot approve your own request&rdquo;, and
-                        another administrator approves it (step 9).
+                        You can approve your own request only as a member of System Super Admin while{' '}
+                        <Ui>Allow System Super Self-Approval</Ui> is on, which setup turns on when told that one person
+                        administers the instance. Anyone else gets &ldquo;You cannot approve your own request&rdquo;,
+                        and a second person approves it (step 9).
+                    </Notice>
+                    <Notice tone="warn">
+                        If setup put the instance in <Ui>PQC Only</Ui>, the RSA key above is refused: the form says
+                        only ML-DSA, SLH-DSA, Composite ML-DSA and ML-KEM keys are accepted. Make the CSR with a
+                        post-quantum key that the certificate profile lists, or choose <Ui>Generate Key Pair</Ui> and
+                        let the server make one. Step 6 does not work either: certbot, acme.sh, Caddy and Traefik make
+                        RSA or ECDSA keys, and the ACME page says that they are refused.
                     </Notice>
                     <p>
                         To have the CA make the key instead, choose <Ui>Generate Key Pair</Ui> in step 2 of the form;
@@ -294,9 +310,10 @@ export default function QuickStart() {
                             of <ConsoleLink to="/admin/settings?tab=Features">Settings</ConsoleLink>.
                         </li>
                         <li>
-                            <Ui>You have the directory URL.</Ui> Open <ConsoleLink to="/admin/acme">ACME</ConsoleLink>,
-                            choose the CA under <Ui>Client address</Ui>, check that it reads <Ui>Answering</Ui>, and copy{' '}
-                            <Ui>Directory URL</Ui>, or the certbot command below it. Its shape is <Code>{'https://<ca-host>:<https-port>/acme/<ca-label>/directory'}</Code>.
+                            <Ui>You have the directory URL.</Ui> Open <ConsoleLink to="/admin/acme">ACME</ConsoleLink>.{' '}
+                            <Ui>Client address</Ui> lists the <Ui>Directory URL</Ui> of each CA that serves ACME; copy the
+                            one of your CA, or choose the CA under <Ui>certbot example for</Ui> and copy the certbot
+                            command. Check that it reads <Ui>Answering</Ui>. Its shape is <Code>{'https://<ca-host>:<https-port>/acme/<ca-label>/directory'}</Code>.
                             People with no administrative role find the same URL on the self-service{' '}
                             <ConsoleLink to="/user/acme">ACME</ConsoleLink> page, under <Ui>CA Information</Ui>; the
                             public pages no longer show it.
@@ -314,8 +331,9 @@ export default function QuickStart() {
                         <Ui>Allow Private Address Validation (HTTP-01)</Ui> in the ACME settings of Protocol Config.
                     </Notice>
                     <p>
-                        With <Ui>Require External Account Binding</Ui> on in the ACME settings of Protocol Config, a
-                        client must register with an EAB key or it is refused. Create one for that CA on the{' '}
+                        With <Ui>Require External Account Binding</Ui> on in the ACME settings of Protocol Config, or{' '}
+                        <Ui>External Account Required</Ui> on for the whole instance on the <Ui>Settings</Ui> tab of the
+                        ACME page, a client must register with an EAB key or it is refused. Create one for that CA on the{' '}
                         <Ui>Account keys (EAB)</Ui> tab of the <ConsoleLink to="/admin/acme">ACME</ConsoleLink> page and
                         hand its key ID and HMAC key to whoever runs the client; the self-service ACME page tells them
                         the CA requires it, and so does the CA&rsquo;s directory.
@@ -331,8 +349,8 @@ export default function QuickStart() {
                     </p>
                     <p>
                         Renewal is then the client&rsquo;s own: certbot renews with <Code>certbot renew</Code> on its
-                        usual schedule, against the same directory. Each build of ModularCA is tested for first issuance
-                        over http-01 with certbot, acme.sh, Caddy and Traefik.
+                        usual schedule, against the same directory. The project&rsquo;s CI tests first issuance over
+                        http-01 with certbot, acme.sh, Caddy and Traefik.
                     </p>
                     <p>
                         <Ui>The same with acme.sh.</Ui> <Code>--server</Code> takes the directory URL, and{' '}
@@ -383,10 +401,11 @@ export default function QuickStart() {
                         <li>CA certificate: <Code>{'<public-base-url>/ca/<ca-label>'}</Code></li>
                     </ul>
                     <p>
-                        Open <ConsoleLink to="/admin/distribution">CA Distribution</ConsoleLink>: the <Ui>CRL</Ui> tab
-                        has <Ui>Download Full CRL</Ui> for each CA under <Ui>Current CRLs</Ui>, and the{' '}
-                        <ConsoleLink to="/admin/distribution?tab=serviceurls">Service URLs</ConsoleLink> tab shows each
-                        CA&rsquo;s <Ui>Public Base URL</Ui>.
+                        Open <ConsoleLink to="/admin/distribution">CA Distribution</ConsoleLink>: on the <Ui>CRL</Ui>{' '}
+                        tab, the <Ui>CRLs</Ui> table has a <Ui>Download</Ui> column with <Ui>Full</Ui> and, once one is
+                        published, <Ui>Delta</Ui> for each CA. The{' '}
+                        <ConsoleLink to="/admin/distribution?tab=serviceurls">Service URLs</ConsoleLink> tab, shown to a
+                        system administrator, gives each CA&rsquo;s <Ui>Public Base URL</Ui>.
                     </p>
                     <Notice>
                         By default these addresses use plain HTTP, on the instance&rsquo;s HTTP port (8080 unless you
@@ -440,8 +459,8 @@ export default function QuickStart() {
                         <Ui>Create Backup Now</Ui>.
                     </p>
                     <p>
-                        <Ui>It worked when</Ui> the card says &ldquo;Backup created successfully&rdquo; with a file
-                        name, and the file is listed under <Ui>Backup History</Ui>. By default the instance also takes
+                        <Ui>It worked when</Ui> the page says &ldquo;Backup created:&rdquo; with the file name, and the
+                        file is listed under <Ui>Backup History</Ui>. By default the instance also takes
                         a backup every day at 02:00 UTC and keeps the last ten, in its <Code>backups/</Code> directory.
                     </p>
                     <p>
@@ -469,29 +488,37 @@ export default function QuickStart() {
                             Open <ConsoleLink to="/admin/users">Users</ConsoleLink> and select <Ui>+ New</Ui>.
                         </li>
                         <li>
-                            In the <Ui>New User</Ui> form, fill in <Ui>Username</Ui>, <Ui>Email</Ui>, <Ui>Password</Ui>,{' '}
-                            <Ui>First Name</Ui> and <Ui>Last Name</Ui>.
+                            In the <Ui>New user</Ui> form, fill in <Ui>Username</Ui>, <Ui>Email</Ui>,{' '}
+                            <Ui>First name</Ui> and <Ui>Last name</Ui>. Under <Ui>Password</Ui>, keep{' '}
+                            <Ui>Generate a temporary password, shown once</Ui>, or choose <Ui>Set a password</Ui>.
                         </li>
                         <li>
-                            Under <Ui>Groups</Ui>, select <Ui>System Super Admin</Ui>, the group your own account is
-                            in, and select <Ui>Create</Ui>.
+                            Under <Ui>Groups</Ui>, search for and pick <Ui>System Super Admin</Ui>, the group your own
+                            account is in, and select <Ui>Create user</Ui>. An administrator who is not a system
+                            super-administrator cannot pick a privileged group here: they create the account first,
+                            then add it to the group, which opens a ceremony.
                         </li>
                     </ol>
                     <p>
-                        <Ui>It worked when</Ui> the account is listed on the <Ui>People</Ui> tab. At their first
-                        sign-in the new administrator sets up their own second factor, as you did in step 1.
+                        <Ui>It worked when</Ui> the account is listed on the <Ui>People</Ui> tab. Hand the temporary
+                        password to the new administrator yourself: it is shown once, and they change it at their first
+                        sign-in, then set up their own second factor, as you did in step 1.
                     </p>
                     <p>
                         With two administrators, each can check the other. If setup was told that one person
-                        administers the instance, the Dashboard now says the instance is still set up for one, with
-                        links to where each change is made:
+                        administers the instance, the Dashboard now shows an amber notice that the instance is still
+                        set up for one, naming what is off, with a link to where each is changed:
                     </p>
                     <ul className="list-disc pl-5 space-y-1">
                         <li>
-                            On <ConsoleLink to="/admin/spaces">Spaces Policy</ConsoleLink>, in the <Ui>Instance</Ui> card,
-                            turn on <Ui>Require key ceremonies for instance CAs</Ui> and save. A key ceremony makes other
-                            administrators approve before a CA is created, revoked or deleted; whoever starts one can
-                            never approve it. Each space has its own switch, on its page under Spaces Policy.
+                            Key ceremonies make other administrators approve before a CA is created, renewed, re-keyed or
+                            revoked; whoever starts one can never approve it. Each scope has its own switch. The root and
+                            the Issuing CA that setup made are in the organization&rsquo;s first space, so first open{' '}
+                            <ConsoleLink to="/admin/spaces">Spaces Policy</ConsoleLink>, open that space&rsquo;s page and
+                            turn on <Ui>Require key ceremonies for this space&rsquo;s CAs</Ui>. Then, in the{' '}
+                            <Ui>Instance</Ui> card, turn on <Ui>Require key ceremonies for instance CAs</Ui> for the CAs
+                            that belong to no space, such as the system signing CA. Save each. A space created later has
+                            its own switch on its page.
                         </li>
                         <li>
                             On the <ConsoleLink to="/admin/settings?tab=Security">Security tab of Settings</ConsoleLink>,
@@ -552,7 +579,7 @@ export default function QuickStart() {
                         </li>
                         <li>
                             <ConsoleLink to="/user/dashboard">Self-service portal</ConsoleLink>: what a person without
-                            an administrative role sees. Guide: <DocLink to="/ui/user">User UI</DocLink>.
+                            an administrative role sees. Guide: <DocLink to="/ui/user">Self-Service</DocLink>.
                         </li>
                         <li>
                             <DocLink to="/architecture/space-model">Space Model</DocLink> and{' '}
@@ -645,12 +672,14 @@ export default function QuickStart() {
                         </li>
                         <li>
                             This documentation needs sign-in and shows each account the pages for its role:
-                            administrator, operator, auditor or requester. The book icon in the top bar opens it.
+                            administrator, operator, auditor or requester. The book icon beside ModularCA at the top of the
+                            sidebar (in the menu on a phone) opens it.
                         </li>
                         <li>
-                            The public pages, at <Code>/public</Code>, need no sign-in and show one sentence about
-                            the product, <Ui>CA Certificates</Ui> with each SHA-256 fingerprint, and{' '}
-                            <Ui>CRL Downloads</Ui>. Give relying parties that address.
+                            The public pages, at <Code>/public</Code>, need no sign-in: a page headed with your
+                            organization&rsquo;s name that lists the published CAs, <Ui>CA Certificates</Ui> with each
+                            SHA-256 fingerprint, and <Ui>CRL Downloads</Ui>. Give relying parties that address. Guide:{' '}
+                            <DocLink to="/ui/public">Public Pages</DocLink>.
                         </li>
                         <li>
                             <DocLink to="/ui/admin">Management Console guide</DocLink>: a page-by-page tour.

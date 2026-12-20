@@ -272,7 +272,7 @@ public class ScepPkiOperationTests
     /// </summary>
     private static byte[] Message(
         TestCaMaterial ca, AsymmetricCipherKeyPair signerKey, X509Certificate signerCert,
-        string messageType, string transactionId, byte[]? payload)
+        string messageType, string transactionId, byte[]? payload, DateTime? signingTime = null)
     {
         byte[] content;
         if (payload != null)
@@ -294,6 +294,8 @@ public class ScepPkiOperationTests
             new CmsAttribute(IdTransactionId, new DerSet(new DerPrintableString(transactionId))),
             new CmsAttribute(IdSenderNonce, new DerSet(new DerOctetString(nonce))),
         };
+        if (signingTime is DateTime at)
+            attrs.Add(new CmsAttribute(CmsAttributes.SigningTime, new DerSet(new Org.BouncyCastle.Asn1.Cms.Time(at))));
 
         var gen = new CmsSignedDataGenerator();
         gen.AddSigner(signerKey.Private, signerCert, CmsSignedDataGenerator.DigestSha256,
@@ -359,11 +361,15 @@ public class ScepPkiOperationTests
             IssuerCertificateId = h.Db.CertificateAuthorities.Single().CertificateId,
             NotBefore = certificate.NotBefore,
             NotAfter = certificate.NotAfter,
+            CertProfileId = ScepProfileId(h),
         };
         h.Db.Certificates.Add(row);
         h.Db.SaveChanges();
         return (certificate, row);
     }
+
+    /// <summary>The certificate profile the harness CA's SCEP configuration issues under, which a renewal's signer must carry.</summary>
+    private static Guid ScepProfileId(Harness h) => h.Db.CaProtocolConfigs.Single(c => c.Protocol == "SCEP").CertProfileId!.Value;
 
     /// <summary>
     /// A renewal is a PKCSReq signed by a certificate this CA issued, and the signer must not be
@@ -634,6 +640,79 @@ public class ScepPkiOperationTests
     /// certificate — with the transaction completed as an immediate enrollment completes one, so a
     /// second poll is answered from the row and returns the same certificate again.
     /// </summary>
+    /// <summary>Takes the harness's CA out of service: disabled itself, or its space disabled.</summary>
+    private static async Task TakeOutOfServiceAsync(Harness h, string state)
+    {
+        var ca = h.Db.CertificateAuthorities.Single();
+        if (state == "disabled")
+            ca.IsEnabled = false;
+        else
+            h.Db.Spaces.Add(new SpaceEntity { Id = ca.SpaceId!.Value, Name = "Lab", Slug = "lab", IsEnabled = false });
+        await h.Db.SaveChangesAsync();
+    }
+
+    /// <summary>
+    /// "A disabled CA stops issuing, but continues responding and revoking through the protocols it
+    /// has enabled." A CA that is disabled, or in a disabled space, refuses a PKCSReq with badRequest
+    /// and issues nothing, and still answers a CertPoll: pending while an approver owns the request,
+    /// the certificate once it was issued.
+    /// </summary>
+    [Theory]
+    [InlineData("disabled")]
+    [InlineData("space-disabled")]
+    public async Task A_ca_out_of_service_refuses_pkcs_req_and_still_answers_cert_poll(string state)
+    {
+        var h = Build(requireApproval: true);
+        var key = Rsa();
+        var signerCert = SelfSigned(key, "CN=printer9.lab.test");
+        await h.Service.PkiOperationAsync(Message(h.Ca, key, signerCert, "19", "tx-held", Csr(key, "CN=printer9.lab.test")), "lab", "10.0.0.5");
+
+        await TakeOutOfServiceAsync(h, state);
+
+        var pending = Read(await h.Service.PkiOperationAsync(Message(h.Ca, key, signerCert, "20", "tx-held", null), "lab", "10.0.0.5"));
+        Assert.Equal("3", pending.PkiStatus);
+
+        var otherKey = Rsa();
+        var refused = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, otherKey, SelfSigned(otherKey, "CN=printer10.lab.test"), "19", "tx-new", Csr(otherKey, "CN=printer10.lab.test")),
+            "lab", "10.0.0.5"));
+        Assert.Equal("2", refused.PkiStatus);
+        Assert.Equal("2", refused.FailInfo); // badRequest
+        Assert.Single(h.Db.CertificateRequests);
+        Assert.Contains(h.Audit.Entries, e => !e.Success && e.Error != null && e.Error.Contains("not issuing"));
+    }
+
+    [Theory]
+    [InlineData("disabled")]
+    [InlineData("space-disabled")]
+    public async Task A_ca_out_of_service_still_hands_out_a_certificate_it_issued(string state)
+    {
+        var h = Build(requireApproval: false);
+        var key = Rsa();
+        var signerCert = SelfSigned(key, "CN=printer11.lab.test");
+        Assert.Equal("0", Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signerCert, "19", "tx-done", Csr(key, "CN=printer11.lab.test")), "lab", "10.0.0.5")).PkiStatus);
+
+        await TakeOutOfServiceAsync(h, state);
+
+        var polled = Read(await h.Service.PkiOperationAsync(Message(h.Ca, key, signerCert, "20", "tx-done", null), "lab", "10.0.0.5"));
+        Assert.Equal("0", polled.PkiStatus);
+        Assert.Contains(polled.Certs, c => c.SubjectDN.ToString().Contains("printer11.lab.test"));
+    }
+
+    [Fact]
+    public async Task Scep_switched_off_for_a_ca_out_of_service_still_refuses_everything()
+    {
+        var h = Build(requireApproval: false);
+        h.Db.CaProtocolConfigs.Single().IsEnabled = false;
+        await h.Db.SaveChangesAsync();
+        await TakeOutOfServiceAsync(h, "disabled");
+        var key = Rsa();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => h.Service.PkiOperationAsync(
+            Message(h.Ca, key, SelfSigned(key, "CN=x"), "20", "tx-any", null), "lab", "10.0.0.5"));
+    }
+
     [Fact]
     public async Task An_approved_request_is_collected_by_the_next_poll()
     {
@@ -945,6 +1024,476 @@ public class ScepPkiOperationTests
         h.Db.SaveChanges();
         await Assert.ThrowsAsync<InvalidOperationException>(() => h.Service.GetCaCapsAsync("lab", "10.0.0.5"));
         Assert.Empty(h.Audit.Entries);
+    }
+
+    // ---- RenewalReq (messageType 17) ------------------------------------------------------------
+
+    /// <summary>
+    /// A certificate <paramref name="ca"/> issued over <paramref name="key"/> with the given window,
+    /// on record (with <paramref name="issuerCertificateId"/> as its issuer) or not.
+    /// </summary>
+    private static (X509Certificate Certificate, CertificateEntity Row) Issued(
+        Harness h, TestCaMaterial ca, AsymmetricCipherKeyPair key, string serial, string subject,
+        DateTime notBefore, DateTime notAfter, bool isCa = false, Guid? issuerCertificateId = null, bool onRecord = true)
+    {
+        var gen = new X509V3CertificateGenerator();
+        gen.SetSerialNumber(new BigInteger(serial, 16));
+        gen.SetIssuerDN(new X509Name(ca.SubjectDn));
+        gen.SetSubjectDN(new X509Name(subject));
+        gen.SetNotBefore(notBefore);
+        gen.SetNotAfter(notAfter);
+        gen.SetPublicKey(key.Public);
+        gen.AddExtension(X509Extensions.BasicConstraints, true, new BasicConstraints(isCa));
+        var certificate = gen.Generate(new Asn1SignatureFactory("SHA256WITHRSA", ca.KeyPair.Private, new SecureRandom()));
+        var row = new CertificateEntity
+        {
+            CertificateId = Guid.NewGuid(),
+            SerialNumber = CertificateUtil.FormatSerialNumber(certificate.SerialNumber),
+            Pem = CertificateUtil.ConvertDerToPem(certificate.GetEncoded(), "CERTIFICATE"),
+            SubjectDN = subject,
+            Issuer = ca.SubjectDn,
+            IsCA = isCa,
+            IssuerCertificateId = issuerCertificateId ?? h.Db.CertificateAuthorities.Single(c => c.Label == "lab").CertificateId,
+            NotBefore = certificate.NotBefore,
+            NotAfter = certificate.NotAfter,
+            CertProfileId = ScepProfileId(h),
+        };
+        if (onRecord)
+        {
+            h.Db.Certificates.Add(row);
+            h.Db.SaveChanges();
+        }
+        return (certificate, row);
+    }
+
+    private static byte[] Csr(AsymmetricCipherKeyPair key, string subject, params string[] dnsNames)
+    {
+        if (dnsNames.Length == 0)
+            return Csr(key, subject);
+        var extensions = new X509ExtensionsGenerator();
+        extensions.AddExtension(X509Extensions.SubjectAlternativeName, false,
+            new GeneralNames(dnsNames.Select(n => new GeneralName(GeneralName.DnsName, n)).ToArray()));
+        var attributes = new DerSet(new AttributePkcs(PkcsObjectIdentifiers.Pkcs9AtExtensionRequest, new DerSet(extensions.Generate())));
+        return new Pkcs10CertificationRequest("SHA256WITHRSA", new X509Name(subject), key.Public, attributes, key.Private).GetDerEncoded();
+    }
+
+    /// <summary>GetCACaps lists <c>Renewal</c> again: a RenewalReq is taken.</summary>
+    [Fact]
+    public async Task Get_ca_caps_offers_renewal()
+    {
+        var h = Build(requireApproval: false);
+
+        var caps = (await h.Service.GetCaCapsAsync("lab", "10.0.0.5")).Split('\n');
+
+        Assert.Contains("Renewal", caps);
+        Assert.Contains("SCEPStandard", caps);
+    }
+
+    /// <summary>
+    /// A RenewalReq signed with a certificate this CA issued is issued as a PKCSReq is, linked to
+    /// the certificate it renews and recorded as a RenewalReq, over the old key or a new one.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_renewal_req_signed_by_a_certificate_this_ca_issued_is_issued(bool newKey)
+    {
+        var h = Build(requireApproval: false);
+        var key = Rsa();
+        const string subject = "CN=printer7.lab.test";
+        var (signer, row) = IssuedSigner(h, key, "7A1B2C3D", subject);
+        var requested = newKey ? Rsa() : key;
+
+        var renewed = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signer, "17", "tx-renewal", Csr(requested, subject)), "lab", "10.0.0.5"));
+
+        Assert.Equal("0", renewed.PkiStatus);
+        Assert.Null(renewed.FailInfo);
+        Assert.Contains(renewed.Certs, c => c.SubjectDN.ToString() == subject);
+        Assert.Equal(row.CertificateId, Assert.Single(h.Db.CertificateRequests).RenewalOfCertificateId);
+        Assert.Contains(h.Audit.Entries, e => e.Operation == "RenewalReq" && e.Success);
+    }
+
+    /// <summary>
+    /// What a RenewalReq is refused for, and the failInfo: a signer this CA did not issue (self-signed,
+    /// another CA's) is badCertId; a signer outside its validity fails the CMS signature check, as
+    /// for every message (badMessageCheck); every other refusal is badRequest. Nothing is requested.
+    /// </summary>
+    [Theory]
+    [InlineData("self-signed", "4")]
+    [InlineData("another-ca", "4")]
+    [InlineData("expired", "1")]
+    [InlineData("not-yet-valid", "1")]
+    [InlineData("revoked", "2")]
+    [InlineData("not-on-record", "2")]
+    [InlineData("other-subject", "2")]
+    [InlineData("unheld-name", "2")]
+    [InlineData("ca-certificate", "2")]
+    public async Task A_renewal_req_is_refused(string why, string failInfo)
+    {
+        var h = Build(requireApproval: false);
+        var key = Rsa();
+        const string subject = "CN=printer8.lab.test";
+        var now = DateTime.UtcNow;
+        X509Certificate signer;
+        var csr = Csr(key, subject);
+        switch (why)
+        {
+            case "self-signed":
+                signer = SelfSigned(key, subject);
+                break;
+            case "another-ca":
+                var other = TestCaMaterial.CreateCa("CN=Other CA, O=ModularCA", 2);
+                var otherCaCert = new CertificateEntity
+                {
+                    CertificateId = Guid.NewGuid(), SerialNumber = "02", SubjectDN = other.SubjectDn, Issuer = other.SubjectDn, IsCA = true,
+                    Pem = CertificateUtil.ConvertDerToPem(other.Certificate.GetEncoded(), "CERTIFICATE"), RawCertificate = other.Certificate.GetEncoded(),
+                    NotBefore = other.Certificate.NotBefore, NotAfter = other.Certificate.NotAfter,
+                };
+                h.Db.Certificates.Add(otherCaCert);
+                h.Db.CertificateAuthorities.Add(new CertificateAuthorityEntity
+                {
+                    Id = Guid.NewGuid(), Name = "other", Label = "other", IsEnabled = true, CertificateId = otherCaCert.CertificateId, SpaceId = Guid.NewGuid(),
+                });
+                h.Db.SaveChanges();
+                signer = Issued(h, other, key, "3C01", subject, now.AddDays(-1), now.AddDays(30), issuerCertificateId: otherCaCert.CertificateId).Certificate;
+                break;
+            case "expired":
+                signer = Issued(h, h.Ca, key, "3C02", subject, now.AddDays(-30), now.AddDays(-1)).Certificate;
+                break;
+            case "not-yet-valid":
+                signer = Issued(h, h.Ca, key, "3C03", subject, now.AddDays(1), now.AddDays(30)).Certificate;
+                break;
+            case "revoked":
+                var (revoked, row) = IssuedSigner(h, key, "3C04", subject);
+                row.Revoked = true;
+                row.RevocationReason = "Superseded";
+                row.RevocationDate = now;
+                h.Db.SaveChanges();
+                signer = revoked;
+                break;
+            case "not-on-record":
+                signer = Issued(h, h.Ca, key, "3C05", subject, now.AddDays(-1), now.AddDays(30), onRecord: false).Certificate;
+                break;
+            case "other-subject":
+                signer = IssuedSigner(h, key, "3C06", "CN=someone-else.lab.test").Certificate;
+                break;
+            case "unheld-name":
+                signer = IssuedSigner(h, key, "3C07", subject).Certificate;
+                csr = Csr(key, subject, "vpn.lab.test");
+                break;
+            default:
+                signer = Issued(h, h.Ca, key, "3C08", subject, now.AddDays(-1), now.AddDays(30), isCa: true).Certificate;
+                break;
+        }
+
+        var refused = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signer, "17", $"tx-refused-{why}", csr), "lab", "10.0.0.5"));
+
+        Assert.Equal("2", refused.PkiStatus);
+        Assert.Equal(failInfo, refused.FailInfo);
+        Assert.Empty(refused.Certs);
+        Assert.Empty(h.Db.CertificateRequests);
+        Assert.Contains(h.Audit.Entries, e => e.Operation == (failInfo == "1" ? "PKIOperation" : "RenewalReq") && !e.Success);
+    }
+
+    /// <summary>
+    /// The checks a renewal gets are the PKCSReq's too: a PKCSReq signed with a revoked certificate,
+    /// or with a CA certificate this CA issued, is refused rather than renewed; one whose signer
+    /// this CA did not issue is a first enrollment, as before, and renews nothing.
+    /// </summary>
+    [Fact]
+    public async Task A_pkcs_req_signed_by_an_existing_certificate_gets_the_same_checks()
+    {
+        var h = Build(requireApproval: false);
+        var key = Rsa();
+        var now = DateTime.UtcNow;
+        var caSigner = Issued(h, h.Ca, key, "3D01", "CN=sub.lab.test", now.AddDays(-1), now.AddDays(30), isCa: true).Certificate;
+
+        var refused = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, caSigner, "19", "tx-ca-signer", Csr(key, "CN=sub.lab.test")), "lab", "10.0.0.5"));
+        Assert.Equal("2", refused.PkiStatus);
+        Assert.Equal("2", refused.FailInfo);
+        Assert.Empty(h.Db.CertificateRequests);
+
+        var otherCa = TestCaMaterial.CreateCa("CN=Elsewhere CA, O=ModularCA", 3);
+        var foreign = Issued(h, otherCa, key, "3D02", "CN=device.lab.test", now.AddDays(-1), now.AddDays(30), onRecord: false).Certificate;
+        var initial = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, foreign, "19", "tx-foreign-pkcsreq", Csr(key, "CN=device.lab.test")), "lab", "10.0.0.5"));
+        Assert.Equal("0", initial.PkiStatus);
+        Assert.Null(Assert.Single(h.Db.CertificateRequests).RenewalOfCertificateId);
+    }
+
+    /// <summary>
+    /// An expired signer whose message claims a signingTime inside its validity gets past the CMS
+    /// signature check, which judges the certificate at that time; the RenewalReq is refused all
+    /// the same, by the renewal's own check of the signer's validity now.
+    /// </summary>
+    [Fact]
+    public async Task A_renewal_req_from_an_expired_signer_with_a_forged_signing_time_is_refused()
+    {
+        var h = Build(requireApproval: false);
+        var key = Rsa();
+        const string subject = "CN=printer10.lab.test";
+        var now = DateTime.UtcNow;
+        var expired = Issued(h, h.Ca, key, "3F01", subject, now.AddDays(-30), now.AddDays(-1)).Certificate;
+
+        var refused = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, expired, "17", "tx-forged-time", Csr(key, subject), signingTime: now.AddDays(-10)), "lab", "10.0.0.5"));
+
+        Assert.Equal("2", refused.PkiStatus);
+        Assert.Equal("2", refused.FailInfo);
+        Assert.Empty(h.Db.CertificateRequests);
+        Assert.Contains(h.Audit.Entries, e => e.Operation == "RenewalReq" && e.Error!.Contains("expired"));
+    }
+
+    /// <summary>
+    /// A CA's service certificate is no renewal credential, a replaced one included, and neither is
+    /// the console's Web TLS certificate: both are issued from a request flagged as the system's own.
+    /// </summary>
+    [Theory]
+    [InlineData("17")]
+    [InlineData("19")]
+    public async Task A_renewal_signed_with_a_service_certificate_is_refused(string messageType)
+    {
+        var h = Build(requireApproval: false);
+        var key = Rsa();
+        const string subject = "CN=Lab SCEP CA OCSP Responder";
+        var (signer, row) = IssuedSigner(h, key, "3F02", subject);
+        h.Db.CertificateRequests.Add(new CertRequestEntity
+        {
+            Id = Guid.NewGuid(), Subject = subject, Status = "Issued", IsInfrastructureCert = true,
+            IssuedCertificateId = row.CertificateId, CertProfileId = row.CertProfileId,
+            SigningProfileId = h.Db.SigningProfiles.Single().Id, CSR = string.Empty,
+        });
+        h.Db.SaveChanges();
+        var before = h.Db.CertificateRequests.Count();
+
+        var refused = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signer, messageType, $"tx-service-{messageType}", Csr(key, subject)), "lab", "10.0.0.5"));
+
+        Assert.Equal("2", refused.PkiStatus);
+        Assert.Equal("2", refused.FailInfo);
+        Assert.Equal(before, h.Db.CertificateRequests.Count());
+        Assert.Contains(h.Audit.Entries, e => !e.Success && e.Error!.Contains("service certificate"));
+    }
+
+    /// <summary>
+    /// A certificate issued under another profile of this CA (an ACME server certificate, say) is no
+    /// SCEP credential: nor is one issued before the SCEP configuration's profile was changed.
+    /// </summary>
+    [Theory]
+    [InlineData("17")]
+    [InlineData("19")]
+    public async Task A_renewal_signed_with_a_certificate_of_another_profile_is_refused(string messageType)
+    {
+        var h = Build(requireApproval: false);
+        var key = Rsa();
+        const string subject = "CN=www.lab.test";
+        var (signer, row) = IssuedSigner(h, key, "3F03", subject);
+        var other = new CertProfileEntity { Id = Guid.NewGuid(), Name = "ACME server", ValidityPeriodMax = "P90D" };
+        h.Db.CertProfiles.Add(other);
+        h.Db.Certificates.Single(c => c.CertificateId == row.CertificateId).CertProfileId = other.Id;
+        h.Db.SaveChanges();
+
+        var refused = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signer, messageType, $"tx-cross-{messageType}", Csr(key, subject)), "lab", "10.0.0.5"));
+
+        Assert.Equal("2", refused.PkiStatus);
+        Assert.Equal("2", refused.FailInfo);
+        Assert.Empty(h.Db.CertificateRequests);
+        Assert.Contains(h.Audit.Entries, e => !e.Success && e.Error!.Contains("certificate profile"));
+    }
+
+    /// <summary>
+    /// A RenewalReq issues, so a CA that is disabled, or in a disabled space, refuses it as it
+    /// refuses a PKCSReq: badRequest, nothing issued, and the certificate can be renewed later.
+    /// </summary>
+    [Theory]
+    [InlineData("disabled")]
+    [InlineData("space-disabled")]
+    public async Task A_ca_out_of_service_refuses_a_renewal_req(string state)
+    {
+        var h = Build(requireApproval: false);
+        var key = Rsa();
+        const string subject = "CN=printer12.lab.test";
+        var (signer, _) = IssuedSigner(h, key, "3F05", subject);
+
+        await TakeOutOfServiceAsync(h, state);
+
+        var refused = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signer, "17", "tx-renew-out", Csr(Rsa(), subject)), "lab", "10.0.0.5"));
+        Assert.Equal("2", refused.PkiStatus);
+        Assert.Equal("2", refused.FailInfo); // badRequest
+        Assert.Empty(h.Db.CertificateRequests);
+        Assert.Contains(h.Audit.Entries, e => !e.Success && e.Error != null && e.Error.Contains("not issuing"));
+    }
+
+    /// <summary>A certificate is renewed once: a second renewal of it is refused, visibly, whoever holds its key.</summary>
+    [Fact]
+    public async Task A_second_renewal_of_the_same_certificate_is_refused()
+    {
+        var h = Build(requireApproval: false);
+        var key = Rsa();
+        const string subject = "CN=printer11.lab.test";
+        var (signer, _) = IssuedSigner(h, key, "3F04", subject);
+
+        var first = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signer, "17", "tx-renew-once", Csr(Rsa(), subject)), "lab", "10.0.0.5"));
+        Assert.Equal("0", first.PkiStatus);
+
+        var second = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signer, "17", "tx-renew-twice", Csr(Rsa(), subject)), "lab", "10.0.0.5"));
+        Assert.Equal("2", second.PkiStatus);
+        Assert.Equal("2", second.FailInfo);
+        Assert.Single(h.Db.CertificateRequests);
+        Assert.Contains(h.Audit.Entries, e => !e.Success && e.Error!.Contains("already been renewed"));
+    }
+
+    /// <summary>
+    /// A signer issued under a key the CA has since re-keyed away from, and keeps in service for what
+    /// it issued, renews: it is issued directly by a retained generation of this CA.
+    /// </summary>
+    [Fact]
+    public async Task A_renewal_signed_by_a_certificate_of_a_retained_generation_is_issued()
+    {
+        var h = Build(requireApproval: false);
+        var oldCa = TestCaMaterial.CreateCa("CN=Lab SCEP CA, O=ModularCA", 9);
+        var oldHead = new CertificateEntity
+        {
+            CertificateId = Guid.NewGuid(), SerialNumber = "09", SubjectDN = oldCa.SubjectDn, Issuer = oldCa.SubjectDn, IsCA = true,
+            Pem = CertificateUtil.ConvertDerToPem(oldCa.Certificate.GetEncoded(), "CERTIFICATE"), RawCertificate = oldCa.Certificate.GetEncoded(),
+            NotBefore = oldCa.Certificate.NotBefore, NotAfter = oldCa.Certificate.NotAfter,
+        };
+        h.Db.Certificates.Add(oldHead);
+        h.Db.CaKeyGenerations.Add(new CaKeyGenerationEntity
+        {
+            CertificateAuthorityId = h.Db.CertificateAuthorities.Single().Id, Generation = 1, KeyId = "old-key", KeyAlgorithm = "RSA 2048",
+            State = CaKeyGenerationEntity.StateRevocationOnly, HeadCertificateId = oldHead.CertificateId,
+        });
+        h.Db.SaveChanges();
+        var key = Rsa();
+        const string subject = "CN=printer12.lab.test";
+        var now = DateTime.UtcNow;
+        var (signer, row) = Issued(h, oldCa, key, "3F05", subject, now.AddDays(-1), now.AddDays(30), issuerCertificateId: oldHead.CertificateId);
+
+        var renewed = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signer, "17", "tx-retained", Csr(key, subject)), "lab", "10.0.0.5"));
+
+        Assert.Equal("0", renewed.PkiStatus);
+        Assert.Equal(row.CertificateId, Assert.Single(h.Db.CertificateRequests).RenewalOfCertificateId);
+    }
+
+    /// <summary>
+    /// A renewal pending with an approver when the certificate it renews is revoked is not handed
+    /// out: the poll is refused before and after an approver acts.
+    /// </summary>
+    [Fact]
+    public async Task A_renewal_pending_when_its_certificate_is_revoked_is_not_collected()
+    {
+        var h = Build(requireApproval: true);
+        var key = Rsa();
+        const string subject = "CN=printer13.lab.test";
+        var (signer, row) = IssuedSigner(h, key, "3F06", subject);
+        var pending = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signer, "17", "tx-revoked-pending", Csr(Rsa(), subject)), "lab", "10.0.0.5"));
+        Assert.Equal("3", pending.PkiStatus);
+
+        var stored = h.Db.Certificates.Single(c => c.CertificateId == row.CertificateId);
+        stored.Revoked = true;
+        stored.RevocationReason = "KeyCompromise";
+        stored.RevocationDate = DateTime.UtcNow;
+        h.Db.SaveChanges();
+
+        var refused = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signer, "20", "tx-revoked-pending", null), "lab", "10.0.0.5"));
+        Assert.Equal("2", refused.PkiStatus);
+        Assert.Equal("2", refused.FailInfo);
+
+        await h.ApproveAndIssueAsync();
+        var stillRefused = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signer, "20", "tx-revoked-pending", null), "lab", "10.0.0.5"));
+        Assert.Equal("2", stillRefused.PkiStatus);
+        Assert.Empty(stillRefused.Certs);
+    }
+
+    /// <summary>The signer must be issued by this CA's key itself, not by a CA under it.</summary>
+    [Fact]
+    public void A_certificate_issued_by_a_subordinate_is_not_issued_directly_by_the_ca()
+    {
+        var root = TestCaMaterial.CreateCa("CN=Root, O=ModularCA");
+        var subKeys = Rsa();
+        var sub = root.Issue(BigInteger.ValueOf(2), "CN=Sub, O=ModularCA", subKeys.Public, isCa: true);
+        var leafKeys = Rsa();
+        var gen = new X509V3CertificateGenerator();
+        gen.SetSerialNumber(BigInteger.ValueOf(3));
+        gen.SetIssuerDN(sub.SubjectDN);
+        gen.SetSubjectDN(new X509Name("CN=leaf"));
+        gen.SetNotBefore(DateTime.UtcNow.AddDays(-1));
+        gen.SetNotAfter(DateTime.UtcNow.AddDays(1));
+        gen.SetPublicKey(leafKeys.Public);
+        var leaf = gen.Generate(new Asn1SignatureFactory("SHA256WITHRSA", subKeys.Private, new SecureRandom()));
+
+        Assert.False(ScepService.SignedDirectlyBy(leaf, root.Certificate));
+        Assert.True(ScepService.SignedDirectlyBy(leaf, sub));
+    }
+
+    /// <summary>Subjects are compared as parsed names: a comma inside a value is not a separator.</summary>
+    [Fact]
+    public void A_comma_inside_the_signers_common_name_does_not_match_a_csr_with_another_component()
+    {
+        var key = Rsa();
+        var gen = new X509V3CertificateGenerator();
+        gen.SetSerialNumber(BigInteger.ValueOf(4));
+        gen.SetIssuerDN(new X509Name("CN=ca"));
+        gen.SetSubjectDN(new X509Name(new List<DerObjectIdentifier> { X509Name.CN }, new List<string> { "x,OU=Admins" }));
+        gen.SetNotBefore(DateTime.UtcNow.AddDays(-1));
+        gen.SetNotAfter(DateTime.UtcNow.AddDays(1));
+        gen.SetPublicKey(key.Public);
+        var signer = gen.Generate(new Asn1SignatureFactory("SHA256WITHRSA", key.Private, new SecureRandom()));
+        var csr = new Pkcs10CertificationRequest("SHA256WITHRSA",
+            new X509Name(new List<DerObjectIdentifier> { X509Name.CN, X509Name.OU }, new List<string> { "x,", "Admins" }),
+            key.Public, null, key.Private).GetDerEncoded();
+
+        Assert.False(ScepService.SameSubject(signer, csr));
+        Assert.True(ScepService.SameSubject(signer, new Pkcs10CertificationRequest("SHA256WITHRSA", signer.SubjectDN, key.Public, null, key.Private).GetDerEncoded()));
+    }
+
+    /// <summary>
+    /// A renewal that needs an approver is answered PENDING with nothing encapsulated. The client
+    /// polls with the same transactionID, signing with the certificate it renews (whose key is not
+    /// the new request's): PENDING again, then the certificate once it is issued.
+    /// </summary>
+    [Fact]
+    public async Task A_cert_poll_after_a_pending_renewal_req_collects_the_certificate()
+    {
+        var h = Build(requireApproval: true);
+        var oldKey = Rsa();
+        const string subject = "CN=printer9.lab.test";
+        var (signer, row) = IssuedSigner(h, oldKey, "3E01", subject);
+
+        var pending = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, oldKey, signer, "17", "tx-renewal-poll", Csr(Rsa(), subject)), "lab", "10.0.0.5"));
+        Assert.Equal("3", pending.PkiStatus);
+        Assert.Empty(pending.Certs);
+        Assert.Contains(h.Audit.Entries, e => e.Operation == "RenewalReqPending");
+        Assert.Equal(row.CertificateId, Assert.Single(h.Db.CertificateRequests).RenewalOfCertificateId);
+
+        var stillPending = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, oldKey, signer, "20", "tx-renewal-poll", null), "lab", "10.0.0.5"));
+        Assert.Equal("3", stillPending.PkiStatus);
+
+        // Someone else's key is not the request's nor the renewed certificate's.
+        var stranger = Rsa();
+        var refused = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, stranger, SelfSigned(stranger, subject), "20", "tx-renewal-poll", null), "lab", "10.0.0.5"));
+        Assert.Equal("4", refused.FailInfo);
+
+        await h.ApproveAndIssueAsync();
+        var collected = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, oldKey, signer, "20", "tx-renewal-poll", null), "lab", "10.0.0.5"));
+        Assert.Equal("0", collected.PkiStatus);
+        Assert.Contains(collected.Certs, c => c.SubjectDN.ToString() == subject);
     }
 
     /// <summary>An RSA CA is answered as before, and nothing is audited for GetCACert.</summary>

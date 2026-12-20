@@ -359,7 +359,7 @@ const EnrollmentManagement: React.FC = () => {
                     render: (t) => (
                         <span className="flex items-center gap-2 min-w-0">
                             <span className={`truncate text-ink ${t.name ? '' : 'data-mono'}`}>{drawerTitle(t)}</span>
-                            {madeBeforeNamedProfiles(t) && <Tag label="Before 0.4.7" />}
+                            {madeBeforeNamedProfiles(t) && <Tag label="Before 0.5.0" />}
                         </span>
                     ) },
                 { key: 'status', header: 'Status', defaultWidth: 100, truncate: false, exportValue: (t) => STATUS_BADGE[credentialStatus(t)].label,
@@ -392,7 +392,7 @@ const EnrollmentManagement: React.FC = () => {
                     { label: 'Certificate profile', value: (t) => (issuesUnderProfiles(t) ? t.certProfileName ?? t.certProfileId : null) },
                     { label: 'Request profile', value: (t) => (issuesUnderProfiles(t) ? t.requestProfileName ?? t.requestProfileId : null) },
                     { label: 'Settings', value: (t) => (isCmpCredentialRow(t) ? 'The CA\'s CMP settings.' : t.protocol === 'SCEP' ? 'The CA\'s SCEP settings.' : null) },
-                    { label: 'Made before 0.4.7', value: (t) => (madeBeforeNamedProfiles(t)
+                    { label: 'Made before 0.5.0', value: (t) => (madeBeforeNamedProfiles(t)
                         ? 'The page issues under its own signing and certificate profiles when it names both, otherwise under a protocol setting of its CA, until it expires, is used up or is revoked.'
                         : null) },
                 ] },

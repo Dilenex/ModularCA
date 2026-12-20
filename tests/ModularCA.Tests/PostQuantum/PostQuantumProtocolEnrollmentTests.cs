@@ -131,6 +131,28 @@ public sealed class PostQuantumProtocolEnrollmentTests(ITestOutputHelper output)
         output.WriteLine($"Q0.4: EST simpleenroll under {caAlgorithm} for a {deviceAlgorithm} key: request {csr.Length} characters, answer {answer.Length} bytes");
     }
 
+    /// <summary>
+    /// Pins today's behavior, which the owner has not decided on: EST <c>cacerts</c> of an enabled
+    /// issuing CA still carries its parent root's certificate while that root is disabled. Each
+    /// certificate's anonymous download follows its own CA, but a chain is built from the issuer up.
+    /// </summary>
+    [Fact]
+    public async Task Est_ca_certs_of_an_enabled_child_still_carry_a_disabled_parents_certificate()
+    {
+        var e = await Enabled.CreateAsync(Pq.MlDsa65, "EST");
+        var profiles = new ProfileResolutionService(e.World.W.Db, NullLogger<ProfileResolutionService>.Instance);
+        var est = new EstService(e.World.W.Db, e.World.W.World.Keystore, e.Resolver, PostQuantumWorld.NoAudit(),
+            new RequestProfileValidationService(e.World.W.Db, profiles), new StubSecurityPolicyService(new SecurityPolicyEntity()),
+            e.Pipeline, NullLogger<EstService>.Instance);
+        e.World.W.Db.ChangeTracker.Clear();
+        e.World.W.Db.CertificateAuthorities.Single(c => c.Id == e.World.Root.Id).IsEnabled = false;
+        e.World.W.Db.SaveChanges();
+
+        var bundle = new CmsSignedData(await est.GetCaCertsAsync(e.Ca.Label));
+
+        Assert.Contains(bundle.GetCertificates().EnumerateMatches(null), c => c.Equals(e.World.RootCertificate));
+    }
+
     // ── CMP ─────────────────────────────────────────────────────────────────────────────────
 
     private static readonly AlgorithmIdentifier Sha256 = new(NistObjectIdentifiers.IdSha256, DerNull.Instance);

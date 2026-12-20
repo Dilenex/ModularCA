@@ -144,34 +144,39 @@ describe('Software Update', () => {
     const facts: SoftwareUpdateFacts = { follow: false, staged: false, lastUpdate: true, followedLog: false, earlier: true };
     const listed = (cards: readonly CardSpec[], C: number) => planCardLayout(cards, C, { narrow: false, mediumOrder: 'listed' });
 
-    it('declares every card medium, about 600 px, but the followed installer output, static below', () => {
-        expect(SOFTWARE_UPDATE_ASKS).toEqual({ instance: 560, follow: 560, staged: 560, upload: 520, last: 560, earlier: 620 });
+    it('declares the medium cards about 600 px, Earlier Updates wide and trailing (its columns and frame), the followed installer output static below', () => {
+        expect(SOFTWARE_UPDATE_ASKS).toEqual({ instance: 560, follow: 560, staged: 560, upload: 520, last: 560, earlier: 1060 });
         const all = softwareUpdateCards({ follow: true, staged: true, lastUpdate: true, followedLog: true, earlier: true });
-        expect(all.map((c) => [c.id, c.static ?? 'medium'])).toEqual([
-            ['instance', 'medium'], ['follow', 'medium'], ['staged', 'medium'], ['upload', 'medium'], ['last', 'medium'], ['log', 'bottom'], ['earlier', 'medium'],
+        expect(all.map((c) => [c.id, c.static ?? (c.trailing ? 'trailing' : 'medium')])).toEqual([
+            ['instance', 'medium'], ['follow', 'medium'], ['staged', 'medium'], ['upload', 'medium'], ['last', 'medium'], ['log', 'bottom'], ['earlier', 'trailing'],
         ]);
-        expect(cardSteps(1296).half - SOFTWARE_UPDATE_ASKS.earlier).toBeGreaterThanOrEqual(20);
+        // Earlier Updates fits half of a 2,288 px page, not half of a 1,648 px one.
+        expect(cardSteps(2288).half - SOFTWARE_UPDATE_ASKS.earlier).toBeGreaterThanOrEqual(20);
+        expect(SOFTWARE_UPDATE_ASKS.earlier).toBeGreaterThan(cardSteps(1648).half);
     });
 
-    it('sets the four cards in two columns from 1296, three at 2288, in listed order, and none is full width', () => {
+    it('sets the cards in two columns from 1296, Earlier Updates under them as wide until it fits beside them at 2288, in listed order', () => {
         const cards = softwareUpdateCards(facts);
         const shapes: Record<number, string[]> = {
             752: ['mixed: instance', 'mixed: upload', 'mixed: last', 'mixed: earlier'],
-            1296: ['mixed: instance, earlier | upload, last'],
-            1648: ['mixed: instance, earlier | upload, last'],
-            2288: ['mixed: instance | upload, earlier | last'],
+            1296: ['mixed: instance | upload, last', 'mixed: earlier'],
+            1648: ['mixed: instance | upload, last', 'mixed: earlier'],
+            2288: ['mixed: instance, earlier | upload, last'],
         };
         for (const C of WIDTHS) {
             const p = listed(cards, C);
             expect(shape(p), String(C)).toEqual(shapes[C]);
-            if (C > 752) for (const c of p.cards) expect(c.width, `${C} ${c.id}`).toBeLessThan(C / 2 + 1);
+            checkAsks(cards, p);
+            if (C > 752) for (const c of p.cards.filter((k) => k.id !== 'earlier')) expect(c.width, `${C} ${c.id}`).toBeLessThan(C / 2 + 1);
         }
+        expect(widthOf(listed(cards, 1648), 'earlier')).toBe(1648);
+        expect(widthOf(listed(cards, 2288), 'earlier')).toBe(S[2288].half);
     });
 
-    it('with a staged package: two columns to 1648, three at 2288', () => {
+    it('with a staged package: two columns, Earlier Updates under them to 1648 and beside them at 2288', () => {
         const cards = softwareUpdateCards({ ...facts, staged: true });
-        expect(shape(listed(cards, 1296))).toEqual(['mixed: instance, last | staged, upload, earlier']);
-        expect(shape(listed(cards, 2288))).toEqual(['mixed: instance | staged, earlier | upload, last']);
+        expect(shape(listed(cards, 1296))).toEqual(['mixed: instance, last | staged, upload', 'mixed: earlier']);
+        expect(shape(listed(cards, 2288))).toEqual(['mixed: instance, last | staged, upload, earlier']);
     });
 
     it('renders through CardLayout, and no card keeps the old half-width column', () => {

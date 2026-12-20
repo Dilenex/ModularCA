@@ -1,3 +1,4 @@
+using ModularCA.Core;
 using ModularCA.Shared.Authorization;
 using ModularCA.Auth.Authorization;
 using ModularCA.API.Filters;
@@ -17,8 +18,8 @@ using ModularCA.Shared.Errors;
 namespace ModularCA.API.Controllers.v1.Admin;
 
 /// <summary>
-/// Admin endpoints for managing enrollment credentials: the tokens the public enrollment page and
-/// SCEP accept, and CMP shared secrets.
+/// Enrollment credentials: the tokens the public enrollment page and SCEP accept, and CMP shared
+/// secrets.
 /// </summary>
 [ApiController]
 [Route("api/v1/admin/enrollment-tokens")]
@@ -48,7 +49,7 @@ public class AdminEnrollmentTokenController(
     /// <summary>
     /// What the caller may manage, by cert.revoke: everything for a system administrator or a
     /// holder of it at system scope; otherwise each CA they hold it on, and each space they hold
-    /// it across, inside their <see cref="SpaceFence"/>. Holding it on one CA of a space opens
+    /// it across, inside their space fence. Holding it on one CA of a space opens
     /// that CA's credentials, not the space's. Null when the caller cannot be loaded.
     /// </summary>
     private async Task<ManageScope?> ManageScopeAsync()
@@ -168,32 +169,35 @@ public class AdminEnrollmentTokenController(
             : "Active";
 
     /// <summary>
-    /// One page of the enrollment tokens and CMP credentials the caller may manage
-    /// (<see cref="ManageScopeAsync"/>), newest first, as
-    /// <c>{ items, totalCount, page, pageSize, totalPages }</c>, filtered and counted in the
-    /// database: the usable ones, or with <paramref name="includeInactive"/> the expired, used-up
-    /// and revoked ones too.
-    /// <para>
-    /// The <c>token</c> field is always null: only the hash is stored, so a token is visible
-    /// exactly once, in the response to the call that created it.
-    /// </para>
-    /// <para>
-    /// Each item carries <c>status</c> (Active, UsedUp, Expired or Revoked), <c>name</c>,
-    /// <c>createdBy</c> (the creator's username, given only to the creator and to a holder of
-    /// cert.revoke at system scope, null otherwise), <c>namedTarget</c> (false for a token made
-    /// before 0.4.7, which keeps the earlier profile resolution on the public enrollment page),
-    /// the names of its CA and profiles, and <c>issued</c>, the number of requests made with it
-    /// since 0.4.7 (<see cref="ListRequests"/>).
-    /// </para>
-    /// <para>
-    /// The console's scope narrows what the caller may manage, and never widens it: a
-    /// <paramref name="caId"/> view keeps the credentials bound to that CA, and a
-    /// <paramref name="spaceId"/> view keeps those bound to the space or to a CA inside it (by
-    /// the CA's current space).
-    /// </para>
+    /// Lists one page of the enrollment credentials the caller may manage, newest first.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Lists enrollment tokens (for the public enrollment page and SCEP) and CMP shared secrets:
+    /// the usable ones, or with <c>includeInactive</c> the expired, used-up and revoked ones too.
+    /// The caller sees a credential bound to a CA when they hold <c>cert.revoke</c> on that CA,
+    /// one bound to a space when they hold it across that space, and one bound to neither only
+    /// when they hold it at system scope. The console's CA or space view narrows this and never
+    /// widens it.
+    /// </para>
+    /// <para>
+    /// The answer is <c>{ items, totalCount, page, pageSize, totalPages }</c>. Each item carries
+    /// <c>id</c>, <c>name</c>, <c>status</c> (<c>Active</c>, <c>UsedUp</c>, <c>Expired</c> or
+    /// <c>Revoked</c>), <c>createdAt</c>, <c>createdBy</c> (the creator's username, given only to
+    /// the creator and to a holder of <c>cert.revoke</c> at system scope), <c>expiresAt</c>,
+    /// <c>revokedAt</c>, <c>maxUses</c>, <c>usesRemaining</c>, <c>issued</c> (the requests made
+    /// with it), the subject and SAN restrictions, <c>protocol</c>, the CA and profiles it names
+    /// with their names, and <c>namedTarget</c>, false for an older token that keeps the earlier
+    /// profile choice on the public enrollment page.
+    /// </para>
+    /// <para>
+    /// <c>token</c> is always null: only a hash of a token is stored, so its value is returned
+    /// once, by the call that created it. A CMP credential also shows <c>cmpReferenceValue</c> and
+    /// <c>lastFourOfToken</c>, the last four characters of its secret, to tell it apart.
+    /// </para>
+    /// </remarks>
     /// <param name="caId">Optional CA view: only the credentials bound to this CA.</param>
-    /// <param name="spaceId">Optional space view: the credentials of this space and of its CAs. The pre-0.4.0 <c>tenantId</c> is refused (400).</param>
+    /// <param name="spaceId">Optional space view: the credentials of this space and of its CAs. A <c>tenantId</c> query key is refused with 400.</param>
     /// <param name="includeInactive">Whether expired, used-up and revoked credentials are listed too.</param>
     /// <param name="search">Optional: part of a credential's name or CMP reference value, without regard to case.</param>
     /// <param name="page">The 1-based page. Defaults to 1.</param>
@@ -204,8 +208,9 @@ public class AdminEnrollmentTokenController(
     public async Task<IActionResult> ListTokens([FromQuery] Guid? caId = null, [FromQuery] Guid? spaceId = null, [FromQuery] bool includeInactive = false,
         [FromQuery] string? search = null, [FromQuery] int page = 1, [FromQuery] int pageSize = 25)
     {
-        page = Math.Max(1, page);
-        pageSize = Math.Clamp(pageSize, 1, 100);
+        var window = ListPage.Of(page, pageSize);
+        page = window.Page;
+        pageSize = window.PageSize;
         var scope = await ManageScopeAsync();
         if (scope == null)
             return Unauthorized();
@@ -237,8 +242,7 @@ public class AdminEnrollmentTokenController(
         }
 
         var totalCount = await query.CountAsync();
-        var tokens = await query.OrderByDescending(t => t.CreatedAt).ThenBy(t => t.Id)
-            .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync();
+        var tokens = await window.Apply(query.OrderByDescending(t => t.CreatedAt).ThenBy(t => t.Id)).ToListAsync();
 
         var tokenIds = tokens.Select(t => t.Id).ToList();
         var boundCaIds = tokens.Where(t => t.CertificateAuthorityId != null).Select(t => t.CertificateAuthorityId!.Value).Distinct().ToList();
@@ -293,17 +297,26 @@ public class AdminEnrollmentTokenController(
             CaName = t.CertificateAuthorityId is Guid ca ? caNames.GetValueOrDefault(ca) : null,
             t.SpaceId
         }).ToList();
-        return Ok(new { items, totalCount, page, pageSize, totalPages = (int)Math.Ceiling(totalCount / (double)pageSize) });
+        return Ok(new { items, totalCount, page, pageSize, totalPages = window.TotalPages(totalCount) });
     }
 
     /// <summary>
-    /// The certificate requests made with one enrollment token or CMP credential since 0.4.7,
-    /// newest first, at most 200: each request's id, subject, status, when it was submitted, and
-    /// the serial and expiry of the certificate issued for it, when one was. A credential the
-    /// caller may not manage (<see cref="ManageScopeAsync"/>) answers 404 like a missing one.
-    /// Requests made before 0.4.7 did not record their token and are not listed.
+    /// Lists the certificate requests made with one enrollment token or CMP credential, newest
+    /// first.
     /// </summary>
-    /// <param name="id">The token's id.</param>
+    /// <remarks>
+    /// <para>
+    /// At most 200 requests, each with <c>id</c>, <c>subject</c>, <c>status</c>,
+    /// <c>submittedAt</c>, and the <c>serialNumber</c> and <c>notAfter</c> of the certificate
+    /// issued for it (null while none is). Requests made with older releases did not record their
+    /// credential and are not listed.
+    /// </para>
+    /// <para>
+    /// 404 for a credential that does not exist and for one the caller may not manage (the rule of
+    /// the list), with the same answer.
+    /// </para>
+    /// </remarks>
+    /// <param name="id">The credential's id.</param>
     [HttpGet("{id:guid}/requests")]
     [Authorize]
     public async Task<IActionResult> ListRequests(Guid id)
@@ -330,19 +343,39 @@ public class AdminEnrollmentTokenController(
     }
 
     /// <summary>
-    /// What a new enrollment credential at the CA <paramref name="caId"/> starts with, and what it
-    /// may name, under the rules <c>POST</c> holds it to (<see cref="EnrollmentTokenRules"/>):
-    /// <c>page</c>, the signing, certificate and request profiles a token for the public
-    /// enrollment page is given when the request leaves them out, with <c>fromProtocol</c>, the
-    /// protocol configuration they were read from (null when none gave them); the signing,
-    /// certificate and request profiles it may name; <c>enrollmentPageBase</c>, the address the
-    /// enrollment link is built on; <c>scep</c>, why a SCEP challenge password could never be
-    /// used there (<c>unavailable</c>, null when nothing lasting stops it), whether SCEP is on
-    /// for the CA, and its address; and <c>cmp</c>, the signing profile a CMP credential starts
-    /// on, the profiles the CA's CMP configuration issues under, whether CMP is on for the CA and
-    /// instance-wide, and its address. 404 for a CA that does not exist, an SSH CA, or one outside
-    /// the caller's cert.revoke fence.
+    /// Returns what a new enrollment credential at one CA starts with and may name.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The answer has <c>caId</c>, <c>caName</c>, <c>caLabel</c> and:
+    /// <c>page</c>, the signing, certificate and request profiles a token for the public
+    /// enrollment page is given when the create request leaves them out, with
+    /// <c>fromProtocol</c>, the protocol configuration they were read from (null when none gave
+    /// them); <c>signingProfiles</c>, <c>certProfiles</c> and <c>requestProfiles</c>, the profiles
+    /// a token may name; <c>enrollmentPageBase</c>, the address enrollment links are built on;
+    /// <c>scep</c>, with <c>unavailable</c> (why a SCEP challenge password could never be used at
+    /// this CA, null when nothing lasting stops it), whether SCEP is on for the CA, and its client
+    /// address; and <c>cmp</c>, the signing profile a CMP credential starts on, the profiles the
+    /// CA's CMP configuration issues under, whether CMP is on for the CA and for the instance, and
+    /// its client address. Addresses use the public HTTPS name clients reach.
+    /// </para>
+    /// <para>
+    /// The defaults come from the first of the CA's protocol configurations, in the order EST,
+    /// ACME, CMP, SCEP, MSAE with those switched on first, whose signing and certificate profiles
+    /// a token could name. When that configuration's request profile does not allow its
+    /// certificate profile, the request profile leads and the certificate profile is the first one
+    /// it designates. When no configuration qualifies, a CA with exactly one signing profile is
+    /// given that one alone. The lists hold what the create call accepts: signing profiles that
+    /// issue from the CA's current certificate; end-entity certificate profiles of the CA's scope
+    /// that are not kept for the system's own certificates; request profiles bound to no CA or to
+    /// this one. SCEP is unavailable when it is switched off for the instance, when the CA's key is
+    /// not RSA, and in PQC Only mode.
+    /// </para>
+    /// <para>
+    /// 404 for a CA that does not exist, an SSH CA, and a CA outside the spaces where the caller
+    /// holds <c>cert.revoke</c>.
+    /// </para>
+    /// </remarks>
     /// <param name="caId">The CA.</param>
     [HttpGet("by-ca/{caId:guid}/defaults")]
     [Authorize(Policy = "CaOperator")]
@@ -392,23 +425,34 @@ public class AdminEnrollmentTokenController(
     }
 
     /// <summary>
-    /// Provision a CMP PBMAC shared-secret credential bound to a
-    /// specific <c>senderKID</c> (referenceValue). The plaintext secret is returned
-    /// exactly once in the response body — never stored in the clear and never
-    /// retrievable via list/GET. Subsequent admin views only show last-4 digits of
-    /// the token. Replaces the per-CA <c>CmpSharedSecret</c> single-secret-for-everyone
-    /// model.
-    /// <para>
-    /// The credential is accepted at one CA, the issuer of <c>signingProfileId</c>; CMP issues
-    /// under that CA's CMP configuration. A signing profile that issues from no CA is 400
-    /// (<c>MCA-CFG-050</c>) for a system administrator and 404 for anyone else. A reference value
-    /// a usable credential already has is 409 (<c>MCA-RES-025</c>); an expired, used-up or
-    /// revoked credential does not stand in the way. A signing profile of the System Signing CA is
-    /// 400 (<c>MCA-CFG-054</c>): that CA issues nothing to a client. An optional <c>name</c> of at most 100
-    /// characters is stored for the list. The answer carries <c>clientAddress</c>, the CA's CMP
-    /// address (<see cref="ProtocolClientAddress"/>), or null when there is none to give.
-    /// </para>
+    /// Creates a CMP shared-secret credential for one client reference value, and returns the
+    /// secret once.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Needs <c>cert.revoke</c> on the CA of the signing profile, and a step-up. The client
+    /// presents <c>referenceValue</c> as its CMP <c>senderKID</c> and protects its messages with
+    /// the secret (password-based MAC). The credential is accepted at one CA, the issuer of
+    /// <c>signingProfileId</c>, and CMP issues under that CA's CMP configuration.
+    /// </para>
+    /// <para>
+    /// The answer has <c>id</c>, <c>cmpReferenceValue</c>, <c>sharedSecret</c>, <c>expiresAt</c>,
+    /// <c>maxUses</c>, <c>name</c>, <c>certificateAuthorityId</c>, <c>clientAddress</c> (the CA's
+    /// CMP address on the public HTTPS name, or null when there is none to give) and a warning to
+    /// record the secret. The secret is returned only here and never stored in the clear; the
+    /// list shows its last four characters. The creation is written to the audit log.
+    /// </para>
+    /// <para>
+    /// 400 when <c>referenceValue</c> is missing; with <c>MCA-REQ-000</c> for a lifetime or name
+    /// out of range; with <c>MCA-CFG-054</c> for a signing profile of the System Signing CA, which
+    /// issues nothing to a client. A signing profile that issues from no CA is 400 with
+    /// <c>MCA-CFG-050</c> for a system administrator and 404 for anyone else; 404 too for a CA
+    /// outside the caller's spaces. 409 with <c>MCA-RES-025</c> when a usable credential of the
+    /// same CA already has the reference value (an expired, used-up or revoked one does not count),
+    /// and 409 when the server cannot store the secret protected. Refused unless the instance is
+    /// in full mode.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("cmp-secret")]
     [Authorize]
@@ -479,51 +523,57 @@ public class AdminEnrollmentTokenController(
     }
 
     /// <summary>
-    /// Generates an enrollment token: for the public enrollment page and its QR code
-    /// (<c>protocol</c> QR, or none, which both readers accept) or for use as a SCEP challenge
-    /// password (<c>protocol</c> SCEP). The caller needs cert.revoke where the token is accepted.
-    /// <para>
-    /// Where: <see cref="GenerateEnrollmentTokenRequest.Scope"/> Ca with the CA's id, or without a
-    /// scope a signing, certificate or request profile that names the CA. With a scope, a CA,
-    /// space or signing profile the caller holds no cert.revoke on answers 404, as a missing one. A token the public
-    /// enrollment page accepts is for one CA only (400, <c>MCA-CFG-050</c>), since the profiles
-    /// it issues under belong to one; only a SCEP token may be accepted across a space or the
-    /// instance's CAs, as before. A token for the System Signing CA is 400 (<c>MCA-CFG-054</c>):
-    /// that CA issues nothing to a client.
-    /// </para>
-    /// <para>
-    /// What it issues under: a token the public enrollment page accepts names a signing, a
-    /// certificate and a request profile, and the page issues under exactly those. Each one the
-    /// request leaves out is taken from the CA's protocol settings
-    /// (<see cref="EnrollmentTokenRules.PageDefaultsAsync"/>); a request that names a request
-    /// profile and leaves the certificate profile out gets the one that request profile leads to.
-    /// One the settings do not give is 400 (<c>MCA-CFG-052</c>). A signing profile that does not issue from the CA's current
-    /// certificate, and a certificate profile outside the CA's scope, a CA profile or one kept for
-    /// the system's own certificates, are 400 (<c>MCA-CFG-051</c>); a request profile that does
-    /// not exist or is bound to another CA is 400 (<c>MCA-CFG-039</c>), and one that designates
-    /// certificate profiles but not the token's is 400 (<c>MCA-CFG-022</c>, the console's rule,
-    /// <see cref="EnrollmentTokenRules.CertProfileRefusalAsync"/>). A SCEP token issues under
-    /// the CA's SCEP configuration and names no profile: a certificate or request profile in the
-    /// request is 400 (<c>MCA-CFG-051</c>), and a signing profile only names the CA. A SCEP token
-    /// where SCEP could never run is 400 (<c>MCA-CFG-053</c>, see
-    /// <see cref="EnrollmentTokenRules.ScepUnavailableAsync"/>).
-    /// </para>
-    /// <para>
-    /// A subject or SAN restriction <see cref="ModularCA.Shared.Utils.EnrollmentNameRestriction.RestrictionError"/>
-    /// refuses is a 400, and so is a <see cref="GenerateEnrollmentTokenRequest.Protocol"/> nothing
-    /// presents a token under (<see cref="EnrollmentTokenService.TryNormalizeProtocol"/>); an
-    /// accepted protocol is stored in the spelling of <see cref="EnrollmentTokenService.ConsumedProtocols"/>.
-    /// A lifetime that is not above zero and at most ten years, or a name over 100 characters, is
-    /// 400 (<c>MCA-REQ-000</c>). Tokens stored before these checks are still listed as recorded
-    /// and can be revoked.
-    /// </para>
-    /// <para>
-    /// The answer carries the token, once, with the profiles it names, <c>enrollmentUrl</c> (the
-    /// public enrollment page's address on the public HTTPS name, for a token the page accepts)
-    /// and <c>clientAddress</c> (the CA's SCEP address, for a SCEP token of one CA); each is null
-    /// when there is none to give.
-    /// </para>
+    /// Creates an enrollment token for the public enrollment page and its QR code, or for use as a
+    /// SCEP challenge password.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Needs <c>cert.revoke</c> where the token is accepted, and a step-up. <c>protocol</c> set to
+    /// <c>QR</c> makes a token for the public enrollment page, <c>SCEP</c> one for a SCEP challenge
+    /// password, and none one both accept, held to the rules of a page token. Where it is accepted:
+    /// <c>scope</c> set to <c>Ca</c> with the CA's id, or without a scope the CA a signing, certificate or
+    /// request profile in the request names. Only a SCEP token may be accepted across a space
+    /// (<c>Space</c>) or the CAs in no space (<c>Instance</c>).
+    /// </para>
+    /// <para>
+    /// A page token names a signing, a certificate and a request profile, and the page issues
+    /// under exactly those. Each one the request leaves out is taken, when the token is made, from
+    /// the CA's protocol settings, as <c>GET by-ca/{caId}/defaults</c> shows; a request that names a
+    /// request profile and leaves the certificate profile out gets the one that request profile
+    /// designates. A SCEP token issues under the CA's SCEP configuration and names no profile; a
+    /// signing profile in its request only names the CA.
+    /// </para>
+    /// <para>
+    /// The answer has <c>id</c>, <c>token</c> (its value, returned only here), <c>expiresIn</c>
+    /// (hours), <c>expiresAt</c>, <c>name</c>, <c>protocol</c>, <c>certificateAuthorityId</c>,
+    /// <c>spaceId</c>, the three profile ids, <c>enrollmentUrl</c> (the public enrollment page on
+    /// the public HTTPS name, for a page token) and <c>clientAddress</c> (the CA's SCEP address,
+    /// for a SCEP token of one CA); each address is null when there is none to give. The creation
+    /// is written to the audit log.
+    /// </para>
+    /// <para>
+    /// 400 for a protocol no enrollment path reads a token under (EST authenticates with a client
+    /// certificate or HTTP Basic, and a CMP credential is made with
+    /// <c>POST /api/v1/admin/enrollment-tokens/cmp-secret</c>), for a subject or SAN restriction
+    /// that cannot be read, and for a signing profile that issues from outside the scope. With a
+    /// code: <c>MCA-REQ-000</c> for a lifetime or name out of range; <c>MCA-CFG-050</c> for a page
+    /// token not bound to one CA, or any token at an SSH CA; <c>MCA-CFG-052</c> for a profile left
+    /// out that the settings do not give; <c>MCA-CFG-051</c> for a signing profile that does not
+    /// issue from the CA's current certificate, a certificate profile outside the CA's scope or
+    /// kept for the system's own certificates, and a certificate or request profile on a SCEP
+    /// token; <c>MCA-CFG-039</c> for a request profile that does not exist or is bound to another
+    /// CA; <c>MCA-CFG-022</c> for a request profile that designates certificate profiles but not
+    /// the token's; <c>MCA-CFG-053</c> for a SCEP token where SCEP could never run (switched off
+    /// for the instance, a CA key that is not RSA, PQC Only); <c>MCA-CFG-054</c> for the System
+    /// Signing CA, which issues nothing to a client.
+    /// </para>
+    /// <para>
+    /// 404, as for one that does not exist, when the scope or signing profile names nothing, when
+    /// the caller holds no <c>cert.revoke</c> on the CA, space or signing profile named, and when
+    /// the target is outside the caller's spaces. 403 when the caller lacks <c>cert.revoke</c>
+    /// where the token would be accepted. Refused unless the instance is in full mode.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
     [Authorize]
@@ -697,11 +747,18 @@ public class AdminEnrollmentTokenController(
     }
 
     /// <summary>
-    /// Revokes an enrollment token or CMP shared secret so it is no longer accepted, and records
-    /// when. An expired or used-up row may be revoked too. Requires the <c>CaOperator</c> policy;
-    /// a credential the caller may not manage (<see cref="ManageScopeAsync"/>) answers 404 like a
-    /// missing one.
+    /// Revokes an enrollment token or CMP shared secret, so that every later use of it is refused.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The time of revocation is recorded and listed as <c>revokedAt</c>, and an
+    /// <c>EnrollmentTokenRevoked</c> audit entry is written. An expired or used-up credential may
+    /// be revoked too. 404 for a credential that does not exist and for one the caller may not
+    /// manage (the rule of the list), with the same answer. Refused with 503 in DR mode. The
+    /// answer is a <c>message</c>.
+    /// </para>
+    /// </remarks>
+    /// <param name="id">The credential's id.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpDelete("{id:guid}")]
     [Authorize(Policy = "CaOperator")]
@@ -730,13 +787,13 @@ public class AdminEnrollmentTokenController(
 }
 
 /// <summary>
-/// Request body for provisioning a CMP PBMAC shared secret.
+/// A new CMP shared-secret credential.
 /// </summary>
 public class GenerateCmpSharedSecretRequest
 {
-    /// <summary>The CMP <c>senderKID</c> / referenceValue the client will present.</summary>
+    /// <summary>The reference value the CMP client presents as its <c>senderKID</c>. Required.</summary>
     public string ReferenceValue { get; set; } = string.Empty;
-    /// <summary>Lifetime of the secret in hours; null means 30 days.</summary>
+    /// <summary>Lifetime of the secret in hours, above zero and at most ten years (87672); 30 days when left out.</summary>
     public double? ExpiresInHours { get; set; }
     /// <summary>How many enrollments the secret allows; null or zero means unlimited.</summary>
     public int? MaxUses { get; set; }
@@ -749,56 +806,56 @@ public class GenerateCmpSharedSecretRequest
     public string? Name { get; set; }
 }
 
-/// <summary>Request body for generating an enrollment token.</summary>
+/// <summary>A new enrollment token.</summary>
 public class GenerateEnrollmentTokenRequest
 {
-    /// <summary>Lifetime of the token in hours; null means 24.</summary>
+    /// <summary>Lifetime of the token in hours, above zero and at most ten years (87672); 24 when left out.</summary>
     public double? ExpiresInHours { get; set; }
-    /// <summary>How many enrollments the token allows; null means one, zero or less means unlimited.</summary>
+    /// <summary>How many enrollments the token allows; one when left out, zero or less for no limit.</summary>
     public int? MaxUses { get; set; }
     /// <summary>
     /// Patterns the CSR subject must match, at most 255 characters: a DN component such as
-    /// <c>O=Acme Corp</c>, or a DNS name that the CN must equal or fall under. Null leaves the subject
-    /// unrestricted. See <see cref="ModularCA.Shared.Utils.EnrollmentNameRestriction"/>.
+    /// <c>O=Example Corp</c>, or a DNS name that the CN must equal or fall under. Left out, the
+    /// subject is unrestricted.
     /// </summary>
     public string? SubjectRestriction { get; set; }
     /// <summary>
-    /// DNS-name patterns every SAN in the CSR must equal or fall under, at most 500 characters. Null
-    /// leaves the SANs unrestricted. See <see cref="ModularCA.Shared.Utils.EnrollmentNameRestriction"/>.
+    /// DNS-name patterns every SAN in the CSR must equal or fall under, at most 500 characters. Left
+    /// out, the SANs are unrestricted.
     /// </summary>
     public string? SANRestriction { get; set; }
     /// <summary>
     /// The only enrollment protocol the token is accepted on: <c>QR</c> (the public enrollment
-    /// page and its link) or <c>SCEP</c> (the challenge password), compared without case. Null
-    /// or empty leaves the token unrestricted, accepted on both. Any other name is refused:
-    /// nothing else reads an enrollment token.
+    /// page and its link) or <c>SCEP</c> (the challenge password), compared without case. Left
+    /// out or empty, the token is accepted on both. Any other name is refused: nothing else reads
+    /// an enrollment token.
     /// </summary>
     public string? Protocol { get; set; }
     /// <summary>
-    /// The request profile the public enrollment page holds requests to; null takes the CA's
-    /// default (<see cref="EnrollmentTokenRules.PageDefaultsAsync"/>). Must be bound to no CA or
-    /// to the token's. Refused for a SCEP token.
+    /// The request profile the public enrollment page holds requests to (name rules and approval);
+    /// left out, the CA's default is taken. Must be bound to no CA or to the token's. Refused for a
+    /// SCEP token.
     /// </summary>
     public Guid? RequestProfileId { get; set; }
     /// <summary>
-    /// The certificate profile the public enrollment page issues under; null takes the CA's
-    /// default. Refused for a SCEP token.
+    /// The certificate profile the public enrollment page issues under; left out, the CA's
+    /// default is taken. Refused for a SCEP token.
     /// </summary>
     public Guid? CertProfileId { get; set; }
     /// <summary>
-    /// The signing profile the public enrollment page issues with; null takes the CA's default.
-    /// It must issue from the token's CA, and without a scope it names that CA. For a SCEP token
-    /// it only names the CA.
+    /// The signing profile the public enrollment page issues with; left out, the CA's default is
+    /// taken. It must issue from the token's CA, and without a scope it names that CA. For a SCEP
+    /// token it only names the CA.
     /// </summary>
     public Guid? SigningProfileId { get; set; }
     /// <summary>An optional name, at most 100 characters, to tell the token apart in the list.</summary>
     public string? Name { get; set; }
     /// <summary>
-    /// Where the token is accepted: <see cref="EnrollmentTokenScope.Ca"/> for any token;
-    /// <see cref="EnrollmentTokenScope.Space"/> and <see cref="EnrollmentTokenScope.Instance"/>
-    /// for a SCEP token only. Null leaves it to the selected profiles.
+    /// Where the token is accepted: <c>Ca</c> (one CA) for any token; <c>Space</c> (every CA of
+    /// one space) and <c>Instance</c> (the CAs in no space) for a SCEP token only. Left out, the
+    /// selected profiles name the CA.
     /// </summary>
     public EnrollmentTokenScope? Scope { get; set; }
-    /// <summary>The space id for <see cref="EnrollmentTokenScope.Space"/>, the CA id for <see cref="EnrollmentTokenScope.Ca"/>.</summary>
+    /// <summary>The CA id for scope <c>Ca</c>, the space id for scope <c>Space</c>; left out for <c>Instance</c>.</summary>
     public Guid? ScopeId { get; set; }
 }

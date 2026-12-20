@@ -1,3 +1,4 @@
+using ModularCA.Core;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -55,39 +56,56 @@ public class AdminCertificateController(
     private readonly ICaGroupAuthorizationService _groupAuth = groupAuth;
 
     /// <summary>
-    /// Lists certificates with server-side filtering and pagination.
-    /// Excludes CA certificates. System signing certificates are visible to authorized admins.
-    /// Supports filtering by subject, serial number, issuer, status, key algorithm, and date ranges.
-    /// Returns a paginated result with total count information. Each row names its certificate
-    /// profile (<see cref="CertProfileNamesAsync"/>), and a row a CA names as its OCSP responder,
-    /// TSA or CMP signer carries <c>caServiceUse</c>, read for the whole page in one batch
-    /// (<see cref="CaServiceCertificates.UsesOfAsync"/>) and only for the rows returned.
+    /// Lists the end-entity certificates the caller may view, filtered and sorted on the server, one page at a time.
     /// </summary>
-    /// <param name="search">Free-text filter — OR match across Subject DN, serial, SAN, and issuer.</param>
-    /// <param name="subject">Partial match filter on the certificate Subject DN.</param>
-    /// <param name="serial">Partial match filter on the certificate serial number.</param>
-    /// <param name="issuer">Partial match filter on the certificate issuer.</param>
-    /// <param name="caId">Filter to certificates issued by this certificate authority.</param>
-    /// <param name="spaceId">Filter to certificates issued by CAs of this space. The pre-0.4.0 <c>tenantId</c> is refused (400), here and on the histogram and health summary.</param>
-    /// <param name="sort">Order: <c>notBefore</c> (the default, newest first), <c>notAfter</c>, <c>subject</c>, <c>serial</c> or <c>issuer</c>, with a leading <c>-</c> for descending (<see cref="ApplySort"/>).</param>
-    /// <param name="status">Status filter: "active" (not revoked and not expired), "revoked", "expired" (expired and not revoked),
-    /// "expiring" (in its expiry warning: not revoked, not expired, past its <c>ExpiryWarningAt</c>) or "alert" (likewise past its
-    /// <c>ExpiryAlertAt</c>). "expiring" returns the lifecycle summary's <c>InExpiryWarning</c> set, and with <paramref name="replaced"/>
-    /// "no" its <c>InExpiryWarningNotReplaced</c> set; "alert" likewise.</param>
-    /// <param name="replaced">"yes" or "no": certificates that have, or have not, been replaced (<see cref="CertificateLifecycle"/>);
-    /// "no" leaves out retired certificates and those whose expiry warning was dismissed, as the lifecycle summary does.
-    /// Only certificates still valid or expired within <see cref="CertificateLifecycle.ReplacementWindowDays"/> days match either value.</param>
-    /// <param name="keyAlgorithm">Filter on the key algorithm read from each certificate: an exact name ("RSA", "ECDSA", "Ed25519", "ML-DSA-65",
-    /// "MLDSA65-ECDSA-P384-SHA512") or a family ("ML-DSA", "SLH-DSA", "Composite ML-DSA").</param>
-    /// <param name="san">Partial match filter on subject alternative names JSON.</param>
-    /// <param name="notAfterFrom">Minimum value for the NotAfter (expiry) date.</param>
-    /// <param name="notAfterTo">Maximum value for the NotAfter (expiry) date.</param>
-    /// <param name="issuedFrom">Minimum value for the NotBefore (issued) date.</param>
-    /// <param name="issuedTo">Maximum value for the NotBefore (issued) date.</param>
-    /// <param name="page">Page number (1-based). Defaults to 1.</param>
-    /// <param name="pageSize">Number of items per page. Defaults to 25, clamped to 1-100.</param>
-    /// <param name="restored">"yes" or "no": certificates the node did, or did not, write back from the signer's journal after the database had lost them.</param>
-    /// <returns>A paginated result containing matching certificates and total count metadata.</returns>
+    /// <remarks>
+    /// <para>
+    /// A caller who views certificates instance-wide sees every end-entity certificate; any other
+    /// caller sees those issued by a CA they view certificates of, those they requested, and
+    /// those a certificate access entry names them on. CA certificates are never listed. With no
+    /// <c>status</c> the list holds every status.
+    /// </para>
+    /// <para>
+    /// Answers <c>{ total, totalPages, page, pageSize, items }</c>. Each item carries the
+    /// certificate's subject, issuer, serial, validity, revocation, key and signature algorithm,
+    /// and the certificate profile it was issued under (<c>certProfileName</c>, null for an
+    /// adopted certificate or a profile that no longer exists); <c>replaced</c>, with
+    /// <c>replacedBySerial</c> when the caller may view the successor; the retirement and
+    /// dismissed-warning fields; <c>expiryWarningAt</c> and <c>expiryAlertAt</c>, when its expiry
+    /// warning and alert start; and <c>caServiceUse</c> when a CA names it as its OCSP responder,
+    /// timestamp signer or CMP signer (null otherwise), so the console can warn before such a
+    /// certificate is revoked.
+    /// </para>
+    /// <para>
+    /// The <c>tenantId</c> query parameter is refused with 400; use <c>spaceId</c>.
+    /// </para>
+    /// </remarks>
+    /// <param name="search">Free text, matched against the subject, serial, subject alternative names and issuer. A serial matches however it is written: with a leading zero, in lower case or with separators.</param>
+    /// <param name="subject">Part of the subject DN.</param>
+    /// <param name="serial">Part of the serial number, written in any of the forms <c>search</c> accepts.</param>
+    /// <param name="issuer">Part of the issuer DN.</param>
+    /// <param name="caId">Only certificates issued by this CA, under any of its certificates, current or earlier.</param>
+    /// <param name="spaceId">Only certificates issued by the CAs of this space.</param>
+    /// <param name="sort">Order: <c>notBefore</c> (the default, newest first), <c>notAfter</c>, <c>subject</c>, <c>serial</c> or <c>issuer</c>, with a leading <c>-</c> for descending.</param>
+    /// <param name="status"><c>active</c> (not revoked and not expired), <c>revoked</c>, <c>expired</c> (expired and not revoked),
+    /// <c>expiring</c> (in its expiry warning: not revoked, not expired, past its <c>expiryWarningAt</c>) or <c>alert</c> (likewise past its
+    /// <c>expiryAlertAt</c>). <c>expiring</c> returns the certificates the lifecycle summary counts as in their expiry warning, and with
+    /// <c>replaced=no</c> those it counts as in their warning and not replaced; <c>alert</c> likewise.</param>
+    /// <param name="replaced"><c>yes</c> or <c>no</c>: certificates that have, or have not, been replaced by a newer one;
+    /// <c>no</c> also leaves out retired certificates and those whose expiry warning was dismissed, as the lifecycle summary does.
+    /// Either value matches only certificates still valid or expired within the last 90 days.</param>
+    /// <param name="keyAlgorithm">The key algorithm read from each certificate, ignoring case: an exact name (<c>RSA</c>, <c>ECDSA</c>, <c>Ed25519</c>, <c>ML-DSA-65</c>,
+    /// <c>MLDSA65-ECDSA-P384-SHA512</c>) or a family (<c>ML-DSA</c>, <c>SLH-DSA</c>, <c>Composite ML-DSA</c>). <c>Composite ML-DSA</c> finds every composite key and
+    /// <c>ML-DSA</c> finds none of them, since a composite name starts with its ML-DSA level written without hyphens.</param>
+    /// <param name="san">Part of the subject alternative names.</param>
+    /// <param name="notAfterFrom">Earliest expiry (notAfter) to include.</param>
+    /// <param name="notAfterTo">Latest expiry (notAfter) to include.</param>
+    /// <param name="issuedFrom">Earliest issue date (notBefore) to include.</param>
+    /// <param name="issuedTo">Latest issue date (notBefore) to include.</param>
+    /// <param name="page">Page number, from 1. Defaults to 1.</param>
+    /// <param name="pageSize">Certificates per page, 1 to 100. Defaults to 25.</param>
+    /// <param name="restored"><c>yes</c> or <c>no</c>: certificates the instance did, or did not, write back from the signer's journal after the database had lost them. Such a certificate carries <c>journalRestoredAt</c> and <c>journalRestoredSeq</c>.</param>
+    /// <returns>A page of matching certificates.</returns>
     [HttpGet]
     [ProducesResponseType(200)]
     [ProducesResponseType(401)]
@@ -116,10 +134,9 @@ public class AdminCertificateController(
         if (!_currentUser.IsAuthenticated || _currentUser.User == null)
             return Unauthorized();
 
-        // Clamp pagination parameters
-        if (page < 1) page = 1;
-        if (pageSize < 1) pageSize = 1;
-        if (pageSize > 100) pageSize = 100;
+        var window = ListPage.Of(page, pageSize);
+        page = window.Page;
+        pageSize = window.PageSize;
 
         // Push the access-control filter into the database query so
         // pagination returns exactly pageSize results (previous code applied Skip/Take first
@@ -239,15 +256,12 @@ public class AdminCertificateController(
                 .Where(c => KeyAlgorithmMatches(ParseKeyInfo(c.RawCertificate).Algorithm, keyAlgorithm))
                 .ToList();
             total = matched.Count;
-            entities = matched.Skip((page - 1) * pageSize).Take(pageSize).ToList();
+            entities = window.Apply(matched).ToList();
         }
         else
         {
             total = await query.CountAsync();
-            entities = await ApplySort(query, sort)
-                .Skip((page - 1) * pageSize)
-                .Take(pageSize)
-                .ToListAsync();
+            entities = await window.Apply(ApplySort(query, sort)).ToListAsync();
         }
 
         // Access control already applied by the IQueryable predicates above,
@@ -310,7 +324,7 @@ public class AdminCertificateController(
             });
         }
 
-        var totalPages = (int)Math.Ceiling((double)total / pageSize);
+        var totalPages = window.TotalPages(total);
 
         return Ok(new
         {
@@ -523,23 +537,23 @@ public class AdminCertificateController(
 
     /// <summary>
     /// Returns certificate-expiry counts bucketed by month (or by day) and segmented by status,
-    /// for the expiry calendar's timeline histogram and month-grid drill-down. Honours the same
-    /// per-CA / ACL access control as the certificate list, so callers only see buckets for
+    /// for the expiry calendar's timeline histogram and month-grid drill-down. Honors the same
+    /// access control as the certificate list, so callers only see buckets for
     /// certificates they can view. Buckets are sparse — only periods containing certificates are
-    /// returned. <c>expiringSoon</c> counts the certificates in their expiry warning
-    /// (<see cref="CertificateExpiry.InWarning"/>), <c>active</c> the other unexpired, unrevoked ones.
-    /// A certificate is counted on the day and month its NotAfter falls on in
+    /// returned. <c>expiringSoon</c> counts the certificates in their expiry warning,
+    /// <c>active</c> the other unexpired, unrevoked ones.
+    /// A certificate is counted on the day and month its notAfter falls on in
     /// <paramref name="timeZone"/>, UTC when none is given; the zone used is returned as <c>timeZone</c>.
     /// </summary>
     /// <param name="caId">Optional issuing-CA filter (same semantics as the certificate list).</param>
-    /// <param name="from">Optional minimum NotAfter (expiry) instant to include.</param>
-    /// <param name="to">Optional maximum NotAfter (expiry) instant to include (inclusive).</param>
+    /// <param name="from">Optional earliest expiry (notAfter) to include.</param>
+    /// <param name="to">Optional latest expiry (notAfter) to include (inclusive).</param>
     /// <param name="granularity">Bucket size: "month" (default) or "day".</param>
     /// <param name="spaceId">Optional space filter (same semantics as the certificate list).</param>
     /// <param name="timeZone">
     /// Optional IANA time zone name (for example <c>America/Denver</c>) whose local days and months
     /// the buckets follow, across daylight saving changes. An unknown name is refused with 400. On a
-    /// host that cannot resolve IANA names at all (<see cref="ResolveTimeZone"/>) the buckets are UTC.
+    /// host that cannot resolve IANA names at all the buckets are UTC.
     /// </param>
     /// <returns>Sparse buckets with per-status counts plus grand totals.</returns>
     [HttpGet("expiry-histogram")]
@@ -665,12 +679,11 @@ public class AdminCertificateController(
     /// Expiry and replacement counts over every certificate the caller may view, scoped exactly
     /// like the certificate list (access control, then <paramref name="caId"/> / <paramref name="spaceId"/>),
     /// plus a capped list of certificates that need attention: expired in the last 30 days, or in
-    /// their expiry warning (<see cref="CertificateExpiry.InWarning"/>), with no replacement. Counts
-    /// never depend on paging. The fixed 7- and 30-day counts are filled as before 0.4.3, for one release.
+    /// their expiry warning, with no replacement. Counts never depend on paging.
     /// </summary>
     /// <param name="caId">Optional issuing-CA filter (same semantics as the certificate list).</param>
     /// <param name="spaceId">Optional space filter (same semantics as the certificate list).</param>
-    /// <returns>A <see cref="CertificateLifecycleSummaryModel"/>.</returns>
+    /// <returns>The lifecycle counts and the certificates that need attention.</returns>
     [HttpGet("lifecycle-summary")]
     [RefuseQueryKey("tenantId", "spaceId")]
     [ProducesResponseType(typeof(CertificateLifecycleSummaryModel), 200)]
@@ -811,9 +824,8 @@ public class AdminCertificateController(
     /// scoped exactly like the certificate list (access control, then <paramref name="caId"/> /
     /// <paramref name="spaceId"/>) and counted in the database, so each count equals the list it links
     /// to: the states, the expiring bands of whole local days, active certificates by key, the expiry
-    /// timeline, the counts per issuing CA and the recently issued and revoked certificates
-    /// (<see cref="CertificateInventoryCounts.SummarizeAsync"/>), and how many of them are a CA's
-    /// service certificates (<see cref="InfrastructureCertificates.CountServiceCertificatesAsync"/>).
+    /// timeline, the counts per issuing CA and the recently issued and revoked certificates,
+    /// and how many of them are a CA's service certificates.
     /// </summary>
     /// <param name="caId">Optional issuing-CA filter (same semantics as the certificate list).</param>
     /// <param name="spaceId">Optional space filter (same semantics as the certificate list).</param>
@@ -821,7 +833,7 @@ public class AdminCertificateController(
     /// Optional IANA time zone name whose local days and months the expiring bands and the timeline
     /// follow, as on the expiry histogram; UTC when none is given. An unknown name is refused with 400.
     /// </param>
-    /// <returns>A <see cref="CertificateInventorySummaryModel"/>.</returns>
+    /// <returns>The inventory counts.</returns>
     [HttpGet("inventory-summary")]
     [RefuseQueryKey("tenantId", "spaceId")]
     [ProducesResponseType(typeof(CertificateInventorySummaryModel), 200)]
@@ -851,11 +863,22 @@ public class AdminCertificateController(
     }
 
     /// <summary>
-    /// Retrieves detailed certificate information by serial number, with <c>caServiceUse</c> set
-    /// when a CA names the certificate as its OCSP responder, TSA or CMP signer.
+    /// Returns the details of a certificate the caller may view.
     /// </summary>
-    /// <param name="serial">The serial number of the certificate to retrieve.</param>
-    /// <returns>The certificate details if found and accessible, otherwise 404.</returns>
+    /// <remarks>
+    /// <para>
+    /// The details carry, besides the list's fields, <c>issuanceChannel</c> (<c>ACME</c>,
+    /// <c>EST</c>, <c>SCEP</c>, <c>CMP</c>, <c>MSAE</c> or <c>Manual</c>; null when nothing on
+    /// record says) and <c>caServiceUse</c>: when a CA names the certificate as its OCSP
+    /// responder, timestamp signer or CMP signer, the CA, the role, and whether the CA's current
+    /// key names it; null otherwise.
+    /// </para>
+    /// <para>
+    /// 404 for an unknown serial and for a certificate the caller may not view.
+    /// </para>
+    /// </remarks>
+    /// <param name="serial">The serial number of the certificate.</param>
+    /// <returns>The certificate's details.</returns>
     [HttpGet("{serial}")]
     public async Task<ActionResult<CertificateInfoModel>> GetCertificateInfo(string serial)
     {
@@ -892,11 +915,16 @@ public class AdminCertificateController(
     }
 
     /// <summary>
-    /// Downloads a certificate file by serial number in PEM or DER format based on the Accept header.
-    /// CA certificates are served too; only the public certificate is ever returned.
+    /// Downloads a certificate the caller may view, as PEM or DER.
     /// </summary>
+    /// <remarks>
+    /// PEM (<c>application/x-pem-file</c>, a <c>.pem</c> file) when the <c>Accept</c> header names
+    /// <c>application/x-pem-file</c>; DER (<c>application/pkix-cert</c>, a <c>.cer</c> file)
+    /// otherwise. CA certificates are served too; only the public certificate is ever returned.
+    /// 404 for an unknown serial and for a certificate the caller may not view.
+    /// </remarks>
     /// <param name="serial">The serial number of the certificate to download.</param>
-    /// <returns>The certificate file in the requested format.</returns>
+    /// <returns>The certificate file.</returns>
     [HttpGet("{serial}/file")]
     public async Task<IActionResult> GetCertificate(string serial)
     {
@@ -924,9 +952,17 @@ public class AdminCertificateController(
         return File(cert.GetEncoded(), "application/pkix-cert", $"{certName}.cer");
     }
 
-    /// <summary>Downloads the PEM chain (certificate plus issuers, root only when it is the direct issuer) for any certificate the caller may view, CA certificates included.</summary>
+    /// <summary>
+    /// Downloads a certificate the caller may view together with its issuers, as one PEM file.
+    /// </summary>
+    /// <remarks>
+    /// The file (<c>&lt;common name&gt;-fullchain.pem</c>) starts with the certificate and follows
+    /// it with its issuers, nearest first; the root is left out unless it is the direct issuer.
+    /// CA certificates are served too. 404 for an unknown serial and for a certificate the caller
+    /// may not view.
+    /// </remarks>
     /// <param name="serial">The serial number of the certificate.</param>
-    /// <returns>A PEM bundle, or 404 when the certificate is missing or not viewable.</returns>
+    /// <returns>A PEM bundle.</returns>
     [HttpGet("{serial}/chain")]
     public async Task<IActionResult> GetCertificateChain(string serial)
     {
@@ -954,20 +990,33 @@ public class AdminCertificateController(
     }
 
     /// <summary>
-    /// Exports the public certificate by serial number as <c>pem</c>, <c>der</c> or <c>pkcs7</c>
-    /// (alias <c>p7b</c>, a certs-only <c>SignedData</c> from <see cref="Pkcs7Util"/>). With
-    /// <see cref="CertExportRequest.IncludeChain"/> the PEM and PKCS#7 files also carry the issuers,
-    /// resolved as the chain download resolves them (<see cref="IssuerChainResolver.ResolveIssuerCertificatesAsync"/>);
-    /// DER holds one certificate, so DER with the chain is refused. No private key ever leaves this
-    /// endpoint: <c>pem-key</c> and PKCS#12 (<c>pkcs12</c>, <c>pfx</c>, <c>p12</c>) are refused with
-    /// 400 and the reason, and the holder exports a stored key as PKCS#12 from the User Portal.
-    /// Requires the CaOperator policy, step-up MFA (<see cref="StepUpOps.ExportCert"/>) and manage
-    /// access to the certificate; CA certificates and the System Signing CA are 404.
+    /// Exports an end-entity certificate the caller manages as PEM, DER or PKCS#7, optionally with its issuers, never with a private key.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Needs a step-up token for <c>export-cert</c>, issued for this serial, in the
+    /// <c>X-MFA-Token</c> header (403 with <c>requiresStepUp: true</c> without one), and manage
+    /// access to the certificate. 404 for an unknown serial, a CA certificate, the instance's own
+    /// signing certificate, and a certificate the caller does not manage.
+    /// </para>
+    /// <para>
+    /// <c>format</c> is <c>pem</c> (a <c>.pem</c> file, <c>-fullchain.pem</c> with the chain),
+    /// <c>der</c> (<c>application/pkix-cert</c>, a <c>.cer</c> file) or <c>pkcs7</c>, also
+    /// written <c>p7b</c> (<c>application/pkcs7-mime</c>, a certificates-only <c>.p7b</c>). With
+    /// <c>includeChain</c> the PEM and PKCS#7 files also carry the issuers, nearest first, the
+    /// root only when it is the direct issuer; DER holds one certificate, so DER with the chain is
+    /// refused with 400. <c>pem-key</c> and PKCS#12 (<c>pkcs12</c>, <c>pfx</c>, <c>p12</c>) are
+    /// refused with 400 and the reason: the holder of a key the CA stored exports it as PKCS#12
+    /// from the self-service certificate export. Any other format is refused with 400.
+    /// </para>
+    /// <para>
+    /// Refused with 503 while the instance is in DR mode.
+    /// </para>
+    /// </remarks>
     /// <param name="serial">The serial number of the certificate to export.</param>
-    /// <param name="request">The format, and whether to include the issuer chain.</param>
-    /// <param name="mfaToken">Step-up MFA token from the X-MFA-Token header.</param>
-    /// <returns>The exported certificate file, or 400 naming why the format is refused.</returns>
+    /// <param name="request">The format, and whether to include the issuers.</param>
+    /// <param name="mfaToken">The step-up token for <c>export-cert</c>, sent as the <c>X-MFA-Token</c> header.</param>
+    /// <returns>The exported file.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
     [HttpPost("{serial}/export")]
     [Authorize(Policy = "CaOperator")]
@@ -976,7 +1025,7 @@ public class AdminCertificateController(
         await _currentUser.EnsureLoadedAsync();
         if (_currentUser.User == null) return Unauthorized();
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.ExportCert, serial))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         // Resolve the target BEFORE exporting anything. This endpoint had neither of the two
         // guards every sibling on this controller applies, and step-up MFA is not a substitute:
@@ -1047,10 +1096,10 @@ public class AdminCertificateController(
     /// <summary>
     /// Initiates renewal of an existing certificate by creating a new CSR request
     /// pre-filled with the same subject, SANs, cert profile, and signing profile.
-    /// Requires CaOperator authorization and verifies certificate access ownership.
-    /// The audit record names the serial in its stored form, however it was typed. A certificate
-    /// under a profile the system keeps for its own certificates is refused before any request is
-    /// written (<see cref="ModularCA.Core.Services.InfrastructureCertProfiles.EnsureRequestableAsync"/>, 400 <c>MCA-CFG-025</c>).
+    /// The caller must be able to view the certificate. The audit record names the serial in its
+    /// stored form, however it was typed. A certificate under a profile the system keeps for its
+    /// own certificates is refused before any request is written (400 <c>MCA-CFG-025</c>); a
+    /// retired one with 409 <c>MCA-RES-008</c>.
     /// </summary>
     /// <param name="serial">The serial number of the certificate to renew.</param>
     /// <returns>The new request ID for tracking the renewal.</returns>
@@ -1158,8 +1207,8 @@ public class AdminCertificateController(
     /// <summary>
     /// Retires a certificate: it stays valid until it expires, raises no expiry warning, and is
     /// never renewed, reissued or re-enrolled from; its subject needs a new enrollment. Not a
-    /// revocation: CRLs and OCSP are unchanged. Repeating it changes nothing. Requires step-up MFA
-    /// (<see cref="StepUpOps.RetireCert"/>, for the serial).
+    /// revocation: CRLs and OCSP are unchanged. Repeating it changes nothing. Requires a step-up
+    /// token for <c>retire-cert</c>, issued for the serial.
     /// </summary>
     /// <param name="serial">The certificate's serial number.</param>
     /// <param name="request">An optional reason, kept with the certificate and in the audit row.</param>
@@ -1182,8 +1231,8 @@ public class AdminCertificateController(
     }
 
     /// <summary>
-    /// Undoes <see cref="RetireCertificate"/>: the certificate can be renewed again and warns before
-    /// it expires. Requires step-up MFA (<see cref="StepUpOps.UndoRetireCert"/>, for the serial).
+    /// Undoes a retirement: the certificate can be renewed again and warns before
+    /// it expires. Requires a step-up token for <c>undo-retire-cert</c>, issued for the serial.
     /// </summary>
     /// <param name="serial">The certificate's serial number.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
@@ -1214,7 +1263,7 @@ public class AdminCertificateController(
             return true;
         });
 
-    /// <summary>Undoes <see cref="DismissExpiryWarning"/>.</summary>
+    /// <summary>Brings back a certificate's dismissed expiry warning.</summary>
     /// <param name="serial">The certificate's serial number.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{serial}/expiry-warning/dismiss")]
@@ -1307,7 +1356,7 @@ public class AdminCertificateController(
     /// <summary>
     /// Adds a key-value tag to a certificate.
     /// The combination of certificate and tag key must be unique. Requires manage access to the
-    /// certificate (<see cref="ICertificateAccessEvaluator.CanManageCertificate"/>); 404 otherwise.
+    /// certificate; 404 otherwise.
     /// </summary>
     /// <param name="serial">The serial number of the certificate.</param>
     /// <param name="request">The tag key and value to add.</param>
@@ -1363,8 +1412,8 @@ public class AdminCertificateController(
     }
 
     /// <summary>
-    /// Removes a tag from a certificate by tag ID. Requires manage access to the certificate
-    /// (<see cref="ICertificateAccessEvaluator.CanManageCertificate"/>), as adding a tag does; 404 otherwise.
+    /// Removes a tag from a certificate by tag ID. Requires manage access to the certificate,
+    /// as adding a tag does; 404 otherwise.
     /// </summary>
     /// <param name="serial">The serial number of the certificate.</param>
     /// <param name="tagId">The unique identifier of the tag to remove.</param>
@@ -1421,9 +1470,9 @@ public class AdminCertificateController(
         if (string.IsNullOrWhiteSpace(key) && string.IsNullOrWhiteSpace(value))
             return BadRequest(new { error = "At least one of 'key' or 'value' must be provided." });
 
-        if (page < 1) page = 1;
-        if (pageSize < 1) pageSize = 1;
-        if (pageSize > 100) pageSize = 100;
+        var window = ListPage.Of(page, pageSize);
+        page = window.Page;
+        pageSize = window.PageSize;
 
         var tagQuery = _dbContext.CertificateTags.AsNoTracking().AsQueryable();
 
@@ -1437,11 +1486,7 @@ public class AdminCertificateController(
         var total = await certIdsQuery.CountAsync();
 
         // Ordered, so that each page is the next slice of one order and none repeats or skips a certificate.
-        var certIds = await certIdsQuery
-            .OrderBy(id => id)
-            .Skip((page - 1) * pageSize)
-            .Take(pageSize)
-            .ToListAsync();
+        var certIds = await window.Apply(certIdsQuery.OrderBy(id => id)).ToListAsync();
 
         var certs = await _dbContext.Certificates
             .AsNoTracking()
@@ -1476,7 +1521,7 @@ public class AdminCertificateController(
             });
         }
 
-        var totalPages = (int)Math.Ceiling((double)total / pageSize);
+        var totalPages = window.TotalPages(total);
 
         return Ok(new
         {
@@ -1489,14 +1534,27 @@ public class AdminCertificateController(
     }
 
     /// <summary>
-    /// Performs impact analysis on a certificate, returning the certificate details,
-    /// the certificates signed by it (if it is a CA) that the caller may view, all tags, dependent
-    /// services (from tags with key "service"), and whether revoking it would affect other active
-    /// certificates. Signed certificates are found by their issuer link to this certificate; a
-    /// legacy row without one by issuer DN, only when no other CA's certificate shares the DN.
+    /// Reports what revoking a certificate would affect: the certificates it signed and the
+    /// services tagged on it.
     /// </summary>
-    /// <param name="serial">The serial number of the certificate to analyze.</param>
-    /// <returns>An impact analysis report for the certificate.</returns>
+    /// <remarks>
+    /// <para>
+    /// The answer gives <c>certificate</c> (its id, serial, subject, issuer, validity, whether it
+    /// is a CA certificate, and its revocation), <c>tags</c>, <c>dependentServices</c> (the values
+    /// of its tags with the key <c>service</c>), and for a CA certificate
+    /// <c>signedCertificates</c>, the certificates it signed that the caller may view, newest
+    /// first, each with <c>isActive</c> (neither revoked nor expired). <c>impact</c> sums it up:
+    /// <c>totalSignedCertificates</c>, <c>activeSignedCertificates</c>,
+    /// <c>wouldAffectActiveCerts</c> and <c>affectedServices</c>. A certificate it signed is
+    /// found by its link to this certificate as issuer; one stored without that link is matched by
+    /// issuer name, and only when no other CA certificate has the same name.
+    /// </para>
+    /// <para>
+    /// 404 for an unknown serial and for a certificate the caller may not view.
+    /// </para>
+    /// </remarks>
+    /// <param name="serial">The serial number of the certificate, in hex.</param>
+    /// <returns>What revoking the certificate would affect.</returns>
     [HttpGet("{serial}/impact")]
     public async Task<IActionResult> GetCertificateImpact(string serial)
     {
@@ -1600,12 +1658,17 @@ public class AdminCertificateController(
     }
 
     /// <summary>
-    /// Returns parsed X.509v3 extensions for a certificate identified by serial number.
-    /// Includes Basic Constraints, Key Usage, Extended Key Usage, SANs, AIA (OCSP + CA Issuer URLs),
-    /// CRL Distribution Points, Subject Key Identifier, Authority Key Identifier, and Certificate Policies.
+    /// Returns the X.509 extensions of a certificate the caller may view, parsed.
     /// </summary>
+    /// <remarks>
+    /// The answer covers basic constraints, key usage, extended key usage, subject alternative
+    /// names, authority information access (OCSP and CA issuer addresses), CRL distribution
+    /// points, subject and authority key identifiers, and certificate policies. 404 for an
+    /// unknown serial, a certificate the caller may not view, and one with no stored PEM; 400
+    /// when the stored certificate cannot be parsed.
+    /// </remarks>
     /// <param name="serial">The serial number of the certificate.</param>
-    /// <returns>A structured object containing all parsed certificate extensions.</returns>
+    /// <returns>The certificate's extensions.</returns>
     [HttpGet("{serial}/extensions")]
     public async Task<IActionResult> GetCertificateExtensions(string serial)
     {
@@ -1666,8 +1729,8 @@ public class AdminCertificateController(
 
     /// <summary>
     /// Returns an aggregate health summary across the non-CA certificates the caller may view,
-    /// with the same access control and caId/space scope as the certificate list
-    /// (<see cref="CertHealthSummary"/>). A revoked certificate is not graded: it is counted in
+    /// with the same access control and CA and space scope as the certificate list.
+    /// A revoked certificate is not graded: it is counted in
     /// <c>notGraded</c> and left out of the average and the grade distribution. Expired certificates are graded.
     /// </summary>
     /// <param name="caId">Optional issuing-CA filter (same semantics as the certificate list).</param>
@@ -1701,8 +1764,8 @@ public class RetireCertificateRequest
 }
 
 /// <summary>
-/// Request body for the admin certificate export, which returns the public certificate only:
-/// holders export a stored private key as PKCS#12 from the User Portal.
+/// The body of an administrator's certificate export, which returns the public certificate only:
+/// the holder of a key the CA stored exports it as PKCS#12 from the self-service export.
 /// </summary>
 public class CertExportRequest
 {

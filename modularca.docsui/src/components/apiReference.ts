@@ -106,6 +106,14 @@ export function typeLabel(schema: ApiSchema | undefined): string {
     return label;
 }
 
+/**
+ * A path's segments, each starting with its "/" ("/api", "/v1", "/admin/..."), so a card can let the
+ * path break before a "/" and nowhere else.
+ */
+export function pathSegments(path: string): string[] {
+    return path.split(/(?=\/)/).filter((s) => s.length > 0);
+}
+
 /** The first sentence of a text, without code marks, for the one-line summary on a card's header. */
 export function firstSentence(text: string | undefined): string {
     if (!text) return '';

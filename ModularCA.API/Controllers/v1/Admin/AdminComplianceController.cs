@@ -1,3 +1,4 @@
+using ModularCA.Core;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -111,15 +112,27 @@ public class AdminComplianceController : ControllerBase
     }
 
     /// <summary>
-    /// Returns a page of compliance findings in one state, optionally filtered by severity and
-    /// type, and scoped like the report. The states: <c>open</c> (the default: unresolved and not
-    /// accepted, or accepted until a date that has passed), <c>accepted</c> (unresolved and
-    /// accepted with no end date or one still ahead) and <c>closed</c> (resolved). An unknown
-    /// state is a 400. The default order is severity (Critical, Warning, Info), then newest.
+    /// Lists one page of the compliance findings in one state.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The states: <c>open</c> (the default: unresolved and not accepted, or accepted until a date
+    /// that has passed), <c>accepted</c> (unresolved and accepted with no end date or one still
+    /// ahead) and <c>closed</c> (the scan found the problem gone). An unknown state is 400. The
+    /// default order is severity (Critical, Warning, Info), then newest.
+    /// </para>
+    /// <para>
+    /// The answer is <c>{ items, totalCount, page, pageSize, totalPages }</c>. Each item has
+    /// <c>id</c>, <c>certificateId</c>, <c>certificateSerial</c> (null when the certificate is
+    /// gone), <c>severity</c>, <c>type</c>, <c>description</c>, <c>detectedAt</c>,
+    /// <c>resolvedAt</c>, the acceptance (<c>acceptedAt</c>, <c>acceptedByUsername</c>,
+    /// <c>acceptReason</c>, <c>acceptedUntil</c>) and <c>state</c>. A page below 1 reads as 1, and
+    /// the page size is held to 1 to 200. A <c>tenantId</c> query key is refused with 400.
+    /// </para>
+    /// </remarks>
     /// <param name="state">open, accepted or closed; open when omitted.</param>
-    /// <param name="severity">Optional filter by severity (Critical, Warning, Info).</param>
-    /// <param name="type">Optional filter by finding type (WeakKey, DeprecatedAlgorithm, etc.).</param>
+    /// <param name="severity">Optional filter by severity: <c>Critical</c>, <c>Warning</c> or <c>Info</c>.</param>
+    /// <param name="type">Optional filter by finding type: <c>WeakKey</c>, <c>DeprecatedAlgorithm</c>, <c>OutlivesAlgorithmSunset</c>, <c>OverLongValidity</c>, <c>MissingSANs</c>, <c>WildcardCert</c> or <c>ExpiringWithoutRenewal</c>.</param>
     /// <param name="page">Page number (1-based). Default 1.</param>
     /// <param name="pageSize">Number of items per page. Default 50, max 200.</param>
     /// <param name="sort">
@@ -140,9 +153,9 @@ public class AdminComplianceController : ControllerBase
         [FromQuery] Guid? caId = null,
         [FromQuery] Guid? spaceId = null)
     {
-        if (page < 1) page = 1;
-        if (pageSize < 1) pageSize = 1;
-        if (pageSize > 200) pageSize = 200;
+        var window = ListPage.Of(page, pageSize, maxPageSize: 200);
+        page = window.Page;
+        pageSize = window.PageSize;
 
         var now = _time.GetUtcNow().UtcDateTime;
         var query = await ScopedFindingsAsync(caId, spaceId);
@@ -162,9 +175,7 @@ public class AdminComplianceController : ControllerBase
 
         var totalCount = await query.CountAsync();
 
-        var items = await Ordered(query, sort)
-            .Skip((page - 1) * pageSize)
-            .Take(pageSize)
+        var items = await window.Apply(Ordered(query, sort))
             .Select(v => new
             {
                 v.Id,
@@ -198,7 +209,7 @@ public class AdminComplianceController : ControllerBase
             totalCount,
             page,
             pageSize,
-            totalPages = (int)Math.Ceiling((double)totalCount / pageSize)
+            totalPages = window.TotalPages(totalCount)
         });
     }
 
@@ -227,13 +238,17 @@ public class AdminComplianceController : ControllerBase
     }
 
     /// <summary>
-    /// Returns the counts of the Compliance page, scoped like the report: open findings by
-    /// severity (<c>critical</c>, <c>warning</c>, <c>info</c>), <c>accepted</c> and
-    /// <c>closed</c>; <c>scan</c>, whether the compliance scan is switched on and its last run
-    /// (<see cref="ComplianceScanStatus"/>, as Post-Quantum Readiness reports it); and the
-    /// certificates in scope, end-entity (<c>inventory</c>) and CA (<c>caCertificates</c>) apart,
-    /// counted as the report counts them.
+    /// Returns the counts the Compliance page shows, for the whole instance or one CA or space.
     /// </summary>
+    /// <remarks>
+    /// The answer has the open findings by severity (<c>critical</c>, <c>warning</c>,
+    /// <c>info</c>), the <c>accepted</c> and <c>closed</c> counts; <c>scan</c>, with
+    /// <c>enabled</c> (whether the compliance scan is switched on), <c>lastRunAt</c> and
+    /// <c>lastResult</c> (null when it has never run), as Post-Quantum Readiness reports it; and
+    /// the certificates in scope, end-entity (<c>inventory</c>) and CA (<c>caCertificates</c>)
+    /// apart, counted as the compliance report counts them. A <c>tenantId</c> query key is refused
+    /// with 400.
+    /// </remarks>
     /// <param name="caId">Optional: only findings on certificates this CA issued.</param>
     /// <param name="spaceId">Optional: only findings on certificates the CAs of this space issued.</param>
     [HttpGet("summary")]
@@ -283,13 +298,18 @@ public class AdminComplianceController : ControllerBase
     }
 
     /// <summary>
-    /// Accepts a compliance finding: a person has weighed it and keeps the certificate as it is,
-    /// for a reason, and optionally until a date. The finding stays the same row and stays
-    /// unresolved: the scan still judges it, but neither raises it again nor alerts for it, and
-    /// closes it when the problem is gone. When <c>until</c> passes, the next scan opens it again
-    /// and alerts again for a critical one. Accepting an accepted finding replaces its reason and
-    /// end date. The health score still counts it. Audited as ComplianceFindingAccepted.
+    /// Accepts a compliance finding: someone has weighed it and keeps the certificate as it is.
     /// </summary>
+    /// <remarks>
+    /// The acceptance has a reason and, optionally, an end date. The finding stays the same and
+    /// stays unresolved: the scan still judges it, but neither raises it again nor alerts for it,
+    /// and closes it when the problem is gone. When <c>until</c> passes, the next scan opens it
+    /// again and alerts again for a critical one. Accepting an accepted finding replaces its reason
+    /// and end date. The health score still counts it. Audited as
+    /// <c>ComplianceFindingAccepted</c>, with the acceptance it replaced, if any. The answer has
+    /// <c>message</c>, <c>id</c>, <c>acceptedAt</c>, <c>acceptedByUsername</c>,
+    /// <c>acceptReason</c> and <c>acceptedUntil</c>.
+    /// </remarks>
     /// <param name="id">The finding.</param>
     /// <param name="request">The reason (required, at most 500 characters) and the optional end date, which must be ahead.</param>
     /// <returns>200 with the finding's acceptance; 400 for a missing or long reason or an end date not ahead; 404; 409 for a closed finding.</returns>
@@ -341,11 +361,14 @@ public class AdminComplianceController : ControllerBase
     }
 
     /// <summary>
-    /// Undoes the acceptance of a compliance finding: it is open again, and the scan treats it as
-    /// any open finding (no new alert for a problem already reported). A finding that is not
-    /// accepted is answered 200 with nothing changed; a closed one 409. Audited as
-    /// ComplianceFindingReopened, with the acceptance it ended.
+    /// Undoes the acceptance of a compliance finding, so that it is open again.
     /// </summary>
+    /// <remarks>
+    /// The scan then treats it as any open finding, with no new alert for a problem already
+    /// reported. A finding that is not accepted is answered 200 with nothing changed; a closed one
+    /// is 409. Audited as <c>ComplianceFindingReopened</c>, with the acceptance it ended. The
+    /// answer is <c>message</c> and <c>id</c>.
+    /// </remarks>
     /// <param name="id">The finding.</param>
     /// <returns>200; 404; 409 for a closed finding.</returns>
     [Authorize(Policy = "SystemOperator")]

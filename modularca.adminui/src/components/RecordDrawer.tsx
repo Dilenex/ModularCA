@@ -65,10 +65,10 @@ export function RecordDrawer<T>({ descriptor, row }: { descriptor: RecordDescrip
             )}
 
             {tabs.length > 1 && (
-                <div className="flex gap-1 border-b border-line">
+                <div className="tab-strip" role="tablist" aria-label="Record">
                     {tabs.map((t) => (
-                        <button key={t.key} onClick={() => setTab(t.key)}
-                            className={`px-3 py-1.5 text-sm font-medium border-b-2 -mb-px transition-colors ${tab === t.key ? 'border-accent text-accent-ink' : 'border-transparent text-ink-muted hover:text-ink'}`}>
+                        <button key={t.key} type="button" role="tab" aria-selected={tab === t.key} onClick={() => setTab(t.key)}
+                            className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 ${tab === t.key ? 'border-accent text-accent-ink' : 'border-transparent text-ink-muted hover:text-ink'}`}>
                             {t.label}
                         </button>
                     ))}

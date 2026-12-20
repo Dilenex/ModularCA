@@ -80,26 +80,44 @@ public class UserSshController(
     }
 
     /// <summary>
-    /// Signs the caller's SSH public key, producing an SSH user certificate for the caller.
-    /// The CA writes the key id, the caller's username: a <c>keyId</c> in the body is refused
-    /// (400) unless it is exactly that. Every principal must be a login name the caller holds on
-    /// the SSH CA key (400 naming the one that is not), and at least one is required.
-    /// Requires an SshRequestProfileId to derive signing and cert profiles from the
-    /// request profile's allowed lists; validates that approval is not required.
-    /// A request profile or certificate profile whose type is <c>host</c> is refused (400
-    /// saying so); one with no type serves either (<see cref="SshProfileCertificateType"/>).
-    /// The cert profile's AllowedPrincipalPatterns are matched via <see cref="ProfileRegex"/> so a
-    /// caller-supplied principal cannot trigger catastrophic backtracking in an operator-authored
-    /// pattern (bounded match timeout), and a pattern that times out or does not compile is treated
-    /// as "did not match" — the request is refused rather than issued unchecked.
-    /// A validity over a profile's maximum, or over what a login name asked for allows, is 400;
-    /// with none asked the certificate lasts as long as the profiles, the key and the login
-    /// names allow, and no longer than the earliest end among the grants used.
-    /// The certificate carries exactly the extensions the profiles and the request come to. A
-    /// locked signer, a key the signer cannot serve and a key awaiting its import into the signer
-    /// are 503 with the reason; a certificate the signer's rules refuse is 400 with its reason.
-    /// The audit entry is written by <see cref="ISshCaService"/>.
+    /// Signs the caller's SSH public key and returns an SSH user certificate for the caller.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Send <c>publicKey</c>, <c>principals</c> (at least one), <c>sshRequestProfileId</c> and
+    /// optionally <c>sshSigningProfileId</c>, <c>sshCertProfileId</c>, <c>validityHours</c> and
+    /// <c>extensions</c>. <c>request-options</c> lists what the caller can send. Every principal
+    /// must be a login name the caller holds on the SSH CA key (400 naming the one that is not).
+    /// The CA writes the key id, the caller's username; a <c>keyId</c> in the body is refused with
+    /// 400 unless it is exactly that.
+    /// </para>
+    /// <para>
+    /// The request profile decides the rest. It must not require approval, its certificate type
+    /// must not be <c>host</c>, and when it is bound to a CA it must be the CA of the signing
+    /// profile's key. The signing and certificate profiles must be among those it allows; each may
+    /// be left out when it allows exactly one. The signing profile must allow user certificates and
+    /// name a key, the caller must hold <c>cert.request</c> on that key's CA (403 without it), and
+    /// the certificate profile's type must not be <c>host</c>.
+    /// </para>
+    /// <para>
+    /// The certificate profile limits the number of principals, their patterns (a pattern that
+    /// does not compile or takes too long counts as not matching) and the extensions the caller may
+    /// ask for. With none asked the signing profile's defaults apply; its force command and
+    /// source-address restrictions and the certificate profile's required extensions are always
+    /// added. A validity over any of the three profiles' maximums, or over what a login name
+    /// allows, is 400; with none asked the certificate lasts as long as the profiles, the key and
+    /// the login names allow, and ends no later than the earliest end among the grants used.
+    /// </para>
+    /// <para>
+    /// The answer is <c>id</c>, <c>serialNumber</c>, <c>principals</c>, <c>validAfter</c>,
+    /// <c>validBefore</c>, <c>signedCertificate</c> (the certificate in OpenSSH form) and
+    /// <c>keyId</c>; the issuance is audited. 400 for an unknown profile or key, a disabled key or
+    /// CA, a certificate the signer's rules refuse, and while the instance is in PQC Only mode
+    /// (<c>MCA-POL-005</c>); 503 with the reason when the signer is locked, cannot serve the key,
+    /// or the key awaits its import into the signer. Refused with 503 in maintenance and DR mode.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The public key, principals and profiles.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("sign-user")]
     [Authorize]

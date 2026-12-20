@@ -18,7 +18,7 @@ namespace ModularCA.API.Startup;
 /// <c>--set-hub-token-hash none</c> removes it, which turns the token check off. Like
 /// <see cref="ClaimTokenCommand"/> it runs on the host as the service user with the credentials
 /// in db.yaml, never over HTTP, and is recorded in the audit trail as
-/// <see cref="AuditActionType.HubAffiliationTokenReplaced"/>. A running node reads the hash at
+/// <c>HubAffiliationTokenReplaced</c>. A running node reads the hash at
 /// start, so restart it for the change to take effect.</item>
 /// </list>
 /// Only the hash ever reaches the instance; the token is the hub's.

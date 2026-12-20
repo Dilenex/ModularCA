@@ -9,9 +9,11 @@ import { Code, ConsoleLink, Notice, Ui } from '../components/DocBlocks';
  *
  * Every statement here was checked against the server (CaCreationService, the signer's rules in
  * InProcessSigningService, BootstrapService, IssuerChainResolver) when the page was rewritten for
- * 0.4.6. The page it replaced described three tiers, a system signing CA under the root, and
- * cross-certification, none of which the product has. The Issuing CA that setup makes was added
- * after checking BootstrapIssuingCa, WebTlsCertificateFile and requestCaPicker.
+ * 0.4.6. The page it replaced described three tiers and a system signing CA under the root,
+ * neither of which the product has. The Issuing CA that setup makes was added after checking
+ * BootstrapIssuingCa, WebTlsCertificateFile and requestCaPicker. Re-keying and cross-certification
+ * (0.4.7) were added after checking CaRekeyService, CaCrossCertificationService and the console's
+ * caKeys.ts; PQC Only after PqcOnlyGuard and pqcOnly.ts.
  */
 
 const h2 = 'text-2xl font-bold text-ink mb-3';
@@ -60,12 +62,12 @@ export default function CaHierarchyDiagram() {
                     A root CA is where trust starts. Its certificate is self-signed, and a machine trusts
                     everything under it once that certificate is installed there. The first root is made
                     by the setup wizard, at its Root CA step; a system administrator can add others on{' '}
-                    <ConsoleLink to="/admin/authorities/manage">Authorities</ConsoleLink>.
+                    <ConsoleLink to="/admin/authorities/manage">Authorities</ConsoleLink> (administrators).
                 </p>
                 <ul className={list}>
                     <li>It signs the certificates of the intermediate CAs under it.</li>
                     <li>It can issue certificates itself. On a new install it is not the default CA, and its own ACME, EST, SCEP, CMP and Windows autoenrollment start off; its OCSP responder stays on. An administrator can turn the protocols on in Protocol Config.</li>
-                    <li>Its certificate can be renewed over the key it has, so what trusts the key keeps trusting it.</li>
+                    <li>Its certificate can be renewed over the key it has, so what trusts the key keeps trusting it. It can also be given a new key; see Re-keying a CA below.</li>
                     <li>People install it from <ConsoleLink to="/user/authorities">Trusted CAs</ConsoleLink>, which shows its SHA-256 fingerprint to compare.</li>
                 </ul>
                 <Notice>
@@ -100,8 +102,8 @@ export default function CaHierarchyDiagram() {
             <section className="mb-10">
                 <h2 className={h2}>Intermediate CAs</h2>
                 <p className={para}>
-                    An intermediate CA is signed by a root and does the issuing. Create one on{' '}
-                    <ConsoleLink to="/admin/authorities/manage">Authorities</ConsoleLink> with <Ui>+ New</Ui>,
+                    An intermediate CA is signed by a root and does the issuing. An administrator creates one on{' '}
+                    <ConsoleLink to="/admin/authorities/manage">Authorities</ConsoleLink> with <Ui>+ New certificate authority</Ui>,
                     choosing <Ui>Intermediate CA</Ui> and the root as <Ui>Parent CA</Ui>.
                 </p>
                 <ul className={list}>
@@ -134,6 +136,7 @@ export default function CaHierarchyDiagram() {
                     <li>It issues nothing: no CA certificates and no certificates for servers, users or devices.</li>
                     <li>It cannot be chosen as the parent of a new CA.</li>
                     <li>It is listed on Authorities as a root with no space. Nobody needs to install its certificate anywhere.</li>
+                    <li>It can be re-keyed like a root, by a system administrator. Its new active key becomes the system key: every keystore file and the signer&rsquo;s journal move to it at the signer&rsquo;s next restart. Back up first, and restart soon after activation.</li>
                 </ul>
                 <p className={para}>
                     It is kept apart on purpose. The keystore holds the root&rsquo;s private key, so the
@@ -144,11 +147,60 @@ export default function CaHierarchyDiagram() {
             </section>
 
             <section className="mb-10">
+                <h2 className={h2}>Re-keying a CA</h2>
+                <p className={para}>
+                    From 0.5.0 a CA can get a new key and keep its name, label and subject. The new key may be
+                    of any algorithm the CA&rsquo;s key policy allows, so a re-key is also how a classical CA moves
+                    to a post-quantum key. It is done in the <Ui>Keys</Ui> section of the CA&rsquo;s page, on the{' '}
+                    <Ui>Keys &amp; Renewal</Ui> tab. A renewal, by contrast, gives the CA a new certificate over the key it has.
+                </p>
+                <ul className={list}>
+                    <li><Ui>Stage a new key</Ui>: the signer generates the key and the parent certifies it (a root certifies its own). Nothing changes for clients: the CA still issues with its earlier key.</li>
+                    <li><Ui>Activate the new key</Ui>: the CA issues with the new key from then on. The earlier key becomes revocation only: it signs nothing new but still publishes CRLs for what it issued.</li>
+                    <li><Ui>Abandon the re-key</Ui> drops a staged key, and <Ui>Reconcile</Ui> finishes the steps after activation that did not complete.</li>
+                    <li><strong>A root&rsquo;s links.</strong> A root&rsquo;s two keys are joined by link certificates (RFC 4210, section 4.4): the new key signed by the earlier one, and the earlier signed by the new one. They let a client that trusts only one of the root&rsquo;s keys accept what the other signed. Give the new root certificate to relying parties before activation, then withdraw the links once they have it.</li>
+                    <li><strong>Subordinates</strong> keep chaining to the earlier root key until each is re-certified. <Ui>Re-certify</Ui>, on an intermediate, has the parent&rsquo;s new key sign a certificate over the intermediate&rsquo;s unchanged key, ending when its current one ends. The current certificate stays valid.</li>
+                    <li><strong>Retiring a key.</strong> <Ui>Retire</Ui> is offered only for a key a re-key replaced. It is permanent: the certificates the key issued that are still valid are revoked first, the key signs nothing again, and its last CRL stays served.</li>
+                    <li><strong>Who may.</strong> Re-keying a root or an instance CA, retiring its keys and withdrawing its links need a system administrator. For an intermediate of a space, they need ca.manage across the whole space.</li>
+                    <li>Where the CA&rsquo;s scope requires a key ceremony, re-keying, retiring a key and cross-certifying each open one, and nothing changes until it is approved and executed.</li>
+                </ul>
+                <h3 className="text-lg font-semibold text-ink mb-2">Cross-certification</h3>
+                <p className={para}>
+                    Two roots of this instance can cross-certify: one root signs a cross-certificate over the
+                    other&rsquo;s key, and the other can sign one back. Clients that trust one root then accept
+                    what the other root and its CAs issue, within the path length. Cross-certifying,
+                    withdrawing a cross-certificate and choosing whether enrollment chains carry it need a system
+                    administrator, since it joins two roots and may join two spaces. One bridge is served per
+                    root in chains: turning one on turns off the root&rsquo;s re-key link and its other
+                    cross-certificates in chains. Withdraw a cross-certificate at once if either root is compromised.
+                </p>
+            </section>
+
+            <section className="mb-10">
+                <h2 className={h2}>Post-quantum hierarchies</h2>
+                <p className={para}>
+                    A root or an intermediate can have a post-quantum key: ML-DSA, SLH-DSA or Composite ML-DSA.
+                    A child&rsquo;s key must be one its parent&rsquo;s signing profile allows. An ML-KEM key is
+                    never a CA key: it cannot sign.
+                </p>
+                <p className={para}>
+                    PQC Only, for the instance or for one space, holds that scope to post-quantum keys and
+                    chains. A CA with a classical key, or under a CA with one, issues nothing new while its space
+                    is in the mode; it still publishes CRLs and answers OCSP for the certificates it issued
+                    before. A request for a classical key is refused with <Code>MCA-POL-002</Code>, and one whose
+                    issuing CA or a CA above it is classical with <Code>MCA-POL-003</Code>. The system signing CA
+                    is outside the mode. Under the instance&rsquo;s PQC Only, SSH CAs sign nothing, since no
+                    post-quantum SSH key type exists yet. To bring a classical CA into the mode, re-key it to a
+                    post-quantum key.
+                </p>
+            </section>
+
+            <section className="mb-10">
                 <h2 className={h2}>SSH CAs</h2>
                 <p className={para}>
                     An SSH CA signs SSH certificates, which are a different format from X.509 and chain
                     to nothing: a server or a client trusts the SSH CA&rsquo;s public key directly. SSH CAs
-                    are created on <ConsoleLink to="/admin/authorities/manage">Authorities</ConsoleLink>,
+                    are created on <ConsoleLink to="/admin/authorities/manage">Authorities</ConsoleLink> (administrators),
                     on its <Ui>SSH</Ui> tab, and have no parent and no children.
                 </p>
                 <ul className={list}>
@@ -163,20 +215,24 @@ export default function CaHierarchyDiagram() {
                 <h2 className={h2}>CAs from outside</h2>
                 <p className={para}>
                     This instance keeps no list of CAs it does not run: a chain that leads to one is
-                    validated by the relying party&rsquo;s own trust store. ModularCA does not cross-certify: no CA here signs a certificate for another
-                    organization&rsquo;s CA key, and no CA made elsewhere is brought in to issue here.
+                    validated by the relying party&rsquo;s own trust store. ModularCA signs no CA key from outside
+                    the instance: cross-certification joins two roots of this instance only, and no CA made
+                    elsewhere is brought in to issue here.
                 </p>
             </section>
 
             <section className="mb-10">
                 <h2 className={h2}>Key ceremonies</h2>
                 <p className={para}>
-                    A space, or the instance, can require a key ceremony for creating a CA. Submitting the
-                    form then creates nothing: it opens a ceremony on{' '}
-                    <ConsoleLink to="/admin/ceremonies">Ceremonies</ConsoleLink>, which other
-                    administrators approve. Whoever started it can never approve it. Once it has the
-                    approvals it needs, it is executed, and only then is the key generated and the CA
-                    created.
+                    A space, or the instance, can require a key ceremony for its CAs. Creating a CA, revoking
+                    one, renewing its certificate, re-keying it, retiring one of its keys and cross-certifying
+                    then do nothing at first: the action opens a ceremony on{' '}
+                    <ConsoleLink to="/admin/ceremonies">Ceremonies</ConsoleLink> (administrators and operators).
+                    Since 0.5.0 a ceremony is approved by holders of ca.approve, administrators and operators:
+                    across the instance, across the ceremony&rsquo;s space, or, for a space&rsquo;s ceremony on one
+                    of its existing CAs, on that CA alone, so a CA&rsquo;s own operator group can approve it.
+                    ca.manage alone starts a ceremony and approves none. Whoever started it can never approve it.
+                    Once it has the approvals it needs, it is executed, and only then does the action take place.
                 </p>
             </section>
 

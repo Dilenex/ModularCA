@@ -15,7 +15,7 @@ namespace ModularCA.API.Startup;
 /// service user with the application credentials in db.yaml, never over HTTP, so it grants nothing
 /// that reading db.yaml does not. A change ends the account's sessions as the console's does: the
 /// security stamp is rotated and every refresh token revoked. Each change is written to the
-/// hash-chained audit trail as <see cref="AuditActionType.UserPasswordSourceSetOnHost"/> by
+/// hash-chained audit trail as <c>UserPasswordSourceSetOnHost</c> by
 /// <see cref="UnlockUserCommand.Actor"/>.
 /// </summary>
 public static class SetPasswordSourceCommand

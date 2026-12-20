@@ -76,7 +76,7 @@ public static class InstanceIdStartup
     }
 
     /// <summary>
-    /// Records the first store as a <see cref="AuditActionType.ConfigUpdated"/> record under the
+    /// Records the first store as a <c>ConfigUpdated</c> record under the
     /// host. Written after the row, which is a fact about the instance and not somebody's change:
     /// a record that cannot be written is reported and the identifier stands.
     /// </summary>

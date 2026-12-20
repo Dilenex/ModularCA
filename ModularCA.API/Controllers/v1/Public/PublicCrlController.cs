@@ -10,8 +10,8 @@ using ModularCA.API.Startup;
 namespace ModularCA.API.Controllers.v1.Public;
 
 /// <summary>
-/// Anonymous CRL distribution points: the latest full and delta CRL of a CA, DER-encoded, by the
-/// CA certificate's serial, with caching headers.
+/// The CRL distribution points: the latest full and delta CRL of a CA, DER-encoded, by the
+/// serial number of the CA's certificate, with caching headers.
 /// </summary>
 [ApiController]
 [Route("api/v1/public/crl")]
@@ -21,36 +21,34 @@ public class PublicCrlController(ICrlService crlService, ICertificateStore certS
 {
     private readonly ModularCADbContext _db = db;
     /// <summary>
-    /// Public CRL Distribution Point — returns DER-encoded full CRL by CA serial.
-    /// Suitable for embedding in certificate CRL Distribution Point extensions.
-    /// The controller reads the raw DER bytes from
-    /// the service via <see cref="ICrlService.GetLatestCrlRawAsync"/> and sets
-    /// <c>Cache-Control</c>, <c>ETag</c>, and <c>Last-Modified</c> headers so clients/CDNs can
-    /// cache the response, honouring <c>If-None-Match</c> with a 304. For
-    /// "cert exists but is not a CA" we return a 404 identical to "cert not found" so
-    /// enumeration cannot distinguish CA serials from leaf serials.
+    /// Downloads the latest full CRL of a CA, named by the serial number of the CA's certificate.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// No sign-in, over plain HTTP as well as HTTPS. The answer is the DER CRL,
+    /// <c>application/pkix-crl</c>, as a file named after the CA's common name.
+    /// </para>
+    /// <para>
+    /// It carries <c>ETag</c> (from the CRL number), <c>Last-Modified</c> (the CRL's thisUpdate)
+    /// and <c>Cache-Control: public, max-age</c> of half the time until the CA's next scheduled
+    /// CRL, or until the CRL's nextUpdate when no run is scheduled, and never less than a minute.
+    /// A request whose <c>If-None-Match</c> names the current <c>ETag</c> is answered 304.
+    /// </para>
+    /// <para>
+    /// 404 when no certificate has the serial, when it is not a CA certificate (the same answer,
+    /// so a leaf serial cannot be told from an unknown one), when the certificate is withdrawn (a
+    /// link certificate of a root re-key, or a certificate of an abandoned root re-key), or when the
+    /// CA has not published one. With CRLs switched off for the instance the route answers 503. A
+    /// disabled CA, or one in a disabled space, keeps publishing: its CRLs are served as before.
+    /// </para>
+    /// </remarks>
+    /// <param name="serial">The serial number of the CA's certificate, in hex.</param>
     [HttpGet("{serial}")]
     public async Task<IActionResult> GetCrl(string serial)
     {
-        var cert = await certStore.GetCertificateInfoAsync(serial);
-        if (cert == null || !cert.IsCA)
-            return NotFound();
-
-        // Check per-CA protocol config
-        var crlConfig = await _db.CaProtocolConfigs
-            .AsNoTracking()
-            .FirstOrDefaultAsync(c => c.CaId == cert.CertificateId && c.Protocol == "CRL");
-        // Note: also check by CA entity ID if cert ID != CA ID
-        if (crlConfig == null)
-        {
-            var ca = await _db.CertificateAuthorities.AsNoTracking()
-                .FirstOrDefaultAsync(c => c.CertificateId == cert.CertificateId);
-            if (ca != null)
-                crlConfig = await _db.CaProtocolConfigs.AsNoTracking()
-                    .FirstOrDefaultAsync(c => c.CaId == ca.Id && c.Protocol == "CRL");
-        }
-        if (crlConfig != null && !crlConfig.IsEnabled)
+        var ct = HttpContext.RequestAborted;
+        var cert = await PublicCaLookup.BySerialAsync(certStore, _db, serial, ct);
+        if (cert == null)
             return NotFound();
 
         var blob = await crlService.GetLatestCrlRawAsync(cert.CertificateId);
@@ -64,29 +62,23 @@ public class PublicCrlController(ICrlService crlService, ICertificateStore certS
     }
 
     /// <summary>
-    /// Public Delta CRL Distribution Point — returns DER-encoded delta CRL by CA serial.
-    /// RFC 5280 §5.2.4 — contains only changes since the last full CRL.
+    /// Downloads the latest delta CRL of a CA, named by the serial number of the CA's certificate.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A delta CRL lists only the changes since the full CRL it is based on (RFC 5280, section
+    /// 5.2.4). It is served as the full CRL is: DER, <c>application/pkix-crl</c>, with the same
+    /// caching headers and the same 304, and the same 404 and 503 cases; also 404 when the CA has
+    /// no delta CRL.
+    /// </para>
+    /// </remarks>
+    /// <param name="serial">The serial number of the CA's certificate, in hex.</param>
     [HttpGet("{serial}/delta")]
     public async Task<IActionResult> GetDeltaCrl(string serial)
     {
-        var cert = await certStore.GetCertificateInfoAsync(serial);
-        if (cert == null || !cert.IsCA)
-            return NotFound();
-
-        // Check per-CA protocol config
-        var deltaCrlConfig = await _db.CaProtocolConfigs
-            .AsNoTracking()
-            .FirstOrDefaultAsync(c => c.CaId == cert.CertificateId && c.Protocol == "CRL");
-        if (deltaCrlConfig == null)
-        {
-            var ca = await _db.CertificateAuthorities.AsNoTracking()
-                .FirstOrDefaultAsync(c => c.CertificateId == cert.CertificateId);
-            if (ca != null)
-                deltaCrlConfig = await _db.CaProtocolConfigs.AsNoTracking()
-                    .FirstOrDefaultAsync(c => c.CaId == ca.Id && c.Protocol == "CRL");
-        }
-        if (deltaCrlConfig != null && !deltaCrlConfig.IsEnabled)
+        var ct = HttpContext.RequestAborted;
+        var cert = await PublicCaLookup.BySerialAsync(certStore, _db, serial, ct);
+        if (cert == null)
             return NotFound();
 
         var blob = await crlService.GetLatestDeltaCrlRawAsync(cert.CertificateId);
@@ -101,9 +93,9 @@ public class PublicCrlController(ICrlService crlService, ICertificateStore certS
 }
 
 /// <summary>
-/// Shared HTTP helper for serving CRLs with caching headers. Extracted so
+/// Shared HTTP helper for serving CRLs with caching headers, so
 /// both <see cref="PublicCrlController"/> and <see cref="PublicShortUrlController"/> share
-/// identical 304 / ETag / Cache-Control behaviour.
+/// identical 304 / ETag / Cache-Control behavior.
 /// </summary>
 internal static class PublicCrlHttpHelper
 {
@@ -112,7 +104,7 @@ internal static class PublicCrlHttpHelper
         var etag = $"\"crl-{blob.CrlNumber}\"";
         var lastModified = blob.ThisUpdate.ToUniversalTime();
 
-        // Honour If-None-Match → 304
+        // Honor If-None-Match → 304
         var ifNoneMatch = context.Request.Headers[HeaderNames.IfNoneMatch].ToString();
         if (!string.IsNullOrEmpty(ifNoneMatch) && ifNoneMatch.Contains(etag, StringComparison.Ordinal))
         {

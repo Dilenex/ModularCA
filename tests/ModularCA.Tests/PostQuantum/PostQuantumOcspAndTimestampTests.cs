@@ -96,6 +96,38 @@ public sealed class PostQuantumOcspAndTimestampTests(ITestOutputHelper output)
     }
 
     /// <summary>
+    /// A disabled CA answers through its delegated responder as an enabled one does, good and
+    /// revoked alike: it stops issuing, but continues responding through the protocols it has enabled.
+    /// </summary>
+    [Fact]
+    public async Task A_disabled_cas_delegated_responder_answers_good_and_revoked()
+    {
+        const string algorithm = Pq.MlDsa65;
+        var world = await PostQuantumWorld.CreateAsync();
+        var ca = world.Issuing(algorithm);
+        var caCert = world.IssuingCertificate(algorithm);
+        var responderCert = world.CertificateOf(world.Reload(ca).OcspResponderCertificateId);
+        var good = await world.IssueLeafAsync(algorithm, "CN=good");
+        var revoked = await world.IssueLeafAsync(algorithm, "CN=revoked", revoked: true);
+        world.W.Db.ChangeTracker.Clear();
+        world.W.Db.CertificateAuthorities.Single(c => c.Id == ca.Id).IsEnabled = false;
+        world.W.Db.SaveChanges();
+
+        using var db = world.W.World.OpenDb();
+        var responder = new OcspResponderService(db, world.W.World.Keystore, NullLogger<OcspResponderService>.Instance,
+            new StubSecurityPolicyService(new SecurityPolicyEntity()), world.W.Signer);
+        foreach (var (leaf, expectRevoked) in new[] { (good, false), (revoked, true) })
+        {
+            var response = new OcspResp(await responder.ProcessOcspRequestAsync(OcspRequestFor(caCert, leaf), ca.Label, new OcspProcessingResult()));
+            Assert.Equal(OcspRespStatus.Successful, response.Status);
+            var basic = (BasicOcspResp)response.GetResponseObject();
+            var status = Assert.Single(basic.Responses).GetCertStatus();
+            Assert.True(expectRevoked ? status is RevokedStatus : status == null, $"{leaf.SubjectDN}: {status}");
+            Assert.True(basic.Verify(responderCert.GetPublicKey()));
+        }
+    }
+
+    /// <summary>
     /// A CA with no delegated responder, under a security policy that allows the CA key to sign
     /// OCSP responses itself: the response verifies under the CA certificate.
     /// </summary>

@@ -20,7 +20,7 @@ namespace ModularCA.API.Controllers.v1.Admin;
 /// Admin endpoints for managing per-CA LDAP publishing configurations.
 /// Mutations require step-up MFA via <c>X-MFA-Token</c> and enforce the
 /// standard space fence: the target CA must be inside the caller's
-/// <see cref="ModularCA.Auth.Authorization.SpaceFence"/>.
+/// space fence.
 /// </summary>
 [ApiController]
 [Route("api/v1/admin/authorities/{caId:guid}/ldap-publishers")]
@@ -36,7 +36,7 @@ public class AdminLdapPublishersController(
     /// <summary>
     /// Resolves <paramref name="caId"/> to its owning scope and verifies the caller
     /// has access. Returns the scope on success (its space is null for an instance CA), or null
-    /// if the CA is missing, deleted or outside the caller's <see cref="ModularCA.Auth.Authorization.SpaceFence"/>.
+    /// if the CA is missing, deleted or outside the caller's space fence.
     /// </summary>
     private async Task<CaScope?> ResolveAndFenceCaAsync(Guid caId)
     {
@@ -128,7 +128,7 @@ public class AdminLdapPublishersController(
 
     /// <summary>
     /// Creates a new LDAP publisher configuration for the specified CA. Requires step-up MFA
-    /// (<see cref="StepUpOps.CreateLdapPublisher"/>) and enforces the space fence on the
+    /// (<c>create-ldap-publisher</c>) and enforces the space fence on the
     /// target CA. Emits an audit event on both success and access-failure paths.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
@@ -193,13 +193,31 @@ public class AdminLdapPublishersController(
     }
 
     /// <summary>
-    /// Updates an existing LDAP publisher configuration. Non-null fields are applied;
-    /// password is skipped when sent as "***". Changing Host, Port or UseSsl while a password is
-    /// stored needs the password re-entered (400). Requires step-up MFA
-    /// (<see cref="StepUpOps.UpdateLdapPublisher"/>) and enforces the space fence.
-    /// Audit emits before/after field snapshots on success and access-failure on cross-space
-    /// or missing-publisher paths. The password value is never written to the audit payload.
+    /// Changes an LDAP publisher of a CA.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Only the fields the body sets change; a <c>password</c> of <c>***</c>, the value reads
+    /// show, keeps the stored one. Changing <c>host</c>, <c>port</c> or <c>useSsl</c> while a
+    /// password is stored needs the password entered again (400), so the stored password never
+    /// follows the publisher to a server the caller has just chosen.
+    /// </para>
+    /// <para>
+    /// Needs <c>ca.manage</c> on the CA and a step-up token for <c>update-ldap-publisher</c>,
+    /// issued for the publisher's id, in the <c>X-MFA-Token</c> header (403 with
+    /// <c>requiresStepUp: true</c> without one). 404 for an unknown publisher, one of another CA,
+    /// and a CA outside the spaces where the caller holds <c>ca.manage</c>. Refused with 503
+    /// unless the instance is in full mode.
+    /// </para>
+    /// <para>
+    /// Writes an <c>LdapPublisherUpdated</c> audit entry with the fields before and after and
+    /// whether the password changed, never the password itself; a 404 is audited as failed. The
+    /// answer is a <c>message</c>.
+    /// </para>
+    /// </remarks>
+    /// <param name="caId">The CA.</param>
+    /// <param name="id">The publisher's id.</param>
+    /// <param name="request">The fields to change.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id:guid}")]
     [RequireStepUp(StepUpOps.UpdateLdapPublisher, "id")]
@@ -320,7 +338,7 @@ public class AdminLdapPublishersController(
 
     /// <summary>
     /// Deletes an LDAP publisher configuration. Requires step-up MFA
-    /// (<see cref="StepUpOps.DeleteLdapPublisher"/>) and enforces the space fence.
+    /// (<c>delete-ldap-publisher</c>) and enforces the space fence.
     /// Audit emits identifying fields of the deleted resource on success, and access-failure
     /// payloads on cross-space or missing-publisher paths.
     /// </summary>
@@ -395,7 +413,7 @@ public class AdminLdapPublishersController(
 
     /// <summary>
     /// Applies a batch of enable/disable/delete actions across several LDAP publishers belonging to
-    /// one CA behind a SINGLE step-up token (<see cref="StepUpOps.BulkLdapPublisher"/>, bound to
+    /// one CA behind a SINGLE step-up token (<c>bulk-ldap-publisher</c>, bound to
     /// <c>caId</c>), so a multi-row selection on the Distribution page prompts for MFA exactly once
     /// instead of once per row. The space fence is enforced on the CA up front; each publisher row
     /// is resolved within that CA, and rows that are missing are skipped (not failed). The batch

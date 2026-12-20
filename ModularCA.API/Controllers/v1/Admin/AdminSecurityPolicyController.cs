@@ -5,6 +5,7 @@ using Microsoft.Extensions.Caching.Distributed;
 using ModularCA.API.Controllers.v1.Auth;
 using ModularCA.Auth.Authorization;
 using ModularCA.Auth.Interfaces;
+using ModularCA.Core.Services;
 using ModularCA.Database;
 using ModularCA.Shared.Entities;
 using ModularCA.Shared.Enums;
@@ -47,44 +48,61 @@ public class AdminSecurityPolicyController(
     }
 
     /// <summary>
-    /// Whether the instance is still set up for a single administrator while it has more than one:
-    /// the number of active system super-administrators, whether self-approval is allowed and
-    /// whether key ceremonies are required. <c>outgrown</c> is true when there are several supers
-    /// and either setting still says single administrator, so the console can suggest turning
-    /// ceremonies on and self-approval off. Needs a system administrator.
+    /// Says whether the instance is still set up for a single administrator while it has more
+    /// than one.
+    /// </summary>
+    /// <remarks>
     /// <para>
-    /// Also whether the instance has more than one administrator: <c>privilegedAdministrators</c>,
-    /// the accounts the ceremony guard's eligibility function counts for a change to an
-    /// instance-wide privileged account (<see cref="ModularCA.Core.Services.CeremonyQuorumGuard.SystemTierChangeApproversAsync"/>:
-    /// no target and the system-admin tier, so active, unlocked, non-service accounts holding a
-    /// system-admin or system-super tier). It is an upper bound on who could approve any one
-    /// change: the real check also leaves out the account being changed, uses the tier that
-    /// change mints, and on a promotion leaves out who recently reset the promoted account's
+    /// The answer: <c>systemSuperCount</c>, the active system super-administrators;
+    /// <c>selfApprovalAllowed</c>; <c>keyCeremonyRequired</c>, the instance's own key ceremony
+    /// switch; <c>instanceCeremoniesOff</c>, that switch off; and
+    /// <c>spacesWithCeremoniesOff</c>, each space (not deleted, enabled or not) whose switch is
+    /// off, with its <c>id</c>, <c>name</c> and <c>caCount</c> (possibly 0). Every scope with its
+    /// switch off counts, with or without CAs, since creating a CA reads only the switch of the
+    /// scope it is created in.
+    /// </para>
+    /// <para>
+    /// <c>caManagerCount</c> is the distinct active accounts that are system super-administrators
+    /// or system administrators, or hold <c>ca.manage</c> reaching a scope whose switch is off, a
+    /// space's administrator included. <c>selfApprovalOutgrown</c> is true when there are several
+    /// system super-administrators and self-approval is allowed; <c>ceremoniesOutgrown</c> when
+    /// <c>caManagerCount</c> is two or more and some scope has ceremonies off; <c>outgrown</c> is
+    /// either.
+    /// </para>
+    /// <para>
+    /// <c>privilegedAdministrators</c> counts the active, unlocked accounts other than service
+    /// accounts that hold the system administrator or system super-administrator tier: an upper
+    /// bound on who could approve a change to an instance-wide privileged account, since the real
+    /// check also leaves out the account changed and, on a promotion, whoever recently reset its
     /// credentials. <c>userQuorum</c> is the approvals such a change needs, and
     /// <c>moreThanOneAdministrator</c> is true when the count is two or more. Whether a given
-    /// change by an administrator who is not a system-super opens a ceremony or is refused
-    /// depends on who it is about; a system-super's change opens none.
+    /// change by an administrator who is not a system super-administrator opens a ceremony or is
+    /// refused depends on whom it is about; a system super-administrator's change opens none.
     /// </para>
-    /// </summary>
+    /// <para>
+    /// With no security policy stored, the defaults answer. Changes nothing.
+    /// </para>
+    /// </remarks>
+    /// <returns>The counts and the judgment.</returns>
     [HttpGet("administrators")]
     public async Task<IActionResult> Administrators()
     {
-        var policy = await db.SecurityPolicies.AsNoTracking().FirstOrDefaultAsync();
-        if (policy == null)
-            return NotFound(new { error = "No security policy configured." });
-        var supers = await db.CaGroupMembers.AsNoTracking()
-            .Where(m => m.Group.IsSystemTierSuper && m.User.IsActive && !m.User.IsDeleted && !m.User.IsServiceIdentity)
-            .Select(m => m.UserId)
-            .Distinct()
-            .CountAsync();
-        var privileged = (await new ModularCA.Core.Services.CeremonyQuorumGuard(db).SystemTierChangeApproversAsync(Guid.Empty)).Count;
+        var policy = await db.SecurityPolicies.AsNoTracking().OrderBy(p => p.Id).FirstOrDefaultAsync() ?? new SecurityPolicyEntity();
+        var facts = await SingleAdministratorSetupCheck.ReadFactsAsync(db);
+        var judgment = SingleAdministratorSetupCheck.Judge(facts);
+        var privileged = facts.PrivilegedAdministrators;
         var quorum = Math.Max(1, policy.UserQuorum);
         return Ok(new
         {
-            systemSuperCount = supers,
-            selfApprovalAllowed = policy.AllowSystemSuperSelfApproval,
-            keyCeremonyRequired = policy.RequireKeyCeremony,
-            outgrown = supers > 1 && (policy.AllowSystemSuperSelfApproval || !policy.RequireKeyCeremony),
+            systemSuperCount = facts.SystemSuperCount,
+            selfApprovalAllowed = facts.SelfApprovalAllowed,
+            keyCeremonyRequired = facts.InstanceRequiresCeremony,
+            outgrown = judgment.Outgrown,
+            selfApprovalOutgrown = judgment.SelfApprovalOutgrown,
+            ceremoniesOutgrown = judgment.CeremoniesOutgrown,
+            caManagerCount = facts.CaManagers,
+            instanceCeremoniesOff = judgment.InstanceCeremoniesOff,
+            spacesWithCeremoniesOff = judgment.SpacesWithCeremoniesOff.Select(s => new { id = s.Id, name = s.Name, caCount = s.CaCount }),
             privilegedAdministrators = privileged,
             userQuorum = quorum,
             moreThanOneAdministrator = privileged >= 2,
@@ -92,33 +110,48 @@ public class AdminSecurityPolicyController(
     }
 
     /// <summary>
-    /// Applies a partial update to the security policy. Needs a system administrator; a change to
-    /// <c>UserQuorum</c> or <c>AllowSystemSuperSelfApproval</c> needs a system-super (403 otherwise,
-    /// nothing saved). Null fields are left untouched, so a client may send only the fields it
-    /// changes: each card of the console's Settings page sends its own fields and no other.
-    /// <c>MaxSessionLifetimeHours</c> is the maximum session lifetime (0 = none); it wins over
-    /// the refresh-token lifetime, and lowering it ends sessions already older than the new value
-    /// at their next refresh. <c>MaxSessionLifetimeDays</c> is still accepted and stored as hours.
-    /// TTL knobs are clamped to their documented ranges. The keystore scrypt cost
-    /// (<c>KeystoreScryptN</c>, <c>KeystoreScryptR</c>, <c>KeystoreScryptP</c>) is not clamped:
-    /// when any of the three changes, the resulting triple must pass
-    /// <see cref="KeystoreScryptPolicy.CheckNewSetting"/>, or the answer is 400 and nothing is
-    /// saved. Values sent back unchanged are not checked. A changed, non-zero
-    /// <c>SessionIdleTimeoutMinutes</c> under <see cref="SessionLifetime.MinimumIdleMinutes"/> is
-    /// refused the same way (<see cref="SessionIdle.CheckMinimum"/>), the 400 naming the field as
-    /// <c>parameter</c>; a smaller value stored earlier runs as the minimum
-    /// (<see cref="SessionIdle.Effective"/>). The instance CA policy fields
-    /// (<c>RequireKeyCeremony</c>, <c>CeremonyRequiredApprovals</c>, <c>MaxValidityDays</c>,
-    /// <c>ValidityCeilingBehavior</c>) need a system admin; a change to the first two by anyone
-    /// but a system-super opens an InstancePolicyChange ceremony and returns 202. Every refusal,
-    /// and that ceremony, comes before anything is saved: when one is already pending the answer
-    /// is 409 and no field changes; otherwise the other fields are saved and the audit record
-    /// lists the gated ones as proposed by the ceremony, not applied. The save needs
-    /// one step-up token in <c>X-MFA-Token</c>: <see cref="StepUpOps.UpdateConfig"/>, or, when a
-    /// system-super turns the instance's ceremony requirement off directly (KC-07),
-    /// <see cref="StepUpOps.DisableCeremonyRequirement"/>; that change is audited with a
-    /// <c>CeremonyRequirementDisabled</c> marker.
+    /// Updates the security policy: lockout, sessions, sign-in banner, step-up and MFA, OCSP,
+    /// approvals, the keystore's scrypt cost and the instance's CA policy.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A field left out or null keeps its stored value, so a client may send only what it
+    /// changes, as each card of the console's Settings page does. Values out of range are ignored
+    /// (a lockout threshold under 1, a negative duration) or, for the step-up, MFA and WebAuthn
+    /// lifetimes, clamped to their ranges. <c>maxSessionLifetimeHours</c> (0 for none) wins over
+    /// the refresh-token lifetime, and lowering it ends sessions already older than the new value
+    /// at their next refresh; <c>maxSessionLifetimeDays</c> is also taken, as that many days in
+    /// hours, when no hours are sent.
+    /// </para>
+    /// <para>
+    /// Refused with 400, before anything is saved: a changed <c>sessionIdleTimeoutMinutes</c>
+    /// other than 0 below 5 (the answer names <c>sessionIdleTimeoutMinutes</c> in
+    /// <c>parameter</c>; a smaller value stored earlier runs as 5), a changed keystore scrypt cost
+    /// (<c>keystoreScryptN</c>, <c>keystoreScryptR</c>, <c>keystoreScryptP</c>) that is out of
+    /// bounds, and a negative <c>maxValidityDays</c>. Values sent back unchanged are not checked.
+    /// </para>
+    /// <para>
+    /// A change to <c>userQuorum</c> or <c>allowSystemSuperSelfApproval</c> needs a system
+    /// super-administrator, and a change to the instance's CA policy (<c>requireKeyCeremony</c>,
+    /// <c>ceremonyRequiredApprovals</c>, <c>maxValidityDays</c>,
+    /// <c>validityCeilingBehavior</c>) a system administrator: 403 otherwise, nothing saved. A
+    /// change to <c>requireKeyCeremony</c> or <c>ceremonyRequiredApprovals</c> by anyone but a
+    /// system super-administrator opens an instance policy-change ceremony instead and answers 202
+    /// with <c>ceremonyId</c>, <c>requiresCeremony: true</c> and the policy; the other fields are
+    /// saved, and the audit record lists the gated ones as proposed. 409, with nothing changed,
+    /// while such a ceremony is already pending.
+    /// </para>
+    /// <para>
+    /// Needs one step-up token in the <c>X-MFA-Token</c> header (403 with
+    /// <c>requiresStepUp: true</c> and the <c>operation</c> without one): <c>update-config</c>,
+    /// or <c>disable-ceremony-requirement</c> when a system super-administrator turns the
+    /// instance's key ceremony requirement off directly. 503 unless the instance is in full mode.
+    /// Changes apply from the next request. Writes a <c>SecurityPolicyUpdated</c> audit record,
+    /// marked when it turns the ceremony requirement off. Answers the policy now stored.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The settings to change.</param>
+    /// <param name="mfaToken">The step-up token, sent as the <c>X-MFA-Token</c> header.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut]
     public async Task<IActionResult> Update(
@@ -140,8 +173,8 @@ public class AdminSecurityPolicyController(
             return StatusCode(403, new
             {
                 error = disablesCeremonyDirectly
-                    ? "MFA re-verification required to disable the instance's key ceremony requirement. Call /api/v1/auth/mfa/verify-stepup first."
-                    : "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.",
+                    ? "MFA re-verification required to disable the instance's key ceremony requirement. " + ModularCA.API.Filters.StepUpRefusal.Instruction
+                    : "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction,
                 requiresStepUp = true,
                 operation = stepUpOp,
             });
@@ -341,15 +374,15 @@ public class SecurityPolicyUpdateRequest
     /// </summary>
     public int? MaxSessionLifetimeHours { get; set; }
     /// <summary>
-    /// Deprecated: the maximum session lifetime in days, as it was set before 0.4.5. Stored as
-    /// that many hours times 24; ignored when <see cref="MaxSessionLifetimeHours"/> is sent.
+    /// Deprecated: the maximum session lifetime in days. Stored as that many days in hours;
+    /// ignored when <c>maxSessionLifetimeHours</c> is sent.
     /// </summary>
     public int? MaxSessionLifetimeDays { get; set; }
     /// <summary>Constant wall-clock budget in milliseconds for the pre-authentication login path, against timing side channels; 0 disables it. Negative values are ignored.</summary>
     public int? LoginResponseDelayMs { get; set; }
     /// <summary>System-use notice users must acknowledge on the login pages before signing in; empty removes it.</summary>
     public string? LoginBanner { get; set; }
-    /// <summary>Heading above <see cref="LoginBanner"/>; empty restores the default "System Use Notification".</summary>
+    /// <summary>Heading above <c>loginBanner</c>; empty restores the default "System Use Notification".</summary>
     public string? LoginBannerTitle { get; set; }
     /// <summary>Whether system super-administrators may approve their own requests. Changing it needs a system-super.</summary>
     public bool? AllowSystemSuperSelfApproval { get; set; }
@@ -365,7 +398,7 @@ public class SecurityPolicyUpdateRequest
     public bool? RequireWebAuthnUserVerification { get; set; }
     /// <summary>Step-up failures by one user within the window before step-up is locked; values under 1 are ignored.</summary>
     public int? StepUpFailureThreshold { get; set; }
-    /// <summary>Sliding window in seconds for <see cref="StepUpFailureThreshold"/>; values under 30 are ignored.</summary>
+    /// <summary>Sliding window in seconds for <c>stepUpFailureThreshold</c>; values under 30 are ignored.</summary>
     public int? StepUpFailureWindowSeconds { get; set; }
     /// <summary>Whether a CA without a delegated OCSP responder certificate may sign responses with its own key; when false the responder answers <c>unauthorized</c>.</summary>
     public bool? AllowCaDirectSigning { get; set; }
@@ -394,7 +427,7 @@ public class SecurityPolicyUpdateRequest
     public int? CeremonyRequiredApprovals { get; set; }
     /// <summary>Longest leaf validity in days for instance CAs; 0 is unlimited.</summary>
     public int? MaxValidityDays { get; set; }
-    /// <summary>What happens above <see cref="MaxValidityDays"/> for instance CAs.</summary>
+    /// <summary>What happens above <c>maxValidityDays</c> for instance CAs.</summary>
     public ValidityCeilingBehavior? ValidityCeilingBehavior { get; set; }
 
     /// <summary>A copy without the ceremony-gated fields, for auditing what was applied directly.</summary>

@@ -261,7 +261,8 @@ const RealmDrawer: React.FC<{ realm: Realm; base: string; spaceName: string; caL
     };
 
     const tabBtn = (k: typeof tab, label: string) => (
-        <button key={k} onClick={() => setTab(k)} className={`px-3 py-1.5 text-xs font-medium border-b-2 -mb-px transition-colors ${tab === k ? 'border-accent text-accent-ink' : 'border-transparent text-ink-muted hover:text-ink'}`}>{label}</button>
+        <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
+            className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 ${tab === k ? 'border-accent text-accent-ink' : 'border-transparent text-ink-muted hover:text-ink'}`}>{label}</button>
     );
 
     return (
@@ -276,7 +277,7 @@ const RealmDrawer: React.FC<{ realm: Realm; base: string; spaceName: string; caL
                 </span>
             </div>
 
-            <div className="flex gap-1 border-b border-line">
+            <div className="tab-strip" role="tablist" aria-label="Realm">
                 {tabBtn('overview', 'Overview')}{tabBtn('keys', 'Keys')}{tabBtn('setup', 'Setup script')}{tabBtn('audit', 'Audit')}
             </div>
 

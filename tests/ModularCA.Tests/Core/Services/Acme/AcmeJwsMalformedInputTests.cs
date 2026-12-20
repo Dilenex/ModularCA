@@ -88,7 +88,7 @@ public class AcmeJwsMalformedInputTests
         var accounts = new AcmeAccountService(db);
         var type = ApiAssembly.TypeNamed("ModularCA.API.Filters.AcmeJwsActionFilter");
         var filter = (IAsyncActionFilter)Activator.CreateInstance(type,
-            new AcmeJwsService(accounts, nonces), nonces, accounts, new CaResolverService(db), config, true, true)!;
+            new AcmeJwsService(accounts, nonces), nonces, accounts, new CaResolverService(db), db, config, true, true)!;
 
         var http = new DefaultHttpContext();
         http.Request.Method = "POST";

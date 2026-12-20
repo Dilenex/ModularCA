@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiGet } from '../api/client';
-import { withLoginError } from './loginErrors';
+import { signInPath } from '../portal';
 
 /// <summary>
 /// Pre-login banner gate. Fetches the configured banner title + body from
@@ -11,11 +11,15 @@ import { withLoginError } from './loginErrors';
 /// and shows a terminal message. The flag is kept in sessionStorage so it
 /// resets when the browser tab closes, matching AC-8's "each access attempt"
 /// expectation. A sign-in error code the login page arrived with (`?error=`)
-/// is carried back to /login so its message still shows.
+/// is carried back to /login so its message still shows, and so is the
+/// returnUrl, which the login page would otherwise forget.
 /// </summary>
 const LoginBanner: React.FC = () => {
     const navigate = useNavigate();
-    const [loginPath] = useState(() => withLoginError('/login', new URLSearchParams(window.location.search).get('error')));
+    const [loginPath] = useState(() => {
+        const params = new URLSearchParams(window.location.search);
+        return signInPath('/login', params.get('error'), params.get('returnUrl'));
+    });
     const [title, setTitle] = useState<string>('System Use Notification');
     const [body, setBody] = useState<string | null>(null);
     const [declined, setDeclined] = useState(false);

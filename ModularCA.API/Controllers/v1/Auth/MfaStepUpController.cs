@@ -117,13 +117,34 @@ public class MfaStepUpController : ControllerBase
     }
 
     /// <summary>
-    /// Step-up verification using a TOTP code. The request must include the operation
-    /// and target being authorized. On success, caches an operation-scoped step-up token
-    /// valid for the configured <c>SecurityPolicyEntity.StepUpTokenTtlSeconds</c> window (default 90 s).
-    /// The code's time step is claimed through <see cref="ModularCA.Auth.Utils.MfaSingleUse.TryClaimTotpStepAsync"/>,
-    /// so one code issues one step-up token even when presented by concurrent requests, and a code
-    /// already used to sign in is refused. Success and failure are audited with the client's address.
+    /// Verifies an authenticator app code and returns a step-up token for one operation.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Send the code with the operation the token is for (a step-up operation name such as
+    /// <c>revoke-cert</c> or <c>delete-user</c>) and, when the operation acts on one thing, its id
+    /// as <c>targetId</c>. To cover a batch with one verification, send <c>targetIds</c> instead:
+    /// at most 100 ids, none blank, never together with <c>targetId</c>; the token is then good
+    /// once for each.
+    /// </para>
+    /// <para>
+    /// The answer carries <c>mfaToken</c>, <c>expiresInSeconds</c>, <c>operation</c>,
+    /// <c>targetId</c> and <c>targetCount</c>. Send the token in the <c>X-MFA-Token</c> header of
+    /// the guarded call. It works only for that operation and target, only from the session that
+    /// asked for it, and only once, and it lasts as long as the security policy's step-up token
+    /// lifetime (90 seconds unless changed, held between 30 and 300).
+    /// </para>
+    /// <para>
+    /// One code gives one token: a code already used, for step-up or to sign in, is refused. The
+    /// device's clock may differ from the server's by up to 15 seconds either way. 400 when the
+    /// code or operation is missing, the operation is not a step-up operation
+    /// (<c>invalid_step_up_operation</c>), the target list breaks the rules above, or the account
+    /// has no authenticator app; 401 for a wrong or reused code; 429 once the security policy's
+    /// count of failed step-up verifications is reached (5 unless changed), until its window
+    /// (5 minutes unless changed) passes without another failure. Success and failure are
+    /// audited with the caller's address.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("verify-stepup/totp")]
     public async Task<IActionResult> VerifyStepUpTotp([FromBody] StepUpTotpRequest request)
@@ -196,10 +217,19 @@ public class MfaStepUpController : ControllerBase
     }
 
     /// <summary>
-    /// Returns WebAuthn assertion options for step-up verification.
-    /// The challenge is cached under a step-up-specific key for the configured
-    /// <c>SecurityPolicyEntity.WebAuthnChallengeTtlSeconds</c> window.
+    /// Starts a security key step-up and returns the options for the browser's WebAuthn call.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The answer is the WebAuthn request options (a challenge and the caller's registered keys),
+    /// as the browser's <c>navigator.credentials.get</c> takes them. Sign the challenge with one
+    /// of the keys and send the result to <c>verify-stepup/webauthn</c> before the security
+    /// policy's challenge lifetime runs out (120 seconds unless changed, held between 30 and 600).
+    /// The options ask for user verification (the key's PIN or biometric) unless the security
+    /// policy turns that requirement off.
+    /// </para>
+    /// <para>400 when WebAuthn is not enabled or the account has no security key.</para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("verify-stepup/webauthn-options")]
     public async Task<IActionResult> StepUpWebAuthnOptions()
@@ -237,14 +267,24 @@ public class MfaStepUpController : ControllerBase
     }
 
     /// <summary>
-    /// Step-up verification using a WebAuthn assertion. The request must include the
-    /// operation and target being authorized. On success, caches an operation-scoped
-    /// step-up token valid for the configured <c>SecurityPolicyEntity.StepUpTokenTtlSeconds</c>
-    /// window (default 90 s). The challenge is claimed through
-    /// <see cref="ModularCA.Auth.Utils.MfaSingleUse.TryClaimWebAuthnChallengeAsync"/> once the
-    /// assertion verifies, so one signed assertion issues one token under concurrency. Success and
-    /// failure are audited with the client's address.
+    /// Verifies a security key's signature and returns a step-up token for one operation.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Ask <c>verify-stepup/webauthn-options</c> first and send the browser's answer to that
+    /// challenge as <c>assertionResponse</c>, with the operation and target exactly as for an
+    /// authenticator app code (<c>operation</c>, then <c>targetId</c> or up to 100
+    /// <c>targetIds</c>). The answer, and how the token is used, are the same as there.
+    /// </para>
+    /// <para>
+    /// One signed challenge gives one token. 400 for a malformed body, a missing or unknown
+    /// operation (<c>invalid_step_up_operation</c>), a target list that breaks the rules, WebAuthn
+    /// not enabled, or options that have run out (ask for new ones); 401 for a key not registered
+    /// to the caller, a signature that does not verify, or a challenge already used; 429 once the
+    /// security policy's count of failed step-up verifications is reached. Success and failure are
+    /// audited with the caller's address.
+    /// </para>
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("verify-stepup/webauthn")]
     public async Task<IActionResult> VerifyStepUpWebAuthn()
@@ -380,11 +420,14 @@ public class MfaStepUpController : ControllerBase
     }
 
     /// <summary>
-    /// Refuses every request with 403 <c>MTLS_STEP_UP_NOT_ACCEPTED</c>: a client certificate is at
-    /// most one factor of a sign-in and never satisfies step-up, for any operation. The route stays
-    /// so a console from before this rule gets a clear refusal rather than a missing endpoint; the
-    /// certificate on the connection is not looked at, and the attempt is audited.
+    /// Refuses step-up by client certificate, which never satisfies step-up for any operation.
     /// </summary>
+    /// <remarks>
+    /// Every request gets 403 with the code <c>MTLS_STEP_UP_NOT_ACCEPTED</c>; use an
+    /// authenticator app or a security key instead. A client certificate is at most one factor
+    /// of a sign-in. The certificate on the connection is not looked at, and the attempt is
+    /// audited.
+    /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("verify-stepup/mtls")]
     public async Task<IActionResult> VerifyStepUpMtls()
@@ -707,38 +750,38 @@ public class MfaStepUpController : ControllerBase
 }
 
 /// <summary>
-/// Request body for TOTP-based step-up verification.
+/// Request body for step-up verification with an authenticator app code.
 /// </summary>
 public class StepUpTotpRequest
 {
-    /// <summary>The 6-digit TOTP code from the authenticator app.</summary>
+    /// <summary>The current 6-digit code from the authenticator app.</summary>
     public string Code { get; set; } = string.Empty;
 
-    /// <summary>The operation being authorized (e.g., "delete-user", "revoke-ca", "change-password").</summary>
+    /// <summary>The step-up operation the token is for, such as <c>revoke-cert</c>, <c>delete-user</c> or <c>change-password</c>.</summary>
     public string Operation { get; set; } = string.Empty;
 
-    /// <summary>The target entity ID for the operation (e.g., user ID, CA ID). Null for operations without a specific target.</summary>
+    /// <summary>The id of the one thing the operation acts on, such as a user or a CA; leave it out for an operation without one.</summary>
     public string? TargetId { get; set; }
 
-    /// <summary>Several targets authorised by this one verification, each used once. Replaces <see cref="TargetId"/>.</summary>
+    /// <summary>Several targets for this one verification, in place of <c>targetId</c>: at most 100, none blank. The token is then good once for each.</summary>
     public List<string>? TargetIds { get; set; }
 }
 
 /// <summary>
-/// Request body for WebAuthn-based step-up verification with operation scope.
+/// Request body for step-up verification with a security key.
 /// </summary>
 public class StepUpWebAuthnRequest
 {
-    /// <summary>The raw authenticator assertion response from the browser.</summary>
+    /// <summary>What the browser's WebAuthn call returned for the challenge from <c>verify-stepup/webauthn-options</c>.</summary>
     public AuthenticatorAssertionRawResponse AssertionResponse { get; set; } = default!;
 
-    /// <summary>The operation being authorized.</summary>
+    /// <summary>The step-up operation the token is for, such as <c>revoke-cert</c>.</summary>
     public string Operation { get; set; } = string.Empty;
 
-    /// <summary>The target entity ID for the operation. Null for operations without a specific target.</summary>
+    /// <summary>The id of the one thing the operation acts on; leave it out for an operation without one.</summary>
     public string? TargetId { get; set; }
 
-    /// <summary>Several targets authorised by this one verification, each used once. Replaces <see cref="TargetId"/>.</summary>
+    /// <summary>Several targets for this one verification, in place of <c>targetId</c>: at most 100, none blank. The token is then good once for each.</summary>
     public List<string>? TargetIds { get; set; }
 }
 

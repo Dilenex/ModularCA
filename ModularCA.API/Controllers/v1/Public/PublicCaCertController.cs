@@ -13,10 +13,10 @@ using ModularCA.API.Startup;
 namespace ModularCA.API.Controllers.v1.Public;
 
 /// <summary>
-/// Anonymous CA information for the public portal and AIA clients: the list of enabled CAs with
-/// what a relying party needs to trust and check certificates (names, validity, algorithms,
-/// SHA-256 fingerprint, revocation and issuer URLs, the number, dates and entry count of the current
-/// CRL and how often it is refreshed), and each CA certificate as DER or PEM by serial. It does not say which enrollment protocols a CA offers.
+/// CA information anyone may read, for the public portal and for clients that follow a
+/// certificate's issuer address: the enabled CAs with what a relying party needs to trust and
+/// check certificates, and each CA certificate as DER or PEM. It does not say which enrollment
+/// protocols a CA offers.
 /// </summary>
 [ApiController]
 [Route("api/v1/public/ca")]
@@ -29,34 +29,44 @@ public class PublicCaCertController(
     IFeatureFlagService featureFlags) : ControllerBase
 {
     /// <summary>
-    /// Lists all enabled certificate authorities with basic info for the public portal.
-    /// No authentication required: only public certificate metadata is returned, with the
-    /// certificate's SHA-256 fingerprint (<c>Sha256Fingerprint</c>, 64 uppercase hex digits over
-    /// the DER encoding, empty when the stored certificate cannot be read) so a visitor can
-    /// compare a download against a value published elsewhere. No enrollment endpoint is listed.
-    /// <para>
-    /// Each CA also carries what its latest full CRL says of itself: <c>CrlNumber</c>,
-    /// <c>CrlThisUpdate</c>, <c>CrlNextUpdate</c>, and <c>CrlStale</c> (true when that CRL is past
-    /// its nextUpdate); all null and false when none is published. <c>CrlEntryCount</c> is how many
-    /// revoked certificates that CRL lists, null when none is published or its bytes cannot be read.
-    /// <c>CrlIntervalMinutes</c> is the fixed interval of the CA's enabled full CRL schedule, null
-    /// when no full schedule is on or its cron expression does not repeat at one fixed interval;
-    /// both are facts the published CRLs themselves reveal. A CA whose CRL download is switched off
-    /// (its <c>CRL</c> protocol setting, as the download reads it) publishes no CRL here, so it is
-    /// listed as one that has published none: every CRL field null or false. <c>DeltaCrlAvailable</c> is true
-    /// only when the CA's latest delta CRL is before its nextUpdate and the CA's key is not retired,
-    /// so the delta address answers with a current delta. <c>CdpUrls</c> and <c>CaIssuerUrls</c> are
-    /// the addresses the CA writes into the certificates it issues; <c>OcspUrls</c> likewise, but
-    /// empty when the CA does not answer OCSP (the OCSP feature off, or switched off for the CA).
-    /// </para>
+    /// Lists the enabled CAs with what a relying party needs to trust and check their certificates.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// No sign-in. The answer is an array, one object per enabled CA whose space, if it has one,
+    /// is enabled (the instance's internal system signing CA is left out): <c>name</c>, <c>label</c>, <c>type</c>, <c>isDefault</c>,
+    /// <c>isRoot</c>, <c>serialNumber</c>, <c>subjectDN</c>, <c>issuer</c>, <c>notBefore</c>,
+    /// <c>notAfter</c>, <c>keyAlgorithm</c>, <c>keySize</c>, <c>signatureAlgorithm</c>, and
+    /// <c>sha256Fingerprint</c>: the SHA-256 of the DER certificate as 64 uppercase hex digits, so
+    /// a visitor can compare a download with a value published elsewhere. The algorithm fields and
+    /// the fingerprint are empty when the stored certificate cannot be read. To download the
+    /// certificate itself, use <c>GET /api/v1/public/ca/{serial}</c>.
+    /// </para>
+    /// <para>
+    /// The CA's latest full CRL: <c>lastCrlGenerated</c>, <c>crlNumber</c>, <c>crlThisUpdate</c>,
+    /// <c>crlNextUpdate</c>, all null when it has published none, and <c>crlStale</c>, true when
+    /// that CRL is past its nextUpdate. <c>crlEntryCount</c> is how many revoked certificates it
+    /// lists, null when none is published or it cannot be read. <c>crlIntervalMinutes</c> is the
+    /// interval of the CA's enabled full CRL schedule, null when none is on or the schedule does
+    /// not repeat at one fixed interval. <c>deltaCrlAvailable</c> is true only when the CA's latest delta
+    /// CRL is before its nextUpdate and the CA's key is not retired.
+    /// </para>
+    /// <para>
+    /// <c>cdpUrls</c> and <c>caIssuerUrls</c> are the CRL and issuer addresses the CA writes into
+    /// the certificates it issues, empty when the CA has no public base address; <c>ocspUrls</c>
+    /// likewise, and also empty when the CA does not answer OCSP (OCSP switched off for the
+    /// instance or for the CA). No enrollment address is listed: a signed-in caller reads the ACME
+    /// directory addresses from <c>GET /api/v1/user/acme</c>.
+    /// </para>
+    /// </remarks>
     [HttpGet]
     public async Task<IActionResult> ListCAs()
     {
         var cas = await db.CertificateAuthorities
             .Include(ca => ca.Certificate)
             .Where(ca => ca.IsEnabled && ca.Certificate != null
-                && !(ca.Certificate.SubjectDN != null && ca.Certificate.SubjectDN.Contains("System Signing CA")))
+                && !(ca.Certificate.SubjectDN != null && ca.Certificate.SubjectDN.Contains("System Signing CA"))
+                && !db.Spaces.Any(s => s.Id == ca.SpaceId && !s.IsEnabled))
             .AsNoTracking()
             .ToListAsync();
 
@@ -64,28 +74,18 @@ public class PublicCaCertController(
             .Select(c => c.CertificateId!.Value).ToList();
         var now = DateTime.UtcNow;
         var caIds = cas.Select(c => c.Id).ToList();
-        var switches = await db.CaProtocolConfigs.AsNoTracking()
-            .Where(pc => (pc.Protocol == "OCSP" || pc.Protocol == "CRL")
-                && (caIds.Contains(pc.CaId) || caCertIds.Contains(pc.CaId)))
-            .Select(pc => new { pc.CaId, pc.Protocol, pc.IsEnabled })
-            .ToListAsync();
-        var ocspOff = switches.Where(pc => pc.Protocol == "OCSP" && !pc.IsEnabled && caIds.Contains(pc.CaId))
-            .Select(pc => pc.CaId)
+        var ocspOff = (await db.CaProtocolConfigs.AsNoTracking()
+                .Where(pc => pc.Protocol == "OCSP" && !pc.IsEnabled && caIds.Contains(pc.CaId))
+                .Select(pc => pc.CaId)
+                .ToListAsync())
             .ToHashSet();
-        // The CRL download's own rule: a row under the certificate's id wins over one under the CA's.
-        var crlOff = cas.Where(ca =>
-            (switches.FirstOrDefault(pc => pc.Protocol == "CRL" && pc.CaId == ca.CertificateId!.Value)
-                ?? switches.FirstOrDefault(pc => pc.Protocol == "CRL" && pc.CaId == ca.Id)) is { IsEnabled: false })
-            .Select(ca => ca.CertificateId!.Value)
-            .ToHashSet();
-        var crlCertIds = caCertIds.Where(id => !crlOff.Contains(id)).ToList();
 
-        var crls = await LatestCrlsAsync(crlCertIds);
+        var crls = await LatestCrlsAsync(caCertIds);
         var entryCounts = await EntryCountsAsync(crls
             .Where(c => !c.Key.IsDelta && c.Value.Id.HasValue)
             .Select(c => (c.Value.Id!.Value, c.Value.CrlNumber))
             .ToList());
-        var intervals = await FullScheduleIntervalsAsync(crlCertIds, now);
+        var intervals = await FullScheduleIntervalsAsync(caCertIds, now);
         var retiredHeads = CaKeyRing.IsMapped(db)
             ? (await db.CaKeyGenerations.AsNoTracking()
                 .Where(g => g.State == CaKeyGenerationEntity.StateRetired && caCertIds.Contains(g.HeadCertificateId))
@@ -249,16 +249,30 @@ public class PublicCaCertController(
         => value.Kind == DateTimeKind.Utc ? value : DateTime.SpecifyKind(value, DateTimeKind.Utc);
 
     /// <summary>
-    /// Public CA certificate download — returns the CA certificate in DER or PEM format
-    /// via standard HTTP content negotiation. Send <c>Accept: application/x-pem-file</c> for PEM.
-    /// Defaults to DER (<c>application/pkix-cert</c>) per RFC 5280 AIA conventions.
+    /// Downloads a CA certificate by its serial number, as DER or PEM.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// No sign-in, over plain HTTP as well as HTTPS. The answer is DER,
+    /// <c>application/pkix-cert</c>, as a <c>.cer</c> file named after the CA's common name; send
+    /// <c>Accept: application/x-pem-file</c> for PEM as a <c>.pem</c> file. 404 when no certificate
+    /// has the serial or it is not a CA certificate (the same answer, so a leaf serial cannot be
+    /// told from an unknown one), and for a certificate withdrawn from service: a link certificate
+    /// of a root re-key, or a certificate of an abandoned root re-key, as on the short address
+    /// <c>/ca/{serialOrLabel}</c>. While the CA, or the space that holds it, is disabled, the
+    /// answer is 503 with the JSON body the instance-wide protocol switches give; it is served
+    /// again once both are enabled. The CA's CRLs stay available throughout.
+    /// </para>
+    /// </remarks>
+    /// <param name="serial">The serial number of the CA certificate, in hex.</param>
     [HttpGet("{serial}")]
     public async Task<IActionResult> GetCaCert(string serial)
     {
-        var cert = await certStore.GetCertificateInfoAsync(serial);
-        if (cert == null || !cert.IsCA)
+        var cert = await PublicCaLookup.BySerialAsync(certStore, db, serial, HttpContext.RequestAborted);
+        if (cert == null)
             return NotFound();
+        if (await PublicCaLookup.CaDisabledAsync(db, cert.CertificateId, HttpContext.RequestAborted))
+            return PublicCaLookup.Unavailable();
 
         // Filename sanitization routes through the shared DownloadFilenameUtil.
         var cn = DownloadFilenameUtil.ExtractCn(cert.SubjectDN) ?? serial;

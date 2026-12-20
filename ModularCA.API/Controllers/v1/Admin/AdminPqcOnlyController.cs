@@ -30,7 +30,7 @@ namespace ModularCA.API.Controllers.v1.Admin;
 /// preview and the switch are for system administrators.
 /// </para>
 /// <para>
-/// Turning on is a tightening: step-up bound to the scope (<see cref="StepUpOps.ChangePqcOnly"/>,
+/// Turning on is a tightening: step-up bound to the scope (<c>change-pqc-only</c>,
 /// the space's id or no target for the instance), and the preview acknowledged (409,
 /// <see cref="ErrorCodes.PqcOnlyImpactNotAcknowledged"/>, until <c>acknowledge</c> names each reason
 /// code the preview lists). Turning off ends the guarantee: a system-super does it directly with
@@ -72,11 +72,34 @@ public class AdminPqcOnlyController(
     }
 
     /// <summary>
-    /// What turning PQC Only on for the whole instance would do: every CA of the instance and of the
-    /// spaces not already in the mode on their own (<see cref="PqcOnlyImpactService.PreviewAsync"/>).
-    /// Changes nothing.
+    /// Previews what turning PQC Only on for the whole instance would stop, without changing
+    /// anything.
     /// </summary>
-    /// <returns>A <see cref="PqcOnlyImpact"/>.</returns>
+    /// <remarks>
+    /// <para>
+    /// Covers every CA of the instance and of the spaces not already in the mode on their own.
+    /// The answer gives <c>scope</c>, <c>alreadyInMode</c>, and <c>reasons</c>, the reason codes a
+    /// request to turn the mode on must acknowledge (<c>ClassicalCas</c>,
+    /// <c>ClassicalChainCas</c>, <c>ProfilesWithoutKey</c>, <c>ProtocolsRefuseClassical</c>,
+    /// <c>PendingRequests</c>, <c>CaCeremonies</c>, <c>AutoRenewals</c>, <c>SshCas</c>; none when
+    /// the scope is already in the mode). Then what each code stands for, each list capped at 100
+    /// items with its full count beside it: CAs with a classical key, which stop issuing and are
+    /// not renewed (<c>classicalCas</c>); post-quantum CAs below a classical one, which stop
+    /// issuing (<c>classicalChainCas</c>); profiles whose key list has no post-quantum algorithm
+    /// (<c>profiles</c>); enabled protocols and what the mode does to each (<c>protocols</c>);
+    /// pending requests with a classical key, refused at issuance (<c>pendingRequests</c>); open
+    /// CA-creation ceremonies that will fail when executed (<c>ceremonies</c>); automatic renewals
+    /// due within 90 days that will fail (<c>autoRenewals</c>, with
+    /// <c>autoRenewalEnabled</c>); SSH CA keys, which stop signing (<c>sshCas</c>); and the
+    /// console's TLS certificate when a CA in scope issued it (<c>consoleCertificate</c>), the
+    /// one certificate the mode leaves alone, for information only.
+    /// </para>
+    /// <para>
+    /// Needs a system administrator (<c>system.manage</c> at system scope). Accepted in every
+    /// mode of the instance.
+    /// </para>
+    /// </remarks>
+    /// <returns>The impact of turning the mode on.</returns>
     [HttpPost("preview")]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [Authorize(Policy = "SystemAdmin")]
@@ -84,9 +107,24 @@ public class AdminPqcOnlyController(
     public async Task<IActionResult> PreviewInstance()
         => Ok(await impacts.PreviewAsync(null, HttpContext.RequestAborted));
 
-    /// <summary>What turning PQC Only on for one space would do (<see cref="PqcOnlyImpactService.PreviewAsync"/>). Changes nothing; 404 for no such space.</summary>
+    /// <summary>
+    /// Previews what turning PQC Only on for one space would stop, without changing anything.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The answer has the shape of the instance preview, for the CAs, profiles, protocols,
+    /// requests, ceremonies and renewals of this space; <c>spaceId</c> names it, and
+    /// <c>sshCas</c> is always empty, since SSH CAs stop signing only under the instance's own
+    /// mode. No reason is listed when the space is already in the mode, its own or through the
+    /// instance.
+    /// </para>
+    /// <para>
+    /// Needs a system administrator (<c>system.manage</c> at system scope); 404 for an unknown
+    /// or deleted space. Accepted in every mode of the instance.
+    /// </para>
+    /// </remarks>
     /// <param name="spaceId">The space.</param>
-    /// <returns>A <see cref="PqcOnlyImpact"/>.</returns>
+    /// <returns>The impact of turning the mode on for the space.</returns>
     [HttpPost("spaces/{spaceId:guid}/preview")]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [Authorize(Policy = "SystemAdmin")]
@@ -105,7 +143,7 @@ public class AdminPqcOnlyController(
     /// step-up, then 200 for a system-super, or 202 with the ceremony that will turn it off.
     /// </summary>
     /// <param name="request">On or off, and the acknowledged reason codes.</param>
-    /// <param name="mfaToken">The step-up token for <see cref="StepUpOps.ChangePqcOnly"/> with no target.</param>
+    /// <param name="mfaToken">The step-up token for <c>change-pqc-only</c> with no target.</param>
     [HttpPut]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [Authorize(Policy = "SystemAdmin")]
@@ -119,13 +157,38 @@ public class AdminPqcOnlyController(
             () => MfaStepUpController.ValidateStepUpTokenAsync(cache, HttpContext, mfaToken, StepUpOps.ChangePqcOnly));
 
     /// <summary>
-    /// Turns PQC Only on or off for one space, as <see cref="ChangeInstance"/> does for the instance,
-    /// with step-up bound to the space. While the instance is in the mode, the space's own flag can
-    /// be set but not cleared (409, <c>MCA-CFG-028</c>).
+    /// Turns PQC Only on or off for one space.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Turning on (<c>on: true</c>): the request must acknowledge, in <c>acknowledge</c>, every
+    /// reason code the space's preview lists, or it is refused with 409 <c>MCA-CFG-029</c>, the
+    /// codes still <c>missing</c> and the <c>impact</c>, and nothing changes. Then it needs the
+    /// step-up token, and answers 200 with the state; a space already in the mode on its own
+    /// answers 200 at once. Writes a <c>PqcOnlyTurnedOn</c> audit entry.
+    /// </para>
+    /// <para>
+    /// Turning off (<c>on: false</c>): while the instance is in the mode, the space cannot leave
+    /// it (409 <c>MCA-CFG-028</c>). A space not in the mode on its own answers 200 at once.
+    /// Otherwise, after the step-up token, a system-super turns it off directly (200 with the
+    /// state, a <c>PqcOnlyTurnedOff</c> audit entry); any other system administrator opens a
+    /// policy-change key ceremony (202 with <c>ceremonyId</c>, a
+    /// <c>PqcOnlyTurnOffRequested</c> audit entry), and the mode stays on until the ceremony is
+    /// approved and executed. 409 when a policy-change ceremony is already pending for the space,
+    /// or when too few accounts could approve one (<c>MCA-CFG-021</c>).
+    /// </para>
+    /// <para>
+    /// The state in a 200 answer has <c>instanceSince</c>, each visible space's own and effective
+    /// start and source, any pending ceremony that would turn the mode off, <c>canChange</c> and
+    /// <c>canTurnOffDirectly</c>. Needs a system administrator (<c>system.manage</c> at system
+    /// scope) and a step-up token for <c>change-pqc-only</c>, issued for the space's id, in the
+    /// <c>X-MFA-Token</c> header (403 with <c>requiresStepUp: true</c> without one). 404 for an
+    /// unknown or deleted space. Refused with 503 unless the instance is in full mode.
+    /// </para>
+    /// </remarks>
     /// <param name="spaceId">The space.</param>
     /// <param name="request">On or off, and the acknowledged reason codes.</param>
-    /// <param name="mfaToken">The step-up token for <see cref="StepUpOps.ChangePqcOnly"/> bound to the space's id.</param>
+    /// <param name="mfaToken">The step-up token for <c>change-pqc-only</c> bound to the space's id.</param>
     [HttpPut("spaces/{spaceId:guid}")]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [Authorize(Policy = "SystemAdmin")]
@@ -255,7 +318,7 @@ public class AdminPqcOnlyController(
 
     private ObjectResult StepUpRequired() => StatusCode(403, new
     {
-        error = "MFA re-verification required to change PQC Only. Call /api/v1/auth/mfa/verify-stepup first.",
+        error = "MFA re-verification required to change PQC Only. " + ModularCA.API.Filters.StepUpRefusal.Instruction,
         requiresStepUp = true,
         operation = StepUpOps.ChangePqcOnly,
     });

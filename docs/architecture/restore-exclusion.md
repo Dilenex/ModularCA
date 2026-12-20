@@ -193,7 +193,7 @@ start), `reconnecting`, `restoring` (a restore started from this node's console 
 `restore_running` and `restart_needed` (also after this node's own console restore changed the
 instance). The last three are unhealthy: `/health/live` and `/health/ready` answer 503, the hub's
 `health.read` says `unhealthy`, and `--check-ready` exits 1. `restoring` was healthy before
-0.4.7: the node answers nothing else while it restores, so it is not ready.
+0.5.0: the node answers nothing else while it restores, so it is not ready.
 
 The signer-only process logs the same events and exits the same way. It has no scheduler and its
 health answer does not carry the lock.

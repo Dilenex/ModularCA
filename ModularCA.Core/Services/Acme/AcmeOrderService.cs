@@ -104,6 +104,27 @@ public class AcmeOrderService(
             throw new InvalidOperationException(
                 $"An order may carry at most {MaxIdentifiersPerOrder} identifiers; this one carries {identifiers.Count}.");
 
+        // The dates the order asks for are put to the checks finalize will put them to, by the same
+        // code, so an order issuance would refuse for its dates is refused now rather than at
+        // finalize. Nothing is written for a refused order.
+        if (request.NotBefore != null || request.NotAfter != null)
+        {
+            var refusal = await _pipeline.ValidityRefusalAsync(new EnrollmentSubmission
+            {
+                Protocol = Protocol,
+                CaLabel = string.IsNullOrWhiteSpace(ca.Label) ? null : ca.Label,
+                RequestedNotBefore = request.NotBefore,
+                RequestedNotAfter = request.NotAfter,
+                Caller = new EnrollmentCaller(
+                    Principal: $"acme-account:{accountId}",
+                    AuthMethod: EnrollmentAuthMethod.MessageSignature,
+                    IsVerified: true),
+                Request = new EnrollmentRequestMaterial(),
+            });
+            if (refusal != null)
+                throw refusal;
+        }
+
         var order = new AcmeOrderEntity
         {
             AccountId = accountId,
@@ -180,20 +201,16 @@ public class AcmeOrderService(
     /// default) is refused rather than issued from elsewhere.
     /// </para>
     /// <para>
-    /// Every refusal below reaches the client as one RFC 8555 problem document, because that is
-    /// what the controller has always rendered a failed finalize as: 403 with type
-    /// <c>urn:ietf:params:acme:error:orderNotReady</c> and a fixed detail. The exceptions are a
-    /// <see cref="ModularCA.Shared.Errors.CertificatePolicyViolationException"/>, a key or CSR the
-    /// certificate policy refuses, which the controller answers 400 <c>badPublicKey</c> or
-    /// <c>badCSR</c>, and a CSR that cannot be read or is not signed by its own key
-    /// (<see cref="ReadFinalizeCsr"/>), which it answers 400 <c>badCSR</c>. The sentence a refusal
-    /// carries is for the log and the ACME audit tab, and the order state machine is what the
-    /// client reads instead.
+    /// Every refusal reaches the client as the RFC 8555 problem document <see cref="AcmeProblems.ForFinalize"/>
+    /// gives it, with a fixed detail; the sentence a refusal carries is for the log and the ACME
+    /// audit tab. The order service's own refusals are <see cref="AcmeFinalizeRefusalException"/>s
+    /// saying which kind they are.
     /// </para>
     /// <para>
-    /// Every refusal after the order moved to processing, the key policy included, leaves the
-    /// order invalid (RFC 8555 section 7.4 lets the server fail an order whose CSR it will not
-    /// accept); the client places a new order with an acceptable key.
+    /// A refusal after the order moved to processing leaves it ready again when a corrected CSR
+    /// may succeed (an unreadable CSR, a name or key the order or the policy does not take) and
+    /// invalid when nothing the client sends can (the order's validity dates, the CA's state or
+    /// configuration, CAA, an approval gate), as the same table says.
     /// </para>
     /// </remarks>
     public async Task<AcmeOrderDto> FinalizeAsync(Guid orderId, string csrBase64Url, string baseUrl, CertificateAuthorityEntity addressedCa)
@@ -215,7 +232,7 @@ public class AcmeOrderService(
                 await _db.SaveChangesAsync();
             }
             await AuditFinalizeRefusalAsync(order, addressedCa, expiry);
-            throw new InvalidOperationException(expiry);
+            throw new AcmeFinalizeRefusalException(AcmeFinalizeRefusalKind.OrderExpired, expiry);
         }
 
         // Ready to processing is one conditional write, so of several finalizes of one order only
@@ -224,7 +241,7 @@ public class AcmeOrderService(
         {
             var notReady = $"Order is not ready for finalization. Current status: {order.Status}";
             await AuditFinalizeRefusalAsync(order, addressedCa, notReady);
-            throw new InvalidOperationException(notReady);
+            throw new AcmeFinalizeRefusalException(AcmeFinalizeRefusalKind.OrderNotReady, notReady);
         }
 
         // Set once the pipeline has written its own row, so a refusal is audited exactly once.
@@ -238,12 +255,12 @@ public class AcmeOrderService(
             // signed by another. This used to be skipped on the label-less routes.
             if (!string.Equals(order.CaLabel, addressedCa.Label, StringComparison.OrdinalIgnoreCase))
             {
-                throw new InvalidOperationException(
+                throw new AcmeFinalizeRefusalException(AcmeFinalizeRefusalKind.OrderAtAnotherCa,
                     $"Order belongs to CA '{order.CaLabel ?? "(no label)"}' and cannot be finalized at CA '{addressedCa.Label ?? addressedCa.Name}'.");
             }
             if ((await CaResolverService.FindAddressedCaAsync(_db, addressedCa.Label))?.Id != addressedCa.Id)
             {
-                throw new InvalidOperationException(
+                throw new AcmeFinalizeRefusalException(AcmeFinalizeRefusalKind.CaNotAddressable,
                     $"CA '{addressedCa.Label ?? addressedCa.Name}' cannot be addressed by its label, so its orders cannot be finalized.");
             }
 
@@ -257,7 +274,7 @@ public class AcmeOrderService(
             // The system key policy, before CAA and the pipeline; issuance checks it again.
             KeyAlgorithmPolicy.EnsureSubjectKeyAllowed(
                 ModularCA.Shared.Signing.KeyCodec.PublicKey(parsedCsr.PublicKeyDer
-                    ?? throw new InvalidOperationException("The CSR carries no public key.")));
+                    ?? throw new AcmeFinalizeRefusalException(AcmeFinalizeRefusalKind.CsrNotForOrder, "The CSR carries no public key.")));
 
             // CAA record check (RFC 8659 / RFC 8555 §7.4.2)
             foreach (var identifier in orderIdentifiers)
@@ -266,7 +283,7 @@ public class AcmeOrderService(
                 var baseDomain = isWildcard ? identifier.Value[2..] : identifier.Value;
                 var allowed = await _caaCheckService.IsIssuanceAllowedAsync(baseDomain, isWildcard);
                 if (!allowed)
-                    throw new InvalidOperationException(
+                    throw new AcmeFinalizeRefusalException(AcmeFinalizeRefusalKind.CaaForbids,
                         $"CAA record for '{identifier.Value}' does not authorize this CA to issue certificates.");
             }
 
@@ -328,17 +345,17 @@ public class AcmeOrderService(
                 // closed, and it is what the gate was configured to mean.
                 case EnrollmentOutcome.Pending pending:
                     await CloseUncollectableRequestAsync(pending.RequestId);
-                    throw new InvalidOperationException(
+                    throw new AcmeFinalizeRefusalException(AcmeFinalizeRefusalKind.ApprovalRequired,
                         "The request profile for this CA requires approval, which ACME cannot wait for.");
 
                 // Already audited, by the writer above and in the shape the ACME tab has. The
                 // controller renders every one of these as the same RFC 8555 problem document, so
                 // the sentence reaches the log and never the client.
                 case EnrollmentOutcome.Refused refused:
-                    throw new InvalidOperationException(refused.Message);
+                    throw new AcmeFinalizeRefusalException(AcmeFinalizeRefusalKind.Refused, refused.Message, refused.Reason);
 
                 case EnrollmentOutcome.Failed failed:
-                    throw new InvalidOperationException(failed.Message);
+                    throw new AcmeFinalizeRefusalException(AcmeFinalizeRefusalKind.ConfigurationFault, failed.Message);
 
                 default:
                     throw new InvalidOperationException("Unrecognized enrollment outcome.");
@@ -349,12 +366,18 @@ public class AcmeOrderService(
         }
         catch (Exception ex)
         {
-            order.Status = nameof(AcmeOrderStatus.Invalid);
+            // Ready again where a corrected CSR may succeed, invalid where nothing the client
+            // sends can (AcmeProblems, which the controller answers by too).
+            var problem = AcmeProblems.ForFinalize(ex);
+            order.Status = problem.OrderStaysReady
+                ? nameof(AcmeOrderStatus.Ready)
+                : nameof(AcmeOrderStatus.Invalid);
             await _db.SaveChangesAsync();
             // A refusal before the pipeline ran (wrong CA, a CSR naming identifiers the order does
-            // not carry, CAA, an unreadable CSR) was audited nowhere.
+            // not carry, CAA, an unreadable CSR) was audited nowhere. One the table does not know is
+            // recorded as a failure, not as a refusal.
             if (!pipelineAudited)
-                await AuditFinalizeRefusalAsync(order, addressedCa, ex.Message);
+                await AuditFinalizeRefusalAsync(order, addressedCa, ex.Message, failure: problem.Unclassified);
             throw;
         }
 
@@ -422,13 +445,15 @@ public class AcmeOrderService(
 
     /// <summary>
     /// Writes the ACME tab's <c>FinalizeRefused</c> row for a refusal the shared middle did not
-    /// make (and so did not audit), under the CA the finalize addressed.
+    /// make (and so did not audit), under the CA the finalize addressed; <c>FinalizeFailed</c> with
+    /// <paramref name="failure"/>, for an exception that is no known refusal.
     /// </summary>
     /// <param name="order">The order being finalized.</param>
     /// <param name="ca">The CA the finalize addressed.</param>
     /// <param name="reason">The refusal, for the operator; the client sees a fixed detail.</param>
-    private Task AuditFinalizeRefusalAsync(AcmeOrderEntity order, CertificateAuthorityEntity ca, string reason)
-        => _protocolAudit.LogAcmeAsync("FinalizeRefused", order.AccountId, order.Id,
+    /// <param name="failure">True for an exception that is not a known refusal.</param>
+    private Task AuditFinalizeRefusalAsync(AcmeOrderEntity order, CertificateAuthorityEntity ca, string reason, bool failure = false)
+        => _protocolAudit.LogAcmeAsync(failure ? "FinalizeFailed" : "FinalizeRefused", order.AccountId, order.Id,
             null, null, order.IdentifiersJson, null, null,
             success: false, errorMessage: reason,
             caLabel: ca.Label, certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
@@ -753,7 +778,7 @@ public class AcmeOrderService(
             {
                 // Non-DNS SANs are not permitted in ACME DNS-identifier orders.
                 var type = san.Contains(':') ? san[..san.IndexOf(':')] : "<raw>";
-                throw new InvalidOperationException($"CSR contains non-DNS SAN of type '{type}', which is not permitted for ACME orders.");
+                throw new AcmeFinalizeRefusalException(AcmeFinalizeRefusalKind.CsrNotForOrder, $"CSR contains non-DNS SAN of type '{type}', which is not permitted for ACME orders.");
             }
             var value = san[(san.IndexOf(':') + 1)..];
             if (!string.IsNullOrWhiteSpace(value))
@@ -764,7 +789,7 @@ public class AcmeOrderService(
         foreach (var sanDomain in csrSans)
         {
             if (!orderDomains.Contains(sanDomain))
-                throw new InvalidOperationException($"CSR SAN '{sanDomain}' is not present in the order identifier list.");
+                throw new AcmeFinalizeRefusalException(AcmeFinalizeRefusalKind.CsrNotForOrder, $"CSR SAN '{sanDomain}' is not present in the order identifier list.");
         }
 
         // BR 7.1.4.2: if a CN is present, it must equal one of the SANs exactly
@@ -774,9 +799,9 @@ public class AcmeOrderService(
         {
             var cnNormalized = NormalizeDomain(cn);
             if (csrSans.Count > 0 && !csrSans.Contains(cnNormalized))
-                throw new InvalidOperationException($"CSR CN '{cnNormalized}' does not match any SAN.");
+                throw new AcmeFinalizeRefusalException(AcmeFinalizeRefusalKind.CsrNotForOrder, $"CSR CN '{cnNormalized}' does not match any SAN.");
             if (!orderDomains.Contains(cnNormalized))
-                throw new InvalidOperationException($"CSR CN '{cnNormalized}' is not present in the order identifier list.");
+                throw new AcmeFinalizeRefusalException(AcmeFinalizeRefusalKind.CsrNotForOrder, $"CSR CN '{cnNormalized}' is not present in the order identifier list.");
         }
     }
 

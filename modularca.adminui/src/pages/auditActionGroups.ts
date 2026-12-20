@@ -130,7 +130,7 @@ export const ACTION_GROUPS: readonly ActionGroup[] = [
     {
         label: 'Scheduler',
         names: [
-            'AcmeCleanupCompleted', 'ProtocolCleanupCompleted', 'ExpiredCertificatesRevoked', 'TlsCertificateRenewed', 'SchedulerJobFailed',
+            'AcmeCleanupCompleted', 'ProtocolCleanupCompleted', 'ExpiredCertificatesCounted', 'ExpiredCertificatesRevoked', 'TlsCertificateRenewed', 'SchedulerJobFailed',
             'SchedulerJobUpdated', 'SchedulerJobManualRun', 'SchedulerScheduleUpdated', 'SchedulerScheduleDeleted',
             'SchedulerScheduleManualRun', 'SchedulerConfigUpdated',
         ],

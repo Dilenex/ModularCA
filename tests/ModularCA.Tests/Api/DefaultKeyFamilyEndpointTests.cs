@@ -53,7 +53,7 @@ public sealed class DefaultKeyFamilyEndpointTests
         var controller = (ControllerBase)Activator.CreateInstance(ApiAssembly.TypeNamed(Ns + "AdminConfigController"),
             config, null, new RecordingAuditService(), new CurrentUserStub(Guid.NewGuid()), NewCache(),
             new RecordingAlertService(), null, null, null, null, null)!;
-        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { RequestServices = ModularCA.Tests.TestUtils.SettingsSaving.Writable(config) } };
         return controller;
     }
 

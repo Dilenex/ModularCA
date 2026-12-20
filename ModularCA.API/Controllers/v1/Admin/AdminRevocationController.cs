@@ -48,16 +48,57 @@ public class AdminRevocationController(
     private readonly IKeyCeremonyService _ceremonySvc = ceremonySvc;
 
     /// <summary>
-    /// Revokes a certificate by its ID. Requires step-up MFA verification.
-    /// A certificate on hold is revoked permanently in place, without a release first (RFC 5280
-    /// §5.3.1); the audit row and the response carry <c>previousReason</c> = <c>CertificateHold</c>.
-    /// KC-06: when the certificate is a CA cert and the space requires key ceremonies,
-    /// a <c>RevokeCa</c> ceremony is created instead of performing immediate revocation.
-    /// Revoking a CA certificate, or opening its ceremony, or a service certificate a CA uses,
-    /// needs <c>ca.manage</c> (<see cref="CaOwnedCertificateForbiddenAsync(Shared.Entities.CertificateEntity)"/>); <c>cert.revoke</c> alone is 403.
-    /// Audit findings #32: emits the success-path action type with <c>success=false</c> when
-    /// the underlying revocation service throws, so SIEM can correlate failed attempts.
+    /// Revokes a certificate, named by its ID, for good.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A <c>certificateId</c> in the body, when given, must be the one in the path (400
+    /// otherwise).
+    /// </para>
+    /// <para>
+    /// Needs <c>cert.revoke</c> on the certificate's CA and a step-up token in the
+    /// <c>X-MFA-Token</c> header, issued for the certificate ID: for <c>revoke-cert</c>, or for
+    /// <c>revoke-ca</c> when the certificate is a CA certificate (403 with
+    /// <c>requiresStepUp: true</c> without one). A CA certificate, and a service certificate a CA
+    /// uses (its OCSP responder, timestamp signer or CMP signer), also needs <c>ca.manage</c> on
+    /// that CA, and a system administrator when it belongs to an instance CA such as the system
+    /// signing CA; 403 otherwise. A certificate outside the caller's spaces answers 404.
+    /// </para>
+    /// <para>
+    /// A certificate on hold is revoked permanently in place, without a release first: the reason
+    /// changes, the revocation date becomes now so the next delta CRL carries the change, and the
+    /// hold's date becomes the invalidity date unless one is given. The answer then carries
+    /// <c>previousReason</c> set to <c>CertificateHold</c>. 409 with code <c>MCA-RES-009</c> when the
+    /// certificate is already revoked permanently, or is on hold and the reason asked for is
+    /// <c>CertificateHold</c>.
+    /// </para>
+    /// <para>
+    /// Revoking a CA certificate revokes with it every other certificate that CA has over the same
+    /// key; their serials are in <c>alsoSerialNumbers</c>. When the CA's space (or the instance,
+    /// for an instance CA) requires key ceremonies, nothing is revoked yet: a key ceremony to
+    /// revoke the CA is opened and the answer is <c>requiresCeremony: true</c> with its
+    /// <c>ceremonyId</c>. When that ceremony could never reach its quorum, because too few
+    /// accounts other than the caller can approve it, nothing is opened and the answer is 409
+    /// (<c>MCA-CFG-020</c> when nobody else can approve, <c>MCA-CFG-021</c> when some can but too
+    /// few).
+    /// </para>
+    /// <para>
+    /// The revocation takes effect only once the signer's journal has recorded it. When it cannot,
+    /// nothing changes and the answer is 503 with code <c>MCA-SGN-001</c> and
+    /// <c>Retry-After: 30</c>; the body's <c>mayReappear</c> is true when the journal may hold
+    /// the change all the same, so check the certificate before asking again. A signer that keeps
+    /// no journal does not refuse. Refused with 503 while the instance is in DR mode.
+    /// </para>
+    /// <para>
+    /// Answers <c>{ message, certificateId, serialNumber, newStatus, reason, previousReason, crlNumber, alsoSerialNumbers, effectiveAt }</c>;
+    /// <c>crlNumber</c> is the CRL signed for
+    /// the change, or null when none was, for one because the CA's CRL schedule is off. The
+    /// revocation is audited, a failed attempt included, and raises a critical security alert.
+    /// </para>
+    /// </remarks>
+    /// <param name="certId">The certificate's ID.</param>
+    /// <param name="request">The reason, and optionally when the key is believed to have been compromised.</param>
+    /// <param name="mfaToken">The step-up token for <c>revoke-cert</c>, or <c>revoke-ca</c> for a CA certificate, sent as the <c>X-MFA-Token</c> header.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpPost("{certId:guid}/revoke")]
     [Authorize(Policy = "CaOperator")]
@@ -86,7 +127,7 @@ public class AdminRevocationController(
 
         var stepUpOp = cert.IsCA ? StepUpOps.RevokeCa : StepUpOps.RevokeCert;
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, stepUpOp, certId.ToString()))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         var fence = await EnforceSpaceFenceForCertAsync(certId, null);
         if (fence != null) return fence;
@@ -134,19 +175,60 @@ public class AdminRevocationController(
     }
 
     /// <summary>
-    /// Revokes a certificate by its serial number. Requires step-up MFA verification.
-    /// A certificate on hold is revoked permanently in place, without a release first (RFC 5280
-    /// §5.3.1); the audit row and the response carry <c>previousReason</c> = <c>CertificateHold</c>.
-    /// KC-06: when the certificate is a CA cert and the space requires key ceremonies,
-    /// a <c>RevokeCa</c> ceremony is created instead of performing immediate revocation.
-    /// A CA certificate or a CA's service certificate needs <c>ca.manage</c> as on <see cref="RevokeByCertId"/>.
-    /// Audit findings #32: emits <see cref="AuditActionType.CertificateRevoked"/> with
-    /// <c>success=false</c> when the revocation service throws so SIEM can correlate
-    /// failed revocation attempts.
-    /// The serial in the URL and the one in the body must name the same number; either may be in
-    /// whole octets or in the minimal form of 0.4.5 and earlier, in either case. The audit record
-    /// names the serial in its stored form, however it was typed.
+    /// Revokes a certificate, named by its serial number, for good.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The serial in the path and <c>serialNumber</c> in the body must name the same number (400
+    /// otherwise); either may be written in whole octets or without a leading zero, in either
+    /// case. A serial that matches certificates of more than one issuer is refused with 409, code
+    /// <c>MCA-RES-010</c>: revoke that one by its ID. The audit record names the serial in its
+    /// stored form, however it was typed.
+    /// </para>
+    /// <para>
+    /// Needs <c>cert.revoke</c> on the certificate's CA and a step-up token in the
+    /// <c>X-MFA-Token</c> header, issued for the serial as written in the body: for <c>revoke-cert</c>, or for
+    /// <c>revoke-ca</c> when the certificate is a CA certificate (403 with
+    /// <c>requiresStepUp: true</c> without one). A CA certificate, and a service certificate a CA
+    /// uses (its OCSP responder, timestamp signer or CMP signer), also needs <c>ca.manage</c> on
+    /// that CA, and a system administrator when it belongs to an instance CA such as the system
+    /// signing CA; 403 otherwise. A certificate outside the caller's spaces answers 404.
+    /// </para>
+    /// <para>
+    /// A certificate on hold is revoked permanently in place, without a release first: the reason
+    /// changes, the revocation date becomes now so the next delta CRL carries the change, and the
+    /// hold's date becomes the invalidity date unless one is given. The answer then carries
+    /// <c>previousReason</c> set to <c>CertificateHold</c>. 409 with code <c>MCA-RES-009</c> when the
+    /// certificate is already revoked permanently, or is on hold and the reason asked for is
+    /// <c>CertificateHold</c>.
+    /// </para>
+    /// <para>
+    /// Revoking a CA certificate revokes with it every other certificate that CA has over the same
+    /// key; their serials are in <c>alsoSerialNumbers</c>. When the CA's space (or the instance,
+    /// for an instance CA) requires key ceremonies, nothing is revoked yet: a key ceremony to
+    /// revoke the CA is opened and the answer is <c>requiresCeremony: true</c> with its
+    /// <c>ceremonyId</c>. When that ceremony could never reach its quorum, because too few
+    /// accounts other than the caller can approve it, nothing is opened and the answer is 409
+    /// (<c>MCA-CFG-020</c> when nobody else can approve, <c>MCA-CFG-021</c> when some can but too
+    /// few).
+    /// </para>
+    /// <para>
+    /// The revocation takes effect only once the signer's journal has recorded it. When it cannot,
+    /// nothing changes and the answer is 503 with code <c>MCA-SGN-001</c> and
+    /// <c>Retry-After: 30</c>; the body's <c>mayReappear</c> is true when the journal may hold
+    /// the change all the same, so check the certificate before asking again. A signer that keeps
+    /// no journal does not refuse. Refused with 503 while the instance is in DR mode.
+    /// </para>
+    /// <para>
+    /// Answers <c>{ message, certificateId, serialNumber, newStatus, reason, previousReason, crlNumber, alsoSerialNumbers, effectiveAt }</c>;
+    /// <c>crlNumber</c> is the CRL signed for
+    /// the change, or null when none was, for one because the CA's CRL schedule is off. The
+    /// revocation is audited, a failed attempt included, and raises a critical security alert.
+    /// </para>
+    /// </remarks>
+    /// <param name="serial">The certificate's serial number, in hexadecimal.</param>
+    /// <param name="request">The serial again, the reason, and optionally when the key is believed to have been compromised.</param>
+    /// <param name="mfaToken">The step-up token for <c>revoke-cert</c>, or <c>revoke-ca</c> for a CA certificate, sent as the <c>X-MFA-Token</c> header.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpPost("serial/{serial}/revoke")]
     [Authorize(Policy = "CaOperator")]
@@ -183,7 +265,7 @@ public class AdminRevocationController(
         // KC-06: CA cert revocation uses RevokeCa step-up op; leaf certs use RevokeCert.
         var stepUpOp = cert!.IsCA ? StepUpOps.RevokeCa : StepUpOps.RevokeCert;
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, stepUpOp, request.SerialNumber))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         var fence = await EnforceSpaceFenceForCertAsync(cert.CertificateId, null);
         if (fence != null) return fence;
@@ -229,25 +311,42 @@ public class AdminRevocationController(
     }
 
     /// <summary>
-    /// Bulk-revokes several LEAF certificates by serial with a single shared reason, authorized by ONE
-    /// step-up token (<see cref="StepUpOps.RevokeCert"/>, batch-scoped / no target). CA certificates are
-    /// skipped (status <c>skipped_ca</c>) because they use the RevokeCa op and may be ceremony-gated —
-    /// they must be revoked individually. A certificate on hold is revoked permanently in place, as on
-    /// the single revoke endpoints (RFC 5280 §5.3.1), and its entry carries <c>previousReason</c> =
-    /// <c>CertificateHold</c>; asking to hold it again through revoke skips it as <c>already_held</c>.
-    /// Permanently revoked (<c>already_revoked</c>), not-found and cross-space entries are skipped too,
-    /// and so is a CA's service certificate without <c>ca.manage</c> on that CA (<c>denied</c>);
-    /// a certificate deleted between the lookup and the revoke is skipped as <c>not_found</c>.
-    /// Never aborts the batch on one failure; returns a per-serial summary. Each audit record names
-    /// the serial in its stored form, however it was typed.
-    /// <para>
-    /// Each revocation is its own transaction and takes effect only once the signer's journal has
-    /// recorded it. One the journal does not record is <c>journal_refused</c> and unchanged; the
-    /// entries after it are not tried, since the journal that refused one refuses the next, and
-    /// are <c>journal_refused</c> too. They count as <c>failed</c>, and <c>journalRefusal</c> gives
-    /// the refusal's sentence (null when there was none). What was revoked before it stays revoked.
-    /// </para>
+    /// Revokes several end-entity certificates, named by serial number, with one shared reason under one step-up token.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Needs <c>cert.revoke</c> on the CA of each certificate and a step-up token for
+    /// <c>revoke-cert</c>, issued with no target, in the <c>X-MFA-Token</c> header (403 with
+    /// <c>requiresStepUp: true</c> without one). 400 for an empty list; blank entries and
+    /// repeats are ignored.
+    /// </para>
+    /// <para>
+    /// Each serial is handled on its own and one failure does not stop the others. Its
+    /// <c>status</c> is <c>revoked</c>; <c>not_found</c>; <c>ambiguous</c> (the serial names
+    /// more than one certificate: revoke that one by its ID); <c>skipped_ca</c> (CA certificates
+    /// are revoked one at a time, since they may need a key ceremony); <c>already_revoked</c>;
+    /// <c>already_held</c> (the certificate is on hold and the reason asked for is
+    /// <c>CertificateHold</c>); <c>denied</c> (outside the caller's spaces, or a CA's service
+    /// certificate without <c>ca.manage</c> on that CA); or <c>failed</c>. A certificate on hold
+    /// is revoked permanently with the given reason, and its entry carries
+    /// <c>previousReason</c> set to <c>CertificateHold</c>.
+    /// </para>
+    /// <para>
+    /// Each revocation takes effect only once the signer's journal has recorded it. The first one
+    /// it does not record is <c>journal_refused</c> and unchanged; the serials after it are not
+    /// tried and are <c>journal_refused</c> too. They count as <c>failed</c>, and
+    /// <c>journalRefusal</c> and <c>journalRefusalCode</c> give the refusal and its code
+    /// (<c>MCA-SGN-001</c>), null when there was none. What was revoked before it stays revoked.
+    /// Refused with 503 while the instance is in DR mode.
+    /// </para>
+    /// <para>
+    /// Answers <c>{ revoked, skipped, failed, results, journalRefusal, journalRefusalCode }</c>,
+    /// where each result is <c>{ serialNumber, status }</c> and a revoked one also carries
+    /// <c>previousReason</c>. Each revocation is audited, with the serial in its stored form.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The serial numbers, the reason for all of them, and optionally when the keys are believed to have been compromised.</param>
+    /// <param name="mfaToken">The step-up token for <c>revoke-cert</c>, issued with no target, sent as the <c>X-MFA-Token</c> header.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpPost("bulk-revoke")]
     [Authorize]
@@ -262,7 +361,7 @@ public class AdminRevocationController(
 
         // ONE RevokeCert token (no target) authorizes the whole leaf-cert batch.
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.RevokeCert))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         var results = new List<object>();
         int revoked = 0, skipped = 0, failed = 0;
@@ -347,10 +446,43 @@ public class AdminRevocationController(
     public const string JournalRefusedStatus = "journal_refused";
 
     /// <summary>
-    /// Places a certificate on hold by its ID. Requires step-up MFA verification.
-    /// Audit findings #32: emits <see cref="AuditActionType.CertificateHeld"/> with
-    /// <c>success=false</c> when the hold service call throws.
+    /// Places a certificate, named by its ID, on hold.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A <c>certificateId</c> in the body, when given, must be the one in the path (400
+    /// otherwise).
+    /// </para>
+    /// <para>
+    /// Needs <c>cert.revoke</c> on the certificate's CA and a step-up token for <c>hold-cert</c>,
+    /// issued for the certificate ID, in the <c>X-MFA-Token</c> header (403 with
+    /// <c>requiresStepUp: true</c> without one). A CA certificate, and a service certificate a CA
+    /// uses, also needs <c>ca.manage</c> on that CA, and a system administrator when it belongs to
+    /// an instance CA; 403 otherwise. A certificate outside the caller's spaces answers 404.
+    /// </para>
+    /// <para>
+    /// A hold suspends the certificate: CRLs and OCSP report it revoked with the reason
+    /// <c>certificateHold</c> until it is released or revoked for good. Holding a certificate
+    /// already on hold changes nothing; 409 with code <c>MCA-RES-009</c> when it is revoked
+    /// permanently. Holding a CA certificate holds every other certificate that CA has over the
+    /// same key; their serials are in <c>alsoSerialNumbers</c>.
+    /// </para>
+    /// <para>
+    /// The change takes effect only once the signer's journal has recorded it. When it cannot,
+    /// nothing changes and the answer is 503 with code <c>MCA-SGN-001</c> and
+    /// <c>Retry-After: 30</c>. A signer that keeps no journal does not refuse. Refused with 503
+    /// while the instance is in DR mode.
+    /// </para>
+    /// <para>
+    /// Answers <c>{ message, certificateId, serialNumber, newStatus, crlNumber, alsoSerialNumbers, effectiveAt }</c>;
+    /// <c>crlNumber</c> is null when no CRL was signed for
+    /// the change, for one because the CA's CRL schedule is off. The hold is audited, a failed
+    /// attempt included, and raises a critical security alert.
+    /// </para>
+    /// </remarks>
+    /// <param name="certId">The certificate's ID.</param>
+    /// <param name="request">Optionally the certificate's ID again.</param>
+    /// <param name="mfaToken">The step-up token for <c>hold-cert</c>, sent as the <c>X-MFA-Token</c> header.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpPost("{certId:guid}/hold")]
     [Authorize(Policy = "CaOperator")]
@@ -372,7 +504,7 @@ public class AdminRevocationController(
         if (_currentUser.User == null) return Unauthorized();
         if (await CaOwnedCertificateForbiddenAsync(certId) is { } caForbidden) return caForbidden;
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.HoldCert, certId.ToString()))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         var fence = await EnforceSpaceFenceForCertAsync(certId, null);
         if (fence != null) return fence;
@@ -406,13 +538,46 @@ public class AdminRevocationController(
     }
 
     /// <summary>
-    /// Places a certificate on hold by its serial number. Requires step-up MFA verification.
-    /// Audit findings #32: emits <see cref="AuditActionType.CertificateHeld"/> with
-    /// <c>success=false</c> when the hold service call throws.
-    /// The serial in the URL and the one in the body must name the same number; either may be in
-    /// whole octets or in the minimal form of 0.4.5 and earlier, in either case. The audit record
-    /// names the serial in its stored form, however it was typed.
+    /// Places a certificate, named by its serial number, on hold.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The serial in the path and <c>serialNumber</c> in the body must name the same number (400
+    /// otherwise); either may be written in whole octets or without a leading zero, in either
+    /// case. A serial that matches certificates of more than one issuer is refused with 409, code
+    /// <c>MCA-RES-010</c>: use the certificate's ID. The audit record names the serial in its
+    /// stored form, however it was typed.
+    /// </para>
+    /// <para>
+    /// Needs <c>cert.revoke</c> on the certificate's CA and a step-up token for <c>hold-cert</c>,
+    /// issued for the serial as written in the body, in the <c>X-MFA-Token</c> header (403 with
+    /// <c>requiresStepUp: true</c> without one). A CA certificate, and a service certificate a CA
+    /// uses, also needs <c>ca.manage</c> on that CA, and a system administrator when it belongs to
+    /// an instance CA; 403 otherwise. A certificate outside the caller's spaces answers 404.
+    /// </para>
+    /// <para>
+    /// A hold suspends the certificate: CRLs and OCSP report it revoked with the reason
+    /// <c>certificateHold</c> until it is released or revoked for good. Holding a certificate
+    /// already on hold changes nothing; 409 with code <c>MCA-RES-009</c> when it is revoked
+    /// permanently. Holding a CA certificate holds every other certificate that CA has over the
+    /// same key; their serials are in <c>alsoSerialNumbers</c>.
+    /// </para>
+    /// <para>
+    /// The change takes effect only once the signer's journal has recorded it. When it cannot,
+    /// nothing changes and the answer is 503 with code <c>MCA-SGN-001</c> and
+    /// <c>Retry-After: 30</c>. A signer that keeps no journal does not refuse. Refused with 503
+    /// while the instance is in DR mode.
+    /// </para>
+    /// <para>
+    /// Answers <c>{ message, certificateId, serialNumber, newStatus, crlNumber, alsoSerialNumbers, effectiveAt }</c>;
+    /// <c>crlNumber</c> is null when no CRL was signed for
+    /// the change, for one because the CA's CRL schedule is off. The hold is audited, a failed
+    /// attempt included, and raises a critical security alert.
+    /// </para>
+    /// </remarks>
+    /// <param name="serial">The certificate's serial number, in hexadecimal.</param>
+    /// <param name="request">The serial again.</param>
+    /// <param name="mfaToken">The step-up token for <c>hold-cert</c>, sent as the <c>X-MFA-Token</c> header.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpPost("serial/{serial}/hold")]
     [Authorize(Policy = "CaOperator")]
@@ -427,7 +592,7 @@ public class AdminRevocationController(
 
         if (await CaOwnedSerialForbiddenAsync(request.SerialNumber) is { } caForbidden) return caForbidden;
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.HoldCert, request.SerialNumber))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         // Resolve once, then key off the primary key — see RevokeByCertSerial for why a serial
         // is not a safe identifier to re-resolve at each step.
@@ -466,10 +631,42 @@ public class AdminRevocationController(
     }
 
     /// <summary>
-    /// Removes a certificate from hold by its ID. Requires step-up MFA verification.
-    /// Audit findings #32: emits <see cref="AuditActionType.CertificateUnheld"/> with
-    /// <c>success=false</c> when the unhold service call throws.
+    /// Releases a certificate, named by its ID, from hold.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A <c>certificateId</c> in the body, when given, must be the one in the path (400
+    /// otherwise).
+    /// </para>
+    /// <para>
+    /// Needs <c>cert.revoke</c> on the certificate's CA and a step-up token for <c>unhold-cert</c>,
+    /// issued for the certificate ID, in the <c>X-MFA-Token</c> header (403 with
+    /// <c>requiresStepUp: true</c> without one). A CA certificate, and a service certificate a CA
+    /// uses, also needs <c>ca.manage</c> on that CA, and a system administrator when it belongs to
+    /// an instance CA; 403 otherwise. A certificate outside the caller's spaces answers 404.
+    /// </para>
+    /// <para>
+    /// Releasing makes the certificate good again. 409 with code <c>MCA-RES-009</c> when it is not
+    /// on hold, being not revoked or revoked permanently. Releasing a CA certificate releases every
+    /// other certificate that CA has over the same key; their serials are in
+    /// <c>alsoSerialNumbers</c>.
+    /// </para>
+    /// <para>
+    /// The change takes effect only once the signer's journal has recorded it. When it cannot,
+    /// nothing changes and the answer is 503 with code <c>MCA-SGN-001</c> and
+    /// <c>Retry-After: 30</c>. A signer that keeps no journal does not refuse. Refused with 503
+    /// unless the instance is in full mode.
+    /// </para>
+    /// <para>
+    /// Answers <c>{ message, certificateId, serialNumber, newStatus, crlNumber, alsoSerialNumbers, effectiveAt }</c>;
+    /// <c>crlNumber</c> is null when no CRL was signed for
+    /// the change, for one because the CA's CRL schedule is off. The release is audited, a failed
+    /// attempt included.
+    /// </para>
+    /// </remarks>
+    /// <param name="certId">The certificate's ID.</param>
+    /// <param name="request">Optionally the certificate's ID again.</param>
+    /// <param name="mfaToken">The step-up token for <c>unhold-cert</c>, sent as the <c>X-MFA-Token</c> header.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("{certId:guid}/unhold")]
     [Authorize(Policy = "CaOperator")]
@@ -491,7 +688,7 @@ public class AdminRevocationController(
         if (_currentUser.User == null) return Unauthorized();
         if (await CaOwnedCertificateForbiddenAsync(certId) is { } caForbidden) return caForbidden;
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.UnholdCert, certId.ToString()))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         var fence = await EnforceSpaceFenceForCertAsync(certId, null);
         if (fence != null) return fence;
@@ -524,13 +721,45 @@ public class AdminRevocationController(
     }
 
     /// <summary>
-    /// Removes a certificate from hold by its serial number. Requires step-up MFA verification.
-    /// Audit findings #32: emits <see cref="AuditActionType.CertificateUnheld"/> with
-    /// <c>success=false</c> when the unhold service call throws.
-    /// The serial in the URL and the one in the body must name the same number; either may be in
-    /// whole octets or in the minimal form of 0.4.5 and earlier, in either case. The audit record
-    /// names the serial in its stored form, however it was typed.
+    /// Releases a certificate, named by its serial number, from hold.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The serial in the path and <c>serialNumber</c> in the body must name the same number (400
+    /// otherwise); either may be written in whole octets or without a leading zero, in either
+    /// case. A serial that matches certificates of more than one issuer is refused with 409, code
+    /// <c>MCA-RES-010</c>: use the certificate's ID. The audit record names the serial in its
+    /// stored form, however it was typed.
+    /// </para>
+    /// <para>
+    /// Needs <c>cert.revoke</c> on the certificate's CA and a step-up token for <c>unhold-cert</c>,
+    /// issued for the serial as written in the body, in the <c>X-MFA-Token</c> header (403 with
+    /// <c>requiresStepUp: true</c> without one). A CA certificate, and a service certificate a CA
+    /// uses, also needs <c>ca.manage</c> on that CA, and a system administrator when it belongs to
+    /// an instance CA; 403 otherwise. A certificate outside the caller's spaces answers 404.
+    /// </para>
+    /// <para>
+    /// Releasing makes the certificate good again. 409 with code <c>MCA-RES-009</c> when it is not
+    /// on hold, being not revoked or revoked permanently. Releasing a CA certificate releases every
+    /// other certificate that CA has over the same key; their serials are in
+    /// <c>alsoSerialNumbers</c>.
+    /// </para>
+    /// <para>
+    /// The change takes effect only once the signer's journal has recorded it. When it cannot,
+    /// nothing changes and the answer is 503 with code <c>MCA-SGN-001</c> and
+    /// <c>Retry-After: 30</c>. A signer that keeps no journal does not refuse. Refused with 503
+    /// unless the instance is in full mode.
+    /// </para>
+    /// <para>
+    /// Answers <c>{ message, certificateId, serialNumber, newStatus, crlNumber, alsoSerialNumbers, effectiveAt }</c>;
+    /// <c>crlNumber</c> is null when no CRL was signed for
+    /// the change, for one because the CA's CRL schedule is off. The release is audited, a failed
+    /// attempt included.
+    /// </para>
+    /// </remarks>
+    /// <param name="serial">The certificate's serial number, in hexadecimal.</param>
+    /// <param name="request">The serial again.</param>
+    /// <param name="mfaToken">The step-up token for <c>unhold-cert</c>, sent as the <c>X-MFA-Token</c> header.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("serial/{serial}/unhold")]
     [Authorize(Policy = "CaOperator")]
@@ -545,7 +774,7 @@ public class AdminRevocationController(
 
         if (await CaOwnedSerialForbiddenAsync(request.SerialNumber) is { } caForbidden) return caForbidden;
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(_cache, HttpContext, mfaToken, StepUpOps.UnholdCert, request.SerialNumber))
-            return StatusCode(403, new { error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.", requiresStepUp = true });
+            return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
         // Resolve once, then key off the primary key — see RevokeByCertSerial for the rationale.
         var (unholdCert, unholdResolveError) = await ResolveUniqueCertBySerialAsync(request.SerialNumber);
@@ -721,20 +950,13 @@ public class AdminRevocationController(
     }
 
     /// <summary>
-    /// Enforces space isolation for certificate operations. Resolves the certificate's CA
-    /// space via the signing profile linkage (or, for a certificate adopted from outside, the CA
-    /// that verified it: <see cref="AdoptedCertificateScope"/>) and checks that the caller's
-    /// <see cref="SpaceFence"/> admits it for cert.revoke. An instance-wide caller passes.
-    /// Returns null on allow, NotFound on deny.
-    /// </summary>
-    /// <summary>
-    /// What revoking, holding or releasing the certificate with this serial will reach, for the
+    /// Returns what revoking, holding or releasing the certificate with this serial will reach, for the
     /// console to show before the administrator confirms. For a CA certificate that a CA owns,
     /// <c>certificates</c> lists every certificate that CA has over the same key (each with its
     /// serial, validity, whether it is the CA's current one, and whether it is revoked or on
     /// hold): they are revoked, held and released together, because a compromised key compromises
     /// each of them. For any other certificate the list holds that certificate alone. Reads only.
-    /// A caller whose space fence does not admit the CA gets 404.
+    /// A caller outside the CA's spaces gets 404.
     /// </summary>
     [HttpGet("serial/{serial}/revocation-scope")]
     [Authorize]
@@ -788,6 +1010,13 @@ public class AdminRevocationController(
     private Shared.Interfaces.RevocationActor Actor()
         => new(_currentUser.User?.Id, _currentUser.User?.Username, HttpContext.Connection.RemoteIpAddress?.ToString());
 
+    /// <summary>
+    /// Enforces space isolation for certificate operations. Resolves the certificate's CA
+    /// space via the signing profile linkage (or, for a certificate adopted from outside, the CA
+    /// that verified it: <see cref="AdoptedCertificateScope"/>) and checks that the caller's
+    /// space fence admits it for cert.revoke. An instance-wide caller passes.
+    /// Returns null on allow, NotFound on deny.
+    /// </summary>
     private async Task<IActionResult?> EnforceSpaceFenceForCertAsync(Guid? certId, string? serial)
     {
         var fence = SpaceFence.From(HttpContext, Capabilities.CertRevoke);
@@ -892,7 +1121,7 @@ public class AdminRevocationController(
     }
 
     /// <summary>
-    /// Audit findings #32: helper that emits a <see cref="AuditActionType.CertificateRevoked"/>
+    /// helper that emits a <c>CertificateRevoked</c>
     /// audit record with <c>success=false</c> when the revocation service throws. The emission
     /// is wrapped in its own try/catch so an audit-store failure does not shadow the original
     /// service error the caller is about to rethrow. The target is the certificate id when given,
@@ -931,9 +1160,9 @@ public class AdminRevocationController(
     }
 
     /// <summary>
-    /// Audit findings #32: helper that emits a hold/unhold failure audit record. Picks the
-    /// matching action type (<see cref="AuditActionType.CertificateHeld"/> or
-    /// <see cref="AuditActionType.CertificateUnheld"/>) so SIEM can align failures with the
+    /// helper that emits a hold/unhold failure audit record. Picks the
+    /// matching action type (<c>CertificateHeld</c> or
+    /// <c>CertificateUnheld</c>) so SIEM can align failures with the
     /// success-path emissions on the same endpoints. The target is the certificate id when given,
     /// else the serial in its stored form (<see cref="CertificateUtil.SerialForAudit"/>).
     /// </summary>

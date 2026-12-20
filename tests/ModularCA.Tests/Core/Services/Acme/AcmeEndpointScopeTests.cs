@@ -82,6 +82,8 @@ public class AcmeEndpointScopeTests
         public Task<bool> TryRecordFinalizeAsync(Guid accountId) => Task.FromResult(true);
         public Task<bool> TryRecordFailedValidationAsync(Guid accountId) => Task.FromResult(true);
         public Task<TimeSpan?> FailedValidationRetryAfterAsync(Guid accountId) => Task.FromResult<TimeSpan?>(null);
+        public Task<TimeSpan?> NewOrderRetryAfterAsync(Guid accountId) => Task.FromResult<TimeSpan?>(null);
+        public Task<TimeSpan?> FinalizeRetryAfterAsync(Guid accountId) => Task.FromResult<TimeSpan?>(null);
     }
 
     /// <summary>A rate limiter whose failed-validation budget is spent for the next 30 minutes.</summary>
@@ -91,6 +93,8 @@ public class AcmeEndpointScopeTests
         public Task<bool> TryRecordFinalizeAsync(Guid accountId) => Task.FromResult(true);
         public Task<bool> TryRecordFailedValidationAsync(Guid accountId) => Task.FromResult(false);
         public Task<TimeSpan?> FailedValidationRetryAfterAsync(Guid accountId) => Task.FromResult<TimeSpan?>(TimeSpan.FromMinutes(30));
+        public Task<TimeSpan?> NewOrderRetryAfterAsync(Guid accountId) => Task.FromResult<TimeSpan?>(null);
+        public Task<TimeSpan?> FinalizeRetryAfterAsync(Guid accountId) => Task.FromResult<TimeSpan?>(null);
     }
 
     /// <summary>An order service whose finalize succeeds without issuing, for the finalize audit rows.</summary>

@@ -222,11 +222,27 @@ describe('more than one wide card', () => {
             { id: 'n1', ask: 560, height: 180 }, { id: 'n2', ask: 560, height: 150 }, { id: 'n3', ask: 290, height: 120 },
         ];
         const { plan, placement } = layout(cards, 2288);
-        // The side column (716) ends 400 past the wide cards (316): n1 and n2 go under them (to 678), n3 would overshoot.
-        expect(plan.sections[0].columns[0].lines.map((l) => l[0].id)).toEqual(['w1', 'w2', 'n1', 'n2']);
+        // The side column (716) ends 400 past the wide cards (316): n1 and n2 go under them (to 678). n3, the one card
+        // left, would be alone after the block: it goes last in the shorter column, under the wide cards too.
+        expect(plan.sections).toHaveLength(1);
+        expect(plan.sections[0].columns[0].lines.map((l) => l[0].id)).toEqual(['w1', 'w2', 'n1', 'n2', 'n3']);
         near(plan.cards.find((c) => c.id === 'n1')!.width, cardSteps(2288).twoThirds);
-        // What is left over is squared off within the limit: 38 px over four lines.
-        for (const c of placement.cards.filter((k) => k.zone === 'wide' && k.x === 0)) expect((c.height ?? 0) - (cards.find((k) => k.id === c.id)!.height ?? 0)).toBeLessThanOrEqual(48);
+        // No card is stretched past the limit.
+        for (const c of placement.cards) expect((c.height ?? 0) - (cards.find((k) => k.id === c.id)!.height ?? 0)).toBeLessThanOrEqual(48);
+    });
+
+    it('passes over a card too tall to close the gap, and tries the next one in listed order', () => {
+        const cards: CardSpec[] = [
+            { id: 'side1', ask: 500, height: 380, lead: true }, { id: 'side2', ask: 500, height: 430, lead: true },
+            { id: 'w1', ask: 900, height: 300 }, { id: 'tall', ask: 560, height: 700 }, { id: 'w2', ask: 900, height: 80 }, { id: 'w3', ask: 1100, height: 110 },
+            { id: 'short', ask: 560, height: 200 },
+        ];
+        const { plan } = layout(cards, 2288);
+        // The side column (826) ends 304 past the wide cards (522); 'tall' would end them 412 apart the other way, 'short' 88.
+        expect(plan.sections[0].columns[0].lines.map((l) => l[0].id)).toEqual(['w1', 'w2', 'w3', 'short']);
+        // 'tall' is then the one card left, too tall for the block: it goes under it, as wide as the wide cards.
+        expect(plan.sections.map((s) => s.kind)).toEqual(['block', 'row']);
+        expect(plan.sections[1].columns[0].lines).toEqual([[{ id: 'tall', x: 0, width: cardSteps(2288).twoThirds }]]);
     });
 });
 

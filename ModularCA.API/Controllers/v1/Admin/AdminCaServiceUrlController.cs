@@ -16,7 +16,7 @@ namespace ModularCA.API.Controllers.v1.Admin;
 /// Admin endpoints for managing the per-CA public base URL. CDP, OCSP, and AIA endpoints are
 /// always auto-generated from the base URL at cert-build time; no per-field overrides are stored.
 /// CreateOrUpdate/Delete/GetByCa resolve the owning CA through the
-/// cert → CertificateAuthority map, enforce the caller's <see cref="SpaceFence"/>, and audit-log the
+/// cert → CertificateAuthority map, enforce the caller's space fence, and audit-log the
 /// before/after <c>PublicBaseUrl</c> on every change. Reads need <c>cert.revoke</c> (the
 /// <c>CaOperator</c> policy), changes <c>ca.manage</c> (the <c>CaAdmin</c> policy).
 /// </summary>
@@ -33,7 +33,7 @@ public class AdminCaServiceUrlController(
 {
     /// <summary>
     /// Resolves the CA owning a given CA-certificate id and verifies that
-    /// the caller's <see cref="SpaceFence"/> for <paramref name="capability"/> admits the CA's
+    /// the caller's space fence for <paramref name="capability"/> admits the CA's
     /// scope. Returns the CA entity (for audit-log enrichment) when access is granted, or null on
     /// deny or for a deleted CA.
     /// </summary>
@@ -47,7 +47,7 @@ public class AdminCaServiceUrlController(
 
     /// <summary>
     /// Returns the CA service URL configurations of the CAs inside the caller's
-    /// <see cref="SpaceFence"/>; an instance-wide caller sees all.
+    /// space fence; an instance-wide caller sees all.
     /// </summary>
     [HttpGet]
     [Authorize(Policy = "CaOperator")]
@@ -82,7 +82,7 @@ public class AdminCaServiceUrlController(
     /// <summary>
     /// The service URL configuration of one CA, keyed by the id of the CA's certificate. Answers 404
     /// both when no configuration exists and when the CA lies outside the caller's
-    /// <see cref="SpaceFence"/>, so the reply does not reveal whether the CA exists.
+    /// space fence, so the reply does not reveal whether the CA exists.
     /// </summary>
     [HttpGet("{caCertificateId:guid}")]
     [Authorize(Policy = "CaOperator")]
@@ -100,12 +100,33 @@ public class AdminCaServiceUrlController(
     }
 
     /// <summary>
-    /// Creates or updates the per-CA public base URL used to derive CDP, OCSP, and AIA
-    /// endpoints embedded in every issued certificate. Step-up MFA is required because
-    /// redirecting these URLs is a classic certificate-poisoning vector. A URL that is not an
-    /// absolute http or https URL with a host, or that has a query, fragment or user name, is
-    /// refused with 400 (<see cref="ModularCA.Shared.Errors.ErrorCodes.PublicBaseUrlInvalid"/>).
+    /// Sets a CA's public base URL, from which the CRL, OCSP and CA certificate addresses in the
+    /// certificates it issues are made.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Every certificate the CA issues from then on carries <c>{base}/crl/{label}</c>,
+    /// <c>{base}/ocsp</c> and <c>{base}/ca/{label}</c>. The base must be an absolute http or
+    /// https URL with a host; it may have a path, but no query, fragment or user name (400
+    /// <c>MCA-REQ-008</c>). A trailing slash is dropped, and an empty or null value clears the
+    /// URL. The CA is named by the id of its certificate.
+    /// </para>
+    /// <para>
+    /// Needs <c>ca.manage</c> on the CA and a step-up token for <c>update-ca-service-url</c>,
+    /// issued for the CA certificate's id, in the <c>X-MFA-Token</c> header (403 with
+    /// <c>requiresStepUp: true</c> without one): whoever changes these addresses decides where
+    /// relying parties look for revocation. 404 for an id that is not a CA certificate, and for a
+    /// CA outside the spaces where the caller holds <c>ca.manage</c>. Refused with 503 unless the
+    /// instance is in full mode.
+    /// </para>
+    /// <para>
+    /// The answer is the stored setting, with <c>id</c>, <c>caCertificateId</c>,
+    /// <c>publicBaseUrl</c>, <c>createdAt</c> and <c>updatedAt</c>. Writes a <c>CaUpdated</c> audit
+    /// entry with the URL before and after.
+    /// </para>
+    /// </remarks>
+    /// <param name="caCertificateId">The id of the CA's certificate.</param>
+    /// <param name="request">The new public base URL.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{caCertificateId:guid}")]
     [Authorize(Policy = "CaAdmin")]
@@ -183,9 +204,9 @@ public class AdminCaServiceUrlController(
 public class CaServiceUrlRequest
 {
     /// <summary>
-    /// Per-CA public base URL (e.g. <c>http://path2.ca.example.com</c>). The certificate builder
-    /// appends the standard short-URL paths at issuance time to produce the CDP, OCSP, and AIA
-    /// endpoints embedded in every certificate. Null or empty clears the configuration.
+    /// The CA's public base URL, for example <c>http://pki.example.com</c>. The CRL, OCSP and CA
+    /// certificate paths are added to it in every certificate the CA issues. Null or empty clears
+    /// it.
     /// </summary>
     public string? PublicBaseUrl { get; set; }
 }

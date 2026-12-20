@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { OCSP_NOT_SERVED_REASON, OCSP_NOT_SERVED_SYSTEM_CA, ocspBadgeTitle, ocspRows, ocspStatus } from '@adminui/pages/ocspReadiness';
+import { OCSP_NOT_SERVED_REASON, OCSP_NOT_SERVED_SYSTEM_CA, ocspBadgeTitle, ocspRefusingText, ocspRows, ocspStatus } from '@adminui/pages/ocspReadiness';
 
 describe('the badge a CA\'s OCSP state gets', () => {
     it('says Answering for a usable responder, whatever else the feed sends', () => {
@@ -57,7 +57,7 @@ describe('which CAs the OCSP card lists', () => {
         },
         { id: 'direct', name: 'Direct', ocspResponder: { mode: 'direct', problem: null } },
         { id: 'off', name: 'Off', ocspResponder: { mode: 'off', problem: null } },
-        { id: 'disabled', name: 'Disabled', ocspResponder: null },
+        { id: 'none', name: 'No state', ocspResponder: null },
     ];
 
     it('walks children, and leaves out a CA that serves no OCSP', () => {
@@ -74,5 +74,25 @@ describe('which CAs the OCSP card lists', () => {
     it('is empty for an empty or missing feed', () => {
         expect(ocspRows([])).toEqual([]);
         expect(ocspRows(undefined as any)).toEqual([]);
+    });
+});
+
+describe('a disabled CA on the OCSP card', () => {
+    const hierarchy = [
+        { id: 'off-ca', name: 'Retired', isEnabled: false, ocspResponder: { mode: 'delegated', problem: 'The responder certificate expired.' } },
+        { id: 'off-ca-ocsp-off', name: 'Quiet', isEnabled: false, ocspResponder: { mode: 'off', problem: null } },
+    ];
+
+    it('is listed while its OCSP is on, and left out while it is off', () => {
+        expect(ocspRows(hierarchy).map((r) => [r.id, r.caEnabled])).toEqual([['off-ca', false]]);
+    });
+
+    it('says its responder cannot be reissued while it is disabled, within the notice rule', () => {
+        const text = ocspRefusingText(ocspRows(hierarchy)[0]);
+        expect(text).toContain('cannot be reissued while the CA is disabled');
+        const words = text.split(/\s+/).length;
+        expect(words).toBeGreaterThanOrEqual(20);
+        expect(words).toBeLessThanOrEqual(40);
+        expect(ocspRefusingText({ name: 'Root', caEnabled: true })).toBe('OCSP for Root refuses every request');
     });
 });

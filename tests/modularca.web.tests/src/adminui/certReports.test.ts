@@ -128,14 +128,14 @@ function headerWidth(header: string, sortable: boolean): number {
 /** The column widths a page spreads from its layout module (`...PER_CA_COLUMN_SIZES.ca`), by the name it uses. */
 const SPREAD_SIZES: Record<string, Record<string, { defaultWidth: number }>> = { PER_CA_COLUMN_SIZES, ISSUED_COLUMN_SIZES, REVOKED_COLUMN_SIZES, FINDING_COLUMN_SIZES };
 
-/** Every column of a page declared on one line with a literal header and a default width, written there or spread from its layout module. */
+/** Every column of a page declared on one line with a literal header and a default width (a flexible column's least width), written there or spread from its layout module. */
 function columnsOf(page: string): { header: string; width: number; sortable: boolean }[] {
     const spread = (line: string) => {
         const m = line.match(/\.\.\.(\w+_COLUMN_SIZES)\.(\w+)/);
         return m ? SPREAD_SIZES[m[1]]?.[m[2]]?.defaultWidth : undefined;
     };
     return source(page).split(/\r?\n/)
-        .map((line) => ({ line, header: line.match(/header: '([^']+)'/)?.[1], width: line.match(/defaultWidth: (\d+)/)?.[1] ?? spread(line) }))
+        .map((line) => ({ line, header: line.match(/header: '([^']+)'/)?.[1], width: line.match(/defaultWidth: (\d+)/)?.[1] ?? (/flex: true/.test(line) ? line.match(/minWidth: (\d+)/)?.[1] : undefined) ?? spread(line) }))
         .filter((c) => c.header && c.width)
         .map((c) => ({ header: c.header!, width: Number(c.width), sortable: /sortable: true/.test(c.line) }));
 }

@@ -174,12 +174,39 @@ public class MsaeController(
     }
 
     /// <summary>
-    /// Diagnostic: who does the Kerberos path think the caller is? Answers the Negotiate handshake
-    /// exactly as <c>/cep</c> and <c>/ces</c> do, without a SOAP body, so an operator can test a
-    /// forest binding with <c>curl.exe --negotiate -u :</c> or <c>Invoke-WebRequest
-    /// -UseDefaultCredentials</c> before involving the enrollment engine. Reports the accepted
-    /// principal or the refusal reason; never anything the caller could not learn by enrolling.
+    /// Reports whom the Kerberos ticket the caller sends is accepted as, for testing Windows
+    /// autoenrollment without enrolling.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A diagnostic beside the two Windows autoenrollment services (MS-XCEP at <c>/cep</c>,
+    /// MS-WSTEP at <c>/ces</c>). It takes the HTTP Negotiate handshake as they do, without a SOAP
+    /// message, so an operator can test a space's Kerberos realm binding from a client machine,
+    /// for example with <c>curl.exe --negotiate -u :</c> or with PowerShell's
+    /// <c>Invoke-WebRequest</c> and <c>-UseDefaultCredentials</c>, before a Windows client
+    /// tries to enroll. It reports only what the caller could learn by enrolling, and issues
+    /// nothing.
+    /// </para>
+    /// <para>
+    /// Without an <c>Authorization: Negotiate</c> header: 401 with
+    /// <c>WWW-Authenticate: Negotiate</c>, so the client fetches a ticket and asks again. A ticket
+    /// that is accepted: 200 with <c>principal</c>, <c>isMachine</c>, <c>dnsHostName</c>,
+    /// <c>upn</c>, <c>actingAs</c> (the user the realm binding enrolls as), <c>realm</c> and
+    /// <c>tokenBytes</c>, and the mutual-authentication token in <c>WWW-Authenticate</c>. A ticket
+    /// that is refused: 403 with <c>refusal</c> (the reason), <c>realm</c>,
+    /// <c>servicePrincipal</c> and <c>detail</c>. A Negotiate header that is not base64: 400.
+    /// The 401, 200 and 403 answers carry <c>kerberosEnabledOnCa</c>, since the ticket is checked
+    /// whether or not Kerberos is switched on for the CA's Windows enrollment.
+    /// </para>
+    /// <para>
+    /// 404 when the CA does not exist or does not serve Windows enrollment (disabled, an SSH CA,
+    /// or MSAE switched off or not configured for it). 503 while Windows autoenrollment is
+    /// switched off for the instance (its feature flag), and while the signer is locked or
+    /// unreachable.
+    /// </para>
+    /// </remarks>
+    /// <param name="caLabel">The label of the CA whose enrollment is tested; absent on <c>/api/v1/msae/whoami</c>, which addresses the default CA.</param>
+    /// <returns>The accepted principal, or why the ticket was refused.</returns>
     [HttpGet("whoami")]
     public async Task<IActionResult> WhoAmI(string? caLabel = null)
     {

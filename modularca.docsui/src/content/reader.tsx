@@ -9,6 +9,8 @@ import { ToastProvider } from '../context/ToastContext';
 import ApiCategoryView, { GeneratedNotice } from '../components/ApiCategoryView';
 import { OperationResults, SearchBar } from '../components/ApiOperationList';
 import { categoriesOf, mergeUnits, type ApiReferenceUnit } from '../components/apiReference';
+import { GuideView, type GuidePart } from '../components/consoleGuide';
+import type { DocPageProps } from '../components/pageProps';
 import {
     PAGES, navigationFor, pageAt, readableContent,
     type ContentId, type DocPage, type NavSection,
@@ -131,8 +133,16 @@ function PageRoute({ page, audiences, ensureTicket }: { page: DocPage; audiences
         return <ApiCategoryView title={page.label} reference={reference} />;
     }
 
-    const Page = (state.modules[0] as { default: ComponentType }).default;
-    return <Page />;
+    if (page.kind === 'guide') return <GuideView parts={state.modules as GuidePart[]} />;
+
+    const Page = (state.modules[0] as { default: ComponentType<DocPageProps> }).default;
+    return <Page canOpen={(route) => canOpen(route, audiences)} />;
+}
+
+/** Whether an account with `audiences` may open the docs page at `route`. */
+function canOpen(route: string, audiences: string[]): boolean {
+    const page = pageAt(route.split('#')[0]);
+    return !!page && readableContent(page, audiences).length > 0;
 }
 
 function NavSectionGroup({ section, collapsed, onToggle, onNavigate }: {

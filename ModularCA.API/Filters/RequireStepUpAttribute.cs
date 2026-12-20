@@ -85,7 +85,7 @@ public sealed class RequireStepUpAttribute : ActionFilterAttribute
         {
             context.Result = new ObjectResult(new
             {
-                error = "MFA re-verification required. Call /api/v1/auth/mfa/verify-stepup first.",
+                error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction,
                 requiresStepUp = true,
                 operation = _operation,
             })

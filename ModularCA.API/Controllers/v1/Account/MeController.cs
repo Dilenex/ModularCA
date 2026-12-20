@@ -35,11 +35,25 @@ namespace ModularCA.API.Controllers.v1.Account
         private readonly AccessBadgeService _badges = badges;
 
         /// <summary>
-        /// Returns identity, group memberships, effective capabilities (system-scoped, per CA and
-        /// space-wide), MFA enrollment, and primary space for the caller. The console derives its
-        /// navigation, page gates and CA scope switcher from <c>capabilities</c>; the group
-        /// list is informational.
+        /// Returns who the caller is and what they may do: identity, groups, capabilities, badges and second factors.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The answer carries the account (<c>id</c>, <c>username</c>, <c>email</c>,
+        /// <c>displayName</c>, <c>firstName</c>, <c>lastName</c>, <c>isActive</c>), whether it is
+        /// a system super-administrator (<c>isSuper</c>), its <c>groups</c> and <c>scopes</c>,
+        /// its effective <c>capabilities</c> (at system scope, per CA and per space), the badge
+        /// it is wearing (<c>badge</c>, null when none) and every badge it could put on
+        /// (<c>badges</c>), which second factors it has set up (<c>mfa</c>: <c>configured</c>,
+        /// <c>totp</c>, <c>webauthn</c>, <c>mtls</c>), and its primary space (<c>spaceId</c>,
+        /// null when it belongs only to instance-wide groups).
+        /// </para>
+        /// <para>
+        /// While a badge is worn, <c>groups</c> lists only the memberships the badge keeps. Use
+        /// <c>capabilities</c> to decide what the caller may do: the console builds its navigation
+        /// and CA scope switcher from it, and the group list is for display.
+        /// </para>
+        /// </remarks>
         [HttpGet]
         public async Task<IActionResult> GetMe()
         {
@@ -302,15 +316,18 @@ namespace ModularCA.API.Controllers.v1.Account
         public const int MaxPreferencesPerUser = 500;
 
         /// <summary>
-        /// Upserts a single UI preference for the calling user. The body is an opaque JSON value
-        /// owned by the client feature (stored verbatim). Used to sync table column layouts across
-        /// browsers/devices. Refused with 400 (<see cref="ModularCA.Shared.Errors.ErrorCodes.RequestInvalid"/>)
-        /// for an empty key or one longer than <see cref="MaxPreferenceKeyLength"/> characters, a
-        /// value over <see cref="MaxPreferenceValueBytes"/> bytes, or a new key when the account
-        /// already holds <see cref="MaxPreferencesPerUser"/>; a refused write leaves the stored
-        /// value as it was. Replacing the value of a key already held is never refused for the count.
+        /// Stores one console preference of the caller, such as a table's layout, under a key.
         /// </summary>
-        /// <param name="key">App-defined preference key, e.g. "table:certificates" (max 200 chars).</param>
+        /// <remarks>
+        /// The body is any JSON value; it is stored as sent and returned as it is by
+        /// <c>GET /api/v1/me/preferences</c>, so the consoles keep table layouts, saved views and
+        /// walkthrough records across browsers and devices. An existing value under the key is
+        /// replaced. The answer is 204. 400 <c>MCA-REQ-000</c> for an empty key or one longer than
+        /// 200 characters, a value over 8 KB of JSON text, or a new key when the account already
+        /// holds 500; a refused write leaves the stored value as it was, and replacing the value of
+        /// a key already held is never refused for the count.
+        /// </remarks>
+        /// <param name="key">The preference key the console chose, such as <c>table:certificates</c>; at most 200 characters.</param>
         /// <param name="value">The JSON value to store for this key.</param>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
         [HttpPut("preferences/{key}")]
@@ -364,30 +381,24 @@ namespace ModularCA.API.Controllers.v1.Account
         }
 
         /// <summary>
-        /// Issues the caller a documentation ticket and sets it as a cookie. The caller is
-        /// authenticated the normal way, by Bearer token; the ticket exists because a browser's
-        /// own script loads carry no <c>Authorization</c> header, so the gated documentation files
-        /// need something the browser sends by itself.
+        /// Issues the caller a documentation ticket in a cookie, so the browser can load the documentation pages meant for them.
         /// </summary>
         /// <remarks>
         /// <para>
-        /// The cookie is HttpOnly, Secure, SameSite=Strict, host-only and sent on <c>/docs</c>
-        /// alone. It lives as long as an access token does
-        /// (<see cref="ModularCA.Shared.Utils.SessionLifetime.AccessTokenMinutes"/>), and the
-        /// documentation app asks again before it runs out.
-        /// It carries the account id, the account's documentation audiences
-        /// (<see cref="ModularCA.Auth.Docs.DocsAudiences.Derive"/>) and the expiry, protected with
-        /// the instance's Data Protection key ring.
+        /// The caller signs in the usual way, with an access token; the ticket exists because the
+        /// files a browser loads by itself carry no <c>Authorization</c> header. The cookie,
+        /// <c>__Secure-ModularCA-Docs</c>, is HttpOnly, Secure, SameSite=Strict, host-only and sent
+        /// only on <c>/docs</c>. It lives 7 minutes, as an access token does, and the documentation
+        /// app asks again before it runs out.
         /// </para>
         /// <para>
-        /// <b>The ticket authorizes nothing but GETs of documentation files.</b> Only
-        /// <see cref="ModularCA.API.Middleware.DocsContentGateMiddleware"/> reads it; no API
-        /// endpoint accepts it, this one included.
-        /// </para>
-        /// <para>
-        /// <see cref="ModularCA.Shared.Modes.ModeOperation.Manage"/>: it uses a mutating verb but
-        /// changes nothing on the instance, and reading the documentation must work in every
-        /// mode, DR mode above all.
+        /// The ticket carries the account, its documentation audiences and the expiry, sealed with
+        /// the instance's own keys. The audiences are <c>requester</c> for every account, and
+        /// <c>administrator</c>, <c>operator</c> and <c>auditor</c> by the capabilities the account
+        /// holds anywhere (a system administrator has all four); they decide which pages it sees.
+        /// The answer is <c>audiences</c> and <c>expiresAt</c>; the ticket itself is only in the
+        /// cookie. The ticket authorizes nothing but reading documentation files: no API route
+        /// accepts it, this one included. Works in every instance mode, DR mode included.
         /// </para>
         /// </remarks>
         /// <param name="tickets">Issues the ticket.</param>
@@ -416,11 +427,13 @@ namespace ModularCA.API.Controllers.v1.Account
         }
 
         /// <summary>
-        /// Clears the caller's documentation ticket cookie. Signing out
-        /// (<c>POST /api/v1/auth/logout</c>) clears it as well; this is for a client that wants
-        /// the documentation closed without ending the session.
-        /// <see cref="ModularCA.Shared.Modes.ModeOperation.Manage"/>: it changes nothing on the instance.
+        /// Clears the caller's documentation ticket cookie without ending the session.
         /// </summary>
+        /// <remarks>
+        /// Answers 204 and deletes the <c>__Secure-ModularCA-Docs</c> cookie that
+        /// <c>POST /api/v1/me/docs-session</c> set. Signing out (<c>POST /api/v1/auth/logout</c>)
+        /// clears it as well. Works in every instance mode.
+        /// </remarks>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
         [HttpDelete("docs-session")]
         public IActionResult DeleteDocsSession()

@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { actionButton, actionButtonPrimary } from '@shared/components/actionButtons';
-import { counterText, highlightBox, isLastStop, placeCard, type Box, type Size, type TourPart, type TourStop } from '../../tours/tourModel';
+import { counterText, highlightBox, isLastStop, placeCard, unionBox, type Box, type Size, type TourPart, type TourStop } from '../../tours/tourModel';
+import { findTourTargets } from './tourTarget';
 
 /**
  * What a tour draws: a layer over the whole page, a highlight around the stop's target, and the
@@ -82,6 +83,7 @@ const TourOverlay: React.FC<TourOverlayProps> = ({ label, stop, inPart, canElabo
 
     const [viewport, setViewport] = useState<Size>(() => ({ width: window.innerWidth, height: window.innerHeight }));
     const [targetBox, setTargetBox] = useState<Box | null>(null);
+    const groupName = !inPart && stop && 'group' in stop && stop.group ? stop.target : null;
     const [cardSize, setCardSize] = useState<Size | null>(null);
 
     useLayoutEffect(() => {
@@ -90,8 +92,12 @@ const TourOverlay: React.FC<TourOverlayProps> = ({ label, stop, inPart, canElabo
                 ? prev : { width: window.innerWidth, height: window.innerHeight }));
             if (!target) { setTargetBox(null); return; }
             if (!target.isConnected || target.getClientRects().length === 0) { onTargetLostRef.current(); return; }
-            const r = target.getBoundingClientRect();
-            const box: Box = { top: r.top, left: r.left, width: r.width, height: r.height };
+            // A group stop goes round every element of its name; the one found is among them.
+            const marked = groupName ? findTourTargets(groupName) : [];
+            const box = unionBox((marked.length > 0 ? marked : [target]).map((el) => {
+                const r = el.getBoundingClientRect();
+                return { top: r.top, left: r.left, width: r.width, height: r.height };
+            }))!;
             setTargetBox((prev) => (sameBox(prev, box) ? prev : box));
         };
         measure();
@@ -104,7 +110,7 @@ const TourOverlay: React.FC<TourOverlayProps> = ({ label, stop, inPart, canElabo
             window.removeEventListener('resize', measure);
             document.removeEventListener('scroll', measure, true);
         };
-    }, [target]);
+    }, [target, groupName]);
 
     useLayoutEffect(() => {
         const card = cardRef.current;

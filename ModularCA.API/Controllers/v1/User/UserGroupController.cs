@@ -1,3 +1,4 @@
+using ModularCA.Core;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -38,10 +39,9 @@ public class UserGroupController(
         if (!_currentUser.IsAuthenticated || _currentUser.User == null)
             return Unauthorized();
 
-        // Clamp pagination parameters
-        if (page < 1) page = 1;
-        if (pageSize < 1) pageSize = 1;
-        if (pageSize > 100) pageSize = 100;
+        var window = ListPage.Of(page, pageSize);
+        page = window.Page;
+        pageSize = window.PageSize;
 
         var userId = _currentUser.User.Id;
 
@@ -64,11 +64,9 @@ public class UserGroupController(
         var total = await query.CountAsync();
 
         // Ordered by name, the id breaking ties, so pages neither repeat nor skip a group.
-        var pagedItems = await query
+        var pagedItems = await window.Apply(query
             .OrderBy(g => g.Name)
-            .ThenBy(g => g.Id)
-            .Skip((page - 1) * pageSize)
-            .Take(pageSize)
+            .ThenBy(g => g.Id))
             .ToListAsync();
 
         return Ok(new
@@ -76,7 +74,7 @@ public class UserGroupController(
             total,
             page,
             pageSize,
-            totalPages = (int)Math.Ceiling((double)total / pageSize),
+            totalPages = window.TotalPages(total),
             items = pagedItems
         });
     }

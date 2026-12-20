@@ -2,7 +2,7 @@
 
 ModularCA is a certificate authority written in C# that aims to provide common CA features in a free package. It issues X.509 and SSH certificates, serves ACME, EST, SCEP, CMP and Windows autoenrollment so that machines can enroll and renew by themselves, and runs as one instance per organization, with spaces to delegate administration within it. The web consoles are written in React with TypeScript.
 
-This page describes version 0.4.6. [CHANGELOG.md](CHANGELOG.md) lists what each version changed.
+This page describes the 0.5.0 development line; the latest release is 0.4.5. [CHANGELOG.md](CHANGELOG.md) lists what each version changed.
 
 > **Status:** Active development — not ready for production use. Versions are released and listed in the changelog, but none is a production release yet, and the project is currently maintained by a single person. The speed and feasibility of a release depend on contributions. The goal is to provide a strong foundation to attract further development support.
 
@@ -18,8 +18,9 @@ Each CA has URL endpoints from which to retrieve its certificate and its CRLs, a
 Designed around the functionality the average administrator will appreciate — from quotas to delegated administration in spaces, ModularCA focuses on providing the core feature set.
 
 ## Current Features
-- Root CAs and the intermediate CAs they sign. A CA's certificate can be renewed over the key it has.
-- CA keys: RSA (3072 to 8192 bits), ECDSA (P-256, P-384, P-521), Ed25519, ML-DSA-44/65/87 and the six SHA2 parameter sets of SLH-DSA. From 0.4.6 a new CA is not made with an Ed448 key; a CA that has one keeps issuing. The console marks the three SLH-DSA "s" sets as high compute.
+- Root CAs and the intermediate CAs they sign. A CA's certificate can be renewed over the key it has, and from 0.5.0 a CA can be re-keyed: a new key staged, activated and the earlier one retired, with link certificates for a root.
+- Cross-certification between two roots of the instance (0.5.0).
+- CA keys: RSA (3072 to 8192 bits), ECDSA (P-256, P-384, P-521), Ed25519, ML-DSA-44/65/87 and the six SHA2 parameter sets of SLH-DSA. From 0.5.0 a new CA is not made with an Ed448 key; a CA that has one keeps issuing. The console marks the three SLH-DSA "s" sets as high compute.
 - Certificate requests from the console, from self-service and through the REST API, checked against request, signing and certificate profiles, with approval where a profile requires it.
 - Revocation with CRLs, delta CRLs and OCSP. A serial can be revoked without its certificate.
 - Serial numbers are stored and shown in whole octets of upper-case hex, as `openssl x509 -serial` prints them (`02C06F`). Every input also takes the form without the leading zero.
@@ -30,13 +31,17 @@ Designed around the functionality the average administrator will appreciate — 
 - Quotas per CA. Each is a total, not a number per hour or day: the most certificates the CA may have active at one time, which issuance enforces, and a limit on the requests that wait for a decision at one time, which is stored and shown but not yet enforced. Neither resets with time; room under the certificate limit comes back when a certificate expires or is revoked.
 - An audit log in its own database, with hash chains that can be verified.
 - Encrypted backups and restore, from the console or the command line.
+- A journal of everything the signer signs, which brings back certificates and revocations a restored or rolled-back database lost (from 0.4.5; certificates from 0.5.0).
+- IP access lists per area of the instance, per CA and per protocol.
+- PQC Only mode, for the instance or a space, and a Post-Quantum Readiness page that lists what is still classical (0.5.0).
+- Software update from the console with a package signed by the release key, installed on the host by a helper (0.5.0, Linux tarball installs).
 - A setup wizard, or `--bootstrap` from a file, that creates the databases, the first space, the groups, roles and profiles, the first root CA, an Issuing CA under it, the system signing CA and the keystores. The Issuing CA signs the console's certificate and is the default CA; setup can be told not to make it. Clients install and trust the root only: the server sends its certificate with the Issuing CA's.
 
-Known limits of 0.4.6:
+Known limits:
 - On Windows the platform cannot check a certificate chain signed with Ed25519 or Ed448, so certificate sign-in, mTLS, EST re-enrollment and SCEP renewal refuse certificates of such a CA. The console says so where such a CA is chosen.
-- The timestamp service of a CA that has an Ed448 key, made before 0.4.6, refuses every request.
+- The timestamp service of a CA that has an Ed448 key, made by 0.4.5 or earlier, refuses every request.
 - An end-entity certificate carries only the key usages its key can perform: keyEncipherment and dataEncipherment are left out for every key but RSA.
-- The console's own TLS certificate can be reissued and renewed with an RSA or ECDSA key only.
+- The console's own TLS certificate can be reissued with an RSA, ECDSA or ML-DSA key, and only some browsers open the console over an ML-DSA one. If none can, `packaging/README-DEPLOY.md` ("Upgrading from 0.4.5 to 0.5.0", note 6 of the second part) says how to get an ECDSA certificate back.
 
 ## Secure By Design Principles
 A number of features are aimed at a secure-by-design format:
@@ -68,8 +73,10 @@ that token. On the database step enter host `db`, superuser `postgres` and the p
 `.env`. When it is done, install the root CA certificate the wizard names on the computers that
 will use the instance; the Issuing CA's certificate does not need to be installed.
 `packaging/README-DEPLOY.md`, "Compose: one host, one process", has the details,
-including backups. For a host install without containers, see the same file; its section
-"Upgrading to 0.4.6" has the steps for an instance that already runs.
+including backups. For a Linux host install without containers, see the same file; its section
+"Upgrading from 0.4.5 to 0.5.0" has the steps for an instance that already runs. Every release
+also ships a Windows zip: `packaging/README-WINDOWS.md` says what it holds and how to install,
+upgrade and back it up.
 
 After the first sign-in, the dashboard offers a crash course, and the book icon in the top bar
 opens the documentation, which has a Quick Start for a running instance.
@@ -111,7 +118,7 @@ Every flag below is read by the one binary, `ModularCA.API`. With none, it start
 |------|-------|-------------|
 | `--role` | `signer`, `enrollment`, `validation`, `control`, `ingress`, `node` or `all` | The roles this process runs, comma-separated or repeated. Without it the `Roles` key of `config.yaml` decides, and without that the process runs every role. |
 | `--signer-dir` | directory | With `--role signer` only: the signer reads its configuration, credentials and identity files from this directory instead of `config/`. |
-| `--check-ready` | — | The health command for a container: exits 0 when the local node is ready, or with `--role signer` when the local signer answers. It writes nothing. |
+| `--check-ready` | — | The health command for a container: exits 0 when the local node is ready, or with `--role signer` when the local signer answers, 7 when the node serves but is degraded, and 1 otherwise. It writes nothing. |
 | `--live` | — | With `--check-ready` on a node: asks whether the node is alive rather than ready. |
 | `--config-dir` | directory | With `--check-ready` on a node or with `--upgrade-check`: the configuration directory to read instead of `config/` beside the binary. |
 | `--setup-loopback-only` | — | Restricts the setup wizard to callers on this machine. Without it the wizard accepts private-network addresses. |
@@ -136,7 +143,7 @@ Every flag below is read by the one binary, `ModularCA.API`. With none, it start
 
 | Flag | Value | Description |
 |------|-------|-------------|
-| `--backup` | output path (optional) | Writes an encrypted backup archive to the path, or to the configured backup location when none is given. |
+| `--backup` | output path (optional) | Writes an encrypted backup archive, `modularca-backup-<timestamp>.enc`, to the configured backup location (`backups/` beside the binary by default). A path, when given, names the plain archive: it must end in `.zip` and lie inside the binary's directory, and the encrypted archive is written beside it with `.enc`. |
 | `--backup-manifest` | archive path | Prints one line of JSON that says what a backup archive is, and changes nothing. Takes `--key-file` and `--password-file`. Exits 3 when the archive cannot be read. |
 | `--restore` | archive path | Restores from an encrypted backup archive. It is refused while a node or signer runs on the same database. |
 | `--restore-audit` | — | With `--restore`: replaces this host's audit database with the archive's. Without it the audit database is kept. |
@@ -144,6 +151,11 @@ Every flag below is read by the one binary, `ModularCA.API`. With none, it start
 | `--key-file` | file | With `--restore` or `--backup-manifest`: the archive's key file (`backup.key` or `backup-password.key`) when it is not this host's. |
 | `--password-file` | file | With `--restore` or `--backup-manifest`: a file that holds the backup password, for an archive protected by one. |
 | `--password` | password | With `--restore`: the backup password as an argument, for a person at a terminal. It is refused with `--unattended`; use `--password-file`. |
+| `--accept-keys-set-aside` | — | With `--restore --unattended`: accepts that the restore sets aside the keys this host holds and the archive does not. Without it such a restore is refused. |
+| `--snapshot-without-database` | — | With `--restore`: leaves the databases out of the pre-restore snapshot when there is no room for them. The snapshot then cannot be restored. |
+| `--allow-unencrypted-archive` | — | With `--restore`: restores a plain, unencrypted ZIP, which is otherwise refused. |
+| `--allow-unauthenticated-keystore-pin` | — | With `--restore`: restores the keystore files with the signature check only, when the secondary passphrases are not at hand to check the pin's MAC. |
+| `--queue-restore-marker` | archive path | Queues the restore marker for the signer's journal after a restore that ended with status 6, before the node starts. Takes the same key options as the restore. |
 
 A restore exits 0 when done, 3 when refused with nothing changed, 4 when it failed after something was changed, and 75 when a database could not be reached. `packaging/README-DEPLOY.md`, "Backup and recovery", has the procedures, and its section "Restoring with nobody at the instance (for an orchestrator)" has the statuses and the last line of output in full.
 
@@ -156,6 +168,17 @@ A restore exits 0 when done, 3 when refused with nothing changed, 4 when it fail
 | `--db-ownership` | `check` | Reports who owns the database schemas and prints the repair where one is needed. It changes nothing. |
 | `--backfill-keystore-pins` | — | Reports the keystores whose signing CA pin or pin MAC is missing, and with `--write` stores both. Needs the secondary passphrases. |
 | `--write` | — | With `--backfill-keystore-pins`: saves the pins. Without it the run is a report only. |
+| `--run-maintenance` | — | Runs the once-only maintenance a migration left outstanding (the `Certificates` table rewrite after 0.5.0's key-copy removal), with every process of the instance stopped. Its last line starts `MAINTENANCE:`; exits 0 done or nothing to do, 3 refused or failed, 75 try again. |
+
+**Checking a release**
+
+| Flag | Value | Description |
+|------|-------|-------------|
+| `--verify-release` | `SHA256SUMS`, then one or more archives | Checks that `SHA256SUMS` is signed by the release key built into this binary and that each archive matches it. Exits 0 only when both hold. Reads nothing of the installation. |
+| `--verify-package` | the Linux tarball | Checks the package signature at the end of a release tarball and prints its version, platform and hashes. Exits 0 signed and unchanged, 2 no signature, 3 refused, 1 a usage error. |
+| `--public-key` | PEM file | With either: checks against the key in this file instead of the built-in one. |
+
+`--sign-release`, `--sign-package`, `--version`, `--platform` and `--out` are the release workflow's and are not described here.
 
 **Accounts and settings, from the host**
 
@@ -204,9 +227,12 @@ dotnet run --project ModularCA.API -- --reset --force --confirm-db-name modularc
 # Unattended reset in CI
 dotnet run --project ModularCA.API -- --reset --force --ci-no-confirm
 
-# Back up and restore
-dotnet run --project ModularCA.API -- --backup ./backups/modularca.enc
-dotnet run --project ModularCA.API -- --restore ./backups/modularca.enc
+# Back up: writes backups/modularca-backup-<timestamp>.enc under the build's output
+# directory (ModularCA.API/bin/<configuration>/net10.0/), not under the repository root
+dotnet run --project ModularCA.API -c Release -- --backup
+
+# Restore it, with the instance stopped
+dotnet run --project ModularCA.API -c Release -- --restore ModularCA.API/bin/Release/net10.0/backups/modularca-backup-<timestamp>.enc
 ```
 
 #### Installation Notes
