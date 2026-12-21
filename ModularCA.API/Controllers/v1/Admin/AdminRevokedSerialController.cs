@@ -52,6 +52,7 @@ public class AdminRevokedSerialController(
     /// </remarks>
     [HttpGet("revoked-serials/missing-from-crl")]
     [RequireCaCapability(Capabilities.CertRevoke, CaTarget.Ca, "caId")]
+    [ProducesResponseType(typeof(RevokedSerialMissingAnswer), 200)]
     public async Task<IActionResult> MissingFromCrl(Guid caId)
     {
         var missing = await signer.JournalMissingRevocationsAsync(caId, HttpContext.RequestAborted);
@@ -124,6 +125,7 @@ public class AdminRevokedSerialController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [RequireCaCapability(Capabilities.CertRevoke, CaTarget.Ca, "caId")]
     [RequireStepUp(StepUpOps.RevokeSerial, "caId")]
+    [ProducesResponseType(typeof(RevokedSerialBulkAnswer), 200)]
     public async Task<IActionResult> RecordMany(Guid caId, [FromBody] RecordRevokedSerialsRequest request)
     {
         await currentUser.EnsureLoadedAsync();
@@ -243,6 +245,7 @@ public class AdminRevokedSerialController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [RequireCaCapability(Capabilities.CertRevoke, CaTarget.Ca, "caId")]
     [RequireStepUp(StepUpOps.RevokeAllMissingSerials, "caId")]
+    [ProducesResponseType(typeof(RevokedSerialRevokeAllAnswer), 200)]
     public async Task<IActionResult> RevokeAllMissing(Guid caId, [FromBody] RevokeAllMissingSerialsRequest request)
     {
         await currentUser.EnsureLoadedAsync();
@@ -375,6 +378,7 @@ public class AdminRevokedSerialController(
     /// </summary>
     [HttpGet("revoked-serials")]
     [RequireCaCapability(Capabilities.CertRevoke, CaTarget.Ca, "caId")]
+    [ProducesResponseType(typeof(List<RevokedSerialListItem>), 200)]
     public async Task<IActionResult> List(Guid caId)
     {
         var now = DateTime.UtcNow;
@@ -430,6 +434,7 @@ public class AdminRevokedSerialController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [RequireCaCapability(Capabilities.CertRevoke, CaTarget.Ca, "caId")]
     [RequireStepUp(StepUpOps.RevokeSerial, "caId")]
+    [ProducesResponseType(typeof(RevokedSerialRecordAnswer), 200)]
     public async Task<IActionResult> Record(Guid caId, [FromBody] RecordRevokedSerialRequest request)
     {
         await currentUser.EnsureLoadedAsync();
@@ -488,6 +493,7 @@ public class AdminRevokedSerialController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
     [RequireCaCapability(Capabilities.CertRevoke, CaTarget.Ca, "caId")]
     [RequireStepUp(StepUpOps.AdoptCertificate, "caId")]
+    [ProducesResponseType(typeof(RevokedSerialAdoptionAnswer), 200)]
     public async Task<IActionResult> Adopt(Guid caId, [FromBody] AdoptCertificateRequest request)
     {
         await currentUser.EnsureLoadedAsync();
@@ -560,3 +566,146 @@ public class AdminRevokedSerialController(
         }
     }
 }
+
+/// <summary>The serials the signer found missing from the last full CRL it refused to sign for a CA.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="CaId"/>
+/// <param name="Refused">Whether a refusal stands; when false the list is empty.</param>
+/// <param name="RefusedAtUtc">When the signer refused the CRL; null when no refusal stands.</param>
+/// <param name="JournaledCrlNumber">The number of the newest CRL in the signer's journal; null when no refusal stands.</param>
+/// <param name="Count">How many serials are missing.</param>
+/// <param name="ConsolePath">The console page that lists the serials and offers to revoke them.</param>
+/// <param name="Serials"/>
+public sealed record RevokedSerialMissingAnswer(
+    Guid CaId,
+    bool Refused,
+    DateTime? RefusedAtUtc,
+    long? JournaledCrlNumber,
+    int Count,
+    string ConsolePath,
+    IReadOnlyList<RevokedSerialMissingItem> Serials);
+
+/// <summary>One serial a refused CRL left out.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="SerialNumber"/>
+/// <param name="Reason">The RFC 5280 reason by name; <c>Unspecified</c> for a code that is not a reason.</param>
+/// <param name="ReasonCode">The reason code the journaled CRL gives.</param>
+/// <param name="RevocationDate">The revocation date the journaled CRL gives.</param>
+/// <param name="CertificateHeld">Whether the CA still has the certificate; such a serial is revoked on the certificate's own page.</param>
+public sealed record RevokedSerialMissingItem(string SerialNumber, string Reason, int ReasonCode, DateTime RevocationDate, bool CertificateHeld);
+
+/// <summary>The result of recording several serials as revoked without their certificates.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message"/>
+/// <param name="Recorded"/>
+/// <param name="Refused"/>
+/// <param name="CrlNumber">The CRL regenerated after the last serial; null when none was signed.</param>
+/// <param name="JournalRefusal">The signer journal's refusal that stopped the request; null when there was none.</param>
+/// <param name="JournalRefusalCode"><c>MCA-SGN-001</c> with a journal refusal; null otherwise.</param>
+public sealed record RevokedSerialBulkAnswer(
+    string Message,
+    IReadOnlyList<RevokedSerialRecordedItem> Recorded,
+    IReadOnlyList<RevokedSerialRefusedItem> Refused,
+    long? CrlNumber,
+    string? JournalRefusal,
+    string? JournalRefusalCode);
+
+/// <summary>A serial recorded as revoked without its certificate.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="SerialNumber"/>
+/// <param name="Reason">The RFC 5280 reason recorded.</param>
+/// <param name="ListedUntil">Until when the CRL lists the serial.</param>
+public sealed record RevokedSerialRecordedItem(string SerialNumber, string Reason, DateTime ListedUntil);
+
+/// <summary>A serial that was not recorded, with the reason.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="SerialNumber"/>
+/// <param name="Reason">Why it was refused.</param>
+/// <param name="JournalRefused">Whether it was refused because the signer's journal did not record it, or one before it.</param>
+public sealed record RevokedSerialRefusedItem(string SerialNumber, string? Reason, bool JournalRefused);
+
+/// <summary>The result of revoking every serial missing from a CA's refused CRL that it holds no certificate for.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message"/>
+/// <param name="Recorded">How many serials were recorded.</param>
+/// <param name="Refused">The refused serials, at most 200.</param>
+/// <param name="RefusedCount">How many serials were refused in all.</param>
+/// <param name="CrlNumber">The CRL regenerated after the last set; null when none was signed.</param>
+/// <param name="AuditForm"><c>individual</c> (one audit entry per serial) or <c>batch</c> (one per set of 500).</param>
+/// <param name="JournalRefusal">The signer journal's refusal that stopped the request; null when there was none.</param>
+/// <param name="JournalRefusalCode"><c>MCA-SGN-001</c> with a journal refusal; null otherwise.</param>
+public sealed record RevokedSerialRevokeAllAnswer(
+    string Message,
+    int Recorded,
+    IReadOnlyList<RevokedSerialRefusedItem> Refused,
+    int RefusedCount,
+    long? CrlNumber,
+    string AuditForm,
+    string? JournalRefusal,
+    string? JournalRefusalCode);
+
+/// <summary>A serial recorded as revoked for a CA with no certificate row.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="SerialNumber"/>
+/// <param name="IssuerDN"/>
+/// <param name="Reason">The RFC 5280 reason recorded.</param>
+/// <param name="RevocationDate"/>
+/// <param name="InvalidityDate"/>
+/// <param name="ListedUntil">Until when the CRL lists the serial.</param>
+/// <param name="OnCrl">Whether the CRL still lists it.</param>
+/// <param name="Note"/>
+/// <param name="RecordedBy">Who recorded it.</param>
+public sealed record RevokedSerialListItem(
+    Guid Id,
+    string SerialNumber,
+    string IssuerDN,
+    string Reason,
+    DateTime RevocationDate,
+    DateTime? InvalidityDate,
+    DateTime ListedUntil,
+    bool OnCrl,
+    string Note,
+    string RecordedBy);
+
+/// <summary>The result of recording one serial as revoked without its certificate.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message"/>
+/// <param name="Id"/>
+/// <param name="SerialNumber"/>
+/// <param name="Reason">The RFC 5280 reason recorded.</param>
+/// <param name="RevocationDate"/>
+/// <param name="ListedUntil">Until when the CRL lists the serial.</param>
+/// <param name="CrlNumber">The CRL regenerated to list the serial; null when none was signed.</param>
+public sealed record RevokedSerialRecordAnswer(
+    string Message,
+    Guid Id,
+    string SerialNumber,
+    string Reason,
+    DateTime RevocationDate,
+    DateTime ListedUntil,
+    long? CrlNumber);
+
+/// <summary>The result of adopting a certificate supplied from outside.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message"/>
+/// <param name="CertificateId"/>
+/// <param name="SerialNumber"/>
+/// <param name="SubjectDN"/>
+/// <param name="NotAfter"/>
+/// <param name="IssuerCertificateId">The CA certificate whose key the adopted certificate verified under.</param>
+/// <param name="Revoked">Whether it was revoked in the same step.</param>
+/// <param name="Reason">The revocation reason; null when it is not revoked.</param>
+/// <param name="FromTombstone">Whether a serial recorded as revoked became the certificate's revocation.</param>
+/// <param name="CrlNumber">The CRL signed for the change; null when none was.</param>
+public sealed record RevokedSerialAdoptionAnswer(
+    string Message,
+    Guid CertificateId,
+    string SerialNumber,
+    string SubjectDN,
+    DateTime NotAfter,
+    Guid? IssuerCertificateId,
+    bool Revoked,
+    string? Reason,
+    bool FromTombstone,
+    long? CrlNumber);

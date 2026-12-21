@@ -34,6 +34,7 @@ public class AdminContinuityController(
     /// </summary>
     [HttpGet("notice")]
     [Authorize(Policy = "SystemAuditor")]
+    [ProducesResponseType(typeof(ContinuityNotice), 200)]
     public async Task<IActionResult> GetNotice()
     {
         var events = await InstanceContinuity.UnacknowledgedAsync(db, HttpContext.RequestAborted);
@@ -55,6 +56,7 @@ public class AdminContinuityController(
     /// <summary>The continuity events, acknowledged or not, newest first; at most <paramref name="limit"/> (100 by default, 500 at most).</summary>
     [HttpGet("events")]
     [Authorize(Policy = "SystemAuditor")]
+    [ProducesResponseType(typeof(List<ContinuityEventItem>), 200)]
     public async Task<IActionResult> GetEvents([FromQuery] int limit = 100)
     {
         var rows = await db.InstanceContinuityEvents.AsNoTracking()
@@ -74,6 +76,7 @@ public class AdminContinuityController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [Authorize(Policy = "SystemAdmin")]
     [RequireStepUp(StepUpOps.AcknowledgeContinuityEvent, "id")]
+    [ProducesResponseType(typeof(ContinuityEventItem), 200)]
     public async Task<IActionResult> Acknowledge(Guid id)
     {
         await currentUser.EnsureLoadedAsync();
@@ -113,3 +116,53 @@ public class AdminContinuityController(
         acknowledgedBy = e.AcknowledgedByUsername,
     };
 }
+
+/// <summary>The standing continuity notice: whether it applies, the unacknowledged events, and the incarnation the database holds.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Applies">True while any continuity event is unacknowledged.</param>
+/// <param name="Events">The unacknowledged events, with the text to show for each.</param>
+/// <param name="Incarnation">The incarnation the database holds; null when none is recorded.</param>
+public sealed record ContinuityNotice(
+    bool Applies,
+    IReadOnlyList<ContinuityEventItem> Events,
+    ContinuityIncarnation? Incarnation);
+
+/// <summary>The incarnation the database holds: its source and short tag, never the value.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Source"/>
+/// <param name="Tag">A short tag of the incarnation value; null when none is stored.</param>
+/// <param name="RecordedAt"/>
+/// <param name="RecordedBy"/>
+public sealed record ContinuityIncarnation(
+    string Source,
+    string? Tag,
+    DateTime RecordedAt,
+    string RecordedBy);
+
+/// <summary>A continuity event: a start that found the instance running from an earlier or copied state.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Kind">What the start found.</param>
+/// <param name="DetectedAt"/>
+/// <param name="OldTag">The tag of the incarnation expected; null when none.</param>
+/// <param name="NewTag">The tag of the incarnation found; null when none.</param>
+/// <param name="EdgeOfMemoryUtc"/>
+/// <param name="AuditNewestUtc"/>
+/// <param name="CrlNumberFloor">The CRL number floor applied; null when none.</param>
+/// <param name="CrlCountersRaised">How many CRL counters were raised.</param>
+/// <param name="Message">The text to show for the event.</param>
+/// <param name="AcknowledgedAt">When it was acknowledged; null while it is not.</param>
+/// <param name="AcknowledgedBy">Who acknowledged it; null while it is not.</param>
+public sealed record ContinuityEventItem(
+    Guid Id,
+    string Kind,
+    DateTime DetectedAt,
+    string? OldTag,
+    string? NewTag,
+    DateTime? EdgeOfMemoryUtc,
+    DateTime? AuditNewestUtc,
+    long? CrlNumberFloor,
+    int CrlCountersRaised,
+    string Message,
+    DateTime? AcknowledgedAt,
+    string? AcknowledgedBy);

@@ -334,7 +334,8 @@ What the console can and cannot do:
   helper treats everything in `updates/` as untrusted: it reads the request and the package as the
   service account, refuses links and anything but the expected file name, copies the package into
   a fresh root-owned directory under `/opt` and uses only the copy. It verifies the copy with the
-  installed build's `--verify-package`, run with `systemd-run` in a transient unit under a dynamic
+  installed build's `--verify-package` (the build's own ML-DSA check, which needs no OpenSSL, so a
+  host with an OpenSSL older than 3.5 updates the same way), run with `systemd-run` in a transient unit under a dynamic
   user with no network: never as root, and never as the service account, which could otherwise
   tamper with the check through `/proc`. Without `systemd-run`, or when that unit cannot start, it
   refuses. It refuses a version that is not newer than `/opt/modularca/VERSION`, lists the archive and refuses absolute
@@ -645,6 +646,40 @@ Going back to 0.4.5 means restoring the 0.4.5 backup taken before the upgrade ("
 16. **Software update from the console.** `install.sh` installs the host update helper and turns
    `modularca-update.path` on ("Upgrading from the console"); turn it off if you install only
    from the host. The service stages packages in `updates/`, which the installer makes writable.
+17. **Enrollment tokens made before 0.5.0 without a CA no longer work.** A public enrollment page
+   token made before 0.5.0 without a CA (it names neither a CA nor both a signing and a
+   certificate profile) used to go to the default CA, or to the next enabled CA. From 0.5.0 it is expired: it is refused as an
+   expired token is, and the audit records why. Nothing in the database changes. The Enrollment
+   Credentials page lists such tokens as expired, "Made before 0.5.0 without a CA; no longer
+   valid. Create a new token.", and the Dashboard warns whoever manages enrollment tokens while
+   one would otherwise still work. Revoke them and give their holders new tokens that name a CA.
+18. **Disabling a CA stops the CAs beneath it.** "A disabled CA stops issuing, but continues
+   responding and revoking through the protocols it has enabled." That now cascades to the CAs it
+   issued, in any space: a CA beneath a disabled CA, or beneath one in a disabled space, issues
+   nothing until that CA or space is enabled again, while its CRLs, OCSP, protocol revocation and
+   status requests keep working. Nothing stored changes: the CAs beneath keep their own setting,
+   and the console shows them as "Not issuing" with the reason. A CA's certificate stays
+   downloadable at its public addresses, EST cacerts and AIA in every state. A CA that is not
+   issuing still has its own OCSP responder certificate reissued and renewed while OCSP is on for
+   the instance and for it, so it keeps answering; every other certificate is refused. A CA that
+   is not issuing has no CA certificate renewed or re-certified, whoever would sign it: a
+   disabled intermediate is not renewed by its parent, and its expiry alerts and System Health
+   say so. A staged re-key is not activated while the CA is not issuing. A client certificate
+   issued beneath a CA that is not issuing, a CA in a disabled space included, no longer signs
+   in by mTLS, steps up or counts as a sign-in factor. Disabling a CA or a space also ends every
+   session of each account whose client certificate it stops, as revoking the certificate does;
+   so does revoking or holding a CA certificate above it. Enabling the CA or space again, or
+   releasing the hold, lets the certificate sign in again and restores no session. Outside the
+   system groups, an account whose only second factor is such a certificate cannot sign in with
+   a password alone (403 `MTLS_FACTOR_UNUSABLE`) and is not offered factor setup. To let it in,
+   enable the CA or space again (or release the hold), or revoke the account's certificate, after
+   which the account sets up a new factor at its next sign-in; Reset MFA keeps client certificates
+   and is not enough. This takes effect at the upgrade for certificates beneath a CA that was
+   already disabled, deleted or revoked: such an account is refused at its first sign-in after
+   the upgrade, and the same steps let it in. A sign-in half done with a client certificate also
+   fails at its second factor if the certificate stopped in between. Before disabling a
+   space, check that no administrator relies on a client certificate from its CAs, above all where
+   `Mtls.RequiredPaths` requires one.
 
 The changelog lists the rest.
 
@@ -3081,9 +3116,11 @@ Things to know:
   `docker compose down -v` deletes the CA. `journal` is the signer's issuance journal, mounted on
   `/opt/modularca/signer/journal`: copy it off on its own, and never put it back with the others
   when you put the database back ("The signer's issuance journal").
-- **Which build runs** is `MODULARCA_IMAGE` in `.env`. Unset, it is the release `compose.yaml`
+- **Which build runs** is `MODULARCA_IMAGE` in `.env`. Unset, it is the version `compose.yaml`
   is written for, `ghcr.io/dilenex/modularca:<version>`, whose healthcheck and volumes the file
-  matches; not `latest`. Only a tagged release publishes an image. Set
+  matches; not `latest`. Only a release tagged on GitHub publishes an image, release candidates
+  included (`0.5.0-rc.1` publishes `:0.5.0-rc.1`); a development build has none, so build it as
+  "Check the image first" under the pod below says and set `MODULARCA_IMAGE` to your tag. Set
   `MODULARCA_IMAGE=ghcr.io/dilenex/modularca:<version>` to run another.
 - **Backups land in the `backups` volume**, on the same host as everything else. Copy them off
   it. A restore on another host also needs the backup key or password and the keystore's
@@ -3152,12 +3189,17 @@ manifest that Podman runs directly:
 The same file is a plain Pod on Kubernetes, or the template of a one-replica Deployment: the
 signer is a sidecar and scales with the node, not apart from it.
 
-**Check the image first.** Every container in the file names the release the file is written
-for, `ghcr.io/dilenex/modularca:<version>`, the release of the tree or archive you took it from.
-Only a tagged release publishes an image; a development or release-candidate build has none, and
-its copy of the file names the release it leads to. To run another version, change every
-`image:` line to it, the same for all, before the first `podman kube play`, and again for each
-upgrade.
+**Check the image first.** Every container in the file names the version the file is written
+for, `ghcr.io/dilenex/modularca:<version>`, the VERSION of the tree you took it from. Only a
+release tagged on GitHub publishes an image, release candidates included (`0.5.0-rc.1` publishes
+`:0.5.0-rc.1`). A development build publishes none: build the image from the Linux archive of the
+same build, from the repository root,
+
+    podman build -f deploy/container/Containerfile --build-arg DIST=dist/modularca-<version>-linux-x64.tar.gz -t modularca:<version> .
+
+and put your tag on every `image:` line (for compose, in `MODULARCA_IMAGE`). To run another
+version, change every `image:` line to it, the same for all, before the first `podman kube play`,
+and again for each upgrade.
 
 Before the first start, put into the `modularca-config` volume what a headless bootstrap needs:
 `bootstrap.yaml` and `setup-database.yaml` (each has an `.example` under `config/`). Nothing

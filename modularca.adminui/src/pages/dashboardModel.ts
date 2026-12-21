@@ -305,3 +305,17 @@ export function startHere(facts: { cas: number | null; certificates: number | nu
     if (may.manageUsers) items.push({ key: 'users', label: 'Add administrators', to: '/users' });
     return items;
 }
+
+/**
+ * The amber sign-in warning about enrollment tokens made before 0.5.0 without a CA: they no
+ * longer work and are refused as expired tokens are. Shown to whoever may manage enrollment
+ * tokens while any of them would otherwise still work (`count` from
+ * `GET /api/v1/admin/enrollment-tokens/ended-without-ca`); it goes away once they are revoked,
+ * expire or are used up. Null for no count or none.
+ */
+export function caLessTokensWarning(count: unknown): string | null {
+    if (typeof count !== 'number' || !Number.isFinite(count) || count < 1) return null;
+    const n = Math.floor(count);
+    return `${n} enrollment ${n === 1 ? 'token was' : 'tokens were'} made before 0.5.0 without a CA and no longer ${n === 1 ? 'works' : 'work'}: `
+        + `${n === 1 ? 'it is' : 'they are'} refused as expired. Revoke ${n === 1 ? 'it' : 'them'} and give holders new tokens that name a CA.`;
+}

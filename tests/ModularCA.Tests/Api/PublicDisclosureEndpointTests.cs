@@ -264,6 +264,10 @@ public sealed class PublicDisclosureEndpointTests
         Assert.Empty(Row(flagOff, "Ocsp On").GetProperty("ocspUrls").EnumerateArray());
     }
 
+    /// <summary>
+    /// The system signing CA is the one CA the list leaves out, and nothing of it shows. A disabled
+    /// CA is listed like any other, with its own CRL figures and nothing that says it is disabled.
+    /// </summary>
     [Fact]
     public async Task The_anonymous_ca_list_says_nothing_of_a_ca_it_does_not_list()
     {
@@ -281,12 +285,15 @@ public sealed class PublicDisclosureEndpointTests
 
         var list = await PublicCaListAsync(db);
 
-        var row = Assert.Single(list.EnumerateArray().ToList());
-        Assert.Equal("Listed", row.GetProperty("name").GetString());
+        var rows = list.EnumerateArray().ToList();
+        Assert.Equal(["Hidden Disabled", "Listed"], rows.Select(r => r.GetProperty("name").GetString()!).Order(StringComparer.Ordinal).ToArray());
+        var row = rows.Single(r => r.GetProperty("name").GetString() == "Listed");
         Assert.Equal(5, row.GetProperty("crlNumber").GetInt64());
         Assert.False(row.GetProperty("deltaCrlAvailable").GetBoolean());
+        var off = rows.Single(r => r.GetProperty("name").GetString() == "Hidden Disabled");
+        Assert.Equal(900, off.GetProperty("crlNumber").GetInt64());
         var text = list.GetRawText();
-        foreach (var unseen in new[] { "Hidden", "Signing", "hidden.example.test", "signing.example.test", listed.SpaceId!.Value.ToString(), listed.Id.ToString() })
+        foreach (var unseen in new[] { "Signing", "signing.example.test", "isEnabled", "issuing", listed.SpaceId!.Value.ToString(), listed.Id.ToString(), disabled.Id.ToString() })
             Assert.DoesNotContain(unseen, text, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -400,8 +407,12 @@ public sealed class PublicDisclosureEndpointTests
         }
     }
 
+    /// <summary>
+    /// Providing certificate information counts as answering: a CA that is disabled, in a disabled
+    /// space or beneath a disabled CA is listed like any other, and no row says which CAs issue.
+    /// </summary>
     [Fact]
-    public async Task The_anonymous_ca_list_leaves_out_a_ca_in_a_disabled_space()
+    public async Task The_anonymous_ca_list_holds_cas_out_of_service_and_does_not_say_which()
     {
         using var db = InMemoryDbContextFactory.Create();
         var off = new SpaceEntity { Id = Guid.NewGuid(), Name = "Off", Slug = "off", IsEnabled = false };
@@ -410,11 +421,17 @@ public sealed class PublicDisclosureEndpointTests
         db.SaveChanges();
         SeedCa(db, "In Off Space", "in-off", space: off.Id, acme: null);
         SeedCa(db, "In On Space", "in-on", space: on.Id, acme: null);
-        SeedCa(db, "Instance", "instance", space: null, acme: null);
+        SeedCa(db, "Disabled", "disabled", space: null, acme: null);
+        db.CertificateAuthorities.Single(c => c.Label == "disabled").IsEnabled = false;
+        db.SaveChanges();
 
-        var names = (await PublicCaListAsync(db)).EnumerateArray().Select(r => r.GetProperty("name").GetString()!).Order(StringComparer.Ordinal).ToArray();
+        var rows = (await PublicCaListAsync(db)).EnumerateArray().ToList();
+        var names = rows.Select(r => r.GetProperty("name").GetString()!).Order(StringComparer.Ordinal).ToArray();
 
-        Assert.Equal(["In On Space", "Instance"], names);
+        Assert.Equal(["Disabled", "In Off Space", "In On Space"], names);
+        foreach (var row in rows)
+            foreach (var hidden in new[] { "isEnabled", "issuing", "notIssuing", "spaceEnabled", "spaceName" })
+                Assert.False(row.TryGetProperty(hidden, out _), $"{hidden} is exposed");
     }
 
     // ---- /api/v1/user/acme -----------------------------------------------------------------

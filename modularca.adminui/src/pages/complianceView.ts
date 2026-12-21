@@ -27,6 +27,9 @@ export interface ComplianceFinding {
     severity: FindingSeverity;
     type: string;
     description: string;
+    /** The revoked certificate behind a flag a revocation raised; null for a finding the scan raised. */
+    sourceCertificateId?: string | null;
+    sourceCertificateSerial?: string | null;
     detectedAt: string;
     resolvedAt: string | null;
     acceptedAt: string | null;
@@ -63,7 +66,10 @@ export interface ComplianceSummary {
     caCertificates: CertificateCounts;
 }
 
-/** The finding types the scan raises, with the names the page gives them. */
+/**
+ * The finding types the scan raises, with the names the page gives them, and the one a revocation
+ * raises on the certificates renewed from the revoked one.
+ */
 export const FINDING_TYPES: readonly { type: string; label: string }[] = [
     { type: 'WeakKey', label: 'Weak key' },
     { type: 'DeprecatedAlgorithm', label: 'Deprecated algorithm' },
@@ -73,6 +79,8 @@ export const FINDING_TYPES: readonly { type: string; label: string }[] = [
     { type: 'ExpiringWithoutRenewal', label: 'Expiring, no renewal' },
     { type: 'OutlivesAlgorithmSunset', label: 'Outlives algorithm sunset' },
     { type: 'WildcardCert', label: 'Wildcard name' },
+    { type: 'RenewedFromRevoked', label: 'Renewed from a revoked certificate' },
+    { type: 'SharesCompromisedKey', label: 'Shares a compromised key' },
 ];
 
 /** The page's name for a finding type; a type it does not know is shown as it came. */

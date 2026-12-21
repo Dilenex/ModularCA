@@ -3,7 +3,8 @@ name: Outside validators
 # Has implementations other than BouncyCastle check what the product signs: OpenSSL 3.5 and 3.6,
 # the JDK, Go's crypto/x509, and BouncyCastle for Java for Composite ML-DSA. The fixtures are
 # written by the product's own services, in process (Category=InteropExport), for every algorithm
-# a CA may hold; each validator runs in a public image pinned by tag.
+# a CA may hold; each validator runs in a public image pinned by tag. The OpenSSL validators also
+# open SCEP CertReps with the requester's key (RSA key transport and ECDH key agreement).
 # tests/interop-validators/README.md says what each validator checks and what it skips.
 #
 # Slower than build.yml, because the SLH-DSA "s" sets take seconds per signature, so it runs on

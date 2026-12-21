@@ -616,6 +616,15 @@ Acme:
                     can be reached from the console. Running install.sh from an unpacked archive checks no
                     signature at all.
                 </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    The service and the helper check the signature with the build&rsquo;s own ML-DSA
+                    verifier, which needs no OpenSSL; the helper uses the installed build&rsquo;s, so it
+                    needs 0.5.0 or later installed and <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">systemd-run</code>. To check a download by hand
+                    before that, with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">SHA256SUMS.sig</code> and the release key&rsquo;s public half,
+                    {' '}<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">openssl pkeyutl</code> needs OpenSSL 3.5 or later, as the release key is
+                    ML-DSA-65; an earlier OpenSSL cannot read it. Without one, check the file on another
+                    machine. packaging/README-DEPLOY.md, &ldquo;Checking a download&rdquo;, has the commands.
+                </p>
             </section>
 
             {/* Resetting an instance */}
@@ -1367,8 +1376,8 @@ PUT  /api/v1/admin/config/ldap-auth
                             <td className="py-2">The address the setup wizard listens on, in place of every interface.</td>
                         </tr>
                         <tr>
-                            <td className="py-2 pr-4 data-mono">--verify-release {'{SHA256SUMS}'}</td>
-                            <td className="py-2">Check the ML-DSA-65 signature over a release&rsquo;s SHA256SUMS file with the release key built into this binary.</td>
+                            <td className="py-2 pr-4 data-mono">--verify-release {'{SHA256SUMS}'} [{'{archive}'} ...] [--public-key {'{pem}'}]</td>
+                            <td className="py-2">Check the ML-DSA-65 signature over a release&rsquo;s SHA256SUMS file with the release key built into this binary, and that each named archive matches its line. Needs no OpenSSL, unlike <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">openssl pkeyutl</code>, which needs 3.5 or later for this key.</td>
                         </tr>
                     </tbody>
                 </table>

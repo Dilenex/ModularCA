@@ -3,7 +3,7 @@
  * web tests cover it.
  */
 
-import { PROTOCOL_CANNOT_RUN } from './protocolAdvisories';
+import { PROTOCOL_CANNOT_RUN, heldWords } from './protocolAdvisories';
 
 export type CaDetailTab = 'overview' | 'keys' | 'services' | 'issued';
 
@@ -75,12 +75,12 @@ export function servicesAttentionText(count: number): string | null {
 }
 
 /**
- * A protocol's one state in the CA page's protocol table: Disabled, Enabled, or Cannot run where
- * an enabled protocol is held, in the one badge every page gives that state.
+ * A protocol's one state in the CA page's protocol table: Disabled, Enabled, or, where advisories
+ * hold an enabled protocol, Cannot run or Not issuing, in the one badge every page gives that state.
  */
-export function protocolStateOf(enabled: boolean, cannotRun: boolean): { status: 'enabled' | 'disabled' | typeof PROTOCOL_CANNOT_RUN.badge; label: string } {
+export function protocolStateOf(enabled: boolean, advisories: ReadonlyArray<{ reason: string }>): { status: 'enabled' | 'disabled' | typeof PROTOCOL_CANNOT_RUN.badge; label: string } {
     if (!enabled) return { status: 'disabled', label: 'Disabled' };
-    return cannotRun ? { status: PROTOCOL_CANNOT_RUN.badge, label: 'Cannot run' } : { status: 'enabled', label: 'Enabled' };
+    return advisories.length > 0 ? { status: PROTOCOL_CANNOT_RUN.badge, label: heldWords(advisories) } : { status: 'enabled', label: 'Enabled' };
 }
 
 /**
@@ -94,10 +94,10 @@ export function colonThumbprint(value: string): string {
 
 /**
  * The protocols a CA serves, for the Authorities list's side panel: the enabled ones by name,
- * "(cannot run)" after one the server holds; "None enabled" when it serves none.
+ * "(cannot run)" or "(not issuing)" after one the server holds; "None enabled" when it serves none.
  */
-export function servedProtocolsText(configs: ReadonlyArray<{ protocol?: string; enabled?: boolean }> | null | undefined, cannotRun: (config: any) => boolean): string {
+export function servedProtocolsText(configs: ReadonlyArray<{ protocol?: string; enabled?: boolean }> | null | undefined, advisories: (config: any) => ReadonlyArray<{ reason: string }>): string {
     const served = (configs ?? []).filter((pc) => pc.enabled && pc.protocol);
     if (served.length === 0) return 'None enabled';
-    return served.map((pc) => (cannotRun(pc) ? `${pc.protocol} (cannot run)` : pc.protocol)).join(', ');
+    return served.map((pc) => (advisories(pc).length > 0 ? `${pc.protocol} (${heldWords(advisories(pc)).toLowerCase()})` : pc.protocol)).join(', ');
 }

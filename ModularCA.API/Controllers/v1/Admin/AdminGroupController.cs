@@ -11,6 +11,8 @@ using ModularCA.Shared.Enums;
 using ModularCA.Shared.Interfaces;
 using ModularCA.Bootstrap;
 using ModularCA.Core.Authorization;
+using ModularCA.Core.Services;
+using Microsoft.Extensions.DependencyInjection;
 using ModularCA.API.Startup;
 
 namespace ModularCA.API.Controllers.v1.Admin;
@@ -68,7 +70,7 @@ public class AdminGroupController(
     /// </remarks>
     [HttpGet]
     [Authorize(Policy = "CaDirectoryViewer")]
-    [ProducesResponseType(200)]
+    [ProducesResponseType(typeof(IReadOnlyList<GroupListItem>), 200)]
     [ProducesResponseType(401)]
     public async Task<IActionResult> GetAll()
     {
@@ -140,6 +142,7 @@ public class AdminGroupController(
     /// <param name="id">The group's id.</param>
     [HttpGet("{id:guid}")]
     [Authorize(Policy = "CaDirectoryViewer")]
+    [ProducesResponseType(typeof(GroupDetail), 200)]
     public async Task<IActionResult> GetById(Guid id)
     {
         var group = await _db.CaGroups
@@ -223,6 +226,7 @@ public class AdminGroupController(
     /// <param name="id">The group's id.</param>
     [HttpGet("{id:guid}/access")]
     [Authorize(Policy = "CaDirectoryViewer")]
+    [ProducesResponseType(typeof(ModularCA.Shared.Models.Management.GroupAccessDto), 200)]
     public async Task<IActionResult> GetAccess(Guid id)
     {
         var group = await _db.CaGroups.AsNoTracking().FirstOrDefaultAsync(g => g.Id == id);
@@ -237,6 +241,7 @@ public class AdminGroupController(
     /// </summary>
     [HttpGet("by-ca/{caId:guid}")]
     [Authorize(Policy = "CaDirectoryViewer")]
+    [ProducesResponseType(typeof(IReadOnlyList<GroupByCaItem>), 200)]
     public async Task<IActionResult> GetByCa(Guid caId)
     {
         // Verify space access to the target CA before enumerating
@@ -303,14 +308,17 @@ public class AdminGroupController(
     /// otherwise). A CA that does not exist or lies outside the spaces where the caller holds
     /// <c>group.view</c> is 404; a space that does not exist is 400. <c>displayName</c> defaults
     /// to the name as sent; sent empty or only spaces it is 400, and it is stored trimmed.
-    /// <c>requiredQuorum</c> defaults to 1 and below 1 is 400. Audited as <c>GroupCreated</c>; the
-    /// answer is 201 with the new group.
+    /// <c>requiredQuorum</c> defaults to 1. Below 1 is 400, and so is a quorum above the number of
+    /// accounts that could approve a ceremony of the group's scope today (for a CA's group, a
+    /// renewal of that CA; for a space-wide or instance group, a CA ceremony there), which no
+    /// ceremony could meet. Audited as <c>GroupCreated</c>; the answer is 201 with the new group.
     /// </para>
     /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
     [Authorize(Policy = "SystemAdmin")]
     [RequireStepUp(StepUpOps.CreateGroup)]
+    [ProducesResponseType(typeof(GroupCreated), 201)]
     public async Task<IActionResult> Create([FromBody] CreateGroupRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -369,6 +377,9 @@ public class AdminGroupController(
             isSystemGroup = true;
         }
 
+        if (await QuorumTooHighAsync(request.RequiredQuorum, null, request.CertificateAuthorityId, spaceId) is string tooHigh)
+            return BadRequest(new { error = tooHigh });
+
         var group = new Shared.Entities.CaGroupEntity
         {
             Name = normalizedName,
@@ -410,12 +421,27 @@ public class AdminGroupController(
 
     /// <summary>
     /// Why <paramref name="quorum"/> cannot be a group's approval quorum, or null when it can or is
-    /// left out. A quorum is at least 1, as every quorum the ceremonies read is; a quorum larger
-    /// than the accounts that could approve is accepted, as the instance, space and CA quorums
-    /// are, though the ceremonies it governs then cannot be approved.
+    /// left out. A quorum is at least 1, as every quorum the ceremonies read is; its upper bound is
+    /// <see cref="QuorumTooHighAsync"/>.
     /// </summary>
     private static string? QuorumError(int? quorum)
         => quorum is < 1 ? "requiredQuorum must be at least 1." : null;
+
+    /// <summary>
+    /// Why <paramref name="quorum"/> is too high for a group of <paramref name="caId"/> or
+    /// <paramref name="spaceId"/>, or null when it is not, is 1, is left out or is the
+    /// <paramref name="stored"/> one: above <see cref="QuorumBound.ForGroupAsync"/>, the accounts
+    /// that could approve a ceremony of the group's scope today, no ceremony it governs could be
+    /// approved.
+    /// </summary>
+    private async Task<string?> QuorumTooHighAsync(int? quorum, int? stored, Guid? caId, Guid? spaceId)
+    {
+        if (quorum is not > 1 || quorum == stored)
+            return null;
+        var guard = HttpContext?.RequestServices?.GetService<ICeremonyQuorumGuard>() ?? new CeremonyQuorumGuard(_db);
+        var max = await QuorumBound.ForGroupAsync(_db, guard, caId, spaceId);
+        return QuorumBound.Refusal(quorum, stored, max, "requiredQuorum", "this group's ceremonies", "give more accounts ca.approve on its scope");
+    }
 
     /// <summary>
     /// Why a group-creation request's scope is not explicit, or null when it is: a CA or a space
@@ -444,6 +470,9 @@ public class AdminGroupController(
     /// A field left out of the body keeps its stored value. <c>mtlsSigningCaId</c> sent as null
     /// switches mTLS off for the group's members. A <c>displayName</c> sent empty or only spaces,
     /// and a <c>requiredQuorum</c> below 1, are 400; the display name is stored trimmed. A
+    /// <c>requiredQuorum</c> that differs from the stored one and is above the number of accounts
+    /// that could approve a ceremony of the group's scope today is 400 too; a stored quorum above
+    /// it is kept while the body leaves it out or sends it unchanged. A
     /// built-in group keeps its name: a <c>displayName</c> that differs from the current one is
     /// 400 (<c>MCA-REQ-000</c>) before anything changes; the same name, or none, is accepted with
     /// the other fields.
@@ -461,6 +490,7 @@ public class AdminGroupController(
     [HttpPut("{id:guid}")]
     [Authorize(Policy = "SystemAdmin")]
     [RequireStepUp(StepUpOps.UpdateGroup, "id")]
+    [ProducesResponseType(typeof(GroupMessage), 200)]
     public async Task<IActionResult> Update(Guid id, [FromBody] UpdateGroupRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -477,6 +507,8 @@ public class AdminGroupController(
             return BadRequest(new { error = blank });
         if (QuorumError(request.RequiredQuorum) is string quorumError)
             return BadRequest(new { error = quorumError });
+        if (await QuorumTooHighAsync(request.RequiredQuorum, group.RequiredQuorum, group.CertificateAuthorityId, group.SpaceId) is string tooHigh)
+            return BadRequest(new { error = tooHigh });
         var displayName = request.DisplayName?.Trim();
         if (displayName != null && group.IsAutoGenerated && displayName != group.DisplayName)
             return BadRequest(new
@@ -536,6 +568,7 @@ public class AdminGroupController(
     [HttpDelete("{id:guid}")]
     [Authorize(Policy = "SystemAdmin")]
     [RequireStepUp(StepUpOps.DeleteGroup, "id")]
+    [ProducesResponseType(typeof(GroupMessage), 200)]
     public async Task<IActionResult> Delete(Guid id)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -618,6 +651,8 @@ public class AdminGroupController(
     [HttpPost("{id:guid}/members")]
     [Authorize(Policy = "GroupMembershipAdministrator")]
     [RequireStepUp(StepUpOps.AddGroupMember, "id")]
+    [ProducesResponseType(typeof(GroupMessage), 200)]
+    [ProducesResponseType(typeof(GroupCeremonyOpened), 202)]
     public async Task<IActionResult> AddMember(Guid id, [FromBody] AddGroupMemberRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -656,6 +691,7 @@ public class AdminGroupController(
     [HttpPost("{id:guid}/members/bulk")]
     [Authorize(Policy = "GroupMembershipAdministrator")]
     [RequireStepUp(StepUpOps.AddGroupMember, "id")]
+    [ProducesResponseType(typeof(GroupBulkAddResult), 200)]
     public async Task<IActionResult> AddMembersBulk(Guid id, [FromBody] AddGroupMembersBulkRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -711,6 +747,8 @@ public class AdminGroupController(
     [HttpDelete("{id:guid}/members/{userId:guid}")]
     [Authorize(Policy = "GroupMembershipAdministrator")]
     [RequireStepUp(StepUpOps.RemoveGroupMember, "id")]
+    [ProducesResponseType(typeof(GroupMessage), 200)]
+    [ProducesResponseType(typeof(GroupCeremonyOpened), 202)]
     public async Task<IActionResult> RemoveMember(Guid id, Guid userId)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -750,6 +788,7 @@ public class AdminGroupController(
     [HttpPost("{id:guid}/members/bulk-remove")]
     [Authorize(Policy = "GroupMembershipAdministrator")]
     [RequireStepUp(StepUpOps.RemoveGroupMember, "id")]
+    [ProducesResponseType(typeof(GroupBulkRemoveResult), 200)]
     public async Task<IActionResult> RemoveMembersBulk(Guid id, [FromBody] RemoveGroupMembersBulkRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -907,3 +946,182 @@ public class BulkMemberResult
     /// <summary>Why, when <c>status</c> is <c>refused</c>.</summary>
     public string? Error { get; set; }
 }
+
+/// <summary>A group in the list.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Name"/>
+/// <param name="DisplayName"/>
+/// <param name="SpaceId">The space the group belongs to; null for an instance group.</param>
+/// <param name="IsInstance">True for a group with no space.</param>
+/// <param name="CertificateAuthorityId">The CA the group is scoped to; null for a group that is not a CA's.</param>
+/// <param name="CaName">That CA's name; null for a group that is not a CA's.</param>
+/// <param name="CaLabel">That CA's label; null for a group that is not a CA's or a CA with no label.</param>
+/// <param name="TemplateName">The group's base role.</param>
+/// <param name="IsSystemGroup"/>
+/// <param name="IsSystemTierSuper"/>
+/// <param name="IsControlled">True for a privileged group: adding or removing one of its members opens a controlled-user ceremony.</param>
+/// <param name="IsAutoGenerated">True for a built-in group the instance made.</param>
+/// <param name="RequiredQuorum"/>
+/// <param name="MtlsSigningCaId"/>
+/// <param name="CreatedAt"/>
+/// <param name="MemberCount"/>
+public sealed record GroupListItem(
+    Guid Id,
+    string Name,
+    string DisplayName,
+    Guid? SpaceId,
+    bool IsInstance,
+    Guid? CertificateAuthorityId,
+    string? CaName,
+    string? CaLabel,
+    string? TemplateName,
+    bool IsSystemGroup,
+    bool IsSystemTierSuper,
+    bool IsControlled,
+    bool IsAutoGenerated,
+    int RequiredQuorum,
+    Guid? MtlsSigningCaId,
+    DateTime CreatedAt,
+    int MemberCount);
+
+/// <summary>One group with its members.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Name"/>
+/// <param name="DisplayName"/>
+/// <param name="SpaceId">The space the group belongs to; null for an instance group.</param>
+/// <param name="CertificateAuthorityId">The CA the group is scoped to; null for a group that is not a CA's.</param>
+/// <param name="TemplateName">The group's base role.</param>
+/// <param name="IsSystemGroup"/>
+/// <param name="IsSystemTierSuper"/>
+/// <param name="IsAutoGenerated">True for a built-in group the instance made.</param>
+/// <param name="IsControlled">True for a privileged group, whose membership changes open a controlled-user ceremony for anyone but a system super-administrator.</param>
+/// <param name="RequiredQuorum"/>
+/// <param name="MtlsSigningCaId"/>
+/// <param name="CreatedAt"/>
+/// <param name="CanEdit">Whether the caller may rename, change or delete the group.</param>
+/// <param name="MembershipRefusal">Why the caller may not add or remove its members; null when they may.</param>
+/// <param name="Members">The group's members.</param>
+public sealed record GroupDetail(
+    Guid Id,
+    string Name,
+    string DisplayName,
+    Guid? SpaceId,
+    Guid? CertificateAuthorityId,
+    string? TemplateName,
+    bool IsSystemGroup,
+    bool IsSystemTierSuper,
+    bool IsAutoGenerated,
+    bool IsControlled,
+    int RequiredQuorum,
+    Guid? MtlsSigningCaId,
+    DateTime CreatedAt,
+    bool CanEdit,
+    string? MembershipRefusal,
+    IReadOnlyList<GroupMemberItem> Members);
+
+/// <summary>A member of a group, as the user list shows them.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="UserId"/>
+/// <param name="Username"/>
+/// <param name="DisplayName"/>
+/// <param name="FirstName"/>
+/// <param name="LastName"/>
+/// <param name="Email"/>
+/// <param name="IsActive"/>
+/// <param name="IsLocked"/>
+/// <param name="LockoutEndUtc">The end of a temporary lockout; given only for a member the caller may administer, null for the others.</param>
+/// <param name="LastLoginAt"/>
+/// <param name="AddedAt"/>
+/// <param name="AddedByUserId">Who added the member; null when unknown.</param>
+public sealed record GroupMemberItem(
+    Guid UserId,
+    string Username,
+    string? DisplayName,
+    string FirstName,
+    string LastName,
+    string Email,
+    bool IsActive,
+    bool IsLocked,
+    DateTime? LockoutEndUtc,
+    DateTime? LastLoginAt,
+    DateTime AddedAt,
+    Guid? AddedByUserId);
+
+/// <summary>A group of one CA.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Name"/>
+/// <param name="DisplayName"/>
+/// <param name="TemplateName">The group's base role.</param>
+/// <param name="IsAutoGenerated">True for a built-in group the instance made.</param>
+/// <param name="RequiredQuorum"/>
+/// <param name="CreatedAt"/>
+/// <param name="MemberCount"/>
+public sealed record GroupByCaItem(
+    Guid Id,
+    string Name,
+    string DisplayName,
+    string? TemplateName,
+    bool IsAutoGenerated,
+    int RequiredQuorum,
+    DateTime CreatedAt,
+    int MemberCount);
+
+/// <summary>A group just created.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Name"/>
+/// <param name="DisplayName"/>
+/// <param name="TemplateName">The group's base role; null for none.</param>
+/// <param name="CertificateAuthorityId">The CA the group is scoped to; null for a space-wide or instance group.</param>
+/// <param name="IsSystemGroup"/>
+/// <param name="RequiredQuorum"/>
+/// <param name="CreatedAt"/>
+public sealed record GroupCreated(
+    Guid Id,
+    string Name,
+    string DisplayName,
+    string? TemplateName,
+    Guid? CertificateAuthorityId,
+    bool IsSystemGroup,
+    int RequiredQuorum,
+    DateTime CreatedAt);
+
+/// <summary>A confirmation message.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record GroupMessage(string Message);
+
+/// <summary>The change was not applied: a controlled-user ceremony was opened for it.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="CeremonyId">The ceremony to approve.</param>
+/// <param name="RequiresCeremony">Always true.</param>
+/// <param name="Message"/>
+public sealed record GroupCeremonyOpened(Guid? CeremonyId, bool RequiresCeremony, string Message);
+
+/// <summary>The outcome of adding several users to a group.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Added">Users added at once.</param>
+/// <param name="Ceremonies">Controlled-user ceremonies opened.</param>
+/// <param name="Skipped">Users already members, not found, denied or refused.</param>
+/// <param name="Results">One line per user.</param>
+public sealed record GroupBulkAddResult(
+    int Added,
+    int Ceremonies,
+    int Skipped,
+    IReadOnlyList<BulkMemberResult> Results);
+
+/// <summary>The outcome of removing several users from a group.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Removed">Users removed at once.</param>
+/// <param name="Ceremonies">Controlled-user ceremonies opened.</param>
+/// <param name="Refused">Users refused, the last controlled user of the scope included.</param>
+/// <param name="Skipped">Users not found or denied.</param>
+/// <param name="Results">One line per user.</param>
+public sealed record GroupBulkRemoveResult(
+    int Removed,
+    int Ceremonies,
+    int Refused,
+    int Skipped,
+    IReadOnlyList<BulkMemberResult> Results);

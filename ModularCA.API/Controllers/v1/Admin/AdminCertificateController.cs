@@ -74,9 +74,14 @@ public class AdminCertificateController(
     /// dismissed-warning fields; <c>expiryWarningAt</c> and <c>expiryAlertAt</c>, when its expiry
     /// warning and alert start; and <c>caServiceUse</c> when a CA names it as its OCSP responder,
     /// timestamp signer or CMP signer (null otherwise), so the console can warn before such a
-    /// certificate is revoked.
+    /// certificate is revoked; and <c>renewalFlag</c> when a revocation flagged it for review, of a
+    /// certificate it was renewed from or of one over its key revoked as compromised (type,
+    /// severity, a description that names no certificate, and when; the revoked certificate, its
+    /// reason and date only when the caller may view it; null otherwise).
     /// </para>
     /// <para>
+    /// <c>search</c>, <c>subject</c>, <c>issuer</c> and <c>san</c> take up to 1024 characters, as
+    /// long as a subject DN may be; every other text parameter up to 255. Longer text is 400.
     /// The <c>tenantId</c> query parameter is refused with 400; use <c>spaceId</c>.
     /// </para>
     /// </remarks>
@@ -107,20 +112,20 @@ public class AdminCertificateController(
     /// <param name="restored"><c>yes</c> or <c>no</c>: certificates the instance did, or did not, write back from the signer's journal after the database had lost them. Such a certificate carries <c>journalRestoredAt</c> and <c>journalRestoredSeq</c>.</param>
     /// <returns>A page of matching certificates.</returns>
     [HttpGet]
-    [ProducesResponseType(200)]
+    [ProducesResponseType(typeof(ModularCA.API.Controllers.v1.User.UserCertificatePage), 200)]
     [ProducesResponseType(401)]
     [RefuseQueryKey("tenantId", "spaceId")]
     public async Task<IActionResult> ListCertificates(
-        [FromQuery] string? search,
-        [FromQuery] string? subject,
+        [FromQuery, SearchLength(CertificateEntity.SubjectDnMaxLength)] string? search,
+        [FromQuery, SearchLength(CertificateEntity.SubjectDnMaxLength)] string? subject,
         [FromQuery] string? serial,
-        [FromQuery] string? issuer,
+        [FromQuery, SearchLength(CertificateEntity.SubjectDnMaxLength)] string? issuer,
         [FromQuery] Guid? caId,
         [FromQuery] Guid? spaceId,
         [FromQuery] string? sort,
         [FromQuery] string? status,
         [FromQuery] string? keyAlgorithm,
-        [FromQuery] string? san,
+        [FromQuery, SearchLength(CertificateEntity.SubjectDnMaxLength)] string? san,
         [FromQuery] DateTime? notAfterFrom,
         [FromQuery] DateTime? notAfterTo,
         [FromQuery] DateTime? issuedFrom,
@@ -274,6 +279,8 @@ public class AdminCertificateController(
                 _dbContext.Certificates.AsNoTracking().Where(c => pageIds.Contains(c.CertificateId)), userId);
         var pageProfileNames = await CertProfileNamesAsync(entities);
         var pageServiceUses = await CaServiceCertificates.UsesOfAsync(_dbContext, pageIds, HttpContext?.RequestAborted ?? default);
+        var pageRenewalFlags = await RenewalFlags.OpenFlagsAsync(_dbContext, pageIds, DateTime.UtcNow,
+            source => _certificateAccessEvaluator.CanViewCertificate(userId, source), HttpContext?.RequestAborted ?? default);
 
         foreach (var c in entities)
         {
@@ -321,6 +328,7 @@ public class AdminCertificateController(
                 JournalRestoredAt = c.JournalRestoredAt,
                 JournalRestoredSeq = c.JournalRestoredSeq,
                 CaServiceUse = pageServiceUses.GetValueOrDefault(c.CertificateId),
+                RenewalFlag = pageRenewalFlags.GetValueOrDefault(c.CertificateId),
             });
         }
 
@@ -410,23 +418,25 @@ public class AdminCertificateController(
     }
 
     /// <summary>
-    /// Builds the access-controlled certificate query: excludes CA certificates and, for callers
-    /// without system-level cert.view, restricts to certificates issued by an accessible CA,
-    /// requested by the caller, or granted via an explicit ACL. Shared by the list and
-    /// expiry-histogram endpoints so the visibility rules stay single-sourced.
+    /// Builds the access-controlled certificate query: excludes CA certificates unless
+    /// <paramref name="includeCaCertificates"/> and, for callers without system-level cert.view,
+    /// restricts to certificates issued by an accessible CA, requested by the caller, or granted
+    /// via an explicit ACL. Shared by the list, expiry-histogram and tag-search endpoints so the
+    /// visibility rules stay single-sourced.
     /// </summary>
     /// <param name="userId">The id of the current user whose visibility should be applied.</param>
+    /// <param name="includeCaCertificates">True to keep CA certificates, which the tag search finds too.</param>
     /// <returns>An <see cref="IQueryable{T}"/> of certificates the user may view.</returns>
-    private async Task<IQueryable<CertificateEntity>> BuildAccessibleCertificatesQueryAsync(Guid userId)
+    private async Task<IQueryable<CertificateEntity>> BuildAccessibleCertificatesQueryAsync(Guid userId, bool includeCaCertificates = false)
     {
         // System-level cert.view — full visibility, no per-CA restriction. Uses the authorization
         // service which checks all four grant sources (direct group grants, group role
         // assignments, direct user grants, user role assignments).
         var hasSystemAccess = await _groupAuth.HasSystemCapabilityAsync(userId, Capabilities.CertView);
 
-        var query = _dbContext.Certificates
-            .AsNoTracking()
-            .Where(c => !c.IsCA);
+        var query = _dbContext.Certificates.AsNoTracking();
+        if (!includeCaCertificates)
+            query = query.Where(c => !c.IsCA);
 
         if (hasSystemAccess)
             return query;
@@ -558,7 +568,7 @@ public class AdminCertificateController(
     /// <returns>Sparse buckets with per-status counts plus grand totals.</returns>
     [HttpGet("expiry-histogram")]
     [RefuseQueryKey("tenantId", "spaceId")]
-    [ProducesResponseType(200)]
+    [ProducesResponseType(typeof(AdminCertificateExpiryHistogram), 200)]
     [ProducesResponseType(400)]
     [ProducesResponseType(401)]
     public async Task<IActionResult> ExpiryHistogram(
@@ -871,7 +881,11 @@ public class AdminCertificateController(
     /// <c>EST</c>, <c>SCEP</c>, <c>CMP</c>, <c>MSAE</c> or <c>Manual</c>; null when nothing on
     /// record says) and <c>caServiceUse</c>: when a CA names the certificate as its OCSP
     /// responder, timestamp signer or CMP signer, the CA, the role, and whether the CA's current
-    /// key names it; null otherwise.
+    /// key names it; null otherwise. <c>renewalFlag</c> is the open review flag a revocation raised,
+    /// of a certificate this one was renewed from or of one over its key revoked as compromised,
+    /// or null: its type, severity, a description that names no certificate, when it was raised
+    /// and, only when the caller may view it, the revoked certificate it came from (id, serial,
+    /// reason, date) and whether this certificate has the same key.
     /// </para>
     /// <para>
     /// 404 for an unknown serial and for a certificate the caller may not view.
@@ -910,6 +924,7 @@ public class AdminCertificateController(
         var raw = await _dbContext.Certificates.AsNoTracking()
             .Where(c => c.CertificateId == certId).Select(c => c.RawCertificate).FirstOrDefaultAsync();
         (cert.KeyAlgorithm, cert.KeySize, cert.SignatureAlgorithm) = ParseKeyInfo(raw);
+        cert.RenewalFlag = await RenewalFlagForViewerAsync(certId, _currentUser.User.Id);
 
         return Ok(cert);
     }
@@ -926,6 +941,7 @@ public class AdminCertificateController(
     /// <param name="serial">The serial number of the certificate to download.</param>
     /// <returns>The certificate file.</returns>
     [HttpGet("{serial}/file")]
+    [ProducesResponseType(typeof(FileResult), 200, "application/x-pem-file", "application/pkix-cert")]
     public async Task<IActionResult> GetCertificate(string serial)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -964,6 +980,7 @@ public class AdminCertificateController(
     /// <param name="serial">The serial number of the certificate.</param>
     /// <returns>A PEM bundle.</returns>
     [HttpGet("{serial}/chain")]
+    [ProducesResponseType(typeof(FileResult), 200, "application/x-pem-file")]
     public async Task<IActionResult> GetCertificateChain(string serial)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -1020,6 +1037,7 @@ public class AdminCertificateController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
     [HttpPost("{serial}/export")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(FileResult), 200, "application/x-pem-file", "application/pkix-cert", "application/pkcs7-mime")]
     public async Task<IActionResult> ExportCertificate(string serial, [FromBody] CertExportRequest request, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -1106,6 +1124,7 @@ public class AdminCertificateController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("{serial}/renew")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(ModularCA.API.Controllers.v1.User.UserCertificateRenewAnswer), 200)]
     public async Task<IActionResult> RenewCertificate(string serial)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -1216,6 +1235,7 @@ public class AdminCertificateController(
     [HttpPost("{serial}/retire")]
     [Authorize(Policy = "CaOperator")]
     [RequireStepUp(StepUpOps.RetireCert, "serial")]
+    [ProducesResponseType(typeof(AdminCertificateExpiryHandling), 200)]
     public Task<IActionResult> RetireCertificate(string serial,
         [FromBody(EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow)] RetireCertificateRequest? request)
     {
@@ -1239,6 +1259,7 @@ public class AdminCertificateController(
     [HttpDelete("{serial}/retire")]
     [Authorize(Policy = "CaOperator")]
     [RequireStepUp(StepUpOps.UndoRetireCert, "serial")]
+    [ProducesResponseType(typeof(AdminCertificateExpiryHandling), 200)]
     public Task<IActionResult> UndoRetireCertificate(string serial)
         => ChangeExpiryHandlingAsync(serial, AuditActionType.CertificateRetirementUndone, (cert, _) =>
         {
@@ -1255,6 +1276,7 @@ public class AdminCertificateController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
     [HttpPost("{serial}/expiry-warning/dismiss")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(AdminCertificateExpiryHandling), 200)]
     public Task<IActionResult> DismissExpiryWarning(string serial)
         => ChangeExpiryHandlingAsync(serial, AuditActionType.CertificateExpiryWarningDismissed, (cert, by) =>
         {
@@ -1268,6 +1290,7 @@ public class AdminCertificateController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{serial}/expiry-warning/dismiss")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(AdminCertificateExpiryHandling), 200)]
     public Task<IActionResult> RestoreExpiryWarning(string serial)
         => ChangeExpiryHandlingAsync(serial, AuditActionType.CertificateExpiryWarningRestored, (cert, _) =>
         {
@@ -1275,6 +1298,82 @@ public class AdminCertificateController(
             (cert.ExpiryWarningDismissedAt, cert.ExpiryWarningDismissedBy) = (null, null);
             return true;
         });
+
+    /// <summary>
+    /// Clears a certificate's review flag: the flag a revocation raised, of a certificate it was
+    /// renewed from or of one over the same key revoked as compromised
+    /// (<c>RenewedFromRevoked</c>, <c>SharesCompromisedKey</c>). Every open flag of the certificate
+    /// is accepted, with no end date, under the
+    /// reason given, and the change is audited as <c>ComplianceFindingAccepted</c> under the
+    /// certificate's CA. Clearing revokes nothing and changes no CRL or OCSP answer. A renewal of
+    /// a certificate whose flag was cleared does not carry the flag.
+    /// </summary>
+    /// <remarks>
+    /// 400 when the reason is missing or longer than 500 characters; 404 for an unknown serial, a
+    /// certificate the caller may not view, or one with no open flag. Answers the serial number and
+    /// the number of flags cleared.
+    /// </remarks>
+    /// <param name="serial">The certificate's serial number.</param>
+    /// <param name="request">Why the flag is cleared.</param>
+    [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
+    [HttpPost("{serial}/renewal-flag/clear")]
+    [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(ClearRenewalFlagResponse), 200)]
+    public async Task<IActionResult> ClearRenewalFlag(string serial, [FromBody] ClearRenewalFlagRequest request)
+    {
+        await _currentUser.EnsureLoadedAsync();
+        if (!_currentUser.IsAuthenticated || _currentUser.User == null)
+            return Unauthorized();
+        var reason = request?.Reason?.Trim();
+        if (string.IsNullOrEmpty(reason))
+            return BadRequest(new { error = "Say why the flag is cleared." });
+        if (reason.Length > 500)
+            return BadRequest(new { error = "The reason is longer than 500 characters." });
+
+        var cert = await _dbContext.Certificates.AsNoTracking().ResolveBySerialOrNullAsync(serial);
+        if (cert == null || !_certificateAccessEvaluator.CanViewCertificate(_currentUser.User.Id, cert.CertificateId))
+            return NotFound(new { error = "Certificate not found." });
+
+        var now = DateTime.UtcNow;
+        var open = await _dbContext.CertComplianceFindings
+            .Where(f => f.CertificateId == cert.CertificateId && (f.Type == RenewalFlags.FindingType || f.Type == RenewalFlags.SameKeyType))
+            .Where(CertComplianceFindingEntity.IsOpenAt(now))
+            .ToListAsync();
+        if (open.Count == 0)
+            return NotFound(new { error = "The certificate has no open review flag." });
+        foreach (var finding in open)
+        {
+            finding.AcceptedAt = now;
+            finding.AcceptedByUserId = _currentUser.User.Id;
+            finding.AcceptedByUsername = _currentUser.User.Username;
+            finding.AcceptReason = reason;
+            finding.AcceptedUntil = null;
+        }
+        await _dbContext.SaveChangesAsync();
+
+        var caId = (await IssuingCaMapAsync()).CaOf(cert.IssuerCertificateId, cert.SigningProfileId);
+        var spaceId = caId == null ? null : await _dbContext.CertificateAuthorities.AsNoTracking()
+            .Where(c => c.Id == caId).Select(c => c.SpaceId).FirstOrDefaultAsync();
+        foreach (var finding in open)
+        {
+            await _audit.LogAsync(AuditActionType.ComplianceFindingAccepted, _currentUser.User.Id, _currentUser.User.Username,
+                "ComplianceFinding", finding.Id.ToString(),
+                new { FindingId = finding.Id, cert.SerialNumber, finding.Type, finding.Severity, Reason = reason, AcceptedUntil = (DateTime?)null, Via = "renewal-flag/clear" },
+                HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: caId, spaceId: spaceId);
+        }
+        return Ok(new ClearRenewalFlagResponse(cert.SerialNumber, open.Count));
+    }
+
+    /// <summary>
+    /// The open review flag of <paramref name="certificateId"/> (<see cref="RenewalFlags.OpenFlagsAsync"/>),
+    /// naming the revoked certificate it came from only when <paramref name="userId"/> may view it.
+    /// </summary>
+    private async Task<RenewalFlagInfo?> RenewalFlagForViewerAsync(Guid certificateId, Guid userId)
+    {
+        var flags = await RenewalFlags.OpenFlagsAsync(_dbContext, [certificateId], DateTime.UtcNow,
+            source => _certificateAccessEvaluator.CanViewCertificate(userId, source), HttpContext?.RequestAborted ?? default);
+        return flags.GetValueOrDefault(certificateId);
+    }
 
     /// <summary>
     /// Applies <paramref name="change"/> to a visible, unrevoked end-entity certificate and audits
@@ -1321,6 +1420,7 @@ public class AdminCertificateController(
     /// <param name="serial">The serial number of the certificate.</param>
     /// <returns>A list of tags for the certificate.</returns>
     [HttpGet("{serial}/tags")]
+    [ProducesResponseType(typeof(List<AdminCertificateTag>), 200)]
     public async Task<IActionResult> GetCertificateTags(string serial)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -1364,6 +1464,7 @@ public class AdminCertificateController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
     [HttpPost("{serial}/tags")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(AdminCertificateTag), 201)]
     public async Task<IActionResult> AddCertificateTag(string serial, [FromBody] CertificateTagRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -1421,6 +1522,7 @@ public class AdminCertificateController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{serial}/tags/{tagId}")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(204)]
     public async Task<IActionResult> RemoveCertificateTag(string serial, Guid tagId)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -1449,7 +1551,10 @@ public class AdminCertificateController(
 
     /// <summary>
     /// Searches for certificates matching a specific tag key and/or value.
-    /// Both parameters are optional but at least one must be provided.
+    /// Both parameters are optional but at least one must be provided. <c>key</c> takes up to 255
+    /// characters and <c>value</c> up to 500, as long as a tag's; longer text is 400. Only the
+    /// certificates the caller may view are found, and <c>total</c> and <c>totalPages</c> count
+    /// only those.
     /// </summary>
     /// <param name="key">The tag key to filter on (exact match).</param>
     /// <param name="value">The tag value to filter on (partial match).</param>
@@ -1457,9 +1562,10 @@ public class AdminCertificateController(
     /// <param name="pageSize">Number of items per page. Defaults to 25, clamped to 1-100.</param>
     /// <returns>A paginated list of certificates matching the tag criteria.</returns>
     [HttpGet("tags/search")]
+    [ProducesResponseType(typeof(AdminCertificateTagSearchPage), 200)]
     public async Task<IActionResult> SearchCertificatesByTag(
         [FromQuery] string? key,
-        [FromQuery] string? value,
+        [FromQuery, SearchLength(CertificateTagEntity.ValueMaxLength)] string? value,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 25)
     {
@@ -1481,7 +1587,11 @@ public class AdminCertificateController(
         if (!string.IsNullOrWhiteSpace(value))
             tagQuery = tagQuery.Where(t => t.Value.Contains(value));
 
-        var certIdsQuery = tagQuery.Select(t => t.CertificateId).Distinct();
+        var userId = _currentUser.User.Id;
+        var visible = await BuildAccessibleCertificatesQueryAsync(userId, includeCaCertificates: true);
+        var certIdsQuery = visible
+            .Where(c => tagQuery.Any(t => t.CertificateId == c.CertificateId))
+            .Select(c => c.CertificateId);
 
         var total = await certIdsQuery.CountAsync();
 
@@ -1493,7 +1603,6 @@ public class AdminCertificateController(
             .Where(c => certIds.Contains(c.CertificateId))
             .ToListAsync();
 
-        var userId = _currentUser.User.Id;
         var results = new List<object>();
 
         foreach (var c in certs)
@@ -1556,6 +1665,7 @@ public class AdminCertificateController(
     /// <param name="serial">The serial number of the certificate, in hex.</param>
     /// <returns>What revoking the certificate would affect.</returns>
     [HttpGet("{serial}/impact")]
+    [ProducesResponseType(typeof(AdminCertificateImpact), 200)]
     public async Task<IActionResult> GetCertificateImpact(string serial)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -1670,6 +1780,7 @@ public class AdminCertificateController(
     /// <param name="serial">The serial number of the certificate.</param>
     /// <returns>The certificate's extensions.</returns>
     [HttpGet("{serial}/extensions")]
+    [ProducesResponseType(typeof(CertificateExtensionsModel), 200)]
     public async Task<IActionResult> GetCertificateExtensions(string serial)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -1708,6 +1819,7 @@ public class AdminCertificateController(
     /// <param name="serial">The serial number of the certificate to evaluate.</param>
     /// <returns>A health score object containing the numeric score, letter grade, and contributing factors.</returns>
     [HttpGet("{serial}/health")]
+    [ProducesResponseType(typeof(CertHealthScore), 200)]
     public async Task<IActionResult> GetCertificateHealth(string serial)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -1738,6 +1850,7 @@ public class AdminCertificateController(
     /// <returns>total (graded), notGraded, averageScore (one decimal) and the grade distribution.</returns>
     [HttpGet("health/summary")]
     [RefuseQueryKey("tenantId", "spaceId")]
+    [ProducesResponseType(typeof(CertHealthSummary), 200)]
     public async Task<IActionResult> GetHealthSummary([FromQuery] Guid? caId = null, [FromQuery] Guid? spaceId = null)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -1755,6 +1868,18 @@ public class AdminCertificateController(
     }
 
 }
+
+/// <summary>Request body for clearing a certificate's review flag.</summary>
+public class ClearRenewalFlagRequest
+{
+    /// <summary>Why the flag is cleared; required, at most 500 characters. Kept on the flag and in the audit row.</summary>
+    public string? Reason { get; set; }
+}
+
+/// <summary>The answer to clearing a certificate's review flag.</summary>
+/// <param name="SerialNumber">The certificate's serial number.</param>
+/// <param name="Cleared">How many open flags were cleared.</param>
+public sealed record ClearRenewalFlagResponse(string SerialNumber, int Cleared);
 
 /// <summary>Request body for retiring a certificate.</summary>
 public class RetireCertificateRequest
@@ -1802,3 +1927,148 @@ public class CertificateTagRequest
     /// </summary>
     public string Value { get; set; } = string.Empty;
 }
+
+/// <summary>Certificate expiry counts bucketed by month or by day and segmented by status.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Granularity"><c>month</c> or <c>day</c>.</param>
+/// <param name="TimeZone">The time zone the buckets follow: the name sent, or <c>UTC</c>.</param>
+/// <param name="Buckets">The periods that hold certificates, in order; periods with none are left out.</param>
+/// <param name="Totals">The counts over every bucket.</param>
+public sealed record AdminCertificateExpiryHistogram(
+    string Granularity,
+    string TimeZone,
+    IReadOnlyList<AdminCertificateExpiryBucket> Buckets,
+    AdminCertificateExpiryTotals Totals);
+
+/// <summary>The certificates that expire in one month or day, by status.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Period"><c>yyyy-MM</c> for a month, <c>yyyy-MM-dd</c> for a day.</param>
+/// <param name="Year"/>
+/// <param name="Month"/>
+/// <param name="Day">The day of the month; 0 for a month bucket.</param>
+/// <param name="Active">Unexpired, unrevoked certificates not in their expiry warning.</param>
+/// <param name="ExpiringSoon">Certificates in their expiry warning.</param>
+/// <param name="Expired">Expired certificates that are not revoked.</param>
+/// <param name="Revoked">Revoked certificates.</param>
+/// <param name="Total"/>
+public sealed record AdminCertificateExpiryBucket(
+    string Period,
+    int Year,
+    int Month,
+    int Day,
+    int Active,
+    int ExpiringSoon,
+    int Expired,
+    int Revoked,
+    int Total);
+
+/// <summary>The expiry histogram's counts over every bucket.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record AdminCertificateExpiryTotals(int Active, int ExpiringSoon, int Expired, int Revoked, int Total);
+
+/// <summary>A certificate's retirement and dismissed-warning state after a change.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="SerialNumber"/>
+/// <param name="RetiredAt">When it was retired; null when it is not.</param>
+/// <param name="RetiredBy"/>
+/// <param name="RetiredReason"/>
+/// <param name="ExpiryWarningDismissedAt">When its expiry warning was dismissed; null when it is not.</param>
+/// <param name="ExpiryWarningDismissedBy"/>
+public sealed record AdminCertificateExpiryHandling(
+    string SerialNumber,
+    DateTime? RetiredAt,
+    string? RetiredBy,
+    string? RetiredReason,
+    DateTime? ExpiryWarningDismissedAt,
+    string? ExpiryWarningDismissedBy);
+
+/// <summary>A key-value tag on a certificate.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record AdminCertificateTag(Guid Id, string Key, string Value, DateTime CreatedAt);
+
+/// <summary>A page of the certificates that carry a matching tag.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Total">How many certificates carry a matching tag, before the view check.</param>
+/// <param name="TotalPages"/>
+/// <param name="Page"/>
+/// <param name="PageSize"/>
+/// <param name="Items">The certificates of this page the caller may view.</param>
+public sealed record AdminCertificateTagSearchPage(
+    int Total,
+    int TotalPages,
+    int Page,
+    int PageSize,
+    IReadOnlyList<AdminCertificateTagSearchItem> Items);
+
+/// <summary>A certificate found by tag, with all its tags.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record AdminCertificateTagSearchItem(
+    Guid CertificateId,
+    string SerialNumber,
+    string SubjectDN,
+    string Issuer,
+    DateTime NotBefore,
+    DateTime NotAfter,
+    bool IsCA,
+    bool Revoked,
+    IReadOnlyList<AdminCertificateTag> Tags);
+
+/// <summary>What revoking a certificate would affect.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Certificate"/>
+/// <param name="Tags"/>
+/// <param name="DependentServices">The values of the certificate's tags with the key <c>service</c>.</param>
+/// <param name="SignedCertificates">For a CA certificate, the certificates it signed that the caller may view, newest first; empty otherwise.</param>
+/// <param name="Impact"/>
+public sealed record AdminCertificateImpact(
+    AdminCertificateImpactCertificate Certificate,
+    IReadOnlyList<AdminCertificateTag> Tags,
+    IReadOnlyList<string> DependentServices,
+    IReadOnlyList<AdminCertificateImpactSigned> SignedCertificates,
+    AdminCertificateImpactSummary Impact);
+
+/// <summary>The certificate an impact report is about.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record AdminCertificateImpactCertificate(
+    Guid CertificateId,
+    string SerialNumber,
+    string SubjectDN,
+    string Issuer,
+    DateTime NotBefore,
+    DateTime NotAfter,
+    bool IsCA,
+    bool Revoked,
+    string? RevocationReason,
+    DateTime? RevocationDate);
+
+/// <summary>A certificate signed by the CA certificate an impact report is about.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="CertificateId"/>
+/// <param name="SerialNumber"/>
+/// <param name="SubjectDN"/>
+/// <param name="NotBefore"/>
+/// <param name="NotAfter"/>
+/// <param name="IsCA"/>
+/// <param name="Revoked"/>
+/// <param name="IsActive">Neither revoked nor expired.</param>
+public sealed record AdminCertificateImpactSigned(
+    Guid CertificateId,
+    string SerialNumber,
+    string SubjectDN,
+    DateTime NotBefore,
+    DateTime NotAfter,
+    bool IsCA,
+    bool Revoked,
+    bool IsActive);
+
+/// <summary>The sums of an impact report.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="TotalSignedCertificates"/>
+/// <param name="ActiveSignedCertificates"/>
+/// <param name="WouldAffectActiveCerts"/>
+/// <param name="AffectedServices">The same values as <c>dependentServices</c>.</param>
+public sealed record AdminCertificateImpactSummary(
+    int TotalSignedCertificates,
+    int ActiveSignedCertificates,
+    bool WouldAffectActiveCerts,
+    IReadOnlyList<string> AffectedServices);

@@ -12,6 +12,7 @@ import ConfirmModal from '../components/ConfirmModal';
 import { DetailPage, DetailSection, detailCards } from '../components/DetailPage';
 import { spaceCards } from './detailPageLayout';
 import { SpaceUserQuorumSection, SpaceQ, QuorumData } from '../components/UserQuorumPanel';
+import { QUORUM_OVER_LIMIT, quorumProblem } from '../components/userQuorum';
 import KerberosRealmsPanel from '../components/KerberosRealmsPanel';
 import { PqcOnlyCard } from '../components/PqcOnlyCard';
 import { Space, CaQuotaHeader, CaQuotaRow, formatDate, numInput } from './SpacesAndQuotas';
@@ -24,7 +25,10 @@ import { ceremonyLink } from './ceremonyLinks';
 import { INSTANCE_CEREMONY_SETTINGS_PATH, KEY_CEREMONIES_ANCHOR, USERS_PATH, approverCountHint, requirementWarning } from './ceremonyRefusal';
 import { useAuth } from '../context/AuthContext';
 import { actionButton } from '@shared/components/actionButtons';
-import { SPACE_DISABLE_WARNING, spaceDisableQuestion } from './disableWarnings';
+import {
+    MTLS_ACKNOWLEDGEMENT_FIELD, MTLS_SIGN_IN_STOPS_CHECKBOX, MTLS_SIGN_IN_STOPS_WARNING, SPACE_DISABLE_WARNING, needsMtlsAcknowledgement,
+    spaceDisableQuestion, spaceDisabledToast,
+} from './disableWarnings';
 
 const num = (s: string) => (s.trim() === '' ? null : parseInt(s, 10));
 
@@ -51,6 +55,8 @@ const SpaceDetail: React.FC = () => {
     const [quorum, setQuorum] = useState<SpaceQ | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
+    const [mtlsConfirm, setMtlsConfirm] = useState(false);
+    const [mtlsAcknowledged, setMtlsAcknowledged] = useState(false);
     const [confirm, setConfirm] = useState<{ title: string; message: React.ReactNode; confirmLabel: string; confirmClass?: string; action: () => Promise<void> } | null>(null);
 
     // ── edit buffers (seeded from source on load / Cancel) ──
@@ -126,7 +132,12 @@ const SpaceDetail: React.FC = () => {
     });
     const spaceQuorumDirty = !!quorum && (num(spaceQuorum) ?? null) !== (quorum.override ?? null);
     const caQuorumDirty = !!quorum && quorum.cas.some((ca) => (num(caQuorum[ca.id] ?? '') ?? null) !== (ca.override ?? null));
-    const quorumInvalid = !!quorum && quorum.cas.some((ca) => { const p = num(caQuorum[ca.id] ?? ''); return p != null && p > quorum.effective; });
+    const quorumOverCeiling = !!quorum && quorum.cas.some((ca) => { const p = num(caQuorum[ca.id] ?? ''); return p != null && p > quorum.effective; });
+    // Above what the server says could be approved today, unless it is the value already stored.
+    const quorumOverLimit = !!quorum && (
+        quorumProblem(spaceQuorum, { allowInherit: true, limit: quorum.limit, stored: quorum.override }) != null
+        || quorum.cas.some((ca) => quorumProblem(caQuorum[ca.id] ?? '', { allowInherit: true, limit: ca.limit, stored: ca.override }) != null));
+    const quorumInvalid = quorumOverCeiling || quorumOverLimit;
 
     const anyDirty = ceilingsDirty || quotaDirty || spaceQuorumDirty || caQuorumDirty;
 
@@ -195,10 +206,30 @@ const SpaceDetail: React.FC = () => {
                 : 'px-4 py-2 text-sm bg-warn text-on-accent rounded hover:bg-warn-hover transition-colors',
             action: async () => {
                 if (enabling) await apiPutWithMfa(`/api/v1/admin/spaces/${t.id}`, { isEnabled: true }, requireStepUp, StepUpOps.EnableSpace, t.id);
-                else await apiDeleteWithMfa(`/api/v1/admin/spaces/${t.id}`, requireStepUp, StepUpOps.DisableSpace, t.id);
+                else {
+                    try {
+                        await disableSpace(false);
+                    } catch (err) {
+                        // No CA would be left to sign in with a client certificate where one is
+                        // required: the server asks for an acknowledgement, given with a ticked box.
+                        if (!needsMtlsAcknowledgement(err)) throw err;
+                        setMtlsAcknowledged(false);
+                        setMtlsConfirm(true);
+                        return;
+                    }
+                }
                 load();
             },
         });
+    };
+
+    /** DELETE disables the space; the answer counts the CAs elsewhere that stop issuing and the client certificates that stop signing in. */
+    const disableSpace = async (acknowledge: boolean) => {
+        const query = acknowledge ? `?${MTLS_ACKNOWLEDGEMENT_FIELD}=true` : '';
+        const result = (await apiDeleteWithMfa(`/api/v1/admin/spaces/${t.id}${query}`, requireStepUp, StepUpOps.DisableSpace, t.id, { toast: false })) as unknown as
+            { casElsewhereStopIssuing?: number; mtlsCredentialsAffected?: number; mtlsUsersSignedOut?: number; callerSignedOut?: boolean } | undefined;
+        showToast('success', spaceDisabledToast(t.name, result?.casElsewhereStopIssuing, result?.mtlsCredentialsAffected,
+            result?.mtlsUsersSignedOut, result?.callerSignedOut));
     };
 
     return (
@@ -321,7 +352,7 @@ const SpaceDetail: React.FC = () => {
                     <div>
                         <h3 className="text-sm font-semibold text-ink">Per-CA Issuance Quotas <span className="text-ink-muted font-normal">({cas.length})</span></h3>
                         <p className="text-xs text-ink-muted mt-1">
-                            Per-CA certificate issuance ceilings (0 = unlimited). Max Pending is stored and shown but not enforced: nothing refuses a request over it.{mode === 'view' ? ' Switch to Edit to change.' : ' Edit values and use Save above.'}
+                            Per-CA certificate issuance ceilings (0 = unlimited). Max Pending is a soft cap: a guide value that ModularCA records but does not enforce.{mode === 'view' ? ' Switch to Edit to change.' : ' Edit values and use Save above.'}
                         </p>
                     </div>
                     {cas.length === 0 ? (
@@ -350,8 +381,11 @@ const SpaceDetail: React.FC = () => {
                         quorum={quorum} readOnly={mode === 'view'}
                         spaceValue={spaceQuorum} onSpaceChange={setSpaceQuorum}
                         caValues={caQuorum} onCaChange={(caId, s) => setCaQuorum((prev) => ({ ...prev, [caId]: s }))} />
-                    {mode === 'edit' && quorumInvalid && (
+                    {mode === 'edit' && quorumOverCeiling && (
                         <p className="text-xs text-crit">A CA quorum can't exceed its space's effective quorum ({quorum?.effective}). Fix the highlighted value to enable Save.</p>
+                    )}
+                    {mode === 'edit' && quorumOverLimit && (
+                        <p className="text-xs text-crit">{QUORUM_OVER_LIMIT}</p>
                     )}
                 </div>
                 ),
@@ -362,6 +396,7 @@ const SpaceDetail: React.FC = () => {
                 ),
                 }),
                 dialogs: (
+                <>
                 <ConfirmModal
                     isOpen={!!confirm}
                     title={confirm?.title || ''}
@@ -377,6 +412,29 @@ const SpaceDetail: React.FC = () => {
                     }}
                     onCancel={() => setConfirm(null)}
                 />
+                <ConfirmModal
+                    isOpen={mtlsConfirm}
+                    title="Certificate sign-in would stop"
+                    message={(
+                        <>
+                            <p className="text-warn">{MTLS_SIGN_IN_STOPS_WARNING}</p>
+                            <label className="mt-3 flex items-start gap-2 text-ink">
+                                <input type="checkbox" className="mt-0.5" checked={mtlsAcknowledged} onChange={(e) => setMtlsAcknowledged(e.target.checked)} />
+                                <span>{MTLS_SIGN_IN_STOPS_CHECKBOX}</span>
+                            </label>
+                        </>
+                    )}
+                    confirmLabel="Disable"
+                    tone="warn"
+                    confirmDisabled={!mtlsAcknowledged}
+                    onConfirm={async () => {
+                        setMtlsConfirm(false);
+                        try { await disableSpace(true); load(); }
+                        catch (err: any) { if (err?.message !== 'Step-up MFA cancelled') showToast('error', err.message || 'Operation failed'); }
+                    }}
+                    onCancel={() => setMtlsConfirm(false)}
+                />
+                </>
                 ),
             })}
         </DetailPage>

@@ -29,6 +29,7 @@ public class AdminCtLogController(
 {
     /// <summary>Lists every configured CT log, public key included, ordered by name. Requires the <c>SystemOperator</c> policy.</summary>
     [HttpGet]
+    [ProducesResponseType(typeof(List<CtLogEntity>), 200)]
     public async Task<IActionResult> GetAll()
     {
         var logs = await db.CtLogs.AsNoTracking().OrderBy(l => l.Name).ToListAsync();
@@ -37,6 +38,7 @@ public class AdminCtLogController(
 
     /// <summary>One CT log, or 404. Requires the <c>SystemOperator</c> policy.</summary>
     [HttpGet("{id:guid}")]
+    [ProducesResponseType(typeof(CtLogEntity), 200)]
     public async Task<IActionResult> GetById(Guid id)
     {
         var log = await db.CtLogs.FindAsync(id);
@@ -71,6 +73,7 @@ public class AdminCtLogController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
     [RequireStepUp(StepUpOps.CreateCtLog)]
+    [ProducesResponseType(typeof(CtLogEntity), 200)]
     public async Task<IActionResult> Create([FromBody] CreateCtLogRequest request)
     {
         if (PublicKeyError(request.PublicKeyBase64) is { } keyError)
@@ -114,6 +117,7 @@ public class AdminCtLogController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id:guid}")]
     [RequireStepUp(StepUpOps.UpdateCtLog, "id")]
+    [ProducesResponseType(typeof(CtLogEntity), 200)]
     public async Task<IActionResult> Update(Guid id, [FromBody] UpdateCtLogRequest request)
     {
         var log = await db.CtLogs.FindAsync(id);
@@ -140,6 +144,7 @@ public class AdminCtLogController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{id:guid}")]
     [RequireStepUp(StepUpOps.DeleteCtLog, "id")]
+    [ProducesResponseType(204)]
     public async Task<IActionResult> Delete(Guid id)
     {
         var log = await db.CtLogs.FindAsync(id);
@@ -175,6 +180,7 @@ public class AdminCtLogOptionsController(ModularCADbContext db) : ControllerBase
     /// </summary>
     [HttpGet("options")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(List<CtLogOption>), 200)]
     public async Task<IActionResult> GetOptions()
     {
         var logs = await db.CtLogs.AsNoTracking()

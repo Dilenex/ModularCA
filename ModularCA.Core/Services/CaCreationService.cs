@@ -437,8 +437,8 @@ public class CaCreationService(
     /// extension AND copied onto the per-CA signing profile so downstream issuance honours
     /// the same constraints. <paramref name="ceremonyId"/> is the approved key ceremony this
     /// creation executes, when the space required one; the signer verifies it before it
-    /// generates or commits a key. A parent that is disabled, deleted, revoked or outside its
-    /// validity is refused (see <see cref="Helpers.IssuingCaGuard"/>) before any key is generated,
+    /// generates or commits a key. A parent that is disabled, deleted, in a disabled space,
+    /// beneath a disabled CA (<see cref="CaServiceRule"/>), revoked or outside its validity is refused (see <see cref="Helpers.IssuingCaGuard"/>) before any key is generated,
     /// as is an invalid or reserved label, or a label or name another CA of the instance has, and
     /// an RSA key under 3072 bits (<see cref="CaKeyPolicy.RefusalForNewCa(string, int)"/>). A
     /// <paramref name="certProfileId"/> that <see cref="CertProfileScope"/> does not admit for the
@@ -472,6 +472,9 @@ public class CaCreationService(
         if (parentCa.IsDeleted || !parentCa.IsEnabled)
             throw new ConfigurationValidationException(
                 $"The parent CA '{parentCa.Name}' is disabled or deleted and cannot sign an intermediate.", ErrorCodes.IssuingCaDisabled);
+        if (await CaServiceRule.StatusAsync(db, parentCa) is { OutOfService: true } parentState)
+            throw new ConfigurationValidationException(
+                $"The parent CA '{parentCa.Name}' cannot sign an intermediate. {parentState.Sentence(causeVisible: false)}", ErrorCodes.IssuingCaDisabled);
         await IssuingCaGuard.EnsureUsableAsync(db, parentCert, parentBcCert, requireAuthority: true, DateTime.UtcNow);
         if (!MaySignSubordinateCa(parentBcCert))
             throw new ConfigurationValidationException(ParentCannotSignCaMessage(parentCa.Name), ErrorCodes.ParentCaCannotSignCa);
@@ -1145,7 +1148,13 @@ public class CaCreationService(
     /// just the issuance. Each of those four steps is a way this has already gone wrong.
     /// </para>
     /// </remarks>
-    /// <param name="caId">The CA whose infrastructure certificates should be reissued.</param>
+    /// <param name="caId">
+    /// The CA whose infrastructure certificates should be reissued. For a CA out of service
+    /// (<see cref="CaServiceRule"/>) only the OCSP responder may be, and only while OCSP is on for
+    /// the instance and for it (<see cref="CaServiceRule.OwnOcspResponderExceptionAsync"/>);
+    /// anything else is refused with <c>IssuingCaDisabled</c>, in words that name no CA or space
+    /// above it.
+    /// </param>
     /// <param name="reissueOcsp">Reissue the delegated OCSP responder.</param>
     /// <param name="reissueTsa">Reissue the TSA signer.</param>
     /// <param name="reissueCmpSigner">
@@ -1177,6 +1186,26 @@ public class CaCreationService(
 
         if (caEntity.IsSshCa)
             throw new ConfigurationValidationException("SSH CAs have no OCSP responder, TSA or CMP signer certificate.");
+
+        // A CA out of service signs one certificate only: its own OCSP responder, while OCSP is on
+        // for the instance and for it (CaServiceRule.OwnOcspResponderExceptionAsync, judged again
+        // where it is signed). A refusal names no CA or space above; the audit does.
+        var service = await CaServiceRule.StatusAsync(db, caEntity);
+        if (service.OutOfService)
+        {
+            if (reissueTsa || reissueCmpSigner)
+                throw new ConfigurationValidationException(
+                    $"This CA is not issuing, so its timestamp and CMP signer certificates cannot be reissued. {service.Sentence(causeVisible: false)} Only its OCSP responder certificate can be, so that it keeps answering.",
+                    ErrorCodes.IssuingCaDisabled);
+            if (!await CaServiceRule.InstanceOcspEnabledAsync(db))
+                throw new ConfigurationValidationException(
+                    $"This CA is not issuing, and OCSP is switched off for the instance, so its OCSP responder certificate is not reissued. {service.Sentence(causeVisible: false)}",
+                    ErrorCodes.IssuingCaDisabled);
+            if (await CaServiceRule.OcspSwitchedOffAsync(db, caEntity.Id))
+                throw new ConfigurationValidationException(
+                    $"This CA is not issuing, and OCSP is switched off for it, so its OCSP responder certificate is not reissued. {service.Sentence(causeVisible: false)}",
+                    ErrorCodes.IssuingCaDisabled);
+        }
 
         var caCertEntity = await db.Certificates.FirstOrDefaultAsync(c => c.CertificateId == caEntity.CertificateId)
             ?? throw new InvalidOperationException("CA certificate row not found.");
@@ -1341,7 +1370,8 @@ public class CaCreationService(
             newOcspCert == null ? null : CertificateUtil.FormatSerialNumber(newOcspCert.SerialNumber),
             newTsaCert == null ? null : CertificateUtil.FormatSerialNumber(newTsaCert.SerialNumber),
             supersededRevoked,
-            newCmpCert == null ? null : CertificateUtil.FormatSerialNumber(newCmpCert.SerialNumber));
+            newCmpCert == null ? null : CertificateUtil.FormatSerialNumber(newCmpCert.SerialNumber),
+            service.OutOfService ? $"{CaServiceRule.OwnOcspResponderException} {service.Sentence()}" : null);
     }
 
     /// <summary>
@@ -1354,12 +1384,18 @@ public class CaCreationService(
     /// Serials of predecessors revoked as Superseded. Excludes ones that were already revoked.
     /// </param>
     /// <param name="NewCmpSignerSerial">Serial of the new CMP signer, or null if not reissued.</param>
+    /// <param name="OutOfServiceException">
+    /// For an OCSP responder certificate issued for a CA that is not issuing, the words the audit
+    /// records (<see cref="CaServiceRule.OwnOcspResponderException"/> and why the CA is not
+    /// issuing); null for a CA in service.
+    /// </param>
     public record InfrastructureReissueResult(
         string CaLabel,
         string? NewOcspResponderSerial,
         string? NewTsaSerial,
         IReadOnlyList<string> SupersededSerialsRevoked,
-        string? NewCmpSignerSerial = null);
+        string? NewCmpSignerSerial = null,
+        string? OutOfServiceException = null);
 
 
 
@@ -1912,20 +1948,7 @@ public class CaCreationService(
         var certType = role.CertType;
         // Resolve key algorithm to match the parent CA
         var (alg, sizeOrCurve) = ResolveTsaKeyAlgorithmForParent(KeyCodec.PublicKeyOf(caCert));
-
-        // Extract parent CN for the subject
-        var parentCn = certType;
-        var parentOids = caCert.SubjectDN.GetOidList();
-        var parentValues = caCert.SubjectDN.GetValueList();
-        for (int i = 0; i < parentOids.Count; i++)
-        {
-            if (parentOids[i] is Org.BouncyCastle.Asn1.DerObjectIdentifier oid && oid.Equals(X509Name.CN))
-            {
-                parentCn = parentValues[i]?.ToString() ?? certType;
-                break;
-            }
-        }
-        var subjectDn = InfrastructureSubject(caCert, InfrastructureCommonName(parentCn, certType));
+        var subjectDn = ServiceSubject(caCert, role);
 
         var certProfile = await InfrastructureCertProfiles.ResolveAsync(db, InfrastructureCertProfiles.ChosenId(caEntity, role), role)
             ?? throw new InvalidOperationException($"Infrastructure cert profile '{role.DefaultProfileName}' not found. Run bootstrap to seed it.");
@@ -1948,8 +1971,8 @@ public class CaCreationService(
             var notBefore = CertificateValidityUtil.DefaultNotBefore();
             var notAfter = InfrastructureNotAfter(notBefore, certProfile.ValidityPeriodMax, caCert.NotAfter);
 
-            var result = await issuanceService.IssueCertificateAsync(
-                csrId, notBefore, notAfter, caCert, caKey, caSigningContext);
+            var result = await issuanceService.IssueServiceCertificateAsync(
+                csrId, notBefore, notAfter, caCert, caKey, caSigningContext, role.Key);
 
             var issuedCert = CertificateUtil.ParseFromPem(result.Pem);
 
@@ -1980,24 +2003,24 @@ public class CaCreationService(
         }
     }
 
-    /// <summary>The longest common name a certificate may carry (X.520 ub-common-name).</summary>
-    private const int CommonNameLimit = 64;
-
     /// <summary>
     /// The common name of an infrastructure certificate: the CA's common name, a space and
-    /// <paramref name="certType"/>. A CA name too long for the two to fit in 64 characters is cut
-    /// to what fits, so a CA with a long name still gets its helper certificates.
+    /// <paramref name="certType"/>, cut to fit 64 characters (<see cref="InfrastructureNames.CommonName"/>,
+    /// which the signer reads too).
     /// </summary>
     public static string InfrastructureCommonName(string caCommonName, string certType)
+        => InfrastructureNames.CommonName(caCommonName, certType);
+
+    /// <summary>
+    /// The subject of <paramref name="caCert"/>'s <paramref name="role"/> certificate: the CA's
+    /// common name followed by the role's words (<see cref="InfrastructureCommonName"/>), placed
+    /// within the CA's DN constraints (<see cref="InfrastructureSubject"/>). The issuance seam
+    /// compares a request against it before the one exception for a CA out of service applies.
+    /// </summary>
+    public static string ServiceSubject(X509Certificate caCert, InfrastructureCertRole role)
     {
-        var room = CommonNameLimit - certType.Length - 1;
-        if (caCommonName.Length <= room)
-            return $"{caCommonName} {certType}";
-        if (room <= 0)
-            return certType.Length <= CommonNameLimit ? certType : certType[..CommonNameLimit];
-        if (char.IsHighSurrogate(caCommonName[room - 1]))
-            room--;
-        return $"{caCommonName[..room].TrimEnd()} {certType}";
+        var certType = role.CertType;
+        return InfrastructureSubject(caCert, InfrastructureCommonName(InfrastructureNames.FirstCommonName(caCert.SubjectDN, certType), certType));
     }
 
     /// <summary>

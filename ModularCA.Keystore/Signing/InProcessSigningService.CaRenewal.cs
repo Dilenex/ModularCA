@@ -192,7 +192,8 @@ public sealed partial class InProcessSigningService
                     $"The renewed certificate would be valid from {notBefore:O} to {notAfter:O}, outside its parent's validity ({parentNotBefore:O} to {parentNotAfter:O}).");
         }
 
-        return await JudgePqcOnlyRenewalAsync(db, owner, key, renewed, current, cancellationToken)
+        return await CaNotIssuingAsync(db, renewed.Id, "renewal of its certificate", cancellationToken)
+            ?? await JudgePqcOnlyRenewalAsync(db, owner, key, renewed, current, cancellationToken)
             ?? await JudgeRenewalCeremonyAsync(db, renewed, notAfter, context, cancellationToken);
     }
 

@@ -242,6 +242,22 @@ public sealed class BulkReissueTests
         Assert.Equal(ErrorCodes.BulkReissuePlanState, ex.Code);
     }
 
+    /// <summary>A target stopped from above (its root disabled) is refused as one disabled on its own is.</summary>
+    [Fact]
+    public async Task A_target_beneath_a_disabled_root_refuses_every_certificate()
+    {
+        var lane = await Lane.CreateAsync();
+        var target = await lane.CreateHierarchyAsync("Stopped", Pq.MlDsa65);
+        var leaf = await lane.IssueAsync(lane.Source, "one.example.test");
+        lane.W.Db.CertificateAuthorities.Single(c => c.Id == target.ParentCaId).IsEnabled = false;
+        lane.W.Db.SaveChanges();
+
+        var plan = await lane.PlanAsync(lane.Source, new BulkReissuePlanRequest { TargetCaId = target.Id });
+
+        Assert.Equal(0, plan.WouldReissue);
+        Assert.Equal(BulkReissueReasons.TargetCaUnusable, lane.Rows(plan.Id)[leaf.CertificateId].PlanReason);
+    }
+
     [Fact]
     public async Task What_changed_after_the_plan_is_skipped_and_reported_and_the_rest_is_reissued()
     {

@@ -486,6 +486,7 @@ public class AdminRevocationController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpPost("{certId:guid}/hold")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(RevocationHoldAnswer), 200)]
     public async Task<IActionResult> HoldByCertId(Guid certId, [FromBody] HoldCertificateRequestByCertId request, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
         // The {certId} route segment was declared but never bound, so every one of these
@@ -581,6 +582,7 @@ public class AdminRevocationController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpPost("serial/{serial}/hold")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(RevocationHoldAnswer), 200)]
     public async Task<IActionResult> HoldByCertSerial(string serial, [FromBody] HoldCertificateRequestByCertSerial request, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -670,6 +672,7 @@ public class AdminRevocationController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("{certId:guid}/unhold")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(RevocationHoldAnswer), 200)]
     public async Task<IActionResult> UnholdByCertId(Guid certId, [FromBody] HoldCertificateRequestByCertId request, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
         // The {certId} route segment was declared but never bound, so every one of these
@@ -763,6 +766,7 @@ public class AdminRevocationController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("serial/{serial}/unhold")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(RevocationHoldAnswer), 200)]
     public async Task<IActionResult> UnholdByCertSerial(string serial, [FromBody] HoldCertificateRequestByCertSerial request, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -955,11 +959,23 @@ public class AdminRevocationController(
     /// <c>certificates</c> lists every certificate that CA has over the same key (each with its
     /// serial, validity, whether it is the CA's current one, and whether it is revoked or on
     /// hold): they are revoked, held and released together, because a compromised key compromises
-    /// each of them. For any other certificate the list holds that certificate alone. Reads only.
-    /// A caller outside the CA's spaces gets 404.
+    /// each of them. For any other certificate the list holds that certificate alone.
+    /// <c>renewed</c> lists the live certificates renewed from this one, directly or through other
+    /// renewals, that a permanent revocation flags for review (nothing revokes them):
+    /// <c>count</c>, whether the walk stopped at its cap (<c>truncated</c>), and up to 50 of them
+    /// (<c>certificates</c>) in spaces the caller reaches; <c>flagReasons</c> names the revocation
+    /// reasons that flag (every reason but certificateHold and superseded). <c>sameKey</c> has the
+    /// same shape for the other live certificates over this certificate's key, under any CA, that
+    /// a revocation making the key compromised flags; its <c>flagReasons</c> are those that do
+    /// (<c>KeyCompromise</c>, and for a CA certificate <c>CACompromise</c> and
+    /// <c>AaCompromise</c>; none for a cross-certificate). Both lists hold only certificates in
+    /// spaces the caller reaches, and so do their counts. Reads only. A caller
+    /// outside the CA's spaces gets 404.
     /// </summary>
     [HttpGet("serial/{serial}/revocation-scope")]
     [Authorize]
+    [AccessRule("cert.revoke in the space", "A holder of cert.revoke that reaches the space of the certificate's CA: at system scope, space-wide, or on a CA of that space. 404 for anyone else.")]
+    [ProducesResponseType(typeof(RevocationScopeAnswer), 200)]
     public async Task<IActionResult> GetRevocationScope(string serial)
     {
         var (cert, resolveError) = await ResolveUniqueCertBySerialAsync(serial);
@@ -982,8 +998,24 @@ public class AdminRevocationController(
         var rows = await _dbContext.Certificates.AsNoTracking().Where(c => ids.Contains(c.CertificateId))
             .Select(c => new { c.CertificateId, c.SerialNumber, c.SubjectDN, c.NotBefore, c.NotAfter, c.Revoked, c.RevocationReason })
             .ToListAsync();
+        var renewed = await VisibleRenewalsAsync(ids, fence);
+        var sameKey = await VisibleSameKeyAsync(cert, ids, fence);
         return Ok(new
         {
+            renewed = new
+            {
+                count = renewed.Count,
+                truncated = renewed.Truncated,
+                certificates = renewed.Shown,
+                flagReasons = Enum.GetValues<RevocationReason>().Where(RenewalFlags.Flags).Select(r => r.ToString()).ToList(),
+            },
+            sameKey = new
+            {
+                count = sameKey.Count,
+                truncated = sameKey.Truncated,
+                certificates = sameKey.Shown,
+                flagReasons = sameKey.Reasons,
+            },
             isCaCertificate = owner != null,
             caId = ca?.Id,
             caName = ca?.Name,
@@ -1005,6 +1037,85 @@ public class AdminRevocationController(
                 }).ToList(),
         });
     }
+
+    /// <summary>
+    /// The live certificates renewed from any of <paramref name="certificateIds"/>
+    /// (<see cref="RenewalFlags.LiveRenewalsAsync"/>) that <paramref name="fence"/> admits: how
+    /// many, whether the walk was cut short, and the first 50 to show. A certificate whose space
+    /// cannot be told is admitted only to an instance-wide caller.
+    /// </summary>
+    private async Task<(int Count, bool Truncated, List<RenewedCertificateView> Shown)> VisibleRenewalsAsync(IReadOnlyCollection<Guid> certificateIds, SpaceFence fence)
+    {
+        var now = DateTime.UtcNow;
+        var found = new Dictionary<Guid, RenewedCertificate>();
+        var truncated = false;
+        foreach (var id in certificateIds)
+        {
+            var (live, cut) = await RenewalFlags.LiveRenewalsAsync(_dbContext, id, now, RenewalFlags.MaxFlagged, HttpContext.RequestAborted);
+            truncated |= cut;
+            foreach (var r in live)
+                found.TryAdd(r.CertificateId, r);
+        }
+        var (count, shown) = await FencedAsync(found.Keys.ToList(), fence);
+        return (count, truncated, shown);
+    }
+
+    /// <summary>
+    /// The live certificates over the key of <paramref name="certificate"/>, other than
+    /// <paramref name="ownIds"/>, that a revocation making the key compromised flags
+    /// (<see cref="RenewalFlags.LiveSameKeyAsync"/>), as <paramref name="fence"/> admits them, with
+    /// the reasons that would make it compromised: <c>KeyCompromise</c>, and for a CA certificate
+    /// <c>CACompromise</c> and <c>AaCompromise</c>; none for a cross-certificate.
+    /// </summary>
+    private async Task<(int Count, bool Truncated, List<RenewedCertificateView> Shown, List<string> Reasons)> VisibleSameKeyAsync(
+        Shared.Entities.CertificateEntity certificate, IReadOnlyCollection<Guid> ownIds, SpaceFence fence)
+    {
+        List<string> reasons = certificate.IsCA
+            ? [nameof(RevocationReason.KeyCompromise), nameof(RevocationReason.CACompromise), nameof(RevocationReason.AaCompromise)]
+            : [nameof(RevocationReason.KeyCompromise)];
+        var (live, truncated) = await RenewalFlags.LiveSameKeyAsync(_dbContext, certificate, nameof(RevocationReason.KeyCompromise), DateTime.UtcNow,
+            RenewalFlags.MaxFlagged, HttpContext.RequestAborted);
+        if (live.Count == 0 && (await CompromisedKeyGuard.CrossCertificateIdsAsync(_dbContext, [certificate.CertificateId], HttpContext.RequestAborted)).Count > 0)
+            reasons = [];
+        var (count, shown) = await FencedAsync(live.Select(l => l.CertificateId).Where(id => !ownIds.Contains(id)).ToList(), fence);
+        return (count, truncated, shown, reasons);
+    }
+
+    /// <summary>
+    /// The certificates of <paramref name="liveIds"/> that <paramref name="fence"/> admits: how many,
+    /// and the first 50 to show. A certificate whose space cannot be told is admitted only to an
+    /// instance-wide caller.
+    /// </summary>
+    private async Task<(int Count, List<RenewedCertificateView> Shown)> FencedAsync(List<Guid> liveIds, SpaceFence fence)
+    {
+        if (liveIds.Count == 0)
+            return (0, []);
+        var rows = new List<(Guid Id, string Serial, string Subject, DateTime NotAfter, Guid? SigningProfileId)>();
+        foreach (var chunk in liveIds.Chunk(500))
+            rows.AddRange((await _dbContext.Certificates.AsNoTracking().Where(c => chunk.Contains(c.CertificateId))
+                .Select(c => new { c.CertificateId, c.SerialNumber, c.SubjectDN, c.NotAfter, c.SigningProfileId }).ToListAsync())
+                .Select(c => (c.CertificateId, c.SerialNumber, c.SubjectDN, c.NotAfter, c.SigningProfileId)));
+        if (!fence.InstanceWide)
+        {
+            var profileIds = rows.Where(r => r.SigningProfileId != null).Select(r => r.SigningProfileId!.Value).Distinct().ToList();
+            var spaceOfProfile = await (from sp in _dbContext.SigningProfiles.AsNoTracking()
+                                        join ca in _dbContext.CertificateAuthorities.AsNoTracking() on sp.IssuerId equals ca.CertificateId
+                                        where profileIds.Contains(sp.Id)
+                                        select new { sp.Id, ca.SpaceId }).ToListAsync();
+            var spaces = spaceOfProfile.GroupBy(x => x.Id).ToDictionary(g => g.Key, g => g.First().SpaceId);
+            rows = rows.Where(r => r.SigningProfileId is Guid p && spaces.TryGetValue(p, out var space) && fence.Allows(space)).ToList();
+        }
+        var shown = rows.OrderBy(r => r.NotAfter).Take(50)
+            .Select(r => new RenewedCertificateView(r.Id, r.Serial, r.Subject, r.NotAfter)).ToList();
+        return (rows.Count, shown);
+    }
+
+    /// <summary>A live certificate renewed from the one a revocation dialog is about, as the dialog lists it.</summary>
+    /// <param name="CertificateId">The renewed certificate.</param>
+    /// <param name="SerialNumber">Its serial.</param>
+    /// <param name="SubjectDN">Its subject.</param>
+    /// <param name="NotAfter">When it expires.</param>
+    public sealed record RenewedCertificateView(Guid CertificateId, string SerialNumber, string SubjectDN, DateTime NotAfter);
 
     /// <summary>The caller and the request's address, for the audit rows the service writes for the other certificates a CA revocation reaches.</summary>
     private Shared.Interfaces.RevocationActor Actor()
@@ -1196,3 +1307,73 @@ public class AdminRevocationController(
         }
     }
 }
+
+/// <summary>The result of placing a certificate on hold or releasing it from hold.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message"/>
+/// <param name="CertificateId"/>
+/// <param name="SerialNumber"/>
+/// <param name="NewStatus">The certificate's status after the change.</param>
+/// <param name="CrlNumber">The CRL signed for the change; null when none was, for one because the CA's CRL schedule is off.</param>
+/// <param name="AlsoSerialNumbers">Serials of the other certificates of the same CA and key that the change also reached.</param>
+/// <param name="EffectiveAt">When the change took effect.</param>
+public sealed record RevocationHoldAnswer(
+    string Message,
+    Guid CertificateId,
+    string SerialNumber,
+    string NewStatus,
+    long? CrlNumber,
+    IReadOnlyList<string> AlsoSerialNumbers,
+    DateTime EffectiveAt);
+
+/// <summary>What revoking, holding or releasing a certificate will reach.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Renewed">Live certificates renewed from this one that a permanent revocation flags for review.</param>
+/// <param name="SameKey">Other live certificates over this certificate's key that a revocation making the key compromised flags.</param>
+/// <param name="IsCaCertificate">Whether the certificate is a CA certificate a CA owns.</param>
+/// <param name="CaId">The owning CA; null for any other certificate.</param>
+/// <param name="CaName">The owning CA's name; null for any other certificate.</param>
+/// <param name="IsRoot">Whether the owning CA is a root.</param>
+/// <param name="Certificates">The certificates revoked, held and released together: every certificate the CA has over the same key, or this certificate alone.</param>
+public sealed record RevocationScopeAnswer(
+    RevocationScopeFlagged Renewed,
+    RevocationScopeFlagged SameKey,
+    bool IsCaCertificate,
+    Guid? CaId,
+    string? CaName,
+    bool IsRoot,
+    IReadOnlyList<RevocationScopeCertificate> Certificates);
+
+/// <summary>Certificates a revocation would flag for review, as far as the caller's spaces reach.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Count">How many there are in spaces the caller reaches.</param>
+/// <param name="Truncated">Whether the walk stopped at its cap.</param>
+/// <param name="Certificates">Up to 50 of them, earliest expiry first.</param>
+/// <param name="FlagReasons">The revocation reasons that flag them.</param>
+public sealed record RevocationScopeFlagged(
+    int Count,
+    bool Truncated,
+    IReadOnlyList<AdminRevocationController.RenewedCertificateView> Certificates,
+    IReadOnlyList<string> FlagReasons);
+
+/// <summary>One certificate a revocation, hold or release reaches.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="CertificateId"/>
+/// <param name="SerialNumber"/>
+/// <param name="SubjectDN"/>
+/// <param name="NotBefore"/>
+/// <param name="NotAfter"/>
+/// <param name="IsCurrent">Whether it is the owning CA's current certificate.</param>
+/// <param name="IsRequested">Whether it is the certificate the serial named.</param>
+/// <param name="OnHold">Whether it is on hold.</param>
+/// <param name="Revoked">Whether it is revoked permanently.</param>
+public sealed record RevocationScopeCertificate(
+    Guid CertificateId,
+    string SerialNumber,
+    string SubjectDN,
+    DateTime NotBefore,
+    DateTime NotAfter,
+    bool IsCurrent,
+    bool IsRequested,
+    bool OnHold,
+    bool Revoked);

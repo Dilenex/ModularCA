@@ -29,7 +29,8 @@ namespace ModularCA.Tests.Auth;
 /// nothing is written. Each condition has a test that breaks it alone. Reuse answers 401
 /// REFRESH_TOKEN_REUSE, is audited as RefreshTokenReuse and raises a security alert. A stale token
 /// from before a logout ends nothing more and stays a failed sign-in. Also what refresh answers for an account that is disabled, locked or
-/// deleted.
+/// deleted, what a refusal for the proof records and leaves behind, and how the client address is
+/// compared with the one the session started from.
 /// </summary>
 public sealed class RefreshTokenReuseTests
 {
@@ -87,6 +88,9 @@ public sealed class RefreshTokenReuseTests
         /// <summary>The DPoP header the next requests carry, for the real proof service.</summary>
         public string? DpopHeader { get; set; }
 
+        /// <summary>The client address the next requests come from; none when null.</summary>
+        public System.Net.IPAddress? RemoteIp { get; set; }
+
         /// <summary>The cookies the last request set.</summary>
         public string[] LastSetCookies { get; private set; } = [];
 
@@ -101,16 +105,23 @@ public sealed class RefreshTokenReuseTests
             db.SaveChanges();
         }
 
-        public ModularCADbContext Db() =>
-            new(new DbContextOptionsBuilder<ModularCADbContext>().UseSqlite(_connection).Options);
+        /// <summary>An interceptor every context gets from now on; none when null.</summary>
+        public Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor? Interceptor { get; set; }
+
+        public ModularCADbContext Db()
+        {
+            var options = new DbContextOptionsBuilder<ModularCADbContext>().UseSqlite(_connection);
+            if (Interceptor != null) options.AddInterceptors(Interceptor);
+            return new(options.Options);
+        }
 
         public void Dispose() => _connection.Dispose();
 
-        /// <summary>Issues a first-login refresh token and returns its plaintext.</summary>
-        public string Login(string? cnfJkt = null)
+        /// <summary>Issues a first-login refresh token, recorded as created from <paramref name="ip"/>, and returns its plaintext.</summary>
+        public string Login(string? cnfJkt = null, string ip = "127.0.0.1")
         {
             using var db = Db();
-            var rt = new JwtTokenService(Config).GenerateRefreshToken(UserId, "127.0.0.1", 0, null, cnfJkt);
+            var rt = new JwtTokenService(Config).GenerateRefreshToken(UserId, ip, 0, null, cnfJkt);
             db.RefreshTokens.Add(rt);
             db.SaveChanges();
             return rt.PlaintextTokenForClient!;
@@ -136,7 +147,10 @@ public sealed class RefreshTokenReuseTests
             await (Task<IActionResult>)controller.GetType().GetMethod("Logout")!.Invoke(controller, null)!;
         }
 
-        /// <summary>Calls <c>AuthController.EndSession</c> with <paramref name="plaintext"/>, as a caller holding <paramref name="claims"/> when given.</summary>
+        /// <summary>The <c>reason</c> the next <see cref="EndSessionAsync"/> sends; none when null.</summary>
+        public string? EndReason { get; set; }
+
+        /// <summary>Calls <c>AuthController.EndSession</c> with <paramref name="plaintext"/> and <see cref="EndReason"/>, as a caller holding <paramref name="claims"/> when given.</summary>
         public async Task<IActionResult> EndSessionAsync(string? plaintext, params Claim[] claims)
         {
             using var db = Db();
@@ -144,6 +158,7 @@ public sealed class RefreshTokenReuseTests
             var method = controller.GetType().GetMethod("EndSession")!;
             var request = Activator.CreateInstance(method.GetParameters()[0].ParameterType)!;
             request.GetType().GetProperty("RefreshToken")!.SetValue(request, plaintext);
+            request.GetType().GetProperty("Reason")!.SetValue(request, EndReason);
             var result = await (Task<IActionResult>)method.Invoke(controller, new[] { request })!;
             LastSetCookies = ((ControllerBase)controller).HttpContext.Response.Headers.SetCookie.Select(c => c ?? "").ToArray();
             return result;
@@ -168,6 +183,7 @@ public sealed class RefreshTokenReuseTests
             };
             http.Request.Method = "POST";
             http.Request.Path = "/auth/refresh";
+            http.Connection.RemoteIpAddress = RemoteIp;
             if (DpopHeader != null) http.Request.Headers["DPoP"] = DpopHeader;
             type.GetProperty("ControllerContext", BindingFlags.Instance | BindingFlags.Public)!
                 .SetValue(controller, new ControllerContext { HttpContext = http });
@@ -497,10 +513,10 @@ public sealed class RefreshTokenReuseTests
 
     /// <summary>
     /// A refresh that loses its conditional update to an idle sign-out of the same token (not a
-    /// rotation) is a revoked session: the plain 401, nothing else ended.
+    /// rotation) is an ended session: 401 SESSION_ENDED, nothing else ended, nothing audited beyond the sign-out.
     /// </summary>
     [Fact]
-    public async Task A_refresh_that_loses_to_a_session_end_is_a_plain_401_and_ends_nothing_more()
+    public async Task A_refresh_that_loses_to_a_session_end_is_an_ended_session_and_ends_nothing_more()
     {
         using var w = new World();
         var rt1 = w.Login();
@@ -511,6 +527,7 @@ public sealed class RefreshTokenReuseTests
         var refused = Assert.IsType<UnauthorizedObjectResult>(await w.RefreshAsync(rt1));
 
         Assert.DoesNotContain("compromised", JsonSerializer.Serialize(refused.Value));
+        Assert.Equal("SESSION_ENDED", JsonSerializer.SerializeToElement(refused.Value).GetProperty("code").GetString());
         Assert.False(w.Row(otherDevice).IsRevoked);
         Assert.Equal(stampBefore, w.Stamp());
         Assert.DoesNotContain(w.Audit.Entries, e => e.Action == AuditActionType.UserLoginFailed);
@@ -557,8 +574,8 @@ public sealed class RefreshTokenReuseTests
 
     private static string B64Url(byte[] b) => Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
-    /// <summary>A signed ES256 DPoP proof for POST /auth/refresh, fresh now.</summary>
-    private static string DpopProof(System.Security.Cryptography.ECDsa key)
+    /// <summary>A signed ES256 DPoP proof for POST /auth/refresh, dated <paramref name="ageSeconds"/> ago (fresh by default).</summary>
+    private static string DpopProof(System.Security.Cryptography.ECDsa key, long ageSeconds = 0)
     {
         var p = key.ExportParameters(false);
         var header = JsonSerializer.Serialize(new
@@ -568,7 +585,7 @@ public sealed class RefreshTokenReuseTests
         });
         var payload = JsonSerializer.Serialize(new
         {
-            htm = "POST", htu = "https://ca.example.test/auth/refresh", iat = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), jti = Guid.NewGuid().ToString("N"),
+            htm = "POST", htu = "https://ca.example.test/auth/refresh", iat = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - ageSeconds, jti = Guid.NewGuid().ToString("N"),
         });
         var signingInput = B64Url(System.Text.Encoding.UTF8.GetBytes(header)) + "." + B64Url(System.Text.Encoding.UTF8.GetBytes(payload));
         var signature = key.SignData(System.Text.Encoding.ASCII.GetBytes(signingInput), System.Security.Cryptography.HashAlgorithmName.SHA256,
@@ -661,11 +678,48 @@ public sealed class RefreshTokenReuseTests
         await w.LogoutAsync();
 
         var refused = await w.RefreshAsync(rt1);
-        AssertFamilyRevoked(w, refused);
-        // Not reuse: a token revoked by a logout stays a failed sign-in, with no reuse code and no alert.
-        Assert.False(JsonSerializer.SerializeToElement(((UnauthorizedObjectResult)refused).Value).TryGetProperty("code", out _));
-        Assert.Contains(w.Audit.Entries, e => e.Action == AuditActionType.UserLoginFailed);
+        AssertSessionEnded(w, refused);
+    }
+
+    /// <summary>
+    /// Not reuse: a token whose session was ended is refused as an ended session (401
+    /// SESSION_ENDED, "Session ended"), stays a failed sign-in that says the session had ended,
+    /// and raises no alert; nothing of the family is live.
+    /// </summary>
+    private static void AssertSessionEnded(World w, IActionResult result)
+    {
+        var body = JsonSerializer.SerializeToElement(Assert.IsType<UnauthorizedObjectResult>(result).Value);
+        Assert.Equal("SESSION_ENDED", body.GetProperty("code").GetString());
+        Assert.StartsWith("Session ended", body.GetProperty("error").GetString());
+        Assert.All(w.Family(), t => Assert.True(t.IsRevoked));
+        var failed = Assert.Single(w.Audit.Failed, e => e.Action == AuditActionType.UserLoginFailed);
+        Assert.Contains("had already ended", failed.ErrorMessage);
+        Assert.DoesNotContain("reuse", failed.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(w.Audit.Entries, e => e.Action == AuditActionType.RefreshTokenReuse);
+        Assert.Empty(w.Alerts.Raised);
+    }
+
+    /// <summary>A sign-out of one browser followed by a late renewal of its token reads as an ended session, not as reuse.</summary>
+    [Fact]
+    public async Task A_late_renewal_after_a_session_end_is_an_ended_session_not_reuse()
+    {
+        using var w = new World();
+        var rt2 = NewRefreshToken(await w.RefreshAsync(w.Login()));
+        var otherDevice = w.Login();
+        await w.EndSessionAsync(rt2);
+        var stampBefore = w.Stamp();
+        var auditBefore = w.Audit.Entries.Count;
+
+        var refused = await w.RefreshAsync(rt2);
+
+        var body = JsonSerializer.SerializeToElement(Assert.IsType<UnauthorizedObjectResult>(refused).Value);
+        Assert.Equal("SESSION_ENDED", body.GetProperty("code").GetString());
+        Assert.Equal(auditBefore + 1, w.Audit.Entries.Count);
+        var failed = Assert.Single(w.Audit.Failed);
+        Assert.Equal(AuditActionType.UserLoginFailed, failed.Action);
+        Assert.Contains("had already ended", failed.ErrorMessage);
+        Assert.False(w.Row(otherDevice).IsRevoked);
+        Assert.Equal(stampBefore, w.Stamp());
         Assert.Empty(w.Alerts.Raised);
     }
 
@@ -717,19 +771,28 @@ public sealed class RefreshTokenReuseTests
 
     // --- POST /auth/session/end: the console's idle sign-out ---
 
+    /// <summary>The details of the one <c>UserLogout</c> row written since <paramref name="from"/>, as JSON.</summary>
+    private static JsonElement SessionEndAudit(World w, int from)
+    {
+        var row = Assert.Single(w.Audit.Entries.Skip(from), e => e.Action == AuditActionType.UserLogout);
+        return JsonSerializer.SerializeToElement(row.Details);
+    }
+
     /// <summary>
-    /// The idle sign-out ends this browser's session and nothing else: the presented token is
-    /// revoked (not replaced), the session of another sign-in stays live, the stamp does not
-    /// rotate, nothing is audited. A repeat, or an unknown token, changes nothing.
+    /// A sign-out of one browser ends this browser's session and nothing else: the presented token
+    /// is revoked (not replaced), the session of another sign-in stays live, the stamp does not
+    /// rotate. It is audited once as UserLogout for one session. A repeat, or an unknown token,
+    /// changes nothing and writes nothing.
     /// </summary>
     [Fact]
-    public async Task Ending_a_session_revokes_that_token_only_and_a_repeat_is_harmless()
+    public async Task Ending_a_session_revokes_that_session_only_and_a_repeat_is_harmless()
     {
         using var w = new World();
         var rt2 = NewRefreshToken(await w.RefreshAsync(w.Login()));
         var otherDevice = w.Login();
         var stampBefore = w.Stamp();
         var auditBefore = w.Audit.Entries.Count;
+        w.EndReason = "user";
 
         Assert.IsType<NoContentResult>(await w.EndSessionAsync(rt2));
 
@@ -738,14 +801,209 @@ public sealed class RefreshTokenReuseTests
         Assert.Null(ended.ReplacedByToken);
         Assert.False(w.Row(otherDevice).IsRevoked);
         Assert.Equal(stampBefore, w.Stamp());
-        Assert.Equal(auditBefore, w.Audit.Entries.Count);
+        var audit = SessionEndAudit(w, auditBefore);
+        Assert.False(audit.GetProperty("allSessions").GetBoolean());
+        Assert.Equal("user", audit.GetProperty("reason").GetString());
+        Assert.Equal(1, audit.GetProperty("refreshTokensRevoked").GetInt32());
+        Assert.Equal(ended.FamilyId, audit.GetProperty("sessionFamily").GetGuid());
+        var auditAfter = w.Audit.Entries.Count;
 
         Assert.IsType<NoContentResult>(await w.EndSessionAsync(rt2));
         Assert.IsType<NoContentResult>(await w.EndSessionAsync("not-a-token"));
         Assert.IsType<NoContentResult>(await w.EndSessionAsync(null));
         Assert.Equal(ended.RevokedAt, w.Row(rt2).RevokedAt);
         Assert.False(w.Row(otherDevice).IsRevoked);
-        Assert.Equal(auditBefore, w.Audit.Entries.Count);
+        Assert.Equal(auditAfter, w.Audit.Entries.Count);
+    }
+
+    /// <summary>The reason is recorded only as <c>user</c> or <c>idle</c>; anything else the client sends is "not given".</summary>
+    [Theory]
+    [InlineData("idle", "idle")]
+    [InlineData("USER", "user")]
+    [InlineData(null, "not given")]
+    [InlineData("<script>", "not given")]
+    public async Task The_audit_row_records_the_reason_only_as_one_it_knows(string? sent, string recorded)
+    {
+        using var w = new World();
+        var rt1 = w.Login();
+        w.EndReason = sent;
+
+        await w.EndSessionAsync(rt1);
+
+        Assert.Equal(recorded, SessionEndAudit(w, 0).GetProperty("reason").GetString());
+    }
+
+    /// <summary>An expired token is not a session any more: nothing is revoked and nothing audited.</summary>
+    [Fact]
+    public async Task An_expired_token_ends_nothing()
+    {
+        using var w = new World();
+        var rt1 = w.Login();
+        using (var db = w.Db())
+        {
+            var hash = JwtTokenService.HashRefreshToken(rt1);
+            db.RefreshTokens.Single(t => t.Token == hash).ExpiresAt = DateTime.UtcNow.AddMinutes(-1);
+            db.SaveChanges();
+        }
+
+        Assert.IsType<NoContentResult>(await w.EndSessionAsync(rt1));
+
+        Assert.False(w.Row(rt1).IsRevoked);
+        Assert.DoesNotContain(w.Audit.Entries, e => e.Action == AuditActionType.UserLogout);
+    }
+
+    /// <summary>
+    /// A sign-out that loses a race with a renewal of the same session still ends it: the whole
+    /// family is revoked, so the successor the renewal just minted is revoked too.
+    /// </summary>
+    [Fact]
+    public async Task Ending_a_session_revokes_its_whole_family_including_a_successor_minted_meanwhile()
+    {
+        using var w = new World();
+        var rt1 = w.Login();
+        string? successor = null;
+        w.Dpop.BeforeAnswer = async () => successor = NewRefreshToken(await w.RefreshAsync(rt1));
+
+        Assert.IsType<NoContentResult>(await w.EndSessionAsync(rt1));
+
+        Assert.NotNull(successor);
+        Assert.True(w.Row(successor!).IsRevoked);
+        Assert.Null(w.Row(successor!).ReplacedByToken);
+        Assert.IsType<UnauthorizedObjectResult>(await w.RefreshAsync(successor!));
+        Assert.Equal(1, SessionEndAudit(w, 0).GetProperty("refreshTokensRevoked").GetInt32());
+    }
+
+    /// <summary>
+    /// Stands in, once, for the first UPDATE of refresh tokens: runs <see cref="Hook"/> and answers
+    /// that the statement changed nothing, as on PostgreSQL when the UPDATE waited for a rotation
+    /// holding the presented row, then found that row revoked and could not see the successor the
+    /// rotation inserted.
+    /// </summary>
+    private sealed class FirstRefreshTokenUpdate : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        public Func<Task>? Hook { get; set; }
+
+        public override async ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>> NonQueryExecutingAsync(
+            System.Data.Common.DbCommand command, Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (Hook is not { } hook
+                || !command.CommandText.TrimStart().StartsWith("UPDATE", StringComparison.OrdinalIgnoreCase)
+                || !command.CommandText.Contains("RefreshTokens", StringComparison.Ordinal))
+                return result;
+            Hook = null;
+            await hook();
+            return Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>.SuppressWithResult(0);
+        }
+    }
+
+    /// <summary>
+    /// The PostgreSQL interleaving: the sign-out's first statement misses everything (the renewal
+    /// held the presented row, revoked it and inserted a successor the statement cannot see). The
+    /// session still ends: the successor is revoked by the next statement, refreshing it is
+    /// refused, and the audit counts it.
+    /// </summary>
+    [Fact]
+    public async Task Ending_a_session_whose_first_statement_misses_a_concurrent_successor_still_revokes_it()
+    {
+        using var w = new World();
+        var rt1 = w.Login();
+        string? successor = null;
+        var interceptor = new FirstRefreshTokenUpdate();
+        interceptor.Hook = async () => successor = NewRefreshToken(await w.RefreshAsync(rt1));
+        w.Interceptor = interceptor;
+
+        Assert.IsType<NoContentResult>(await w.EndSessionAsync(rt1));
+
+        Assert.NotNull(successor);
+        Assert.NotNull(w.Row(rt1).ReplacedByToken);
+        Assert.True(w.Row(successor!).IsRevoked);
+        Assert.All(w.Family(), t => Assert.True(t.IsRevoked));
+        var audit = SessionEndAudit(w, 0);
+        Assert.Equal(1, audit.GetProperty("refreshTokensRevoked").GetInt32());
+        Assert.IsType<UnauthorizedObjectResult>(await w.RefreshAsync(successor!));
+    }
+
+    /// <summary>
+    /// A token already exchanged at a renewal, presented to session/end, ends the live rest of its
+    /// session, audited with the presented token recorded as rotated. It is not the reuse path:
+    /// the account's other sessions stay and no reuse alert is raised.
+    /// </summary>
+    [Fact]
+    public async Task A_rotated_token_ends_the_rest_of_its_session_and_not_the_account()
+    {
+        using var w = new World();
+        var rt1 = w.Login();
+        var rt2 = NewRefreshToken(await w.RefreshAsync(rt1));
+        var otherDevice = w.Login();
+        var stampBefore = w.Stamp();
+
+        Assert.IsType<NoContentResult>(await w.EndSessionAsync(rt1));
+
+        Assert.True(w.Row(rt2).IsRevoked);
+        Assert.False(w.Row(otherDevice).IsRevoked);
+        Assert.Equal(stampBefore, w.Stamp());
+        var audit = SessionEndAudit(w, 0);
+        Assert.Equal("rotated", audit.GetProperty("presentedToken").GetString());
+        Assert.Equal(1, audit.GetProperty("refreshTokensRevoked").GetInt32());
+        Assert.DoesNotContain(w.Audit.Entries, e => e.Action == AuditActionType.RefreshTokenReuse);
+        Assert.Empty(w.Alerts.Raised);
+    }
+
+    /// <summary>
+    /// The same 204 whatever was presented, and nothing written when nothing ended: a rotated token
+    /// whose session already ended, a token revoked without rotation, and an expired rotated token.
+    /// </summary>
+    [Fact]
+    public async Task A_rotated_token_of_an_ended_session_or_a_revoked_or_expired_one_ends_nothing()
+    {
+        using var w = new World();
+        var rt1 = w.Login();
+        var rt2 = NewRefreshToken(await w.RefreshAsync(rt1));
+        await w.EndSessionAsync(rt2);
+        var auditAfterEnd = w.Audit.Entries.Count;
+
+        Assert.IsType<NoContentResult>(await w.EndSessionAsync(rt1));
+        Assert.IsType<NoContentResult>(await w.EndSessionAsync(rt2));
+        Assert.Equal(auditAfterEnd, w.Audit.Entries.Count);
+
+        var rt3 = w.Login();
+        var rt4 = NewRefreshToken(await w.RefreshAsync(rt3));
+        using (var db = w.Db())
+        {
+            var hash = JwtTokenService.HashRefreshToken(rt3);
+            db.RefreshTokens.Single(t => t.Token == hash).ExpiresAt = DateTime.UtcNow.AddMinutes(-1);
+            db.SaveChanges();
+        }
+        Assert.IsType<NoContentResult>(await w.EndSessionAsync(rt3));
+        Assert.False(w.Row(rt4).IsRevoked);
+        Assert.Equal(auditAfterEnd, w.Audit.Entries.Count);
+    }
+
+    /// <summary>
+    /// A key-bound session ended without a valid proof from its key is still ended, and it is
+    /// raised: the audit row says so and the Warning security alert SessionEndedWithoutProof is
+    /// raised. With the proof, or for an unbound session, no alert.
+    /// </summary>
+    [Theory]
+    [InlineData(KeyA, KeyA, false)]
+    [InlineData(KeyA, null, true)]
+    [InlineData(KeyA, KeyB, true)]
+    [InlineData(null, null, false)]
+    public async Task A_bound_session_ended_without_its_proof_is_raised(string? boundTo, string? proofKey, bool raised)
+    {
+        using var w = new World();
+        var rt1 = w.Login(boundTo);
+        w.Dpop.Jkt = proofKey;
+
+        Assert.IsType<NoContentResult>(await w.EndSessionAsync(rt1));
+
+        Assert.True(w.Row(rt1).IsRevoked);
+        Assert.Equal(raised, SessionEndAudit(w, 0).GetProperty("boundSessionEndedWithoutItsProof").GetBoolean());
+        if (raised)
+            Assert.Contains(w.Alerts.Raised, a => a.EventType == "SessionEndedWithoutProof" && a.Severity == AlertSeverity.Warning);
+        else
+            Assert.Empty(w.Alerts.Raised);
     }
 
     /// <summary>A token ended this way and presented later is a stale device: refused, and the other sessions stay.</summary>
@@ -775,23 +1033,47 @@ public sealed class RefreshTokenReuseTests
 
         Assert.Equal("1", await w.Cache.GetStringAsync("revoked-jwt:jti-1"));
         Assert.True(w.Row(rt1).IsRevoked);
+        Assert.True(SessionEndAudit(w, 0).GetProperty("presentedAccessTokenRevoked").GetBoolean());
     }
 
-    /// <summary>A session bound to a key is ended only with a proof from that key; otherwise nothing changes, and the answer is the same 204.</summary>
+    /// <summary>
+    /// A session bound to a key ends with the refresh token alone, whatever proof comes or does
+    /// not: a browser that cannot make a proof can still sign out. The audit row says what came.
+    /// </summary>
     [Theory]
-    [InlineData(KeyA, true)]
-    [InlineData(null, false)]
-    [InlineData(KeyB, false)]
-    public async Task Ending_a_bound_session_needs_a_proof_from_its_key(string? proof, bool ended)
+    [InlineData(KeyA, null, "valid")]
+    [InlineData(null, null, "absent")]
+    [InlineData(KeyB, null, "other key")]
+    [InlineData(null, "not-a-proof", "invalid")]
+    public async Task A_bound_session_ends_with_or_without_its_proof_and_the_audit_says_which(string? proofKey, string? header, string recorded)
     {
         using var w = new World();
         var rt1 = w.Login(KeyA);
-        w.Dpop.Jkt = proof;
+        w.Dpop.Jkt = proofKey;
+        w.DpopHeader = header;
 
         Assert.IsType<NoContentResult>(await w.EndSessionAsync(rt1));
 
-        Assert.Equal(ended, w.Row(rt1).IsRevoked);
-        Assert.Equal(ended, w.LastSetCookies.Any(c => c.StartsWith(ModularCA.Auth.Docs.DocsTicketProtector.CookieName + "=")));
+        Assert.True(w.Row(rt1).IsRevoked);
+        Assert.Contains(w.LastSetCookies, c => c.StartsWith(ModularCA.Auth.Docs.DocsTicketProtector.CookieName + "="));
+        var audit = SessionEndAudit(w, 0);
+        Assert.True(audit.GetProperty("sessionBound").GetBoolean());
+        Assert.Equal(recorded, audit.GetProperty("proof").GetString());
+        Assert.IsType<UnauthorizedObjectResult>(await w.RefreshAsync(rt1));
+    }
+
+    /// <summary>What the audit row records for each proof outcome: valid, from another key, absent, or refused with the validator's reason.</summary>
+    [Fact]
+    public void The_recorded_proof_names_what_the_validator_refused()
+    {
+        var method = ApiAssembly.TypeNamed(ControllerName).GetMethod("SessionEndProof", BindingFlags.NonPublic | BindingFlags.Static)!;
+        string Recorded(string? cnf, DpopProofResult proof) => (string)method.Invoke(null, new object?[] { cnf, proof })!;
+
+        Assert.Equal("valid", Recorded(KeyA, DpopProofResult.Valid(KeyA)));
+        Assert.Equal("valid", Recorded(null, DpopProofResult.Valid(KeyA)));
+        Assert.Equal("other key", Recorded(KeyA, DpopProofResult.Valid(KeyB)));
+        Assert.Equal("absent", Recorded(KeyA, DpopProofResult.Refused(DpopProofFailure.Absent)));
+        Assert.Equal("invalid: jti already used", Recorded(KeyA, DpopProofResult.Refused(DpopProofFailure.JtiReused)));
     }
 
     [Fact]
@@ -805,6 +1087,11 @@ public sealed class RefreshTokenReuseTests
 
         Assert.True(w.Row(rt1).IsRevoked);
         Assert.Contains(w.LastSetCookies, c => c.StartsWith(ModularCA.Auth.Docs.DocsTicketProtector.CookieName + "="));
+        var audit = SessionEndAudit(w, 0);
+        Assert.False(audit.GetProperty("sessionBound").GetBoolean());
+        Assert.Equal("absent", audit.GetProperty("proof").GetString());
+        Assert.Equal("live", audit.GetProperty("presentedToken").GetString());
+        Assert.False(audit.GetProperty("presentedAccessTokenRevoked").GetBoolean());
         Assert.IsType<NoContentResult>(await w.EndSessionAsync(rt1));
         Assert.Empty(w.LastSetCookies);
     }
@@ -907,5 +1194,149 @@ public sealed class RefreshTokenReuseTests
         using var after = w.Db();
         // No successor was minted: at most the presented token's own row is left.
         Assert.True(after.RefreshTokens.IgnoreQueryFilters().Count() <= 1);
+    }
+
+    // ---- Refusal for the proof ----------------------------------------------------------------
+
+    /// <summary>The error messages of the failed audit rows the refresh wrote.</summary>
+    private static List<string?> FailedMessages(World w) => w.Audit.Failed.Select(f => f.ErrorMessage).ToList();
+
+    /// <summary>A bound session's refresh with each kind of bad proof: refused, and the audit row names what was wrong; nothing of it reaches the client.</summary>
+    [Theory]
+    [InlineData("absent", "Refresh PoP missing (header absent) (enforced)")]
+    [InlineData("old", "Refresh PoP refused (invalid: too old) (enforced)")]
+    [InlineData("garbage", "Refresh PoP refused (invalid: malformed) (enforced)")]
+    [InlineData("other-key", "Refresh PoP mismatch (proof from another key) (enforced)")]
+    public async Task A_refused_proof_is_audited_with_what_was_wrong(string kind, string expected)
+    {
+        using var w = new World();
+        using var key = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+        using var other = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+        w.Config.Security.EnforceRefreshTokenPoP = true;
+        w.DpopService = new DpopProofService(new InProcessReplayGuard());
+        var rt1 = w.Login(await Thumbprint(key));
+        w.DpopHeader = kind switch
+        {
+            "absent" => null,
+            "old" => DpopProof(key, ageSeconds: 120),
+            "garbage" => "not.a.proof",
+            _ => DpopProof(other),
+        };
+
+        var result = await w.RefreshAsync(rt1);
+
+        var body = JsonSerializer.Serialize(Assert.IsType<UnauthorizedObjectResult>(result).Value);
+        Assert.Contains("REFRESH_POP_INVALID", body);
+        Assert.DoesNotContain("invalid:", body);
+        Assert.DoesNotContain("too old", body);
+        Assert.Contains(FailedMessages(w), m => m != null && m.StartsWith(expected, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A refusal for the proof changes nothing: the presented token stays live and unrotated, the
+    /// family is untouched, nobody is signed out, and a retry with a good proof rotates it as usual.
+    /// </summary>
+    [Fact]
+    public async Task A_refusal_for_the_proof_leaves_the_token_usable_for_a_retry()
+    {
+        using var w = new World();
+        using var key = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+        w.Config.Security.EnforceRefreshTokenPoP = true;
+        w.DpopService = new DpopProofService(new InProcessReplayGuard());
+        var rt1 = w.Login(await Thumbprint(key));
+        var stampBefore = w.Stamp();
+
+        w.DpopHeader = null;
+        Assert.IsType<UnauthorizedObjectResult>(await w.RefreshAsync(rt1));
+        var row = w.Row(rt1);
+        Assert.False(row.IsRevoked);
+        Assert.Null(row.ReplacedByToken);
+        Assert.Single(w.Family());
+        Assert.Equal(stampBefore, w.Stamp());
+
+        w.DpopHeader = DpopProof(key);
+        var rt2 = NewRefreshToken(await w.RefreshAsync(rt1));
+        Assert.True(w.Row(rt1).IsRevoked);
+        Assert.False(w.Row(rt2).IsRevoked);
+        Assert.DoesNotContain(w.Audit.Entries, e => e.Action == AuditActionType.RefreshTokenReuse);
+    }
+
+    /// <summary>
+    /// A retry cannot reach past reuse detection: reuse is decided before the proof, so a rotated
+    /// token presented without a proof is answered REFRESH_TOKEN_REUSE, never REFRESH_POP_INVALID
+    /// (which the console retries), and every session ends.
+    /// </summary>
+    [Fact]
+    public async Task A_rotated_token_without_a_proof_is_reuse_not_a_refusal_for_the_proof()
+    {
+        using var w = new World();
+        using var key = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+        w.Config.Security.EnforceRefreshTokenPoP = true;
+        w.DpopService = new DpopProofService(new InProcessReplayGuard());
+        var rt1 = w.Login(await Thumbprint(key));
+        w.DpopHeader = DpopProof(key);
+        NewRefreshToken(await w.RefreshAsync(rt1));
+        var stampBefore = w.Stamp();
+
+        w.DpopHeader = null;
+        var replay = await w.RefreshAsync(rt1);
+
+        var body = JsonSerializer.Serialize(Assert.IsType<UnauthorizedObjectResult>(replay).Value);
+        Assert.Contains("REFRESH_TOKEN_REUSE", body);
+        Assert.DoesNotContain("REFRESH_POP_INVALID", body);
+        Assert.All(w.Family(), t => Assert.True(t.IsRevoked));
+        Assert.NotEqual(stampBefore, w.Stamp());
+    }
+
+    /// <summary>The answer says whether the new refresh token is bound, so the client knows every later renewal needs a proof.</summary>
+    [Theory]
+    [InlineData(KeyA, true)]
+    [InlineData(null, false)]
+    public async Task The_answer_says_whether_the_session_is_bound(string? boundTo, bool expected)
+    {
+        using var w = new World();
+        w.Config.Security.EnforceRefreshTokenPoP = true;
+        w.Dpop.Jkt = boundTo;
+        var rt1 = w.Login(boundTo);
+
+        var ok = Assert.IsType<OkObjectResult>(await w.RefreshAsync(rt1));
+        Assert.Equal(expected, Assert.IsType<ModularCA.Auth.Models.LoginResponse>(ok.Value).DpopBound);
+    }
+
+    // ---- Client address -----------------------------------------------------------------------
+
+    /// <summary>The address notices of the refreshes so far.</summary>
+    private static List<string?> AddressNotices(World w) => w.Audit.Outcomes
+        .Where(o => o.Action == AuditActionType.SessionRefreshNotice && o.Error != null && o.Error.Contains("IP changed"))
+        .Select(o => o.Error).ToList();
+
+    /// <summary>The same IPv4 address in its two forms is the same address: no notice, whichever form was stored.</summary>
+    [Theory]
+    [InlineData("::ffff:192.0.2.10", "192.0.2.10")]
+    [InlineData("192.0.2.10", "::ffff:192.0.2.10")]
+    [InlineData("::ffff:192.0.2.10", "::ffff:192.0.2.10")]
+    [InlineData("2001:db8::5", "2001:db8::5")]
+    public async Task One_address_in_either_form_writes_no_notice(string stored, string current)
+    {
+        using var w = new World();
+        w.Config.Security.BindRefreshTokenToIp = true;
+        var rt1 = w.Login(ip: stored);
+        w.RemoteIp = System.Net.IPAddress.Parse(current);
+
+        NewRefreshToken(await w.RefreshAsync(rt1));
+        Assert.Empty(AddressNotices(w));
+    }
+
+    /// <summary>Another address writes the notice, with both addresses in their plain form, and the refresh goes ahead.</summary>
+    [Fact]
+    public async Task Another_address_writes_the_notice_in_plain_form()
+    {
+        using var w = new World();
+        w.Config.Security.BindRefreshTokenToIp = true;
+        var rt1 = w.Login(ip: "::ffff:192.0.2.10");
+        w.RemoteIp = System.Net.IPAddress.Parse("::ffff:198.51.100.7");
+
+        NewRefreshToken(await w.RefreshAsync(rt1));
+        Assert.Equal(["Refresh token IP changed (allowed): expected 192.0.2.10, got 198.51.100.7"], AddressNotices(w));
     }
 }

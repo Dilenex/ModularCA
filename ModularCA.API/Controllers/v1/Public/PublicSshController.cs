@@ -21,6 +21,7 @@ public class PublicSshController(ISshCaService sshCaService, ModularCA.Shared.Mo
     /// Useful for discovering available CA keys to trust.
     /// </summary>
     [HttpGet("ca-keys")]
+    [ProducesResponseType(typeof(List<PublicSshCaKeyItem>), 200)]
     public async Task<IActionResult> ListCaKeys()
     {
         var baseUrl = !string.IsNullOrWhiteSpace(config.Https.PublicDomain)
@@ -54,6 +55,7 @@ public class PublicSshController(ISshCaService sshCaService, ModularCA.Shared.Mo
     /// </remarks>
     /// <param name="id">The SSH CA key, as <c>GET /ssh/ca-keys</c> lists it.</param>
     [HttpGet("ca-keys/{id:guid}/public-key")]
+    [ProducesResponseType(typeof(string), 200, "text/plain")]
     public async Task<IActionResult> GetCaPublicKey(Guid id)
     {
         try
@@ -76,6 +78,7 @@ public class PublicSshController(ISshCaService sshCaService, ModularCA.Shared.Mo
     /// </remarks>
     /// <param name="id">The SSH CA key.</param>
     [HttpGet("ca/{id:guid}/public-key")]
+    [ProducesResponseType(typeof(string), 200, "text/plain")]
     public async Task<IActionResult> GetCaPublicKeyLegacy(Guid id)
     {
         try
@@ -109,6 +112,7 @@ public class PublicSshController(ISshCaService sshCaService, ModularCA.Shared.Mo
     /// </remarks>
     /// <param name="id">The SSH CA key, as <c>GET /ssh/ca-keys</c> lists it.</param>
     [HttpGet("ca-keys/{id:guid}/krl")]
+    [ProducesResponseType(typeof(FileResult), 200, "application/octet-stream")]
     public async Task<IActionResult> DownloadKrl(Guid id)
     {
         try
@@ -183,3 +187,25 @@ internal static class SshKrlHttp
         response.Headers.CacheControl = CacheControl;
     }
 }
+
+/// <summary>One SSH CA key in the public list, with the addresses of its public key and KRL.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Name"/>
+/// <param name="KeyType">The key's algorithm, such as <c>ed25519</c>.</param>
+/// <param name="IsUserCa">Whether the key signs user certificates.</param>
+/// <param name="IsHostCa">Whether the key signs host certificates.</param>
+/// <param name="PublicKey">The public key as one line of OpenSSH text.</param>
+/// <param name="CreatedAt"/>
+/// <param name="KrlUrl">The address of the key's revocation list (KRL).</param>
+/// <param name="PublicKeyUrl">The address of the key's public key as text.</param>
+public sealed record PublicSshCaKeyItem(
+    Guid Id,
+    string Name,
+    string KeyType,
+    bool IsUserCa,
+    bool IsHostCa,
+    string PublicKey,
+    DateTime CreatedAt,
+    string KrlUrl,
+    string PublicKeyUrl);

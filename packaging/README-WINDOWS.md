@@ -38,6 +38,9 @@ apply to it. With a ModularCA 0.5.0 or later binary already on some machine:
     .\ModularCA.API.exe --verify-release SHA256SUMS modularca-<version>-win-x64.zip
 
 It exits 0 only when the list is signed by the built-in release key and the zip matches the list.
+It needs no OpenSSL. Without such a binary, check `SHA256SUMS.sig` with `openssl pkeyutl` as
+`README-DEPLOY.md` shows: the release key is ML-DSA-65, which needs OpenSSL 3.5 or later; then
+compare the zip's `Get-FileHash` (SHA-256) with its line in `SHA256SUMS`.
 
 ## Where things live
 

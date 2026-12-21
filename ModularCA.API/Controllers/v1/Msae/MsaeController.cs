@@ -78,6 +78,7 @@ public class MsaeController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("cep")]
     [RequestSizeLimit(MaxBodyBytes)]
+    [ProducesResponseType(typeof(string), 200, SoapContentType)]
     public async Task<IActionResult> Cep(string? caLabel = null)
     {
         var stopwatch = Stopwatch.StartNew();
@@ -120,6 +121,7 @@ public class MsaeController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("ces")]
     [RequestSizeLimit(MaxBodyBytes)]
+    [ProducesResponseType(typeof(string), 200, SoapContentType)]
     public async Task<IActionResult> Ces(string? caLabel = null)
     {
         var stopwatch = Stopwatch.StartNew();
@@ -208,6 +210,7 @@ public class MsaeController(
     /// <param name="caLabel">The label of the CA whose enrollment is tested; absent on <c>/api/v1/msae/whoami</c>, which addresses the default CA.</param>
     /// <returns>The accepted principal, or why the ticket was refused.</returns>
     [HttpGet("whoami")]
+    [ProducesResponseType(typeof(MsaeWhoAmIResult), 200)]
     public async Task<IActionResult> WhoAmI(string? caLabel = null)
     {
         var (allowKerberos, _, caFound, spaceId) = await AuthModesAsync(caLabel);
@@ -429,3 +432,23 @@ public class MsaeController(
         };
     }
 }
+
+/// <summary>Whom a Kerberos ticket sent to the Windows enrollment diagnostic is accepted as.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Principal">The ticket's client principal with its realm, such as <c>HOST01$@EXAMPLE.COM</c>.</param>
+/// <param name="IsMachine">Whether the principal is a computer account.</param>
+/// <param name="DnsHostName">For a computer account, its DNS host name; null for a user.</param>
+/// <param name="Upn">For a user, the user principal name; null for a computer account.</param>
+/// <param name="ActingAs">The user the realm binding enrolls as.</param>
+/// <param name="Realm">The Kerberos realm that accepted the ticket.</param>
+/// <param name="KerberosEnabledOnCa">Whether Kerberos is switched on for the CA's Windows enrollment; the ticket is checked either way.</param>
+/// <param name="TokenBytes">The size of the Negotiate token received, in bytes.</param>
+public sealed record MsaeWhoAmIResult(
+    string Principal,
+    bool IsMachine,
+    string? DnsHostName,
+    string? Upn,
+    string ActingAs,
+    string Realm,
+    bool KerberosEnabledOnCa,
+    int TokenBytes);

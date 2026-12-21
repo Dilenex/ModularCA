@@ -47,8 +47,8 @@ const MfaVerify: React.FC = () => {
     const { mfaToken, availableMethods } = state;
     const methods = (availableMethods || [activeMethod]).filter(m => m !== 'mtls' || mtlsInfo?.enabled);
 
-    const storeTokensAndRedirect = async (data: { token: string; expiresAt: string; refreshToken: string; idleTimeoutMinutes?: number }) => {
-        authClient.storeSession(data.token, data.expiresAt, data.refreshToken, data.idleTimeoutMinutes);
+    const storeTokensAndRedirect = async (data: { token: string; expiresAt: string; refreshToken: string; idleTimeoutMinutes?: number; dpopBound?: boolean }) => {
+        authClient.storeSession(data.token, data.expiresAt, data.refreshToken, data.idleTimeoutMinutes, data.dpopBound);
         // The portals live under their own basenames: a full navigation, back to where the
         // browser was bounced from or to the portal that fits the account.
         const me = await apiGet<PortalUser>('/api/v1/me').catch(() => null);

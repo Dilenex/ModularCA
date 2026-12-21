@@ -22,6 +22,8 @@ export interface StepUpMfaProviderProps {
     /** The host app's authenticated POST and GET. */
     apiPost: <T = any>(path: string, body?: object) => Promise<T>;
     apiGet: <T = any>(path: string) => Promise<T>;
+    /** Readies the session before a factor is asked for (the client's `prepareStepUp`); see StepUpMfaModal. */
+    prepare?: () => Promise<void>;
     /**
      * Enrolled factors, when the host already knows them (adminui has them in AuthContext).
      * Omit and the provider resolves them once from /api/v1/me — which is how userui, which has
@@ -31,7 +33,7 @@ export interface StepUpMfaProviderProps {
 }
 
 export const StepUpMfaProvider: React.FC<StepUpMfaProviderProps> = ({
-    children, apiPost, apiGet, factors: providedFactors,
+    children, apiPost, apiGet, prepare, factors: providedFactors,
 }) => {
     const [isOpen, setIsOpen] = useState(false);
     const [resolvedFactors, setResolvedFactors] = useState<MfaFactors | undefined>(providedFactors);
@@ -93,6 +95,7 @@ export const StepUpMfaProvider: React.FC<StepUpMfaProviderProps> = ({
                 onSuccess={handleSuccess}
                 onCancel={handleCancel}
                 apiPost={apiPost}
+                prepare={prepare}
                 factors={resolvedFactors}
             />
         </StepUpCtx.Provider>

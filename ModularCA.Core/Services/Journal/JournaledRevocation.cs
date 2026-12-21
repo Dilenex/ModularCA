@@ -268,7 +268,8 @@ public static class JournaledRevocation
         var before = db.ChangeTracker.Entries<SignerFactEntity>().Where(e => e.State == EntityState.Added).Select(e => e.Entity).ToHashSet();
         try
         {
-            await db.SaveChangesAsync(acceptAll, cancellationToken);
+            // Sessions a revocation ends are saved with it; a sign-in at the same moment does not fail it.
+            await ModularCA.Core.Helpers.UserSessionTermination.SaveChangesAsync(db, DateTime.UtcNow, acceptAll, cancellationToken);
         }
         catch
         {

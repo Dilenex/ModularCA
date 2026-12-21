@@ -19,13 +19,15 @@ namespace ModularCA.Shared.Enrollment;
 /// <param name="CertProfileId">The certificate profile the request resolved to.</param>
 /// <param name="Subject">The subject DN as it now stands, after any fixed values the profile applied.</param>
 /// <param name="SubjectAlternativeNames">The alternative names, unchanged from the submission.</param>
+/// <param name="RequireApproval">Whether the request will await an approver, as the effective request profile says.</param>
 public sealed record EnrollmentPolicyContext(
     Guid CaId,
     string? CaLabel,
     Guid? RequestProfileId,
     Guid CertProfileId,
     string? Subject,
-    IReadOnlyList<string> SubjectAlternativeNames);
+    IReadOnlyList<string> SubjectAlternativeNames,
+    bool RequireApproval = false);
 
 /// <summary>
 /// What a protocol's post-authorization check has settled: the names the request will carry, and

@@ -26,6 +26,10 @@ on:
         description: 'Not on GitHub: tag the built commit with the version and publish a release'
         type: boolean
         default: true
+      retest:
+        description: 'Not on GitHub: run the test suite again even when this commit already has a green "Build and test" run'
+        type: boolean
+        default: false
 
 permissions:
   contents: write        # create the release and upload assets
@@ -344,18 +348,52 @@ jobs:
           dotnet restore tests/ModularCA.Tests/ModularCA.Tests.csproj
           dotnet restore ModularCA.API/ModularCA.API.csproj
 
-      - name: Build for tests
+      # The push run of "Build and test" runs the same suite on the same commit. When it is green
+      # the suite is not run again here; anything else (no run, a failed or unfinished one, an
+      # answer that cannot be read) runs it.
+      - name: Look for a green test run of this commit
+        id: ci
+        env:
+          FORGEJO_TOKEN: ${{ github.token }}
+          RETEST: ${{ github.event.inputs.retest }}
         run: |
-          dotnet build tests/ModularCA.Tests/ModularCA.Tests.csproj -c Debug --no-restore
-          dotnet build ModularCA.API/ModularCA.API.csproj -c Debug --no-restore
+          tested=false
+          if [ "$RETEST" != "true" ]; then
+            curl_bin=curl
+            [ -x /opt/pq/bin/curl ] && curl_bin=/opt/pq/bin/curl
+            if "$curl_bin" -sS --fail -H "Authorization: token $FORGEJO_TOKEN" -o "$RUNNER_TEMP/status.json" \
+                 "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/status"; then
+              tested="$(python3 - "$RUNNER_TEMP/status.json" "$GITHUB_SHA" <<'PY' || echo false
+          import json, sys
+          doc = json.load(open(sys.argv[1]))
+          wanted = "Build and test / .NET build and test (push)"
+          states = [s.get("status") for s in doc.get("statuses", []) if s.get("context") == wanted]
+          print("true" if doc.get("sha") == sys.argv[2] and states and all(x == "success" for x in states) else "false")
+          PY
+              )"
+            fi
+          fi
+          [ "$tested" = "true" ] || tested=false
+          echo "tested=$tested" >> "$GITHUB_OUTPUT"
+          if [ "$tested" = "true" ]; then echo "This commit has a green test run: not running the suite again."; else echo "Running the test suite."; fi
+
+      # The signing steps below run this build, so it is made whether or not the suite runs.
+      - name: Build the API
+        run: dotnet build ModularCA.API/ModularCA.API.csproj -c Debug --no-restore
+
+      - name: Build for tests
+        if: steps.ci.outputs.tested != 'true'
+        run: dotnet build tests/ModularCA.Tests/ModularCA.Tests.csproj -c Debug --no-restore
 
       # Where the job itself runs in a container, the service is reached by its name.
       - name: Database address
+        if: steps.ci.outputs.tested != 'true'
         run: |
           if [ -f /.dockerenv ] || [ -f /run/.containerenv ]; then addr="Host=postgres;Port=5432"; else addr="Host=localhost;Port=5426"; fi
           echo "MODULARCA_TEST_PG=$addr;Username=postgres;Password=postgres;Database=postgres" >> "$GITHUB_ENV"
 
       - name: Test
+        if: steps.ci.outputs.tested != 'true'
         run: dotnet test tests/ModularCA.Tests/ModularCA.Tests.csproj -c Debug --no-build --logger "console;verbosity=normal"
 
       - name: Build linux-x64 distribution

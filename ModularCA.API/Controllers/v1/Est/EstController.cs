@@ -107,6 +107,7 @@ public class EstController(IEstService estService, ModularCADbContext db, ICaRes
     /// Returns the CA certificate chain as a certs-only PKCS#7 (base64-encoded).
     /// </summary>
     [HttpGet("cacerts")]
+    [ProducesResponseType(typeof(string), 200, "application/pkcs7-mime; smime-type=certs-only")]
     public async Task<IActionResult> CaCerts(string? caLabel = null)
     {
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
@@ -138,12 +139,16 @@ public class EstController(IEstService estService, ModularCADbContext db, ICaRes
     /// Simple Enrollment (RFC 7030 §4.2).
     /// Accepts a base64-encoded PKCS#10 CSR, issues a certificate,
     /// and returns it wrapped in a PKCS#7 certs-only message (base64).
-    /// Enforces request size limits and returns protocol-appropriate errors.
+    /// Enforces request size limits and returns protocol-appropriate errors. A CSR for a key that a
+    /// certificate of this instance was revoked for as compromised is refused with 400 and code
+    /// <c>MCA-REQ-009</c>, telling the client to generate a new key and nothing more.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("simpleenroll")]
     [Consumes("application/pkcs10")]
     [RequestSizeLimit(MaxCsrBodySize)]
+    [ProducesResponseType(typeof(string), 200, "application/pkcs7-mime; smime-type=certs-only")]
+    [ProducesResponseType(typeof(string), 202, "text/plain")]
     public async Task<IActionResult> SimpleEnroll(string? caLabel = null)
     {
         // Before the precondition check, so a caller presenting Basic credentials is already
@@ -190,6 +195,12 @@ public class EstController(IEstService estService, ModularCADbContext db, ICaRes
             MetricsService.EstRequestsTotal.WithLabels("simpleenroll", "pending").Inc();
             return StatusCode(202, "Certificate request is pending approval. Retry later.");
         }
+        catch (InvalidRequestException ex) when (ex.Code == ErrorCodes.KeyRevokedForCompromise)
+        {
+            MetricsService.EstRequestsTotal.WithLabels("simpleenroll", "error").Inc();
+            MetricsService.ProtocolRequestsTotal.WithLabels("EST", "error").Inc();
+            return BadRequest(new { error = CompromisedKeyGuard.RefusalMessage, code = ex.Code });
+        }
         catch (Exception ex) when (ex is RequestValidationException or InvalidOperationException)
         {
             Log.Error(ex, "EST simple enrollment failed");
@@ -215,12 +226,16 @@ public class EstController(IEstService estService, ModularCADbContext db, ICaRes
     /// Simple Re-enrollment / Renewal (RFC 7030 §4.2.2).
     /// Validates the client certificate presented via mTLS is not expired/revoked,
     /// was issued by the target CA, is within its renewal window, and that the CSR
-    /// subject matches the original certificate subject before re-issuing.
+    /// subject matches the original certificate subject before re-issuing. The new certificate is
+    /// recorded as a renewal of the presented one. A CSR for a key revoked as compromised is refused
+    /// with 400 and code <c>MCA-REQ-009</c>.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("simplereenroll")]
     [Consumes("application/pkcs10")]
     [RequestSizeLimit(MaxCsrBodySize)]
+    [ProducesResponseType(typeof(string), 200, "application/pkcs7-mime; smime-type=certs-only")]
+    [ProducesResponseType(typeof(string), 202, "text/plain")]
     public async Task<IActionResult> SimpleReenroll(string? caLabel = null)
     {
         // Before the precondition check, so a caller presenting Basic credentials is already
@@ -275,6 +290,12 @@ public class EstController(IEstService estService, ModularCADbContext db, ICaRes
             MetricsService.EstRequestsTotal.WithLabels("simplereenroll", "pending").Inc();
             return StatusCode(202, "Certificate request is pending approval. Retry later.");
         }
+        catch (InvalidRequestException ex) when (ex.Code == ErrorCodes.KeyRevokedForCompromise)
+        {
+            MetricsService.EstRequestsTotal.WithLabels("simplereenroll", "error").Inc();
+            MetricsService.ProtocolRequestsTotal.WithLabels("EST", "error").Inc();
+            return BadRequest(new { error = CompromisedKeyGuard.RefusalMessage, code = ex.Code });
+        }
         catch (Exception ex) when (ex is RequestValidationException or InvalidOperationException)
         {
             Log.Error(ex, "EST simple re-enrollment failed");
@@ -298,9 +319,12 @@ public class EstController(IEstService estService, ModularCADbContext db, ICaRes
 
     /// <summary>
     /// CSR Attributes (RFC 7030 §4.5).
-    /// Returns DER-encoded attributes the server requires in the CSR, base64-encoded.
+    /// Returns DER-encoded attributes the server requires in the CSR, base64-encoded: the
+    /// extension-request attribute only. They are the same for every CA, so a CA label in the
+    /// path is not read here.
     /// </summary>
     [HttpGet("csrattrs")]
+    [ProducesResponseType(typeof(string), 200, CsrAttrsContentType)]
     public IActionResult CsrAttrs()
     {
         MetricsService.EstRequestsTotal.WithLabels("csrattrs", "ok").Inc();

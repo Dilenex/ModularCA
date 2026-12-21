@@ -68,6 +68,7 @@ public class AdminOidController(
     /// </summary>
     [HttpGet]
     [Authorize(Policy = "CaAuditor")]
+    [ProducesResponseType(typeof(List<OidCatalogItem>), 200)]
     public async Task<IActionResult> GetAll()
     {
         var oids = await db.OIDOptions
@@ -92,6 +93,7 @@ public class AdminOidController(
     [HttpPost]
     [Authorize(Policy = "SystemOperator")]
     [RequireStepUp(StepUpOps.ManageOidCatalog)]
+    [ProducesResponseType(typeof(OidCatalogAdded), 201)]
     public async Task<IActionResult> Create([FromBody] CreateOidOptionRequest request)
     {
         var oid = request.Oid?.Trim() ?? string.Empty;
@@ -155,6 +157,7 @@ public class AdminOidController(
     [HttpDelete("{oid}")]
     [Authorize(Policy = "SystemOperator")]
     [RequireStepUp(StepUpOps.ManageOidCatalog)]
+    [ProducesResponseType(204)]
     public async Task<IActionResult> Delete(string oid)
     {
         var entity = await db.OIDOptions.FirstOrDefaultAsync(o => o.OID == oid);
@@ -212,3 +215,18 @@ public class CreateOidOptionRequest
     [MaxLength(64)]
     public string FriendlyName { get; set; } = string.Empty;
 }
+
+/// <summary>One entry of the OID catalog: a key usage or an extended key usage.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="OID">The dotted-decimal object identifier.</param>
+/// <param name="FriendlyName">The short name a profile may use in place of the OID.</param>
+/// <param name="KeyUsage">The kind of usage: <c>Standard</c> or <c>Extended</c>.</param>
+/// <param name="IsDefaultEntry">Whether the entry was seeded; a seeded entry cannot be removed.</param>
+public sealed record OidCatalogItem(string OID, string FriendlyName, string KeyUsage, bool IsDefaultEntry);
+
+/// <summary>An extended key usage added to the OID catalog.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="OID">The dotted-decimal object identifier.</param>
+/// <param name="FriendlyName">The short name a profile may use in place of the OID.</param>
+/// <param name="KeyUsage">Always <c>Extended</c>.</param>
+public sealed record OidCatalogAdded(string OID, string FriendlyName, string KeyUsage);

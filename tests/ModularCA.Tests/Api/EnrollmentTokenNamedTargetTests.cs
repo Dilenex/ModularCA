@@ -312,13 +312,13 @@ public sealed class EnrollmentTokenNamedTargetTests
         Assert.False(row.GetProperty("NamedTarget").GetBoolean());
     }
 
-    /// <summary>A second CA of space A with a token of its own, and a user holding cert.revoke on A's first CA only.</summary>
+    /// <summary>A second CA of space A with a token of its own, a SCEP challenge password for the whole space, and a user holding cert.revoke on A's first CA only.</summary>
     private static (Guid OtherCaToken, Guid SpaceToken, Guid CaOnlyUser) SecondCaInSpaceA(World w)
     {
         var other = new CertificateAuthorityEntity { Id = Guid.NewGuid(), Name = "a second", Label = "a-second", SpaceId = w.A.SpaceId, Type = "Root", IsEnabled = true };
         w.Db.CertificateAuthorities.Add(other);
         var otherToken = new EnrollmentTokenEntity { Id = Guid.NewGuid(), Token = "hash-a-second", ExpiresAt = DateTime.UtcNow.AddDays(1), MaxUses = 1, UsesRemaining = 1, SpaceId = w.A.SpaceId, CertificateAuthorityId = other.Id };
-        var spaceToken = new EnrollmentTokenEntity { Id = Guid.NewGuid(), Token = "hash-a-space", ExpiresAt = DateTime.UtcNow.AddDays(1), MaxUses = 1, UsesRemaining = 1, SpaceId = w.A.SpaceId };
+        var spaceToken = new EnrollmentTokenEntity { Id = Guid.NewGuid(), Token = "hash-a-space", ExpiresAt = DateTime.UtcNow.AddDays(1), MaxUses = 1, UsesRemaining = 1, SpaceId = w.A.SpaceId, Protocol = "SCEP", NamedTarget = true };
         w.Db.EnrollmentTokens.AddRange(otherToken, spaceToken);
         w.Db.SaveChanges();
         var user = w.User("a-ca-revoker", w.Group("a-ca-revoker", w.A.SpaceId, w.A.CaId, [Capabilities.CertRevoke]));

@@ -35,7 +35,8 @@ public class ScepTransactionEntity
     /// <summary>
     /// SHA-256 of the requester's SubjectPublicKeyInfo DER — used by GetCertInitial
     /// to verify the polling client proved possession of the same private key that
-    /// signed the original PKCSReq.
+    /// signed the original PKCSReq. A row written before 0.5.0 holds the requested key's hash
+    /// instead; GetCertInitial accepts a poll signed with either key.
     /// </summary>
     [Required]
     [MaxLength(64)]

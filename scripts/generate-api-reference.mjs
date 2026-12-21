@@ -70,13 +70,28 @@ function loadDocument() {
     }
 }
 
-/** The API reference units of the catalog, read from its source as the content-split check does. */
-function apiUnitIds() {
+/**
+ * The API reference units of the catalog and each one's audiences, read from its source as the
+ * content-split check reads the units: every entry of CONTENT_AUDIENCES names one of the
+ * catalog's audience lists (`const NAME: readonly Audience[] = [...]`, or AUDIENCES itself).
+ */
+function apiUnits() {
     const source = read(join(DOCS, 'src', 'docs', 'catalog.ts'));
+    const lists = {};
+    for (const m of source.matchAll(/^(?:export )?const ([A-Z_]+): readonly Audience\[\] = (\[[^\]]*\]|[A-Z_]+);/gm)) {
+        lists[m[1]] = m[2].startsWith('[') ? [...m[2].matchAll(/'([a-z]+)'/g)].map((a) => a[1]) : lists[m[2]];
+    }
     const block = source.slice(source.indexOf('export const CONTENT_AUDIENCES'), source.indexOf('} as const satisfies'));
+    const audiences = {};
+    for (const m of block.matchAll(/^\s*'([a-z0-9-]+)':\s*([A-Z_]+),/gm)) {
+        if (!m[1].startsWith('api-')) continue;
+        if (!Array.isArray(lists[m[2]]) || lists[m[2]].length === 0) fail(`the audiences ${m[2]} of ${m[1]} were not read from src/docs/catalog.ts.`);
+        audiences[m[1]] = lists[m[2]];
+    }
     const ids = [...block.matchAll(/^\s*'([a-z0-9-]+)':/gm)].map((m) => m[1]).filter((id) => id.startsWith('api-'));
     if (ids.length === 0) fail('no API reference unit was read from src/docs/catalog.ts.');
-    return ids;
+    for (const id of ids) if (!audiences[id]) fail(`the audiences of ${id} were not read from src/docs/catalog.ts.`);
+    return { ids, audiences };
 }
 
 /** The namespaces the product's C# sources declare, so a summary can name a type without one. */
@@ -100,8 +115,8 @@ function sourceNamespaces() {
 const document = loadDocument();
 const mapping = JSON.parse(read(join(DOCS, 'build', 'api-reference-units.json')));
 const manual = JSON.parse(read(join(DOCS, 'build', 'api-reference-manual.json')));
-const unitIds = apiUnitIds();
-const { units, problems, stats } = buildReference(document, mapping, manual, unitIds, { namespaces: sourceNamespaces() });
+const { ids: unitIds, audiences } = apiUnits();
+const { units, problems, stats } = buildReference(document, mapping, manual, unitIds, { namespaces: sourceNamespaces(), audiences });
 
 if (problems.length > 0) {
     console.error(`generate-api-reference: FAILED (${problems.length})`);

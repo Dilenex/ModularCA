@@ -43,6 +43,26 @@ namespace ModularCA.Shared.Interfaces
             X509Certificate caCert, KeyRef caKey, SigningContext caSigningContext, CancellationToken cancellationToken = default);
 
         /// <summary>
+        /// Issues one of a CA's own service certificates (its OCSP responder, timestamp signer or
+        /// CMP signer) as the overload with a named CA does, saying which: <paramref name="serviceRole"/>
+        /// is the role's key (<c>ocspResponder</c>, <c>tsa</c>, <c>cmpSigner</c>). Only the OCSP
+        /// responder role can reach the one exception for a CA that is not issuing, and only when
+        /// the request is exactly that CA's responder request. The default implementation is the
+        /// overload without a role, which admits no exception.
+        /// </summary>
+        /// <param name="csrId">The service certificate's infrastructure request.</param>
+        /// <param name="notBefore">Optional explicit start.</param>
+        /// <param name="notAfter">Optional explicit expiry.</param>
+        /// <param name="caCert">The CA's certificate.</param>
+        /// <param name="caKey">The signer's reference to the CA's key.</param>
+        /// <param name="caSigningContext">The context the signature is asked under.</param>
+        /// <param name="serviceRole">The role's key.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        Task<IssuanceResult> IssueServiceCertificateAsync(Guid csrId, DateTime? notBefore, DateTime? notAfter,
+            X509Certificate caCert, KeyRef caKey, SigningContext caSigningContext, string serviceRole, CancellationToken cancellationToken = default)
+            => IssueCertificateAsync(csrId, notBefore, notAfter, caCert, caKey, caSigningContext, cancellationToken);
+
+        /// <summary>
         /// Issues the instance's console (Web TLS) certificate from its infrastructure request. It is
         /// the one certificate PQC Only mode exempts by name (decision D4), while its key is RSA or
         /// ECDSA; with an ML-DSA key it is judged like any certificate. Only the paths that provision, reissue and renew

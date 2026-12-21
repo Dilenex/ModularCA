@@ -33,7 +33,7 @@ public class AdminSettingsController(
     /// secrets stored since this node started, which it takes up at its next start.
     /// </summary>
     [HttpGet]
-    [ProducesResponseType(200)]
+    [ProducesResponseType(typeof(SettingsOverview), 200)]
     public IActionResult Describe()
     {
         var snapshot = persistence.Snapshot;
@@ -57,7 +57,7 @@ public class AdminSettingsController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("jwt-secret/rotate")]
     [RequireStepUp(StepUpOps.RotateJwtSecret)]
-    [ProducesResponseType(200)]
+    [ProducesResponseType(typeof(SettingsJwtSecretRotated), 200)]
     [ProducesResponseType(409)]
     [ProducesResponseType(503)]
     public async Task<IActionResult> RotateJwtSecret()
@@ -82,3 +82,27 @@ public class AdminSettingsController(
         }
     }
 }
+
+/// <summary>
+/// Every setting with where it is kept, when a change takes effect and where the value in force
+/// comes from, as <c>GET /api/v1/admin/settings</c> answers. No value is returned.
+/// </summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="StoreInUse">Whether the settings are kept in the database (they were moved there).</param>
+/// <param name="Revision">The settings store's revision; 0 when nothing is stored.</param>
+/// <param name="MovedAt">When the settings were moved into the database; null when they have not been.</param>
+/// <param name="WaitingForRestart">The keys of secrets stored since this node started, which it takes up at its next start.</param>
+/// <param name="Settings">Each setting's key, place, reload behavior and source.</param>
+public sealed record SettingsOverview(
+    bool StoreInUse,
+    long Revision,
+    DateTime? MovedAt,
+    IReadOnlyList<string> WaitingForRestart,
+    IReadOnlyList<SettingDescription> Settings);
+
+/// <summary>The answer to replacing the JWT secret.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message">What happened and when the new secret is used.</param>
+/// <param name="Version">The stored secret's new version.</param>
+/// <param name="WaitingForRestart">Always true: each node uses the new secret from its next start.</param>
+public sealed record SettingsJwtSecretRotated(string Message, int Version, bool WaitingForRestart);

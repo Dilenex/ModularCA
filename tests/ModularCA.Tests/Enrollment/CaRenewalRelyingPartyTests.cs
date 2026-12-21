@@ -257,4 +257,31 @@ public sealed class CaRenewalRelyingPartyTests
         Assert.False(Accepted(await MtlsCredentialStatus.PresentedCertificateRefusalAsync(after, Net(oldLeaf), Net(oldRoot))));
         Assert.False(Accepted(await MtlsCredentialStatus.PresentedCertificateRefusalAsync(after, Net(oldLeaf), Net(newRoot))));
     }
+
+    /// <summary>
+    /// The gate that admits any trusted client certificate refuses one under a CA in a disabled
+    /// space, as it refuses one under a disabled CA, and admits it again once the space is enabled.
+    /// </summary>
+    [Fact]
+    public async Task A_presented_client_certificate_under_a_ca_in_a_disabled_space_is_refused_until_the_space_is_enabled()
+    {
+        await using var world = new CaCertificateRenewalTests.World();
+        var w = world.W;
+        var root = await w.CreateRootAsync("Gate Root", null, null);
+        var issuing = await w.CreateIntermediateAsync(root, "Gate Issuing", null, null);
+        var (_, leaf) = await world.LeafAsync(issuing, "gate-client");
+        var issuer = world.Certificate(issuing.CertificateId);
+        using (var db = w.World.OpenDb())
+            Assert.True(Accepted(await MtlsCredentialStatus.PresentedCertificateRefusalAsync(db, Net(leaf), Net(issuer))));
+
+        w.Db.Spaces.Single(s => s.Id == w.SpaceId).IsEnabled = false;
+        w.Db.SaveChanges();
+        using (var off = w.World.OpenDb())
+            Assert.Equal(MtlsCredentialRefusal.IssuerSpaceDisabled, await MtlsCredentialStatus.PresentedCertificateRefusalAsync(off, Net(leaf), Net(issuer)));
+
+        w.Db.Spaces.Single(s => s.Id == w.SpaceId).IsEnabled = true;
+        w.Db.SaveChanges();
+        using (var on = w.World.OpenDb())
+            Assert.True(Accepted(await MtlsCredentialStatus.PresentedCertificateRefusalAsync(on, Net(leaf), Net(issuer))));
+    }
 }

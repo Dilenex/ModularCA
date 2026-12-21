@@ -31,7 +31,10 @@ public sealed class RequestValidationMiddleware(
     /// <see cref="ModularCA.API.Services.CeremonyRefusalResponse"/> builds. The signer's PQC Only
     /// refusal (<see cref="ModularCA.Shared.Signing.SigningRefusalReason.PqcOnly"/>) is answered as
     /// the certificate-policy refusal <see cref="ModularCA.Core.Services.PqcOnly.PqcOnlySignerRefusal"/>
-    /// makes of it: 400, <c>MCA-POL-002</c>. A revocation the signer's journal did not record
+    /// makes of it: 400, <c>MCA-POL-002</c>. The signer's refusal to issue for a CA out of service
+    /// (<see cref="ModularCA.Shared.Signing.CaNotIssuingRefusal"/>) is answered as the node's own
+    /// refusal of a disabled issuing CA: <c>IssuingCaDisabled</c>, with one fixed sentence; the signer's
+    /// own words, which may name a CA the caller cannot see, are logged. A revocation the signer's journal did not record
     /// (<see cref="RevocationNotJournaledException"/>) is answered 503 with a Retry-After, its code
     /// and <c>mayReappear</c>. Every other signer refusal propagates as before.
     /// </summary>
@@ -102,6 +105,13 @@ public sealed class RequestValidationMiddleware(
             // The signer refused under PQC Only what the node's own guard let through: answered
             // as the guard answers, 400 with an MCA-POL code, not as an unexpected error.
             await WriteRefusalAsync(context, ModularCA.Core.Services.PqcOnly.PqcOnlySignerRefusal.AsPolicyViolation(ex));
+        }
+        catch (ModularCA.Shared.Signing.SigningRefusedException ex) when (ModularCA.Shared.Signing.CaNotIssuingRefusal.Is(ex) && !context.Response.HasStarted)
+        {
+            // The signer refused to issue for a CA out of service that the node's own guard let through.
+            logger.LogWarning("The signer refused to issue for a CA that is not issuing: {Detail}", ModularCA.Shared.Signing.CaNotIssuingRefusal.Detail(ex));
+            await WriteRefusalAsync(context, new ConfigurationValidationException(
+                ModularCA.Shared.Signing.CaNotIssuingRefusal.ClientMessage, ErrorCodes.IssuingCaDisabled));
         }
     }
 

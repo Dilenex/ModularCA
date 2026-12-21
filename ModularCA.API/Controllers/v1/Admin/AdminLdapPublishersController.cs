@@ -55,6 +55,7 @@ public class AdminLdapPublishersController(
     /// so callers in other spaces cannot enumerate another space's LDAP catalog.
     /// </summary>
     [HttpGet]
+    [ProducesResponseType(typeof(IReadOnlyList<LdapPublisherSummary>), 200)]
     public async Task<IActionResult> List(Guid caId)
     {
         if (await ResolveAndFenceCaAsync(caId) == null)
@@ -92,6 +93,7 @@ public class AdminLdapPublishersController(
     /// on the owning CA before returning any row.
     /// </summary>
     [HttpGet("{id:guid}")]
+    [ProducesResponseType(typeof(LdapPublisherDetail), 200)]
     public async Task<IActionResult> Get(Guid caId, Guid id)
     {
         if (await ResolveAndFenceCaAsync(caId) == null)
@@ -134,6 +136,7 @@ public class AdminLdapPublishersController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
     [RequireStepUp(StepUpOps.CreateLdapPublisher, "caId")]
+    [ProducesResponseType(typeof(LdapPublisherCreatedResult), 201)]
     public async Task<IActionResult> Create(Guid caId, [FromBody] CreateLdapPublisherRequest request)
     {
         await currentUser.EnsureLoadedAsync();
@@ -221,6 +224,7 @@ public class AdminLdapPublishersController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id:guid}")]
     [RequireStepUp(StepUpOps.UpdateLdapPublisher, "id")]
+    [ProducesResponseType(typeof(LdapPublisherMessage), 200)]
     public async Task<IActionResult> Update(Guid caId, Guid id, [FromBody] UpdateLdapPublisherRequest request)
     {
         await currentUser.EnsureLoadedAsync();
@@ -345,6 +349,7 @@ public class AdminLdapPublishersController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{id:guid}")]
     [RequireStepUp(StepUpOps.DeleteLdapPublisher, "id")]
+    [ProducesResponseType(typeof(LdapPublisherMessage), 200)]
     public async Task<IActionResult> Delete(Guid caId, Guid id)
     {
         await currentUser.EnsureLoadedAsync();
@@ -525,6 +530,7 @@ public class AdminLdapPublishersController(
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("{id:guid}/test")]
+    [ProducesResponseType(typeof(LdapPublisherTestResult), 200)]
     public async Task<IActionResult> TestConnection(Guid caId, Guid id)
     {
         if (await ResolveAndFenceCaAsync(caId) == null)
@@ -682,3 +688,89 @@ public class BulkLdapPublisherAction
     /// <summary>One of <c>enable</c>, <c>disable</c>, or <c>delete</c> (case-insensitive).</summary>
     public string Action { get; set; } = string.Empty;
 }
+
+/// <summary>One LDAP publisher in a CA's publisher list. The password is shown as <c>***</c>.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Name"/>
+/// <param name="Enabled"/>
+/// <param name="Host"/>
+/// <param name="Port"/>
+/// <param name="UseSsl">Whether the publisher connects over LDAPS.</param>
+/// <param name="BaseDn">The entry whose CA certificate and CRL attributes are replaced.</param>
+/// <param name="PublishCACert"/>
+/// <param name="PublishCRL"/>
+/// <param name="PublishDelta">Whether delta CRLs are published alongside the full CRL.</param>
+/// <param name="PublishUserCerts">Whether recently issued end-entity certificates are published to user entries.</param>
+/// <param name="UpdateInterval">The cron expression for publisher runs; empty means hourly.</param>
+/// <param name="LastUpdatedUtc"/>
+/// <param name="NextUpdateUtc">When the publisher runs next.</param>
+/// <param name="Password">Always <c>***</c>; the stored password is never sent.</param>
+public sealed record LdapPublisherSummary(
+    Guid Id,
+    string? Name,
+    bool Enabled,
+    string Host,
+    int Port,
+    bool UseSsl,
+    string BaseDn,
+    bool PublishCACert,
+    bool PublishCRL,
+    bool PublishDelta,
+    bool PublishUserCerts,
+    string UpdateInterval,
+    DateTime LastUpdatedUtc,
+    DateTime NextUpdateUtc,
+    string Password);
+
+/// <summary>One LDAP publisher of a CA, with its bind identity and user DN template. The password is shown as <c>***</c>.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Name"/>
+/// <param name="Enabled"/>
+/// <param name="Host"/>
+/// <param name="Port"/>
+/// <param name="UseSsl">Whether the publisher connects over LDAPS.</param>
+/// <param name="Username">The bind identity.</param>
+/// <param name="BaseDn">The entry whose CA certificate and CRL attributes are replaced.</param>
+/// <param name="PublishCACert"/>
+/// <param name="PublishCRL"/>
+/// <param name="PublishDelta">Whether delta CRLs are published alongside the full CRL.</param>
+/// <param name="PublishUserCerts">Whether recently issued end-entity certificates are published to user entries.</param>
+/// <param name="UserDnTemplate">The DN template for a user certificate's entry, with <c>{email}</c> and <c>{cn}</c>.</param>
+/// <param name="UpdateInterval">The cron expression for publisher runs; empty means hourly.</param>
+/// <param name="LastUpdatedUtc"/>
+/// <param name="NextUpdateUtc">When the publisher runs next.</param>
+/// <param name="Password">Always <c>***</c>; the stored password is never sent.</param>
+public sealed record LdapPublisherDetail(
+    Guid Id,
+    string? Name,
+    bool Enabled,
+    string Host,
+    int Port,
+    bool UseSsl,
+    string Username,
+    string BaseDn,
+    bool PublishCACert,
+    bool PublishCRL,
+    bool PublishDelta,
+    bool PublishUserCerts,
+    string? UserDnTemplate,
+    string UpdateInterval,
+    DateTime LastUpdatedUtc,
+    DateTime NextUpdateUtc,
+    string Password);
+
+/// <summary>The id of an LDAP publisher just created.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record LdapPublisherCreatedResult(Guid Id);
+
+/// <summary>A confirmation message from an LDAP publisher change.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record LdapPublisherMessage(string Message);
+
+/// <summary>The outcome of an LDAP publisher's connection test.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Success">Whether the bind succeeded.</param>
+/// <param name="Message">What happened; a failure carries no server detail, which goes to the server log.</param>
+public sealed record LdapPublisherTestResult(bool Success, string Message);

@@ -88,6 +88,20 @@ public interface INotificationService
         => Task.CompletedTask;
 
     /// <summary>
+    /// Tells administrators that revoking a certificate flagged for review the live certificates
+    /// renewed from it, and for a compromise of its key those over the key, under the
+    /// <c>CertRevoked</c> event. It goes to the recipients of that event, which are told of every
+    /// revocation of the instance and so already know the revoked certificate's serial from the
+    /// revocation notice. The default sends nothing.
+    /// </summary>
+    /// <param name="revokedSerial">The serial of the certificate revoked.</param>
+    /// <param name="reason">Its revocation reason.</param>
+    /// <param name="flaggedSerials">The serials flagged, at most the first fifty of them.</param>
+    /// <param name="flaggedCount">How many were flagged in all.</param>
+    Task NotifyRenewalsFlaggedAsync(string revokedSerial, string reason, IReadOnlyList<string> flaggedSerials, int flaggedCount)
+        => Task.CompletedTask;
+
+    /// <summary>
     /// Whether a notice of <paramref name="eventType"/> sent to administrators goes anywhere:
     /// e-mail can send (<see cref="EmailService.CanSend"/>) and the event's preference is not turned off, or a
     /// webhook endpoint subscribes to the event. A job that records a notice as sent asks this
@@ -192,6 +206,33 @@ public class NotificationService : INotificationService
               Subject: {subjectDN}
               Reason: {reason}
             """);
+
+    /// <inheritdoc />
+    public Task NotifyRenewalsFlaggedAsync(string revokedSerial, string reason, IReadOnlyList<string> flaggedSerials, int flaggedCount)
+    {
+        var listed = string.Join(Environment.NewLine, flaggedSerials.Take(50).Select(s => $"  {s}"));
+        var more = flaggedCount > flaggedSerials.Count ? $"{Environment.NewLine}  and {flaggedCount - flaggedSerials.Count} more" : "";
+        return SendNotification("CertRevoked", null,
+            $"[ModularCA] {flaggedCount} certificate(s) flagged for review",
+            $"""
+            ModularCA Notification
+            ======================
+
+            Event: Certificates Flagged for Review
+            Time: {DateTime.UtcNow:yyyy-MM-dd HH:mm} UTC
+
+            Revoked Certificate:
+              Serial: {revokedSerial}
+              Reason: {reason}
+
+            Certificates renewed from it, or over its key when the key was compromised,
+            still valid and now flagged:
+            {listed}{more}
+
+            Action Required:
+              Review each flagged certificate in the console: revoke it, or clear the flag with a reason.
+            """);
+    }
 
     public Task NotifyCertIssuedAsync(string subjectDN, string serial, string protocol) =>
         SendNotification("CertIssued", null,

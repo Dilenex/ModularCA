@@ -49,6 +49,48 @@ public static class RefreshTokenRotation
         return true;
     }
 
+    /// <summary>The most times <see cref="EndSessionAsync"/> revokes the family again after its first statement.</summary>
+    internal const int SessionEndRounds = 5;
+
+    /// <summary>
+    /// Ends a session for a sign-out: revokes <paramref name="presentedId"/> while it is live and
+    /// every live token of <paramref name="familyId"/>, including a successor a rotation running at
+    /// the same time commits, and returns how many tokens this call revoked. The family is checked
+    /// again until no live token is left, at most <see cref="SessionEndRounds"/> more times.
+    /// </summary>
+    /// <param name="db">The context to write through.</param>
+    /// <param name="presentedId">Id of the refresh token the client presented.</param>
+    /// <param name="familyId">The session family, or null for a token from before families.</param>
+    /// <param name="now">The revocation instant.</param>
+    /// <param name="ct">Cancellation token.</param>
+    public static async Task<int> EndSessionAsync(
+        ModularCADbContext db, Guid presentedId, Guid? familyId, DateTime now, CancellationToken ct = default)
+    {
+        var first = familyId is Guid f
+            ? db.RefreshTokens.Where(t => !t.IsRevoked && (t.Id == presentedId || t.FamilyId == f))
+            : db.RefreshTokens.Where(t => !t.IsRevoked && t.Id == presentedId);
+        var revoked = await first.ExecuteUpdateAsync(s => s
+            .SetProperty(t => t.IsRevoked, true)
+            .SetProperty(t => t.RevokedAt, now), ct);
+        if (familyId is not Guid family) return revoked;
+
+        // Under READ COMMITTED each statement reads its own snapshot. When a rotation holds the
+        // presented row, the UPDATE above waits for it, re-checks only that row and never sees the
+        // successor the rotation inserted. A later statement sees everything committed since, and
+        // a plain read sees a row whose rotation is still open as live, so this stops only once
+        // nothing in the family is live or in the middle of a rotation.
+        for (var round = 0; round < SessionEndRounds
+             && await db.RefreshTokens.AnyAsync(t => t.FamilyId == family && !t.IsRevoked, ct); round++)
+        {
+            revoked += await db.RefreshTokens
+                .Where(t => t.FamilyId == family && !t.IsRevoked)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(t => t.IsRevoked, true)
+                    .SetProperty(t => t.RevokedAt, now), ct);
+        }
+        return revoked;
+    }
+
     /// <summary>
     /// Revokes every live token of <paramref name="familyId"/> at <paramref name="now"/>; nothing
     /// when the token had no family.

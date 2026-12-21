@@ -33,6 +33,7 @@ namespace ModularCA.API.Controllers.v1.Admin;
 [Route("api/v1/admin/instance/kerberos-realms")]
 [Authorize]
 [NodeRole(ProcessRole.Control)]
+[AccessRule("ca.manage in the scope", "A system administrator, or a holder of ca.manage space-wide in the space in the route, or at system scope for the instance's realms. 403 otherwise.")]
 public class AdminKerberosRealmController(
     KerberosRealmService realms,
     ICaGroupAuthorizationService groupAuth,
@@ -43,6 +44,7 @@ public class AdminKerberosRealmController(
 {
     /// <summary>Lists the space's bindings with key versions and encryption types. Never key bytes.</summary>
     [HttpGet]
+    [ProducesResponseType(typeof(List<KerberosRealmItem>), 200)]
     public async Task<IActionResult> List([FromRoute] Guid? spaceId)
     {
         if (await DenyAsync(spaceId) is { } denied) return denied;
@@ -52,6 +54,7 @@ public class AdminKerberosRealmController(
 
     /// <summary>One binding.</summary>
     [HttpGet("{id:guid}")]
+    [ProducesResponseType(typeof(KerberosRealmItem), 200)]
     public async Task<IActionResult> Get([FromRoute] Guid? spaceId, Guid id)
     {
         if (await DenyAsync(spaceId) is { } denied) return denied;
@@ -67,6 +70,7 @@ public class AdminKerberosRealmController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
     [RequireStepUp(StepUpOps.ManageKerberosRealm)]
+    [ProducesResponseType(typeof(KerberosRealmItem), 200)]
     public async Task<IActionResult> Create([FromRoute] Guid? spaceId, [FromBody] KerberosRealmRequest request)
     {
         if (await DenyAsync(spaceId) is { } denied) return denied;
@@ -113,6 +117,7 @@ public class AdminKerberosRealmController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id:guid}")]
     [RequireStepUp(StepUpOps.ManageKerberosRealm, "id")]
+    [ProducesResponseType(typeof(KerberosRealmItem), 200)]
     public async Task<IActionResult> Update([FromRoute] Guid? spaceId, Guid id, [FromBody] KerberosRealmRequest request)
     {
         if (await DenyAsync(spaceId) is { } denied) return denied;
@@ -134,6 +139,7 @@ public class AdminKerberosRealmController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{id:guid}")]
     [RequireStepUp(StepUpOps.ManageKerberosRealm, "id")]
+    [ProducesResponseType(204)]
     public async Task<IActionResult> Delete([FromRoute] Guid? spaceId, Guid id)
     {
         if (await DenyAsync(spaceId) is { } denied) return denied;
@@ -157,6 +163,7 @@ public class AdminKerberosRealmController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("{id:guid}/keys")]
     [RequireStepUp(StepUpOps.ManageKerberosRealm, "id")]
+    [ProducesResponseType(typeof(KerberosRealmKeyAddedResult), 200)]
     public async Task<IActionResult> AddKey([FromRoute] Guid? spaceId, Guid id, [FromBody] KerberosKeyRequest request)
     {
         if (await DenyAsync(spaceId) is { } denied) return denied;
@@ -200,6 +207,7 @@ public class AdminKerberosRealmController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("{id:guid}/keys/{kvno:int}/retire")]
     [RequireStepUp(StepUpOps.ManageKerberosRealm, "id")]
+    [ProducesResponseType(204)]
     public async Task<IActionResult> RetireKey([FromRoute] Guid? spaceId, Guid id, int kvno)
     {
         if (await DenyAsync(spaceId) is { } denied) return denied;
@@ -222,6 +230,7 @@ public class AdminKerberosRealmController(
     /// known by, else the public domain, as the setup kit does.
     /// </summary>
     [HttpGet("{id:guid}/setup-script")]
+    [ProducesResponseType(typeof(KerberosRealmSetupScriptResult), 200)]
     public async Task<IActionResult> SetupScript([FromRoute] Guid? spaceId, Guid id, [FromQuery] string? caLabel = null, [FromQuery] string? accountName = null)
     {
         if (await DenyAsync(spaceId) is { } denied) return denied;
@@ -323,3 +332,58 @@ public class KerberosKeyRequest
     /// <summary>Key version; defaults to 1 for a new account.</summary>
     public int? Kvno { get; set; }
 }
+
+/// <summary>A Kerberos realm binding, with its key versions and encryption types and never key material.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The binding.</param>
+/// <param name="SpaceId">The space it belongs to; null for an instance realm.</param>
+/// <param name="Realm">The Kerberos realm, upper-case.</param>
+/// <param name="DnsDomain">The DNS domain used to build machine names and UPNs, lower-case.</param>
+/// <param name="ServicePrincipal">The SPN registered on the forest's service account, such as <c>HTTP/ca.example.net</c>.</param>
+/// <param name="EnrollmentUserId">The user whose capabilities the forest's principals act with.</param>
+/// <param name="EnrollmentUsername">That user's username; null when it cannot be read.</param>
+/// <param name="AllowMachines">Whether computer accounts may enroll.</param>
+/// <param name="AllowUsers">Whether user accounts may enroll.</param>
+/// <param name="IsEnabled">Whether tickets from this realm are accepted.</param>
+/// <param name="Notes">Operator notes, or null.</param>
+/// <param name="CreatedAt">When the binding was created, UTC.</param>
+/// <param name="LastUsedAt">When a ticket from this realm was last accepted; null when never.</param>
+/// <param name="Keys">The service key versions, newest first.</param>
+public sealed record KerberosRealmItem(
+    Guid Id,
+    Guid? SpaceId,
+    string Realm,
+    string DnsDomain,
+    string ServicePrincipal,
+    Guid EnrollmentUserId,
+    string? EnrollmentUsername,
+    bool AllowMachines,
+    bool AllowUsers,
+    bool IsEnabled,
+    string? Notes,
+    DateTime CreatedAt,
+    DateTime? LastUsedAt,
+    IReadOnlyList<KerberosRealmKeyItem> Keys);
+
+/// <summary>One version and encryption type of a realm's service key. The key itself is never returned.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Kvno">The key version number.</param>
+/// <param name="EncryptionType">The encryption type name, such as <c>AES256_CTS_HMAC_SHA1_96</c>.</param>
+/// <param name="Source">How the key arrived.</param>
+/// <param name="CreatedAt">When it was added, UTC.</param>
+/// <param name="RetireAfter">When it stops being accepted; null while it is the current version.</param>
+public sealed record KerberosRealmKeyItem(int Kvno, string EncryptionType, KerberosKeySource Source, DateTime CreatedAt, DateTime? RetireAfter);
+
+/// <summary>What adding key material to a realm binding accepted.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Kvno">The key version the accepted keys carry.</param>
+/// <param name="EncryptionTypes">The accepted encryption type names.</param>
+/// <param name="Dropped">Entries ignored: other realms, other principals, non-AES types.</param>
+/// <param name="Retired">Older key versions given a retirement time by this addition.</param>
+/// <param name="Password">The generated password, shown once, for a generated key; null otherwise.</param>
+public sealed record KerberosRealmKeyAddedResult(int Kvno, IReadOnlyList<string> EncryptionTypes, int Dropped, int Retired, string? Password);
+
+/// <summary>The PowerShell and Group Policy text for a forest. It contains no secret.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Script">The setup text.</param>
+public sealed record KerberosRealmSetupScriptResult(string Script);

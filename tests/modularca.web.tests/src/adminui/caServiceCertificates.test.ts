@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { cmpEnabledOn, cmpSignerNotice, offersRevokeReplaced, reissueBody, reissueLabel, serviceState, type ServiceRole } from '@adminui/pages/caServiceCertificates';
+import { cmpEnabledOn, cmpSignerNotice, offersRevokeReplaced, reissueBody, reissueLabel, reissueRefusal, serviceState, type ServiceRole } from '@adminui/pages/caServiceCertificates';
 import {
     CA_DETAIL_TABS, caDetailHref, caDetailTab, caServiceReissueLink, caServiceRoleLabel, colonThumbprint, protocolStateOf, servedProtocolsText, servicesAttentionText,
 } from '@adminui/pages/caDetailTabs';
@@ -64,9 +64,13 @@ describe('the layout of a CA page', () => {
     });
 
     it('gives a protocol one state, and names its request, certificate and signing profile in that order', () => {
-        expect(protocolStateOf(false, true)).toEqual({ status: 'disabled', label: 'Disabled' });
-        expect(protocolStateOf(true, false)).toEqual({ status: 'enabled', label: 'Enabled' });
-        expect(protocolStateOf(true, true)).toEqual({ status: 'held', label: 'Cannot run' });
+        const key = [{ reason: 'ScepRequiresRsaKey' }], disabled = [{ reason: 'CaDisabled' }];
+        expect(protocolStateOf(false, key)).toEqual({ status: 'disabled', label: 'Disabled' });
+        expect(protocolStateOf(true, [])).toEqual({ status: 'enabled', label: 'Enabled' });
+        expect(protocolStateOf(true, key)).toEqual({ status: 'held', label: 'Cannot run' });
+        // A CA that is not issuing still answers through the protocol, so it is not said to be unable to run.
+        expect(protocolStateOf(true, disabled)).toEqual({ status: 'held', label: 'Not issuing' });
+        expect(protocolStateOf(true, [...disabled, ...key])).toEqual({ status: 'held', label: 'Cannot run' });
         expect(page).not.toContain('>Cannot run on this CA<');
         const order = ["header: 'Request profile'", "header: 'Certificate profile'", "header: 'Signing profile'"].map((h) => page.indexOf(h));
         expect(order.every((i) => i > 0)).toBe(true);
@@ -98,9 +102,10 @@ describe('the layout of a CA page', () => {
     });
 
     it('says in the Authorities quick view what the row does not: OCSP, the protocols served, the CRL\'s next update', () => {
-        expect(servedProtocolsText([{ protocol: 'ACME', enabled: true }, { protocol: 'EST', enabled: true }, { protocol: 'SCEP', enabled: false }], (pc) => pc.protocol === 'EST'))
+        expect(servedProtocolsText([{ protocol: 'ACME', enabled: true }, { protocol: 'EST', enabled: true }, { protocol: 'SCEP', enabled: false }], (pc) => (pc.protocol === 'EST' ? [{ reason: 'ScepRequiresRsaKey' }] : [])))
             .toBe('ACME, EST (cannot run)');
-        expect(servedProtocolsText([], () => false)).toBe('None enabled');
+        expect(servedProtocolsText([{ protocol: 'ACME', enabled: true }], () => [{ reason: 'CaDisabled' }])).toBe('ACME (not issuing)');
+        expect(servedProtocolsText([], () => [])).toBe('None enabled');
         const list = source('pages/CaManagement.tsx');
         expect(list).toContain('<DetailField label="OCSP"');
         expect(list).toContain('<DetailField label="Protocols"');
@@ -209,5 +214,37 @@ describe('the browser tab of a record\'s page', () => {
         expect(source('pages/CertificateDetail.tsx')).toContain('useRecordTitle(certificateTabTitle(cert));');
         expect(source('pages/CrlScheduleDetail.tsx')).toContain('useRecordTitle(crlScheduleTabTitle(');
         expect(source('components/TitleManager.tsx')).toContain('named ? tabTitle(named) : composeTitle(pathname)');
+    });
+});
+
+describe('reissue on a CA that is not issuing', () => {
+    const ocsp = (enabled: boolean) => ({ protocolConfigs: [{ protocol: 'OCSP', enabled }] });
+
+    it('leaves every row on while the CA issues', () => {
+        for (const key of ['ocspResponder', 'tsa', 'cmpSigner']) {
+            expect(reissueRefusal(role(key), { isEnabled: true, issuing: true })).toBeNull();
+            expect(reissueRefusal(role(key), {})).toBeNull();
+        }
+    });
+
+    it('turns off the timestamp and CMP signer rows for a disabled CA and one beneath a disabled CA or space', () => {
+        for (const ca of [{ isEnabled: false }, { isEnabled: true, issuing: false }]) {
+            expect(reissueRefusal(role('tsa'), ca)).toBe('This CA is not issuing: only its OCSP responder certificate can be reissued');
+            expect(reissueRefusal(role('cmpSigner'), ca)).toBe('This CA is not issuing: only its OCSP responder certificate can be reissued');
+            expect(reissueRefusal(role('ocspResponder'), ca)).toBeNull();
+        }
+    });
+
+    it('keeps the OCSP responder on while OCSP is on for the CA, and off once it is switched off', () => {
+        expect(reissueRefusal(role('ocspResponder'), { isEnabled: false, ...ocsp(true) })).toBeNull();
+        expect(reissueRefusal(role('ocspResponder'), { isEnabled: false, ...ocsp(false) })).toMatch(/OCSP is off/);
+        expect(reissueRefusal(role('ocspResponder'), { isEnabled: true, issuing: true, ...ocsp(false) })).toBeNull();
+    });
+
+    it('is what the Services panel disables the button with and shows as its hint', () => {
+        const panel = source('components/CaServiceCertificatesPanel.tsx');
+        expect(panel).toContain('const refusal = reissueRefusal(r, ca);');
+        expect(panel).toContain('disabled={reissuing || unsaved || !mayReissue || !!refusal}');
+        expect(panel).toContain("title={!mayReissue ? 'A system operator reissues these certificates' : refusal ?? ");
     });
 });

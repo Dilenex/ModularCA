@@ -44,6 +44,7 @@ public class TsaController(ITimestampService timestampService) : ControllerBase
     [HttpPost]
     [Consumes("application/timestamp-query")]
     [RequestSizeLimit(16 * 1024)]
+    [ProducesResponseType(typeof(FileResult), 200, "application/timestamp-reply")]
     public async Task<IActionResult> Timestamp(string? caLabel = null)
     {
         using var ms = new MemoryStream();
@@ -77,6 +78,7 @@ public class TsaController(ITimestampService timestampService) : ControllerBase
     [HttpPost("/tsa")]
     [HttpPost("/tsa/{caLabel}")]
     [RequestSizeLimit(16 * 1024)]
+    [ProducesResponseType(typeof(FileResult), 200, "application/timestamp-reply")]
     public async Task<IActionResult> TimestampShortUrl(string? caLabel = null)
     {
         using var ms = new MemoryStream();

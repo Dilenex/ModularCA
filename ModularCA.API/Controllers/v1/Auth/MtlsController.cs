@@ -115,9 +115,11 @@ public class MtlsController : ControllerBase
     /// <remarks>
     /// <para>
     /// No sign-in needed. The answer is <c>enabled</c>, true when the mTLS Auth Subdomain setting
-    /// is set, and <c>subdomain</c>, the <c>https://</c> address of that certificate host (null
-    /// when it is not set). A short name such as <c>mtls</c> is joined to the instance's public
-    /// domain; a name with a dot in it is used as it is.
+    /// and the instance's public domain are both set, and <c>subdomain</c>, the <c>https://</c>
+    /// address of that certificate host (null when certificate sign-in is not available). A short
+    /// name such as <c>mtls</c> is joined to the public domain; a name with a dot in it is used as
+    /// it is. Without a public domain the certificate host has no address to send the browser
+    /// back to, so certificate sign-in is reported as not available.
     /// </para>
     /// <para>
     /// The certificate host shares the instance's HTTPS port: the server asks for a client
@@ -128,27 +130,23 @@ public class MtlsController : ControllerBase
     /// </remarks>
     [HttpGet("auth-info")]
     [AllowAnonymous]
+    [ProducesResponseType(typeof(MtlsAuthInfo), 200)]
     public IActionResult GetAuthInfo()
     {
-        var hasSubdomain = !string.IsNullOrWhiteSpace(_config.Mtls.AuthSubdomain);
+        var available = !string.IsNullOrWhiteSpace(_config.Mtls.AuthSubdomain) && ResolveMainOrigin() != null;
 
-        // Build the full subdomain URL. If AuthSubdomain is a short prefix (e.g. "mtls")
-        // rather than an FQDN (e.g. "mtls.ca.example.com"), prepend it to PublicDomain.
+        // A short prefix (e.g. "mtls") is joined to PublicDomain; a name with a dot is used as it is.
         string? subdomainUrl = null;
-        if (hasSubdomain)
+        if (available)
         {
             var raw = _config.Mtls.AuthSubdomain.Trim();
-            var fqdn = raw.Contains('.')
-                ? raw  // Already an FQDN like "mtls.ca.example.com"
-                : !string.IsNullOrWhiteSpace(_config.Https.PublicDomain)
-                    ? $"{raw}.{_config.Https.PublicDomain}"  // Build "mtls" + "ca.example.com"
-                    : raw;  // No PublicDomain configured, use as-is
+            var fqdn = raw.Contains('.') ? raw : $"{raw}.{_config.Https.PublicDomain.Trim()}";
             subdomainUrl = $"https://{fqdn}";
         }
 
         return Ok(new
         {
-            enabled = hasSubdomain,
+            enabled = available,
             subdomain = subdomainUrl,
         });
     }
@@ -164,6 +162,7 @@ public class MtlsController : ControllerBase
     /// </remarks>
     [Authorize]
     [HttpGet("allowed-cas")]
+    [ProducesResponseType(typeof(List<MtlsAllowedCa>), 200)]
     public async Task<IActionResult> GetAllowedCas()
     {
         var userId = _currentUser.UserId;
@@ -209,6 +208,7 @@ public class MtlsController : ControllerBase
     [Authorize]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("enroll")]
+    [ProducesResponseType(typeof(FileResult), 200, "application/x-pkcs12")]
     public async Task<IActionResult> Enroll([FromBody] MtlsEnrollRequest request, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
         var userId = _currentUser.UserId;
@@ -423,6 +423,7 @@ public class MtlsController : ControllerBase
     /// </summary>
     [Authorize]
     [HttpGet("credentials")]
+    [ProducesResponseType(typeof(List<MtlsOwnCredential>), 200)]
     public async Task<IActionResult> ListCredentials()
     {
         var userId = _currentUser.UserId;
@@ -473,6 +474,7 @@ public class MtlsController : ControllerBase
     [Authorize]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpDelete("credentials/{id}")]
+    [ProducesResponseType(typeof(AuthMessage), 200)]
     public async Task<IActionResult> RevokeCredential(Guid id, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
         var userId = _currentUser.UserId;
@@ -600,7 +602,8 @@ public class MtlsController : ControllerBase
     /// </para>
     /// <para>
     /// The answer is <c>token</c>, <c>expiresAt</c>, <c>refreshToken</c>,
-    /// <c>idleTimeoutMinutes</c> and, when the account must set up an authenticator app or a
+    /// <c>idleTimeoutMinutes</c>, <c>dpopBound</c> (true when the proof bound the session) and,
+    /// when the account must set up an authenticator app or a
     /// security key before anything else, <c>mfaSetupRequired</c>, as at password sign-in. The
     /// session is recorded as opened by a password and a certificate, starts with the account's
     /// default badge when it has one, and the oldest sessions beyond the security policy's
@@ -622,6 +625,7 @@ public class MtlsController : ControllerBase
     [AllowAnonymous]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("verify")]
+    [ProducesResponseType(typeof(LoginResponse), 200)]
     public async Task<IActionResult> Verify([FromBody] MtlsMfaVerifyRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.MfaToken))
@@ -658,7 +662,7 @@ public class MtlsController : ControllerBase
         if (!match.Authenticates)
         {
             await AuditRefusedCredentialAsync(user.Id, user.Username, match, thumbprint, "mtls-verify");
-            return Unauthorized(new { error = "This client certificate has been revoked and can no longer be used to sign in" });
+            return Unauthorized(new { error = match.HolderMessage });
         }
 
         // Validate the presented cert chains to the enrolled signing CA.
@@ -766,7 +770,8 @@ public class MtlsController : ControllerBase
             ExpiresAt = ExpiresAt,
             RefreshToken = refreshPlaintext,
             MfaSetupRequired = standing.SetupRequired ? true : null,
-            IdleTimeoutMinutes = SessionIdle.Effective((await _securityPolicy.GetAsync()).SessionIdleTimeoutMinutes)
+            IdleTimeoutMinutes = SessionIdle.Effective((await _securityPolicy.GetAsync()).SessionIdleTimeoutMinutes),
+            DpopBound = LoginResponse.BoundTo(refreshToken.CnfJkt)
         });
     }
 
@@ -902,8 +907,9 @@ public class MtlsController : ControllerBase
     /// on a navigation to another host), and <c>MtlsFlowBinding</c>, which ties the flow to this
     /// browser for 5 minutes (SameSite=Strict). The token stays out of the address, the logs and
     /// the browser history. When the two hosts share no domain of at least two labels (for
-    /// example an address given by IP, or no public domain set), the cookies stay on the main
-    /// host and <c>verify-redirect</c> on the certificate host finds no token.
+    /// example an address given by IP), the cookies stay on the main host and
+    /// <c>verify-redirect</c> on the certificate host finds no token; with no public domain set,
+    /// <c>verify-redirect</c> refuses the sign-in outright.
     /// </para>
     /// <para>
     /// The token is checked but not spent here. 400 without <c>mfaToken</c>; 401 when it is
@@ -915,6 +921,7 @@ public class MtlsController : ControllerBase
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("prepare-redirect")]
     [AllowAnonymous]
+    [ProducesResponseType(typeof(MtlsPrepareRedirectResult), 200)]
     public async Task<IActionResult> PrepareRedirect([FromBody] MtlsPrepareRedirectRequest request)
     {
         if (string.IsNullOrWhiteSpace(request?.MfaToken))
@@ -970,17 +977,25 @@ public class MtlsController : ControllerBase
     /// <c>no_certificate</c>, <c>mfa_token_missing</c>, <c>browser_mismatch</c> (no
     /// <c>MtlsFlowBinding</c> cookie), <c>mfa_expired</c>, <c>mfa_method_not_allowed</c> (the
     /// sign-in began with a certificate), <c>user_not_found</c>, <c>cert_not_matched</c>,
-    /// <c>cert_revoked</c> (revoked or on hold), <c>cert_chain_invalid</c> (counts as a failed
+    /// <c>cert_revoked</c> (revoked or on hold), <c>cert_unusable</c> (its record is gone, or a CA
+    /// above it is revoked, disabled, deleted or in a disabled space), <c>cert_chain_invalid</c> (counts as a failed
     /// sign-in and can lock the account), <c>account_locked</c> (disabled or locked) or
     /// <c>certificate_not_accepted</c>. Every error after <c>mfa_expired</c> comes after the
     /// pending sign-in was spent, so the user signs in again. Limited to 25 requests in 5 minutes per address (429).
+    /// </para>
+    /// <para>
+    /// The main address is the instance's public domain, never the request's <c>Host</c> header.
+    /// Without a public domain set, certificate sign-in is not available (<c>auth-info</c> says so):
+    /// every request gets 503 with the plain-text message "Certificate sign-in is not available on
+    /// this server.", and nothing is read or spent.
     /// </para>
     /// </remarks>
     [AllowAnonymous]
     [HttpGet("verify-redirect")]
     public async Task<IActionResult> VerifyRedirect()
     {
-        var mainOrigin = ResolveMainOrigin();
+        if (ResolveMainOrigin() is not { } mainOrigin)
+            return NoMainOrigin();
 
         // Cookie only. A query-string fallback survived the introduction of the cookie handoff
         // and undid it: the SPA never sent the query form, but anyone holding a token from a
@@ -1040,7 +1055,7 @@ public class MtlsController : ControllerBase
         if (!match.Authenticates)
         {
             await AuditRefusedCredentialAsync(user.Id, user.Username, match, thumbprint, "mtls-verify-redirect");
-            return Redirect($"{mainOrigin}/login?error=cert_revoked");
+            return Redirect($"{mainOrigin}/login?error={match.RedirectCode}");
         }
 
         var sourceIp = HttpContext.Connection.RemoteIpAddress?.ToString();
@@ -1163,18 +1178,26 @@ public class MtlsController : ControllerBase
     /// <para>
     /// Every failure is a redirect to <c>/login?error=</c> on the main address, with:
     /// <c>no_certificate</c>, <c>auth_failed</c> (no credential matches), <c>cert_revoked</c>
-    /// (revoked or on hold), <c>cert_chain_invalid</c> (counts as a failed sign-in and can lock
+    /// (revoked or on hold), <c>cert_unusable</c> (its record is gone, or a CA above it is revoked,
+    /// disabled, deleted or in a disabled space), <c>cert_chain_invalid</c> (counts as a failed sign-in and can lock
     /// the account, which sends the account-locked notification), <c>account_locked</c> (disabled
     /// or locked) or <c>certificate_needs_second_factor</c> (the account has neither factor).
     /// Refusals of a known certificate are audited. Limited to 10 requests in 5 minutes per
     /// address (429).
+    /// </para>
+    /// <para>
+    /// The main address is the instance's public domain, never the request's <c>Host</c> header.
+    /// Without a public domain set, certificate sign-in is not available (<c>auth-info</c> says so):
+    /// every request gets 503 with the plain-text message "Certificate sign-in is not available on
+    /// this server.", and nothing is read.
     /// </para>
     /// </remarks>
     [HttpGet("login-redirect")]
     [AllowAnonymous]
     public async Task<IActionResult> LoginRedirect()
     {
-        var mainOrigin = ResolveMainOrigin();
+        if (ResolveMainOrigin() is not { } mainOrigin)
+            return NoMainOrigin();
 
         // Try to read the client cert
         var clientCert = await HttpContext.Connection.GetClientCertificateAsync();
@@ -1194,7 +1217,7 @@ public class MtlsController : ControllerBase
         if (!match.Authenticates)
         {
             await AuditRefusedCredentialAsync(user.Id, user.Username, match, thumbprint, "login-redirect");
-            return Redirect($"{mainOrigin}/login?error=cert_revoked");
+            return Redirect($"{mainOrigin}/login?error={match.RedirectCode}");
         }
 
         var sourceIp = HttpContext.Connection.RemoteIpAddress?.ToString();
@@ -1250,7 +1273,7 @@ public class MtlsController : ControllerBase
         var mfaToken = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         var mfaSessionTtl = Math.Clamp((await _securityPolicy.GetAsync()).MfaSessionTtlSeconds, 60, 900);
         await PendingMfaToken.StoreAsync(_cache, mfaToken, user.Id,
-            PendingMfaToken.Certificate, TimeSpan.FromSeconds(mfaSessionTtl));
+            PendingMfaToken.Certificate, TimeSpan.FromSeconds(mfaSessionTtl), credential.Id);
 
         // Handed back through a one-time code, never in the URL: a query parameter put the MFA
         // session secret in browser history, proxy logs and same-origin referers.
@@ -1275,11 +1298,11 @@ public class MtlsController : ControllerBase
     /// </para>
     /// <para>
     /// After <c>verify-redirect</c> the answer is the session: <c>token</c>, <c>expiresAt</c>,
-    /// <c>refreshToken</c>, <c>idleTimeoutMinutes</c> (the security policy's idle timeout now)
-    /// and, when the account must set up an authenticator app or a security key before anything
-    /// else, <c>mfaSetupRequired</c>. A valid <c>DPoP</c> proof header on this request binds the
-    /// session's refresh token to the proving key; a navigation cannot carry one, so this is where
-    /// the binding happens. After <c>login-redirect</c> the answer is <c>requiresMfa</c>,
+    /// <c>refreshToken</c>, <c>idleTimeoutMinutes</c> (the security policy's idle timeout now),
+    /// <c>dpopBound</c> and, when the account must set up an authenticator app or a security key
+    /// before anything else, <c>mfaSetupRequired</c>. A valid <c>DPoP</c> proof header on this
+    /// request binds the session's refresh token to the proving key, and <c>dpopBound</c> says
+    /// whether it did; a navigation cannot carry one, so this is where the binding happens. After <c>login-redirect</c> the answer is <c>requiresMfa</c>,
     /// <c>mfaToken</c> and <c>availableMethods</c> (<c>totp</c>, <c>webauthn</c>), with
     /// <c>method</c> naming it when there is only one; finish with the authenticator app or security key as after
     /// a password.
@@ -1348,7 +1371,7 @@ public class MtlsController : ControllerBase
             }
 
             var refreshPlaintext = data.GetProperty("RefreshToken").GetString();
-            await BindRefreshTokenToProofAsync(refreshPlaintext);
+            var bound = await BindRefreshTokenToProofAsync(refreshPlaintext);
             var setupRequired = data.TryGetProperty("MfaSetupRequired", out var setup) && setup.ValueKind == JsonValueKind.True;
 
             return Ok(new
@@ -1357,7 +1380,8 @@ public class MtlsController : ControllerBase
                 expiresAt = data.GetProperty("ExpiresAt").GetString(),
                 refreshToken = refreshPlaintext,
                 mfaSetupRequired = setupRequired ? true : (bool?)null,
-                idleTimeoutMinutes = SessionIdle.Effective((await _securityPolicy.GetAsync()).SessionIdleTimeoutMinutes)
+                idleTimeoutMinutes = SessionIdle.Effective((await _securityPolicy.GetAsync()).SessionIdleTimeoutMinutes),
+                dpopBound = bound
             });
         }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
@@ -1370,21 +1394,23 @@ public class MtlsController : ControllerBase
     /// Binds the refresh token a redirect sign-in minted to the key that proved possession on this
     /// exchange. The redirect itself is a browser navigation and cannot carry a DPoP proof, so the
     /// token is stored unbound; it is first handed to the client here, which makes this the point
-    /// to bind it. Without a valid proof the token stays unbound.
+    /// to bind it. Without a valid proof the token stays unbound. Returns whether the token is
+    /// bound to that key now.
     /// </summary>
-    private async Task BindRefreshTokenToProofAsync(string? refreshPlaintext)
+    private async Task<bool> BindRefreshTokenToProofAsync(string? refreshPlaintext)
     {
         if (string.IsNullOrEmpty(refreshPlaintext))
-            return;
+            return false;
         var jkt = await GetDpopJktAsync();
         if (jkt == null)
-            return;
+            return false;
         var hash = ModularCA.Auth.Services.JwtTokenService.HashRefreshToken(refreshPlaintext);
         var stored = await _db.RefreshTokens.FirstOrDefaultAsync(t => t.Token == hash && t.CnfJkt == null);
         if (stored == null)
-            return;
+            return false;
         stored.CnfJkt = jkt;
         await _db.SaveChangesAsync();
+        return true;
     }
 
     /// <summary>The JWK thumbprint of a valid DPoP proof on this request, or null when there is none.</summary>
@@ -1402,42 +1428,34 @@ public class MtlsController : ControllerBase
             .GetDefaultClaimAsync(userId);
 
     /// <summary>
-    /// Resolves the main application origin URL for redirect purposes.
-    /// Handles PublicDomain, auth subdomain, and auth port scenarios to always
-    /// redirect back to the primary origin rather than the mTLS auth origin.
+    /// The main address the certificate host sends the browser back to: the instance's public
+    /// HTTPS address (<see cref="HttpsConfig.GetPublicHttpsBaseUrl"/>), or null when no public
+    /// domain is set. Taken from configuration only, never from the request's <c>Host</c> header.
+    /// A relative redirect does not serve: these routes run on the certificate host, which asks
+    /// every connection for a client certificate, so the browser must leave it for another host.
+    /// Without a public domain the flow could not finish on another host anyway, since the
+    /// handoff and flow-binding cookies are then scoped to the host that set them
+    /// (<see cref="ComputeHandoffCookieDomain"/>).
     /// </summary>
-    private string ResolveMainOrigin()
+    private string? ResolveMainOrigin()
+        => string.IsNullOrWhiteSpace(_config.Https.PublicDomain) ? null : _config.Https.GetPublicHttpsBaseUrl();
+
+    /// <summary>The text of the refusal a redirect sign-in gets when no public domain is set (<see cref="NoMainOrigin"/>); it names no setting, since the caller is anonymous.</summary>
+    internal const string NoPublicDomainMessage = "Certificate sign-in is not available on this server.";
+
+    /// <summary>
+    /// Refuses a redirect sign-in that cannot be sent back because no public domain is set
+    /// (<see cref="ResolveMainOrigin"/>): 503 with <see cref="NoPublicDomainMessage"/> as plain
+    /// text, for the browser to show. The administrator is told at startup, not per request.
+    /// </summary>
+    private static ContentResult NoMainOrigin()
     {
-        // If PublicDomain is configured, use it
-        if (!string.IsNullOrWhiteSpace(_config.Https.PublicDomain))
-            return _config.Https.GetPublicHttpsBaseUrl();
-
-        var host = Request.Host.Host;
-        var localPort = HttpContext.Connection.LocalPort;
-
-        // If on the auth subdomain, strip the mtls prefix to get the main host.
-        // AuthSubdomain may be a short prefix ("mtls") or FQDN ("mtls.ca.example.com").
-        if (!string.IsNullOrWhiteSpace(_config.Mtls.AuthSubdomain))
+        return new ContentResult
         {
-            var raw = _config.Mtls.AuthSubdomain.Trim();
-            var authFqdn = raw.Contains('.')
-                ? raw
-                : !string.IsNullOrWhiteSpace(_config.Https.PublicDomain)
-                    ? $"{raw}.{_config.Https.PublicDomain}"
-                    : raw;
-
-            if (string.Equals(host, authFqdn, StringComparison.OrdinalIgnoreCase))
-            {
-                // "mtls.ca.example.com" → "ca.example.com"
-                var idx = host.IndexOf('.');
-                if (idx >= 0)
-                    host = host[(idx + 1)..];
-            }
-        }
-
-        // mTLS login is now SNI-gated on the main HTTPS listener, so the local
-        // port is always the main port. No separate auth-port remapping needed.
-        return localPort == 443 ? $"https://{host}" : $"https://{host}:{localPort}";
+            StatusCode = StatusCodes.Status503ServiceUnavailable,
+            ContentType = "text/plain; charset=utf-8",
+            Content = NoPublicDomainMessage,
+        };
     }
 
     /// <summary>
@@ -1547,3 +1565,32 @@ public class MtlsPrepareRedirectRequest
     /// <summary>The <c>mfaToken</c> the password sign-in returned.</summary>
     public string MfaToken { get; set; } = string.Empty;
 }
+
+/// <summary>Whether client certificate sign-in is offered, and the certificate host's address.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Enabled">True when the mTLS Auth Subdomain setting and the instance's public domain are both set.</param>
+/// <param name="Subdomain">The <c>https://</c> address of the certificate host; null when certificate sign-in is not available.</param>
+public sealed record MtlsAuthInfo(bool Enabled, string? Subdomain);
+
+/// <summary>A CA the caller may get a sign-in client certificate from.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="CaId">The CA's id, to pass to <c>enroll</c>.</param>
+/// <param name="CaName">The CA's name.</param>
+/// <param name="CaLabel">The CA's label; null when it has none.</param>
+public sealed record MtlsAllowedCa(Guid CaId, string CaName, string? CaLabel);
+
+/// <summary>One client certificate credential of the caller's account.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The credential's id, as revocation uses it.</param>
+/// <param name="DeviceName">The name given at enrollment; null when none was given.</param>
+/// <param name="SerialNumber">The certificate's serial number.</param>
+/// <param name="IssuedAt">When the certificate was issued (UTC).</param>
+/// <param name="ExpiresAt">When the certificate expires (UTC).</param>
+/// <param name="IsRevoked">Whether the credential has been revoked.</param>
+/// <param name="SigningCaName">The name of the CA that signed the certificate.</param>
+public sealed record MtlsOwnCredential(Guid Id, string? DeviceName, string SerialNumber, DateTime IssuedAt, DateTime ExpiresAt, bool IsRevoked, string SigningCaName);
+
+/// <summary>The answer when the pending sign-in has been handed to the certificate host in cookies.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Ok">Always true; the cookies carry the rest.</param>
+public sealed record MtlsPrepareRedirectResult(bool Ok);

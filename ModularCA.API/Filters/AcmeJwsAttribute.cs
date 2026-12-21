@@ -53,7 +53,7 @@ public class AcmeJwsAttribute : Attribute, IFilterFactory
 }
 
 /// <summary>
-/// Marks an ACME action that a CA out of service (disabled, or in a disabled space) still answers:
+/// Marks an ACME action that a CA out of service (disabled, in a disabled space or beneath a disabled CA) still answers:
 /// revocation, account upkeep, and reads of orders, authorizations and certificates that already
 /// exist. Every other ACME action (new-account, new-order, finalize, challenge responses) is
 /// refused there with 403 (<see cref="ModularCA.Core.Services.CaServiceRule"/>).
@@ -105,7 +105,7 @@ public class AcmeJwsActionFilter(
         + "should use; that binds it.";
 
     /// <summary>
-    /// The detail of the refusal, at a CA out of service (disabled, or in a disabled space), of a
+    /// The detail of the refusal, at a CA out of service (disabled, in a disabled space or beneath a disabled CA), of a
     /// request that would lead to issuance (new-account, new-order, finalize, a challenge response).
     /// </summary>
     public const string CaNotIssuing = ModularCA.Core.Services.CaServiceRule.NotIssuing;

@@ -81,6 +81,16 @@ public static class ErrorCodes
     /// </summary>
     public const string PublicBaseUrlInvalid = "MCA-REQ-008";
 
+    /// <summary>
+    /// The request asks to certify a public key that a certificate of this instance, under any CA,
+    /// was revoked for: key compromise, CA compromise or AA compromise. A compromised key is not
+    /// certified again; a new key pair is the remedy. Matched on the key itself, whatever form the
+    /// request encodes it in. The refusal does not say which certificate or whose key it was.
+    /// Each protocol answers it in its own terms (ACME <c>badPublicKey</c>, CMP
+    /// <c>badCertTemplate</c>, SCEP <c>badRequest</c>, EST 400).
+    /// </summary>
+    public const string KeyRevokedForCompromise = "MCA-REQ-009";
+
     // ---- CFG: configuration forbids an otherwise well-formed request -----------------------
 
     /// <summary>Configuration forbids the operation; no narrower classification yet.</summary>

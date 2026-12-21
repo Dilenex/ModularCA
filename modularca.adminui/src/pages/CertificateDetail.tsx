@@ -26,6 +26,7 @@ import { ReplacementFailedError, ServiceRevocationSection, useReplaceBeforeRevok
 import { REPLACEMENT_FAILED, mayChangeRevocation, replacedAndRevokedText } from './serviceCertRevocation';
 import { useScope } from '../context/ScopeContext';
 import { CA_MANAGE } from '../gates';
+import { CLEAR_REASON_MAX, FLAG_BADGE_LABEL, clearBody, renewalFlagNotice, renewedOnRevokeText, sameKeyOnRevokeText, type RenewalFlag, type RenewedOnRevoke } from './renewalFlag';
 import { canReissue, capitalize, channelNote, expiryHandling, expiryHandlingNote, expiryLevel, expiryPhrase, expiryState, isRestoredFromJournal, lifecycleTone, neverWarns, RESTORED_FROM_JOURNAL_NOTICE, toneBannerClass, toneTextClass } from './certLifecycle';
 
 function formatDate(d: string | null) {
@@ -126,17 +127,34 @@ const CertificateDetail: React.FC = () => {
     const serviceRevocation = useReplaceBeforeRevoke(cert?.caServiceUse, revokeReason, revokeOpen ? serial : null);
     // For a CA certificate: every certificate of that CA over the same key, which the revocation reaches.
     const [revokeScope, setRevokeScope] = useState<any[] | null>(null);
+    // The live certificates renewed from this one, which a permanent revocation flags for review.
+    const [renewedOnRevoke, setRenewedOnRevoke] = useState<RenewedOnRevoke | null>(null);
+    // The other live certificates over this one's key, which a revocation for its compromise flags.
+    const [sameKeyOnRevoke, setSameKeyOnRevoke] = useState<RenewedOnRevoke | null>(null);
     // Releasing a hold on a CA certificate asks first, with the list of certificates it releases.
     const [liftOpen, setLiftOpen] = useState(false);
     useEffect(() => {
         if ((!revokeOpen && !liftOpen) || !serial) return;
         let cancelled = false;
         setRevokeScope(null);
+        setRenewedOnRevoke(null);
+        setSameKeyOnRevoke(null);
         apiGet<any>(`/api/v1/admin/certificates/serial/${serial}/revocation-scope`, { toast: false })
-            .then((scope) => { if (!cancelled) setRevokeScope(Array.isArray(scope?.certificates) ? scope.certificates : null); })
-            .catch(() => { if (!cancelled) setRevokeScope(null); });
+            .then((scope) => {
+                if (cancelled) return;
+                setRevokeScope(Array.isArray(scope?.certificates) ? scope.certificates : null);
+                setRenewedOnRevoke(scope?.renewed ?? null);
+                setSameKeyOnRevoke(scope?.sameKey ?? null);
+            })
+            .catch(() => { if (!cancelled) { setRevokeScope(null); setRenewedOnRevoke(null); setSameKeyOnRevoke(null); } });
         return () => { cancelled = true; };
     }, [revokeOpen, liftOpen, serial]);
+
+    // Clearing the review flag a revocation raised: of a certificate this one was renewed from, or of one over its key.
+    const [clearFlagOpen, setClearFlagOpen] = useState(false);
+    const [clearFlagReason, setClearFlagReason] = useState('');
+    const [clearFlagBusy, setClearFlagBusy] = useState(false);
+    const [clearFlagError, setClearFlagError] = useState<NoticeInput | null>(null);
 
     const [reissueOpen, setReissueOpen] = useState(false);
 
@@ -290,6 +308,22 @@ const CertificateDetail: React.FC = () => {
         }
     };
 
+    const clearFlag = async () => {
+        const body = clearBody(clearFlagReason);
+        if ('error' in body) { setClearFlagError({ title: body.error }); return; }
+        setClearFlagBusy(true); setClearFlagError(null);
+        try {
+            await apiPost(`/api/v1/admin/certificates/${serial}/renewal-flag/clear`, body);
+            showToast('success', 'Flag cleared. The reason is kept with it and in the audit log.');
+            setClearFlagOpen(false);
+            setRefresh((r) => r + 1);
+        } catch (err: any) {
+            setClearFlagError(errorNotice(err, 'The flag was not cleared'));
+        } finally {
+            setClearFlagBusy(false);
+        }
+    };
+
     const closeRevoke = () => {
         setRevokeOpen(false);
         if (serviceRevocation.replacedSerial !== null) setRefresh((r) => r + 1);
@@ -342,6 +376,10 @@ const CertificateDetail: React.FC = () => {
     const lifecycleToneValue = lifecycleTone(cert, !!cert.replaced || handling !== null);
     const sans = parseSans(cert.subjectAlternativeNames);
     const cn = (cert.subjectDN || '').match(/CN=([^,]+)/)?.[1] || cert.serialNumber;
+    const renewalFlag: RenewalFlag | null = cert.renewalFlag ?? null;
+    const flagNotice = renewalFlag ? renewalFlagNotice(renewalFlag) : null;
+    const renewedText = renewedOnRevokeText(renewedOnRevoke, revokeReason);
+    const sameKeyText = sameKeyOnRevokeText(sameKeyOnRevoke, revokeReason);
     const reissueTarget = {
         id: cert.certificateId, serialNumber: cert.serialNumber, subjectDN: cert.subjectDN,
         sans: (parseSans(cert.subjectAlternativeNames) ?? parseSans(cert.subjectAlternativeNamesJson)) ?? undefined,
@@ -352,7 +390,10 @@ const CertificateDetail: React.FC = () => {
         <DetailPage
             breadcrumbs={[{ label: 'Leaf Certificates', to: '/certificates' }, { label: cn }]}
             title={cn}
-            status={status === 'expired' && cert.replaced ? <StatusBadge status="disabled" label="expired" /> : <StatusBadge status={status} />}
+            status={<span className="inline-flex items-center gap-1.5">
+                {status === 'expired' && cert.replaced ? <StatusBadge status="disabled" label="expired" /> : <StatusBadge status={status} />}
+                {renewalFlag && <StatusBadge status="held" label={FLAG_BADGE_LABEL} />}
+            </span>}
             subtitle={<span className="font-mono">{displaySerial(cert.serialNumber)}</span>}
             backTo="/certificates"
             actions={
@@ -393,6 +434,26 @@ const CertificateDetail: React.FC = () => {
                                 {holdBusy ? 'Lifting…' : 'Lift hold'}
                             </button>
                         )}
+                    </div>
+                )}
+                {renewalFlag && flagNotice && (
+                    <div className="rounded border border-warn/40 bg-warn-soft px-3 py-2.5 space-y-1.5">
+                        <div className="flex items-center gap-x-3 gap-y-1 flex-wrap">
+                            <span className="text-sm font-semibold text-warn">{flagNotice.title}</span>
+                            {renewalFlag.revokedSerialNumber && (
+                                <Link to={`/certificates/${renewalFlag.revokedSerialNumber}`} className="text-sm text-accent-ink hover:underline">
+                                    Revoked certificate <span className="font-mono">{displaySerial(renewalFlag.revokedSerialNumber)}</span>
+                                </Link>
+                            )}
+                            {renewalFlag.revokedAt && <span className="text-xs text-ink-muted">{formatDate(renewalFlag.revokedAt)}</span>}
+                            {(status === 'active' || isOnHold) && mayRevokeHere && (
+                                <div className="ml-auto flex items-center gap-2">
+                                    <button onClick={() => { setClearFlagReason(''); setClearFlagError(null); setClearFlagOpen(true); }} className={actionButton}>Clear flag</button>
+                                    <button onClick={() => { setRevokeReason('Unspecified'); setRevokeError(null); setRevokeOpen(true); }} className={actionButton}>Revoke…</button>
+                                </div>
+                            )}
+                        </div>
+                        <p className="text-xs text-ink">{flagNotice.detail}</p>
                     </div>
                 )}
                 {(lifecycle === 'expired' || lifecycle === 'expiring') && (
@@ -597,6 +658,38 @@ const CertificateDetail: React.FC = () => {
                                         </ul>
                                     </div>
                                 )}
+                                {renewedText && renewedOnRevoke && (
+                                    <div className="rounded border border-warn/40 bg-warn-soft p-3 space-y-1">
+                                        <p className="text-xs text-warn">{renewedText}</p>
+                                        {renewedOnRevoke.certificates.length > 0 && (
+                                            <ul className="text-xs text-ink space-y-0.5">
+                                                {renewedOnRevoke.certificates.slice(0, 5).map((c) => (
+                                                    <li key={c.certificateId} className="data-mono break-all">
+                                                        {displaySerial(c.serialNumber)}
+                                                        <span className="font-sans text-ink-muted"> (valid until {localDay(c.notAfter)})</span>
+                                                    </li>
+                                                ))}
+                                                {renewedOnRevoke.certificates.length > 5 && <li className="text-ink-muted">and {renewedOnRevoke.count - 5} more</li>}
+                                            </ul>
+                                        )}
+                                    </div>
+                                )}
+                                {sameKeyText && sameKeyOnRevoke && (
+                                    <div className="rounded border border-warn/40 bg-warn-soft p-3 space-y-1">
+                                        <p className="text-xs text-warn">{sameKeyText}</p>
+                                        {sameKeyOnRevoke.certificates.length > 0 && (
+                                            <ul className="text-xs text-ink space-y-0.5">
+                                                {sameKeyOnRevoke.certificates.slice(0, 5).map((c) => (
+                                                    <li key={c.certificateId} className="data-mono break-all">
+                                                        {displaySerial(c.serialNumber)}
+                                                        <span className="font-sans text-ink-muted"> (valid until {localDay(c.notAfter)})</span>
+                                                    </li>
+                                                ))}
+                                                {sameKeyOnRevoke.certificates.length > 5 && <li className="text-ink-muted">and {sameKeyOnRevoke.count - 5} more</li>}
+                                            </ul>
+                                        )}
+                                    </div>
+                                )}
                                 {revokeRefusal && <CeremonyRefusalNotice refusal={revokeRefusal} />}
                                 {revokeError && <InlineNotice notice={revokeError} />}
                             </div>
@@ -637,6 +730,32 @@ const CertificateDetail: React.FC = () => {
                             <div className="px-6 py-4 border-t border-line flex justify-end gap-3">
                                 <button onClick={() => setLiftOpen(false)} disabled={holdBusy} className="px-4 py-2 text-sm bg-sunken text-ink rounded hover:bg-hover transition-colors disabled:opacity-50">Cancel</button>
                                 <button onClick={async () => { await liftHold(); setLiftOpen(false); }} disabled={holdBusy} className="px-4 py-2 text-sm bg-accent text-on-accent rounded hover:bg-accent-hover transition-colors disabled:opacity-50">{holdBusy ? 'Releasing...' : 'Release hold'}</button>
+                            </div>
+                        </div>
+                    </div>
+                )}
+
+                {/* Clear-flag modal */}
+                {clearFlagOpen && (
+                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim" onClick={() => !clearFlagBusy && setClearFlagOpen(false)}>
+                        <div role="dialog" aria-labelledby="clear-flag-title" className="dialog-panel bg-raised border border-line rounded-lg shadow-xl w-full max-w-md mx-4" onClick={(e) => e.stopPropagation()}>
+                            <div className="px-6 py-4 border-b border-line"><h2 id="clear-flag-title" className="text-lg font-semibold text-ink">Clear Review Flag</h2></div>
+                            <div className="px-6 py-4 space-y-4">
+                                <div className="space-y-1"><div className="text-xs text-ink-muted">Subject</div><div className="text-sm text-ink break-all">{cert.subjectDN}</div></div>
+                                {renewalFlag && <p className="text-sm text-ink">{renewalFlag.description}</p>}
+                                <p className="text-sm text-ink">
+                                    Clearing says you checked this certificate and it stays in use. It is not revoked, and its renewals no longer carry the flag.
+                                </p>
+                                <div className="space-y-1">
+                                    <label htmlFor="clear-flag-reason" className="block text-xs text-ink-muted">Reason</label>
+                                    <input id="clear-flag-reason" type="text" maxLength={CLEAR_REASON_MAX} value={clearFlagReason} onChange={(e) => setClearFlagReason(e.target.value)} disabled={clearFlagBusy}
+                                        placeholder="e.g., new key on a rebuilt host; old host wiped" className="w-full px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink focus:outline-none focus:border-accent disabled:opacity-50" />
+                                </div>
+                                {clearFlagError && <InlineNotice notice={clearFlagError} />}
+                            </div>
+                            <div className="px-6 py-4 border-t border-line flex justify-end gap-3">
+                                <button onClick={() => setClearFlagOpen(false)} disabled={clearFlagBusy} className="px-4 py-2 text-sm bg-sunken text-ink rounded hover:bg-hover transition-colors disabled:opacity-50">Cancel</button>
+                                <button onClick={clearFlag} disabled={clearFlagBusy || !clearFlagReason.trim()} className={actionButtonPrimary}>{clearFlagBusy ? 'Clearing…' : 'Clear flag'}</button>
                             </div>
                         </div>
                     </div>

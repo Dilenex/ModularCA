@@ -50,7 +50,8 @@
         "api-certificate-requests-self": {
             "controllers": [
                 "UserCertSignRequestController",
-                "UserRequestProfileController"
+                "UserRequestProfileController",
+                "UserSigningProfileController"
             ]
         },
         "api-certificate-requests-admin": {
@@ -72,48 +73,44 @@
                 "PUT /api/v1/admin/request-profiles/{id}"
             ]
         },
+        "api-ca-management-self": {
+            "operations": [
+                "GET /api/v1/admin/authorities/key-defaults",
+                "GET /api/v1/admin/ceremonies"
+            ]
+        },
         "api-ca-management": {
             "controllers": [
                 "AdminCrlController",
-                "AdminCtLogOptionsController",
-                "AdminKeyCeremonyController"
+                "AdminCtLogOptionsController"
             ],
             "operations": [
+                "DELETE /api/v1/admin/ceremonies/{id}",
                 "GET /api/v1/admin/authorities",
                 "GET /api/v1/admin/authorities/hierarchy",
                 "GET /api/v1/admin/authorities/include-system-ca",
-                "GET /api/v1/admin/authorities/key-defaults",
                 "GET /api/v1/admin/authorities/system-ca",
                 "GET /api/v1/admin/authorities/{caId}/certificates",
                 "GET /api/v1/admin/authorities/{caId}/children-to-recertify",
                 "GET /api/v1/admin/authorities/{caId}/cross-certificates",
-                "GET /api/v1/admin/authorities/{caId}/cross-certify/candidates",
                 "GET /api/v1/admin/authorities/{caId}/infrastructure-profiles",
                 "GET /api/v1/admin/authorities/{caId}/keys",
-                "GET /api/v1/admin/authorities/{caId}/keys/{generation}/retirement",
                 "GET /api/v1/admin/authorities/{caId}/rollover-bundle",
                 "GET /api/v1/admin/authorities/{serial}",
                 "GET /api/v1/admin/authorities/{serial}/file",
                 "GET /api/v1/admin/ca-service-urls",
                 "GET /api/v1/admin/ca-service-urls/{caCertificateId}",
+                "GET /api/v1/admin/ceremonies/requirement",
+                "GET /api/v1/admin/ceremonies/requirement/{spaceId}",
+                "GET /api/v1/admin/ceremonies/{id}",
                 "GET /api/v1/admin/certificates/serial/{serial}/revocation-scope",
                 "GET /api/v1/admin/crl-schedules",
                 "GET /api/v1/admin/crl-schedules/current",
                 "GET /api/v1/admin/crl-schedules/{id}",
                 "GET /api/v1/admin/pqc-only",
-                "POST /api/v1/admin/authorities/create-intermediate",
-                "POST /api/v1/admin/authorities/{caId}/cross-certificates/{certificateId}/withdraw",
-                "POST /api/v1/admin/authorities/{caId}/cross-certify",
-                "POST /api/v1/admin/authorities/{caId}/keys/{generation}/retire",
-                "POST /api/v1/admin/authorities/{caId}/links/{certificateId}/withdraw",
-                "POST /api/v1/admin/authorities/{caId}/recertify",
-                "POST /api/v1/admin/authorities/{caId}/rekey",
-                "POST /api/v1/admin/authorities/{caId}/rekey/abort",
-                "POST /api/v1/admin/authorities/{caId}/rekey/activate",
-                "POST /api/v1/admin/authorities/{caId}/rekey/reconcile",
-                "POST /api/v1/admin/authorities/{caId}/renew-certificate",
-                "PUT /api/v1/admin/authorities/{caId}/cross-certificates/{certificateId}/in-chains",
-                "PUT /api/v1/admin/authorities/{caId}/keys/{generation}/link-in-chains"
+                "POST /api/v1/admin/ceremonies/{id}/approve",
+                "POST /api/v1/admin/ceremonies/{id}/execute",
+                "POST /api/v1/admin/ceremonies/{id}/reject"
             ]
         },
         "api-ca-management-administrators": {
@@ -123,13 +120,31 @@
             "operations": [
                 "DELETE /api/v1/admin/ca-service-urls/{caCertificateId}",
                 "DELETE /api/v1/admin/crl-schedules/{id}",
+                "GET /api/v1/admin/authorities/{caId}/cross-certify/candidates",
+                "GET /api/v1/admin/authorities/{caId}/keys/{generation}/retirement",
+                "GET /api/v1/admin/ceremonies/approvers",
+                "GET /api/v1/admin/ceremonies/approvers/{spaceId}",
+                "POST /api/v1/admin/authorities/create-intermediate",
                 "POST /api/v1/admin/authorities/create-root",
+                "POST /api/v1/admin/authorities/{caId}/cross-certificates/{certificateId}/withdraw",
+                "POST /api/v1/admin/authorities/{caId}/cross-certify",
+                "POST /api/v1/admin/authorities/{caId}/keys/{generation}/retire",
+                "POST /api/v1/admin/authorities/{caId}/links/{certificateId}/withdraw",
+                "POST /api/v1/admin/authorities/{caId}/recertify",
                 "POST /api/v1/admin/authorities/{caId}/reissue-infrastructure",
+                "POST /api/v1/admin/authorities/{caId}/rekey",
+                "POST /api/v1/admin/authorities/{caId}/rekey/abort",
+                "POST /api/v1/admin/authorities/{caId}/rekey/activate",
+                "POST /api/v1/admin/authorities/{caId}/rekey/reconcile",
+                "POST /api/v1/admin/authorities/{caId}/renew-certificate",
+                "POST /api/v1/admin/ceremonies",
                 "POST /api/v1/admin/crl-schedules",
                 "POST /api/v1/admin/crl-schedules/bulk",
                 "POST /api/v1/admin/pqc-only/preview",
                 "POST /api/v1/admin/pqc-only/spaces/{spaceId}/preview",
+                "PUT /api/v1/admin/authorities/{caId}/cross-certificates/{certificateId}/in-chains",
                 "PUT /api/v1/admin/authorities/{caId}/infrastructure-profiles",
+                "PUT /api/v1/admin/authorities/{caId}/keys/{generation}/link-in-chains",
                 "PUT /api/v1/admin/authorities/{id}",
                 "PUT /api/v1/admin/ca-service-urls/{caCertificateId}",
                 "PUT /api/v1/admin/crl-schedules/{id}",
@@ -138,19 +153,20 @@
                 "PUT /api/v1/admin/pqc-only/spaces/{spaceId}"
             ]
         },
+        "api-ssh-ca-self": {
+            "controllers": [
+                "UserSshController"
+            ]
+        },
         "api-ssh-ca": {
             "controllers": [
                 "AdminSshController",
                 "AdminSshLoginNameController",
                 "AdminSshProfileController",
-                "PublicSshController",
-                "UserSshController"
+                "PublicSshController"
             ]
         },
         "api-profiles": {
-            "controllers": [
-                "UserSigningProfileController"
-            ],
             "operations": [
                 "GET /api/v1/admin/cert-profiles",
                 "GET /api/v1/admin/cert-profiles/{id}",
@@ -180,6 +196,11 @@
                 "PUT /api/v1/admin/signing-profiles/{id}/allowed-cert-profiles"
             ]
         },
+        "api-groups-permissions-self": {
+            "controllers": [
+                "UserGroupController"
+            ]
+        },
         "api-groups-permissions": {
             "controllers": [
                 "AdminGroupController",
@@ -189,8 +210,7 @@
                 "AdminRoleController",
                 "AdminSpaceController",
                 "AdminUserGrantController",
-                "AdminUserQuorumController",
-                "UserGroupController"
+                "AdminUserQuorumController"
             ]
         },
         "api-users-accounts": {
@@ -250,7 +270,6 @@
                 "AcmeDirectoryController",
                 "AcmeOrderController",
                 "AdminEnrollmentTokenController",
-                "AdminProtocolDefaultsController",
                 "CmpController",
                 "EstController",
                 "MsaeController",
@@ -266,7 +285,8 @@
         },
         "api-protocols-administrators": {
             "controllers": [
-                "AdminMsaeReadinessController"
+                "AdminMsaeReadinessController",
+                "AdminProtocolDefaultsController"
             ],
             "operations": [
                 "DELETE /api/v1/admin/acme/eab-keys/{id}",
@@ -286,6 +306,14 @@
                 "InfraController"
             ]
         },
+        "api-system-self": {
+            "controllers": [
+                "VersionController"
+            ],
+            "operations": [
+                "GET /api/v1/admin/instance-mode"
+            ]
+        },
         "api-system": {
             "controllers": [
                 "AdminApiKeyController",
@@ -293,14 +321,15 @@
                 "AdminConfigController",
                 "AdminContinuityController",
                 "AdminFeatureFlagController",
-                "AdminInstanceModeController",
                 "AdminRateLimitPolicyController",
                 "AdminSchedulerController",
                 "AdminSettingsController",
                 "AdminUpdateController",
                 "AdminWebTlsController",
-                "AdminWhitelistController",
-                "VersionController"
+                "AdminWhitelistController"
+            ],
+            "operations": [
+                "PUT /api/v1/admin/instance-mode"
             ]
         },
         "api-setup": {

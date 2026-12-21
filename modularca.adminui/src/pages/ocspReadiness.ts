@@ -6,7 +6,10 @@ export interface CaOcspRow {
     mode: string;
     /** Why every OCSP request for this CA is refused; null when it is answered. */
     problem: string | null;
-    /** False for a disabled CA, which still answers OCSP but cannot have its responder reissued. */
+    /**
+     * False for a disabled CA. It still answers OCSP, and its responder certificate is still
+     * reissued and renewed: the one certificate a CA that is not issuing signs.
+     */
     caEnabled: boolean;
 }
 
@@ -77,13 +80,11 @@ export function ocspBadgeTitle(ca: { label?: string | null; ocspResponder?: { mo
 export const OCSP_REFUSED_CONSEQUENCE =
     'Every OCSP request for a certificate this CA issued is answered "unauthorized". Reissue the OCSP responder on the Services tab of the CA\'s page.';
 
-/** The same for a disabled CA, whose responder certificate cannot be reissued until it is enabled. */
-export const OCSP_REFUSED_CONSEQUENCE_DISABLED =
-    'Every OCSP request for a certificate this CA issued is answered "unauthorized". The responder certificate cannot be reissued while the CA is disabled: enable the CA, reissue the responder, then disable the CA again.';
-
-/** The System Health line for a CA whose OCSP refuses every request. */
-export function ocspRefusingText(row: Pick<CaOcspRow, 'name' | 'caEnabled'>): string {
-    return row.caEnabled
-        ? `OCSP for ${row.name} refuses every request`
-        : `OCSP for ${row.name} refuses every request. Its responder certificate cannot be reissued while the CA is disabled: enable the CA, reissue the responder, then disable the CA again`;
+/**
+ * The System Health line for a CA whose OCSP refuses every request. A CA that is not issuing
+ * (disabled, or stopped by its space or a CA above it) has its responder reissued like any other:
+ * the one certificate it still signs, so the line is the same for every CA.
+ */
+export function ocspRefusingText(row: Pick<CaOcspRow, 'name'>): string {
+    return `OCSP for ${row.name} refuses every request`;
 }

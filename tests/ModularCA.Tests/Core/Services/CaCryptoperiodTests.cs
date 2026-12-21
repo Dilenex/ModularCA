@@ -685,20 +685,34 @@ public sealed class CaCryptoperiodTests
         Assert.Equal("notice", reasons[CaKeyPolicy.RsaKeyBelow3072]);
     }
 
+    /// <summary>
+    /// A disabled CA still signs CRLs and OCSP answers under its certificate, so its notices are
+    /// listed too, with why it is not issuing; a deleted CA is not listed.
+    /// </summary>
     [Fact]
-    public async Task The_health_entry_is_ok_with_no_notice_and_leaves_out_a_disabled_ca()
+    public async Task The_health_entry_lists_a_disabled_ca_with_why_it_is_not_issuing_and_leaves_out_a_deleted_one()
     {
         var (db, ca, current, _, _) = Seed();
         using var __ = db;
         current.NotAfter = DateTime.UtcNow.AddDays(-1);
+        current.ExpiryWarningAt = current.NotAfter.AddDays(-30);
+        current.ExpiryAlertAt = current.NotAfter.AddDays(-7);
         db.CertificateAuthorities.Single(c => c.Id == ca.Id).IsEnabled = false;
         db.SaveChanges();
 
         var (result, report) = await HealthAsync(db, new SystemConfig());
 
         Assert.Equal(HealthStatus.Healthy, result.Status);
-        Assert.Equal("ok", report.GetProperty("status").GetString());
-        Assert.Equal(0, report.GetProperty("cas").GetArrayLength());
+        Assert.Equal("attention", report.GetProperty("status").GetString());
+        var listed = report.GetProperty("cas")[0];
+        Assert.Equal(ca.Id, listed.GetProperty("caId").GetGuid());
+        Assert.Equal("Not issuing: this CA is disabled. Its certificate cannot be renewed while it is not issuing: enable the CA to renew it.", listed.GetProperty("notIssuing").GetString());
+
+        db.CertificateAuthorities.Single(c => c.Id == ca.Id).IsDeleted = true;
+        db.SaveChanges();
+        var (_, afterDelete) = await HealthAsync(db, new SystemConfig());
+        Assert.Equal("ok", afterDelete.GetProperty("status").GetString());
+        Assert.Equal(0, afterDelete.GetProperty("cas").GetArrayLength());
     }
 
     [Fact]

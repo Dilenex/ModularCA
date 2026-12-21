@@ -10,13 +10,16 @@ namespace ModularCA.API.HealthChecks;
 /// The notices about each CA's key and certificate in <c>/health/ready</c>, under
 /// <c>checks.caLifecycle</c>: the same list the CA's page shows as <c>keyAdvisories</c>
 /// (<see cref="CaKeyPolicy.Advisories"/> and <see cref="CaCryptoperiod.Advisories"/>), for every
-/// enabled X.509 CA that has any. <c>status</c> is <c>ok</c> with none, <c>notice</c> when there
+/// X.509 CA that is not deleted and has any. A CA that is not issuing (<see cref="CaServiceRule"/>)
+/// is listed too, since it still signs CRLs and OCSP answers under its certificate; its entry
+/// carries <c>notIssuing</c>, why it does not issue and that its certificate cannot be renewed
+/// until it does (<see cref="CaServiceStatus.RenewalNote"/>), which is null for every other CA. <c>status</c> is <c>ok</c> with none, <c>notice</c> when there
 /// is something to plan for, and <c>attention</c> when one is a warning or critical (a CA
 /// certificate in its expiry warning, or expired). The dashboard lists those under "Needs
 /// attention".
 /// <para>
 /// The answer is for a reader at system scope: <c>/health/ready</c> requires the
-/// <c>SystemAuditor</c> policy, and this entry lists every enabled CA of the instance by name
+/// <c>SystemAuditor</c> policy, and this entry lists every CA of the instance by name
 /// whatever its space. So it names a CA's parent too, where the space-fenced hierarchy feed
 /// withholds one the caller may not see. Do not serve this entry to a space-scoped reader.
 /// </para>
@@ -50,8 +53,9 @@ public sealed class CaLifecycleHealthCheck(IServiceProvider services) : IHealthC
             var now = DateTime.UtcNow;
             var cas = await db.CertificateAuthorities.AsNoTracking()
                 .Include(ca => ca.Certificate)
-                .Where(ca => !ca.IsSshCa && ca.IsEnabled && ca.CertificateId != null)
+                .Where(ca => !ca.IsSshCa && !ca.IsDeleted && ca.CertificateId != null)
                 .ToListAsync(cancellationToken);
+            var service = await CaServiceMap.LoadAsync(db, cancellationToken);
             // Every space is in view here (see the summary), so a parent is named wherever it is.
             var periods = await lifecycle.DescribeAsync(cas, now, cancellationToken, readerMaySeeSpace: _ => true);
 
@@ -82,6 +86,9 @@ public sealed class CaLifecycleHealthCheck(IServiceProvider services) : IHealthC
                     caName = x.Ca.Name,
                     caLabel = x.Ca.Label,
                     certificateNotAfter = x.Ca.Certificate?.NotAfter,
+                    notIssuing = service.StatusOf(x.Ca).OutOfService
+                        ? $"{service.SentenceFor(x.Ca, _ => true)} {service.StatusOf(x.Ca).RenewalNote}"
+                        : null,
                     // The CA's page in the console, as a path a link from elsewhere can use.
                     consolePath = $"/admin/authorities/manage/{x.Ca.Id:D}",
                     keyAdvisories = x.Advisories.Select(a => new { reason = a.Reason, severity = a.Severity, title = a.Title, message = a.Message }).ToList(),

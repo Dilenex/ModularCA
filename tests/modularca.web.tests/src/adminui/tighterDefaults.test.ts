@@ -1,8 +1,28 @@
 import { describe, expect, it } from 'vitest';
 import {
     CA_RSA_KEY_SIZES, MIN_CA_RSA_BITS, MINIMUM_IDLE_MINUTES, RECOMMENDED_SESSION_HOURS, caKeyFindings, hoursPhrase, idleMinimumNote, keyAdvisoriesOf,
-    refreshTokenRule, sessionMaximumAdvice,
+    refreshTokenRule, sessionMaximumAdvice, sessionsSummary,
 } from '@adminui/pages/tighterDefaults';
+
+describe('sessionsSummary', () => {
+    it('leads with the idle timeout, then the maximum, the refresh-token lifetime and the JWT IP binding', () => {
+        expect(sessionsSummary({ sessionIdleTimeoutMinutes: 30, maxSessionLifetimeHours: 12 }, 7, 'Off'))
+            .toBe('Idle sign-out 30m, session maximum 12h, refresh 7d, JWT IP binding Off');
+        expect(sessionsSummary({ sessionIdleTimeoutMinutes: 15, maxSessionLifetimeHours: 336 }, 14, 'Subnet24'))
+            .toBe('Idle sign-out 15m, session maximum 14d, refresh 14d, JWT IP binding Subnet24');
+    });
+
+    it('says "No idle sign-out" for 0, and the minimum for a value stored under it, as the server applies it', () => {
+        expect(sessionsSummary({ sessionIdleTimeoutMinutes: 0, maxSessionLifetimeHours: 12 }, 7, 'Off')).toBe('No idle sign-out, session maximum 12h, refresh 7d, JWT IP binding Off');
+        expect(sessionsSummary({ sessionIdleTimeoutMinutes: 3, maxSessionLifetimeHours: 12 }, 7, 'Off')).toMatch(new RegExp(`^Idle sign-out ${MINIMUM_IDLE_MINUTES}m, `));
+        expect(sessionsSummary({ sessionIdleTimeoutMinutes: '45', maxSessionLifetimeHours: '36' }, '3', 'Exact')).toBe('Idle sign-out 45m, session maximum 36h, refresh 3d, JWT IP binding Exact');
+    });
+
+    it('says when there is no maximum, falls back to the 7-day refresh default, and waits for the security policy', () => {
+        expect(sessionsSummary({ sessionIdleTimeoutMinutes: 30, maxSessionLifetimeHours: 0 }, undefined, 'Off')).toBe('Idle sign-out 30m, no session maximum, refresh 7d, JWT IP binding Off');
+        expect(sessionsSummary(null, 7, 'Off')).toBe('Loading...');
+    });
+});
 
 describe('hoursPhrase', () => {
     it('says hours, and days beside them from a day up', () => {

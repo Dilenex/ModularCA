@@ -163,6 +163,17 @@ public class CertificateEntity
     public byte[]? RawCertificate { get; set; }
 
     /// <summary>
+    /// The fingerprint of the certificate's public key (<see cref="Signing.KeyFingerprint"/>, 32
+    /// bytes), indexed, so a key is found among every certificate of the instance with one lookup.
+    /// Set when the row is saved with its certificate; null on a row saved before it was recorded
+    /// until the startup backfill reaches it, and <see cref="Signing.KeyFingerprint.Unreadable"/>
+    /// on a row whose certificate cannot be read. The components of a composite key are in
+    /// <see cref="CertificateKeyComponentEntity"/>.
+    /// </summary>
+    [MaxLength(Signing.KeyFingerprint.Length)]
+    public byte[]? SubjectPublicKeySha256 { get; set; }
+
+    /// <summary>
     /// JSON array of Signed Certificate Timestamps (SCTs) from CT log submissions.
     /// </summary>
     public string? SctJson { get; set; }

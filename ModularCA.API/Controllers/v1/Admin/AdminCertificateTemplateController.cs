@@ -43,6 +43,7 @@ public class AdminCertificateTemplateController(
     [HttpGet]
     [RefuseQueryKey("tenantId", "spaceId")]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.AnyCa)]
+    [ProducesResponseType(typeof(List<CertificateTemplateDto>), 200)]
     public async Task<IActionResult> GetAll([FromQuery] Guid? caId = null, [FromQuery] Guid? spaceId = null)
     {
         var (allowed, visible) = await VisibleCaIdsAsync();
@@ -57,6 +58,7 @@ public class AdminCertificateTemplateController(
     /// </summary>
     [HttpGet("{id}")]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.AnyCa)]
+    [ProducesResponseType(typeof(CertificateTemplateDto), 200)]
     public async Task<IActionResult> GetById(Guid id)
     {
         var template = await templateService.GetByIdAsync(id);
@@ -71,6 +73,7 @@ public class AdminCertificateTemplateController(
     /// </summary>
     [HttpGet("by-name/{name}")]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.AnyCa)]
+    [ProducesResponseType(typeof(CertificateTemplateDto), 200)]
     public async Task<IActionResult> GetByName(string name)
     {
         var template = await templateService.GetByNameAsync(name);
@@ -91,6 +94,7 @@ public class AdminCertificateTemplateController(
     [HttpPost]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.Ca, "request.CaId")]
     [RequireStepUp(StepUpOps.CreateCertificateTemplate)]
+    [ProducesResponseType(typeof(CertificateTemplateDto), 201)]
     public async Task<IActionResult> Create([FromBody] CreateCertificateTemplateRequest request)
     {
         CertificateTemplateDto result;
@@ -140,6 +144,7 @@ public class AdminCertificateTemplateController(
     [RequireCaCapability(Capabilities.CaManage, CaTarget.CertificateTemplate, "id")]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.Ca, "request.CaId")]
     [RequireStepUp(StepUpOps.UpdateCertificateTemplate, "id")]
+    [ProducesResponseType(typeof(CertificateTemplateDto), 200)]
     public async Task<IActionResult> Update(Guid id, [FromBody] UpdateCertificateTemplateRequest request)
     {
         CertificateTemplateDto result;
@@ -170,6 +175,7 @@ public class AdminCertificateTemplateController(
     [HttpDelete("{id}")]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.CertificateTemplate, "id")]
     [RequireStepUp(StepUpOps.DeleteCertificateTemplate, "id")]
+    [ProducesResponseType(204)]
     public async Task<IActionResult> Delete(Guid id)
     {
         var caId = await templateService.CaOfAsync(id);

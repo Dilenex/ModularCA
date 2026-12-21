@@ -23,6 +23,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// Get the latest CRL by CA certificate database ID (GUID), format based on Accept header.
         /// </summary>
         [HttpGet("by-id/{caId:guid}")]
+        [ProducesResponseType(typeof(FileResult), 200, "application/pkix-crl", "application/x-pem-file")]
         public async Task<IActionResult> GetCrlByCaId(Guid caId)
         {
             var cert = await _certStore.GetCertificateByIdAsync(caId);
@@ -57,6 +58,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// Get the latest CRL by CA certificate serial number, format based on Accept header.
         /// </summary>
         [HttpGet("by-serial/{serial}")]
+        [ProducesResponseType(typeof(FileResult), 200, "application/pkix-crl", "application/x-pem-file")]
         public async Task<IActionResult> GetCrlByCaSerial(string serial)
         {
             var cert = await _certStore.GetCertificateInfoAsync(serial);

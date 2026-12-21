@@ -38,7 +38,7 @@ public class AdminUserGrantController(
     /// Lists user capability grants, optionally filtered by user ID.
     /// </summary>
     [HttpGet]
-    [ProducesResponseType(200)]
+    [ProducesResponseType(typeof(IReadOnlyList<UserGrantItem>), 200)]
     [ProducesResponseType(401)]
     public async Task<IActionResult> GetAll([FromQuery] Guid? userId)
     {
@@ -92,7 +92,8 @@ public class AdminUserGrantController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
     [RequireStepUp(StepUpOps.GrantUserCapability)]
-    [ProducesResponseType(201)]
+    [ProducesResponseType(typeof(UserGrantItem), 201)]
+    [ProducesResponseType(typeof(UserGrantCeremonyOpened), 202)]
     [ProducesResponseType(400)]
     public async Task<IActionResult> Create([FromBody] CreateUserGrantRequest request)
     {
@@ -211,7 +212,8 @@ public class AdminUserGrantController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{id:guid}")]
     [RequireStepUp(StepUpOps.RevokeUserCapability, "id")]
-    [ProducesResponseType(200)]
+    [ProducesResponseType(typeof(UserGrantMessage), 200)]
+    [ProducesResponseType(typeof(UserGrantCeremonyOpened), 202)]
     [ProducesResponseType(404)]
     public async Task<IActionResult> Delete(Guid id)
     {
@@ -276,7 +278,7 @@ public class AdminUserGrantController(
     /// direct role assignments, group memberships with their grants, and group role assignments.
     /// </summary>
     [HttpGet("effective/{userId:guid}")]
-    [ProducesResponseType(200)]
+    [ProducesResponseType(typeof(UserGrantEffective), 200)]
     [ProducesResponseType(404)]
     public async Task<IActionResult> GetEffective(Guid userId)
     {
@@ -413,3 +415,83 @@ public class CreateUserGrantRequest
     /// <summary>For a grant limited to one profile: the profile's id.</summary>
     public Guid? ResourceId { get; set; }
 }
+
+/// <summary>A capability granted to a user directly, outside any group or role.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="UserId"/>
+/// <param name="Capability"/>
+/// <param name="SpaceId">The space where the grant applies; null with no CA for system scope.</param>
+/// <param name="CertificateAuthorityId">The CA where the grant applies; null when it is not limited to one CA.</param>
+/// <param name="ResourceType">For a grant limited to one profile: <c>CertProfile</c>, <c>SigningProfile</c> or <c>RequestProfile</c>.</param>
+/// <param name="ResourceId">For a grant limited to one profile: the profile's id.</param>
+/// <param name="GrantedAt"/>
+public sealed record UserGrantItem(
+    Guid Id,
+    Guid UserId,
+    string Capability,
+    Guid? SpaceId,
+    Guid? CertificateAuthorityId,
+    string? ResourceType,
+    Guid? ResourceId,
+    DateTime GrantedAt);
+
+/// <summary>The change was not applied: a controlled-user ceremony was opened for it.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="CeremonyId">The ceremony to approve.</param>
+/// <param name="RequiresCeremony">Always true.</param>
+/// <param name="Message"/>
+public sealed record UserGrantCeremonyOpened(Guid CeremonyId, bool RequiresCeremony, string Message);
+
+/// <summary>A confirmation message.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record UserGrantMessage(string Message);
+
+/// <summary>A user's effective permissions from every source: direct grants, direct role assignments and group memberships.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record UserGrantEffective(
+    Guid UserId,
+    IReadOnlyList<UserGrantDirectGrant> DirectGrants,
+    IReadOnlyList<UserGrantRoleAssignment> RoleAssignments,
+    IReadOnlyList<UserGrantGroupMembership> GroupMemberships);
+
+/// <summary>A capability granted to the user directly.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record UserGrantDirectGrant(
+    Guid Id,
+    string Capability,
+    Guid? SpaceId,
+    Guid? CertificateAuthorityId,
+    string? ResourceType,
+    Guid? ResourceId,
+    DateTime GrantedAt);
+
+/// <summary>A role assigned to the user or to one of the user's groups, with the capabilities it carries.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record UserGrantRoleAssignment(
+    string RoleName,
+    IReadOnlyList<UserGrantCapability> Capabilities,
+    UserGrantScope Scope);
+
+/// <summary>A capability, optionally limited to one profile.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record UserGrantCapability(
+    string Capability,
+    string? ResourceType,
+    Guid? ResourceId);
+
+/// <summary>Where a role assignment applies; both null for system scope.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record UserGrantScope(
+    Guid? SpaceId,
+    Guid? CertificateAuthorityId);
+
+/// <summary>A group the user belongs to, with the capabilities and roles it gives.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="GroupName">The group's display name.</param>
+/// <param name="DirectCapabilities">Capabilities granted to the group directly.</param>
+/// <param name="RoleAssignments">Roles assigned to the group.</param>
+public sealed record UserGrantGroupMembership(
+    string GroupName,
+    IReadOnlyList<UserGrantCapability> DirectCapabilities,
+    IReadOnlyList<UserGrantRoleAssignment> RoleAssignments);

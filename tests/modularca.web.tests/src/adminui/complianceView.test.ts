@@ -27,6 +27,16 @@ describe('the Compliance findings list', () => {
         expect(findingTypeLabel('RetiredCheck')).toBe('RetiredCheck');
     });
 
+    it('names the review flag a revocation raises, with the type the server writes', () => {
+        const server = source('ModularCA.Core/Services/RenewalFlags.cs');
+        const declared = server.match(/public const string FindingType = "(\w+)";/)?.[1];
+        expect(declared).toBe('RenewedFromRevoked');
+        expect(findingTypeLabel(declared!)).toBe('Renewed from a revoked certificate');
+        const sameKey = server.match(/public const string SameKeyType = "(\w+)";/)?.[1];
+        expect(sameKey).toBe('SharesCompromisedKey');
+        expect(findingTypeLabel(sameKey!)).toBe('Shares a compromised key');
+    });
+
     it('offers Accept on an open finding, Reopen on an accepted one and nothing on a closed one', () => {
         expect(rowAction('open')).toBe('accept');
         expect(rowAction('accepted')).toBe('reopen');

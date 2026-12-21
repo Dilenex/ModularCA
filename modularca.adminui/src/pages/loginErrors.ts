@@ -19,6 +19,7 @@ export const LOGIN_ERROR_MESSAGES: Readonly<Record<string, string>> = {
     auth_failed: 'This certificate is not enrolled for sign-in. Sign in with your username and password.',
     cert_not_matched: 'This certificate is not enrolled for your account. Choose the certificate you enrolled, or use another method.',
     cert_revoked: 'This certificate can no longer be used to sign in: it has been revoked or put on hold. Sign in another way, or ask an administrator for a new certificate.',
+    cert_unusable: 'This certificate can no longer be used to sign in. Sign in another way, or ask an administrator for a new certificate.',
     cert_chain_invalid: 'This certificate could not be verified against the CA that issued it. Sign in another way, or ask an administrator to check your certificate.',
     account_locked: 'This account is disabled or locked. Ask an administrator for help.',
     user_not_found: 'The account for this sign-in no longer exists.',

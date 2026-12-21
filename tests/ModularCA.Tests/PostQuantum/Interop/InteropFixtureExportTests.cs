@@ -57,6 +57,12 @@ public sealed class InteropFixtureExportTests(ITestOutputHelper output)
     /// <summary>The checks a key delivery case asks of every validator that implements ML-KEM.</summary>
     private static readonly string[] KemChecks = ["parse", "chain", "chain-strict", "kem-cert", "kem-key", "cms-decrypt", "delivered-key"];
 
+    /// <summary>The check a SCEP case asks of the OpenSSL validators, the ones that read CMS.</summary>
+    private static readonly string[] ScepChecks = ["scep-certrep"];
+
+    /// <summary>The requester keys a SCEP answer is exported for: one by key transport, three by key agreement.</summary>
+    private static readonly string[] ScepRequesterKeys = ["RSA-2048", "P-256", "P-384", "P-521"];
+
     /// <summary>One hierarchy to export: its directory, its family, and the key of each CA and of the TLS server certificate.</summary>
     private sealed record Case(string Name, string Family, string RootAlgorithm, int RootSize, string IssuingAlgorithm, int IssuingSize, string LeafAlgorithm);
 
@@ -101,6 +107,8 @@ public sealed class InteropFixtureExportTests(ITestOutputHelper output)
             output.WriteLine($"{c.Name}: {(DateTime.UtcNow - started).TotalSeconds:F1} s");
         });
         var manifest = entries.SelectMany(e => e).ToList();
+        foreach (var kind in ScepRequesterKeys)
+            manifest.Add(await ExportScepCaseAsync(root, kind));
 
         var document = new Dictionary<string, object?>
         {
@@ -336,6 +344,44 @@ public sealed class InteropFixtureExportTests(ITestOutputHelper output)
         entry["recipientPrivateKeyEncoding"] = PrivateKeyEncoding(recipientKey);
         entry["deliveredPrivateKeyEncoding"] = plaintextEncoding;
         return entry;
+    }
+
+    /// <summary>
+    /// Has the SCEP responder answer a PKCSReq and a poll from a requester with a key of
+    /// <paramref name="kind"/>, and writes the CA certificate, the requester's certificate and
+    /// private key, the certificate issued and both CertReps, whose pkcsPKIEnvelope is encrypted to
+    /// the requester (RFC 8894 section 3.3.2).
+    /// </summary>
+    private static async Task<Dictionary<string, object?>> ExportScepCaseAsync(string outputRoot, string kind)
+    {
+        var name = $"scep-certrep-{kind.ToLowerInvariant()}";
+        var dir = CaseDirectory(outputRoot, name);
+        var exchange = await ModularCA.Tests.Enrollment.ScepPkiOperationTests.InteropExchangeAsync(kind);
+        var files = new Dictionary<string, string>();
+        WriteBoth(dir, "ca", "CERTIFICATE", exchange.Ca.GetEncoded(), files);
+        WriteBoth(dir, "requester", "CERTIFICATE", exchange.Requester.GetEncoded(), files);
+        WriteBoth(dir, "issued", "CERTIFICATE", exchange.Issued.GetEncoded(), files);
+        Write(dir, "requester.key.pem", Encoding.ASCII.GetBytes(Pem("PRIVATE KEY", KeyCodec.PrivateKeyInfoOf(exchange.RequesterKey).GetDerEncoded())), files, "requester.key");
+        Write(dir, "certrep-pkcsreq.der", exchange.PkcsReqAnswer, files, "certrep-pkcsreq");
+        Write(dir, "certrep-poll.der", exchange.PollAnswer, files, "certrep-poll");
+
+        var signature = new Org.BouncyCastle.Cms.CmsSignedData(exchange.PkcsReqAnswer).GetSignerInfos().GetSigners().Single();
+        var transport = kind.StartsWith("RSA", StringComparison.Ordinal);
+        return Entry(name, "scep", ScepChecks,
+            $"SCEP CertRep for a PKCSReq and a poll, signed by an RSA CA, its certificates enveloped to a {kind} requester by "
+            + (transport ? "RSA key transport (KeyTransRecipientInfo)" : "ECDH key agreement (KeyAgreeRecipientInfo)") + " with AES-128-CBC",
+            new Dictionary<string, object?>
+            {
+                ["ca"] = Algorithm("RSA", 0, exchange.Ca),
+                ["requester"] = Algorithm(kind, 0, exchange.Requester),
+            },
+            files, [],
+            new SortedSet<string>(StringComparer.Ordinal)
+            {
+                exchange.Ca.CertificateStructure.SignatureAlgorithm.Algorithm.Id,
+                signature.SignatureAlgorithm.Algorithm.Id,
+            },
+            []);
     }
 
     /// <summary>Stores an approved request for <paramref name="subject"/> under <paramref name="ca"/>'s signing profile, issues it, and marks it revoked when asked.</summary>

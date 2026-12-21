@@ -42,6 +42,8 @@ public sealed class ProtocolRunnabilityTests
     {
         Assert.Equal([ProtocolRunnability.SwitchedOffInstanceWide], Reasons(Ready("ACME") with { ServedInstanceWide = false }));
         Assert.Equal([ProtocolRunnability.CaDisabled], Reasons(Ready("ACME") with { CaEnabled = false }));
+        Assert.Empty(Reasons(Ready("OCSP") with { CaEnabled = false }));
+        Assert.Empty(Reasons(Ready("OCSP") with { CaNotIssuing = "The CA above it is disabled." }));
         Assert.Equal([ProtocolRunnability.CaCertificateRevoked], Reasons(Ready("ACME") with { CaCertificateRevoked = true }));
         Assert.Equal([ProtocolRunnability.CaCertificateOutsideValidity], Reasons(Ready("ACME") with { CaValidity = (Now.AddYears(-2), Now.AddDays(-1)) }));
         Assert.Equal([ProtocolRunnability.CaCertificateOutsideValidity], Reasons(Ready("ACME") with { CaValidity = (Now.AddDays(1), Now.AddYears(1)) }));

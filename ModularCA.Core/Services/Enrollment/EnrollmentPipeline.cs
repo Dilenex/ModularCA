@@ -7,6 +7,7 @@ using ModularCA.Shared.Enrollment;
 using ModularCA.Shared.Errors;
 using ModularCA.Shared.Interfaces;
 using ModularCA.Shared.Models;
+using ModularCA.Shared.Signing;
 using ModularCA.Shared.Utils;
 
 namespace ModularCA.Core.Services.Enrollment;
@@ -43,8 +44,12 @@ public class EnrollmentPipeline : IEnrollmentPipeline
     private readonly ICertificateIssuanceService _issuance;
     private readonly INotificationService _notifications;
     private readonly ILogger<EnrollmentPipeline> _logger;
+    private readonly IAuditService? _audit;
 
-    /// <summary>Constructs the pipeline over the services that own each step.</summary>
+    /// <summary>
+    /// Constructs the pipeline over the services that own each step. With <paramref name="audit"/>,
+    /// a key refused as compromised before issuance is audited as issuance audits it.
+    /// </summary>
     public EnrollmentPipeline(
         ModularCADbContext db,
         ICaResolverService caResolver,
@@ -53,8 +58,10 @@ public class EnrollmentPipeline : IEnrollmentPipeline
         IProfileResolutionService profileResolution,
         ICertificateIssuanceService issuance,
         INotificationService notifications,
-        ILogger<EnrollmentPipeline> logger)
+        ILogger<EnrollmentPipeline> logger,
+        IAuditService? audit = null)
     {
+        _audit = audit;
         _db = db;
         _caResolver = caResolver;
         _enrollmentAuth = enrollmentAuth;
@@ -131,6 +138,16 @@ public class EnrollmentPipeline : IEnrollmentPipeline
         {
             return await RefuseAsync(submission, request, ca, EnrollmentRefusalReason.CertificateRevoked,
                 $"Certificate {renewal.SerialNumber ?? renewal.RenewedCertificateId.ToString()} is revoked or on hold and is not renewed.");
+        }
+
+        // A key revoked as compromised under any CA of the instance is refused before a row is
+        // written; only an authorized caller that proved possession of the key gets this far, so
+        // it is no oracle for anyone else. Issuance checks again, for a revocation made in between.
+        if (await CompromisedKeyOfAsync(request, ca, protocol, submission.Caller.Username, cancellationToken))
+        {
+            return await RefuseAsync(submission, request, ca, EnrollmentRefusalReason.KeyCompromised,
+                "The request's key was revoked as compromised under a certificate of this instance.",
+                clientMessage: CompromisedKeyGuard.RefusalMessage);
         }
 
         // 5. The effective profiles: the CA's protocol configuration chooses them, or the protocol
@@ -215,7 +232,7 @@ public class EnrollmentPipeline : IEnrollmentPipeline
         {
             await submission.AfterProfileValidation(new EnrollmentPolicyContext(
                 ca.Id, ca.Label, context.RequestProfileId, certProfile.Id,
-                subject, request.SubjectAlternativeNames));
+                subject, request.SubjectAlternativeNames, requireApproval));
         }
 
         // 8. The request row, with whatever extensions the protocol asked to be echoed.
@@ -276,6 +293,15 @@ public class EnrollmentPipeline : IEnrollmentPipeline
         {
             issuanceResult = await _issuance.IssueCertificateAsync(csrEntity.Id, notBefore, notAfter,
                 cancellationToken: cancellationToken);
+        }
+        catch (RequestValidationException ex) when (ex.Code == ModularCA.Shared.Errors.ErrorCodes.KeyRevokedForCompromise)
+        {
+            // Revoked as compromised since the check above: a refusal for every protocol, and the
+            // row is closed. Issuance audited which certificate it was.
+            csrEntity.Status = RejectedStatus;
+            await _db.SaveChangesAsync(cancellationToken);
+            return await RefuseAsync(submission, request, ca, EnrollmentRefusalReason.KeyCompromised, ex.Message,
+                clientMessage: CompromisedKeyGuard.RefusalMessage);
         }
         catch (RequestValidationException ex) when (submission.IssuanceRefusalIsRefusal
             || ex.Code == ModularCA.Shared.Errors.ErrorCodes.InfrastructureProfileAsDefault)
@@ -395,6 +421,44 @@ public class EnrollmentPipeline : IEnrollmentPipeline
                 notAfter = profileMaximum;
         }
         return (notBefore, notAfter);
+    }
+
+    /// <summary>
+    /// Whether the key of <paramref name="request"/> was revoked as compromised
+    /// (<see cref="CompromisedKeyGuard"/>), audited as the guard audits a refusal when it was. Only
+    /// a key whose possession is proved here is looked up: a PKCS#10 whose signature verifies under
+    /// its own key, or a CMP key, whose proof the CMP service verified before the pipeline. Any
+    /// other request, or one whose key cannot be read or whose signature does not verify, is left
+    /// to issuance, which checks possession first and the key after.
+    /// </summary>
+    private async Task<bool> CompromisedKeyOfAsync(EnrollmentRequestMaterial request, CertificateAuthorityEntity ca, string protocol,
+        string? principal, CancellationToken cancellationToken)
+    {
+        Org.BouncyCastle.Crypto.AsymmetricKeyParameter key;
+        try
+        {
+            var read = CertificateRequestKey.Read(new CertRequestEntity { CSR = request.CsrPem ?? string.Empty });
+            if (read.Kind == CertificateRequestKeyKind.LegacyCmp)
+                key = read.PublicKey();
+            else if (read.Kind == CertificateRequestKeyKind.Pkcs10)
+            {
+                var csr = read.Pkcs10();
+                if (SignatureVerification.AsksToCertifyKeyThatCannotSign(csr) || !SignatureVerification.VerifyRequest(csr))
+                    return false;
+                key = KeyCodec.PublicKeyOf(csr);
+            }
+            else
+                return false;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return false;
+        }
+        var guard = new CompromisedKeyGuard(_db, _audit, _logger);
+        if (await guard.FindAsync(key, cancellationToken) is not { } match)
+            return false;
+        await guard.AuditRefusalAsync(match, key, protocol, ca.Id, ca.SpaceId, null, principal);
+        return true;
     }
 
     /// <summary>Request status while an approver owns the row; the cleanup job never touches it.</summary>

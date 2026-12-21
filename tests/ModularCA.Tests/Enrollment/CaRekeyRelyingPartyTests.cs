@@ -277,4 +277,80 @@ public sealed class CaRekeyRelyingPartyTests
             NullLogger<ModularCA.Core.Services.Scep.ScepService>.Instance, world.W.Signer);
         await Assert.ThrowsAsync<ModularCA.Shared.Enrollment.ProtocolIncompatibleException>(() => service.GetCaCertAsync(world.Ca(world.Root.Id).Label));
     }
+
+    /// <summary>
+    /// A client certificate issued under an earlier key of a re-keyed CA is refused while that CA
+    /// is out of service: disabled, in a disabled space, or beneath a disabled CA. The earlier key's
+    /// certificate is named by no CA row, so its standing comes from the CA it belongs to. It is
+    /// refused at the gate that admits any trusted certificate, at sign-in and as a factor, and
+    /// accepted again once the CA issues.
+    /// </summary>
+    [Theory]
+    [InlineData("disabled")]
+    [InlineData("space")]
+    [InlineData("above")]
+    public async Task A_client_certificate_under_an_earlier_key_is_refused_while_its_ca_is_out_of_service(string cause)
+    {
+        await using var world = await RekeyWorld.CreateAsync();
+        world.SetBaseUrl(world.Issuing);
+        var oldIssuing = world.Certificate(world.Issuing.CertificateId);
+        var (oldRow, oldLeaf) = await world.LeafAsync(world.Issuing, "client-old-key");
+        await world.StageAsync(world.Issuing, "ECDSA", 384, 2);
+        await world.Rekey().ActivateAsync(world.Issuing.Id, "tester");
+        var user = new UserEntity { Id = Guid.NewGuid(), Username = "old-key-holder" };
+        var quietSpace = new SpaceEntity { Id = Guid.NewGuid(), Name = "Quiet Wing", Slug = "quiet-wing" };
+        using (var db = world.W.World.OpenDb())
+        {
+            db.Users.Add(user);
+            db.Spaces.Add(quietSpace);
+            db.MtlsCredentials.Add(new MtlsCredentialEntity
+            {
+                UserId = user.Id, CertificateId = oldRow.CertificateId, SigningCaId = world.Issuing.Id,
+                Thumbprint = Net(oldLeaf).GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256),
+                SerialNumber = oldRow.SerialNumber, ExpiresAt = DateTime.UtcNow.AddYears(1),
+            });
+            db.SaveChanges();
+        }
+        async Task<(MtlsCredentialRefusal? Gate, MtlsCredentialRefusal SignIn, bool Factor)> StandingAsync()
+        {
+            using var db = world.W.World.OpenDb();
+            var gate = await MtlsCredentialStatus.PresentedCertificateRefusalAsync(db, Net(oldLeaf), Net(oldIssuing));
+            var match = await MtlsCredentialStatus.FindForAuthenticationAsync(db, Net(oldLeaf).GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256), null, DateTime.UtcNow);
+            var factor = await db.MtlsCredentials.Where(await MtlsCredentialStatus.UsableAsync(db, DateTime.UtcNow)).AnyAsync(c => c.UserId == user.Id);
+            return (gate, match.Refusal, factor);
+        }
+        void Set(bool outOfService)
+        {
+            using var db = world.W.World.OpenDb();
+            switch (cause)
+            {
+                case "disabled": db.CertificateAuthorities.Single(c => c.Id == world.Issuing.Id).IsEnabled = !outOfService; break;
+                case "space":
+                    db.CertificateAuthorities.Single(c => c.Id == world.Issuing.Id).SpaceId = quietSpace.Id;
+                    db.Spaces.Single(sp => sp.Id == quietSpace.Id).IsEnabled = !outOfService;
+                    break;
+                default: db.CertificateAuthorities.Single(c => c.Id == world.Root.Id).IsEnabled = !outOfService; break;
+            }
+            db.SaveChanges();
+        }
+
+        var good = await StandingAsync();
+        Assert.True(Accepted(good.Gate));
+        Assert.Equal(MtlsCredentialRefusal.None, good.SignIn);
+        Assert.True(good.Factor);
+
+        Set(outOfService: true);
+        var refused = await StandingAsync();
+        Assert.False(Accepted(refused.Gate));
+        Assert.NotEqual(MtlsCredentialRefusal.None, refused.SignIn);
+        Assert.False(refused.Factor);
+        if (cause == "space")
+            Assert.Equal(MtlsCredentialRefusal.IssuerSpaceDisabled, refused.Gate);
+
+        Set(outOfService: false);
+        var back = await StandingAsync();
+        Assert.True(Accepted(back.Gate));
+        Assert.Equal(MtlsCredentialRefusal.None, back.SignIn);
+        Assert.True(back.Factor);
+    }
 }

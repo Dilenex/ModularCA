@@ -57,6 +57,7 @@ public class AdminUserBadgesController(
 
     /// <summary>The user's badges.</summary>
     [HttpGet]
+    [ProducesResponseType(typeof(List<AccessBadgeDto>), 200)]
     public async Task<IActionResult> List(Guid userId)
     {
         if (!await UserExistsAsync(userId)) return NotFound();
@@ -65,6 +66,7 @@ public class AdminUserBadgesController(
 
     /// <summary>The grant sources the user holds and may have on a badge.</summary>
     [HttpGet("sources")]
+    [ProducesResponseType(typeof(List<AccessBadgeSourceOptionDto>), 200)]
     public async Task<IActionResult> Sources(Guid userId)
     {
         if (!await UserExistsAsync(userId)) return NotFound();
@@ -75,6 +77,7 @@ public class AdminUserBadgesController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
     [RequireStepUp(StepUpOps.ManageUserBadge, "userId")]
+    [ProducesResponseType(typeof(AccessBadgeDto), 200)]
     public async Task<IActionResult> Create(Guid userId, [FromBody] AccessBadgeWriteRequest request)
     {
         if (!await UserExistsAsync(userId)) return NotFound();
@@ -96,6 +99,7 @@ public class AdminUserBadgesController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id:guid}")]
     [RequireStepUp(StepUpOps.ManageUserBadge, "userId")]
+    [ProducesResponseType(typeof(AccessBadgeDto), 200)]
     public async Task<IActionResult> Update(Guid userId, Guid id, [FromBody] AccessBadgeWriteRequest request)
     {
         if (await RefuseSuperTargetAsync(userId) is { } refused) return refused;
@@ -116,6 +120,7 @@ public class AdminUserBadgesController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{id:guid}")]
     [RequireStepUp(StepUpOps.ManageUserBadge, "userId")]
+    [ProducesResponseType(204)]
     public async Task<IActionResult> Delete(Guid userId, Guid id)
     {
         if (await RefuseSuperTargetAsync(userId) is { } refused) return refused;

@@ -98,7 +98,8 @@ public sealed class CaCrossCertificationService(
     ICaServiceUrlService caServiceUrls,
     ICrlService crlService,
     ILogger<CaCrossCertificationService> logger,
-    ModularCA.Shared.Modes.IInstanceModeGate? modeGate = null)
+    ModularCA.Shared.Modes.IInstanceModeGate? modeGate = null,
+    IAuditService? audit = null)
 {
     private const string SignerCaller = nameof(CaCrossCertificationService);
 
@@ -194,7 +195,8 @@ public sealed class CaCrossCertificationService(
 
     /// <summary>
     /// Loads both CAs and their current certificates and refuses a pair that cannot be
-    /// cross-certified: each must be an enabled, undeleted X.509 root of this instance with a
+    /// cross-certified: each must be an enabled, undeleted X.509 root of this instance, outside any
+    /// disabled space (<see cref="CaServiceRule"/>), with a
     /// self-signed, unrevoked, unexpired certificate over its active key, held in software, and
     /// not the system signing CA; the two must be different CAs with different subjects.
     /// </summary>
@@ -236,8 +238,9 @@ public sealed class CaCrossCertificationService(
             throw new ConfigurationValidationException(
                 $"The key of CA '{ca.Name}' is held on a PKCS#11 token. Cross-certifying a root whose key is on a token is not built in this version.",
                 ErrorCodes.CaCrossCertificationIneligible);
-        if (!ca.IsEnabled)
-            throw new ConfigurationValidationException($"CA '{ca.Name}' is disabled. Enable it before it is cross-certified.", ErrorCodes.CaCrossCertificationIneligible);
+        // The space is not named: this path has no reader's fence.
+        if (await CaServiceRule.OwnRefusalAsync(db, ca, "it is cross-certified", null, ct) is string outOfService)
+            throw new ConfigurationValidationException(outOfService, ErrorCodes.CaCrossCertificationIneligible);
         if (row.Revoked)
             throw new ConfigurationValidationException($"The certificate of CA '{ca.Name}' is revoked; it is not cross-certified.", ErrorCodes.CaCrossCertificationIneligible);
         if (certificate.NotAfter.ToUniversalTime() <= now)
@@ -389,6 +392,8 @@ public sealed class CaCrossCertificationService(
     /// CRL distribution points and authority information access, which are the signing root's
     /// where it has them and are left out otherwise (the subject root's would point at the wrong
     /// CRL); a policy mapping, policy constraint or inhibit any-policy extension is left out. It starts now, or at the signing root's certificate if later.
+    /// A subject key that a certificate of the instance was revoked for as compromised is refused (<see cref="CompromisedKeyGuard"/>; audited when the service has an audit service).
+    /// A cross-certificate this root signed over another root's key never makes that key compromised.
     /// </summary>
     private async Task<CaCrossCertificate> SignCrossAsync(CertificateAuthorityEntity issuer, CertificateEntity issuerRow, X509Certificate issuerCertificate,
         CertificateAuthorityEntity subject, CertificateEntity subjectRow, X509Certificate subjectCertificate, string subjectKeyId, string issuerKeyId,
@@ -397,6 +402,7 @@ public sealed class CaCrossCertificationService(
         await pqcOnly.EnsureCrossCertificateAsync(issuer, issuerRow, subject, subjectRow, ct);
         var issuerKey = KeyCodec.PublicKeyOf(issuerCertificate);
         var subjectSpki = subjectCertificate.CertificateStructure.SubjectPublicKeyInfo;
+        await new CompromisedKeyGuard(db, audit, logger).EnsureNotCompromisedAsync(subjectSpki, "CaCrossCertificate", ct, issuer.Id, issuer.SpaceId);
         var notBefore = Seconds(CertificateValidityUtil.DefaultNotBefore());
         if (notBefore < issuerCertificate.NotBefore.ToUniversalTime())
             notBefore = issuerCertificate.NotBefore.ToUniversalTime();

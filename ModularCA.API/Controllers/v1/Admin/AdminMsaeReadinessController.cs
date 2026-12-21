@@ -21,6 +21,7 @@ public class AdminMsaeReadinessController(MsaeReadinessService readiness, MsaeSe
 {
     /// <summary>Every precondition of Windows autoenrollment for this CA, in dependency order, with a fix pointer per failing step.</summary>
     [HttpGet("readiness")]
+    [ProducesResponseType(typeof(ModularCA.Shared.Models.Msae.MsaeReadiness), 200)]
     public async Task<IActionResult> Readiness(Guid caId, CancellationToken cancellation)
     {
         var result = await readiness.EvaluateAsync(caId, cancellation);
@@ -33,6 +34,7 @@ public class AdminMsaeReadinessController(MsaeReadinessService readiness, MsaeSe
     /// chain (none when it cannot be reached), a client self-check and a readme. Contains no secret.
     /// </summary>
     [HttpGet("setup-kit")]
+    [ProducesResponseType(typeof(FileResult), 200, "application/zip")]
     public async Task<IActionResult> SetupKit(Guid caId, [FromQuery] Guid realmId, CancellationToken cancellation)
     {
         var zip = await kits.BuildAsync(caId, realmId, cancellation);

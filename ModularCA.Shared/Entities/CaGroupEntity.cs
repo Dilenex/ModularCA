@@ -69,7 +69,7 @@ public class CaGroupEntity
     /// <summary>Maximum certificates that can be issued through this group's CA. 0 = unlimited.</summary>
     public int MaxCertificates { get; set; } = 0;
 
-    /// <summary>A limit on pending certificate requests, stored and shown but not enforced: nothing refuses a request over it. 0 = none.</summary>
+    /// <summary>A soft cap on pending certificate requests: a guide value that ModularCA records but does not enforce. 0 = none.</summary>
     public int MaxPendingRequests { get; set; } = 0;
 
     /// <summary>Timestamp when this group was created.</summary>

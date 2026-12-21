@@ -21,13 +21,18 @@ export interface ApiSchema {
     anyOf?: ApiSchema[];
 }
 
-/** Who may call an operation, as the API's authorization attributes say (AccessRecordFilter). */
+/**
+ * Who may call an operation, as the API's authorization attributes say (AccessRecordFilter).
+ * `rule` is what an action that checks rights in its own code declares ([AccessRule]): a short
+ * `badge` for the card and the rule in a sentence or two (`text`). It comes only with `signed-in`.
+ */
 export interface ApiAccess {
     access: 'anonymous' | 'signed-in' | 'restricted';
     policies?: { name: string; capability?: string; scope?: 'system' | 'ca' | 'some' }[];
     roles?: string[];
     capabilities?: { capability: string; on: string }[];
     stepUp?: string;
+    rule?: { badge: string; text: string };
 }
 
 export interface ApiParameter {
@@ -122,22 +127,44 @@ export function firstSentence(text: string | undefined): string {
     return end >= 0 ? paragraph.slice(0, end + 1) : paragraph;
 }
 
-/** Who may call an operation, in a few words, for the card's header. */
+/** The policies whose holders the console calls by a role's name; the rest are said as a capability and where it is held. */
+const POLICY_ROLE_WORDS: Record<string, string> = {
+    SystemAdmin: 'System administrator',
+};
+
+const POLICY_SCOPE_WORDS: Record<string, string> = { system: 'at system scope', ca: 'on the CA', some: 'at some scope' };
+
+/** Where a capability checked in code is held, by what the check is made against. */
+const CAPABILITY_TARGET_WORDS: Record<string, string> = {
+    Ca: 'on the CA', CaCertificate: 'on the CA', Certificate: 'on the CA', Csr: 'on the CA',
+    SigningProfile: 'on the CA', SshCaKey: 'on the CA', AnyCa: 'on any CA',
+};
+
+/**
+ * Who may call an operation, in a few words, for the card's header: the declared rule's badge when
+ * there is one, otherwise each capability and where it must be held, in the words those badges use.
+ */
 export function accessLabel(access: ApiAccess | undefined): string | null {
     if (!access) return null;
     if (access.access === 'anonymous') return 'No sign-in';
+    if (access.rule) return access.rule.badge;
     if (access.access === 'signed-in') return 'Signed in';
+    const held = (capability: string, where: string | undefined) => (where ? `${capability} ${where}` : capability);
     const names = [
-        ...(access.policies ?? []).map((p) => p.name),
+        ...(access.policies ?? []).map((p) => POLICY_ROLE_WORDS[p.name]
+            ?? (p.capability ? held(p.capability, POLICY_SCOPE_WORDS[p.scope ?? '']) : p.name)),
         ...(access.roles ?? []),
-        ...(access.capabilities ?? []).map((c) => c.capability),
+        ...(access.capabilities ?? []).map((c) => held(c.capability, CAPABILITY_TARGET_WORDS[c.on])),
     ];
-    return names.join(' + ');
+    return [...new Set(names)].join(' + ');
 }
 
-/** Whether an operation declares the shape of a success (2xx) response. */
+/**
+ * Whether an operation declares the shape of a success (2xx) response: a schema (JSON, or a file
+ * or text body declared with its content type), or a 204, which has no body.
+ */
 export function declaresSuccessShape(op: ApiOperation): boolean {
-    return (op.responses ?? []).some((r) => r.status.startsWith('2') && !!r.schema);
+    return (op.responses ?? []).some((r) => r.status.startsWith('2') && (!!r.schema || r.status === '204'));
 }
 
 /** The categories of some operations, in a fixed order, so the filter does not reorder as units load. */

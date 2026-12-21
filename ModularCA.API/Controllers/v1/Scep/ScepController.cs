@@ -50,17 +50,26 @@ public class ScepController(IScepService scepService) : ControllerBase
     /// <c>POSTPKIOperation</c>, <c>SHA-256</c>, <c>SHA-512</c>, <c>AES</c>, <c>SCEPStandard</c>
     /// and <c>Renewal</c>. <c>PKIOperation</c> takes the CMS message,
     /// base64-encoded, in the <c>message</c> query parameter (at most 512 KB, 413 past it), and is
-    /// answered as the POST form is; it is an enrollment, so it is refused with 503 in maintenance
-    /// and DR mode, while the other two are answered in every mode.
+    /// answered as the POST form is, under the same instance modes: a <c>CertPoll</c>
+    /// (<c>GetCertInitial</c>) is answered in maintenance mode and refused with 503 in DR mode, and
+    /// every other message is refused with 503 in both. The other two are answered in every mode.
+    /// </para>
+    /// <para>
+    /// A CA that is disabled, or in a disabled space, answers all three while SCEP is on for it: it
+    /// stops issuing but keeps responding, so <c>GetCACert</c> and <c>GetCACaps</c> are answered as
+    /// usual (the same capability list), a poll is answered, and a <c>PKCSReq</c> or
+    /// <c>RenewalReq</c> gets a failure <c>CertRep</c> (<c>badRequest</c>).
     /// </para>
     /// <para>
     /// 400 for a missing or unknown <c>operation</c>, a missing or undecodable <c>message</c>, and,
-    /// with a generic error, for a CA that does not exist or is disabled, an SSH CA, a CA with
-    /// SCEP switched off or without a signing and a certificate profile, and one whose signing
-    /// profile issues from another CA. A <c>PKIOperation</c> message the CA can open but refuses
+    /// with a generic error, for a CA that does not exist, an SSH CA, a CA with SCEP switched off or
+    /// without a signing and a certificate profile, and one whose signing profile issues from
+    /// another CA. A <c>PKIOperation</c> message the CA can open but refuses
     /// is answered with a failure <c>CertRep</c>, as by the POST form. 409 with <c>error</c> and
     /// <c>reason</c> when SCEP cannot run on the CA because its key is not RSA: a SCEP client
-    /// encrypts its request to the CA with RSA key transport. 503 while SCEP is switched off for
+    /// encrypts its request to the CA with RSA key transport. For a CA that is disabled, or in a
+    /// disabled space, <c>GetCACert</c> and <c>GetCACaps</c> give the generic 400 instead, as for a
+    /// CA that does not exist. 503 while SCEP is switched off for
     /// the instance (its feature flag), and while the signer is locked or unreachable.
     /// </para>
     /// </remarks>
@@ -69,9 +78,10 @@ public class ScepController(IScepService scepService) : ControllerBase
     /// <param name="caLabel">The label of the CA addressed; absent on <c>/api/v1/scep</c>, which serves the default CA.</param>
     /// <returns>The CA certificate or chain, the capability list, or a <c>CertRep</c>.</returns>
     // GetCACert and GetCACaps only read, and are answered in every mode. PKIOperation by GET
-    // is an enrollment, and asks the gate itself.
+    // asks the gate itself, by message type (ModeOperationOf).
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue, AnsweredByAction = true)]
     [HttpGet]
+    [ProducesResponseType(typeof(FileResult), 200, "application/x-x509-ca-cert", "application/x-x509-ca-ra-cert", "text/plain", "application/x-pki-message")]
     public async Task<IActionResult> Get([FromQuery] string operation, [FromQuery] string? message, string? caLabel = null)
     {
         if (string.IsNullOrWhiteSpace(operation))
@@ -143,7 +153,18 @@ public class ScepController(IScepService scepService) : ControllerBase
     /// <para>
     /// No sign-in. The body is the CMS message, binary, as <c>application/x-pki-message</c> or
     /// <c>application/octet-stream</c> (or with no content type), at most 512 KB. The answer is a
-    /// <c>CertRep</c> signed with the CA's key, <c>application/x-pki-message</c>. A <c>PKCSReq</c>
+    /// <c>CertRep</c> signed with the CA's key, <c>application/x-pki-message</c>. A SUCCESS answer
+    /// carries the certificate and its issuers as a certs-only PKCS#7 inside an EnvelopedData
+    /// encrypted to the certificate the request was signed with (RFC 8894): by RSA key transport
+    /// (PKCS#1 v1.5) for an RSA key of at least 2048 bits, by ECDH key agreement (RFC 5753) for a
+    /// P-256, P-384 or P-521 key, with AES-CBC of the key size the request's own envelope used, or
+    /// AES-128 when it used anything else. A <c>PKCSReq</c>, <c>RenewalReq</c> or
+    /// <c>GetCertInitial</c> signed with any other key (a shorter RSA key, another curve, Ed25519,
+    /// Ed448, ML-DSA, SLH-DSA, composite), which cannot receive the encrypted answer, is refused with
+    /// <c>badAlg</c> before anything is stored or issued. So is a first enrollment that would await
+    /// approval for a key of that kind, signed with an RSA key, since only a poll signed with the
+    /// requested key could collect it. A certificate the CA issued but could not encrypt the answer
+    /// for is answered <c>badAlg</c> as well, and audited as issued and not delivered. A <c>PKCSReq</c>
     /// enrolls: as a first enrollment it must carry a challenge password (an enrollment token made
     /// for SCEP) unless the CA's SCEP configuration lets it go without; as a re-enrollment it is
     /// signed with the certificate it replaces, which this CA issued and has not revoked. A
@@ -156,7 +177,9 @@ public class ScepController(IScepService scepService) : ControllerBase
     /// issue, <c>badRequest</c> for the rest); a <c>PKCSReq</c> signed with a certificate this CA
     /// issued gets the same checks. A request that waits for approval is answered PENDING,
     /// and <c>GetCertInitial</c> asks after it and collects the certificate, signed with the key
-    /// of the request or, after a renewal, of the certificate renewed. A message this server
+    /// of the request or, after a renewal, of the certificate renewed. A CA that is disabled, or in
+    /// a disabled space, refuses a <c>PKCSReq</c> and a <c>RenewalReq</c> with <c>badRequest</c> and
+    /// still answers <c>GetCertInitial</c>. A message this server
     /// cannot accept, of another type or failing a check, is answered with a failure
     /// <c>CertRep</c> (<c>badMessageCheck</c>, <c>badRequest</c>, <c>badCertId</c> or
     /// <c>badAlg</c>) rather than an HTTP error.
@@ -165,15 +188,21 @@ public class ScepController(IScepService scepService) : ControllerBase
     /// 400 for another content type, an empty body and a message that cannot be read at all, and,
     /// with a generic error, for a CA that does not exist or does not serve SCEP (as for the GET
     /// form); 413 past 512 KB. 409 with <c>error</c> and <c>reason</c> when SCEP cannot run on the
-    /// CA because its key is not RSA. 503 in maintenance and DR mode, while SCEP is switched off
-    /// for the instance, and while the signer is locked or unreachable.
+    /// CA because its key is not RSA. 503 in DR mode; in maintenance mode 503 for every message but
+    /// a <c>CertPoll</c> (<c>GetCertInitial</c>), which only asks after a request already made and
+    /// hands out a certificate already issued, and so is answered as long as the CA can sign the
+    /// answer; 503 too while SCEP is switched off for the instance, and while the signer is locked
+    /// or unreachable.
     /// </para>
     /// </remarks>
     /// <param name="caLabel">The label of the CA addressed; absent on <c>/api/v1/scep</c>, which serves the default CA.</param>
     /// <returns>A <c>CertRep</c>.</returns>
-    [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
+    // One route carries enrollment and polling, so the action asks the gate itself once it has
+    // read which this is (ModeOperationOf).
+    [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue, AnsweredByAction = true)]
     [HttpPost]
     [RequestSizeLimit(MaxScepBodySize)]
+    [ProducesResponseType(typeof(FileResult), 200, "application/x-pki-message")]
     public async Task<IActionResult> Post(string? caLabel = null)
     {
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
@@ -206,6 +235,10 @@ public class ScepController(IScepService scepService) : ControllerBase
             MetricsService.ProtocolRequestsTotal.WithLabels("SCEP", "error").Inc();
             return StatusCode(413, "SCEP request body exceeds maximum allowed size.");
         }
+
+        if (await ModularCA.Auth.Authorization.ModeGateFilter.RequireAsync(
+                HttpContext, ModeOperationOf(cmsRequest), "This SCEP request") is { } modeRefusal)
+            return modeRefusal;
 
         try
         {
@@ -278,10 +311,6 @@ public class ScepController(IScepService scepService) : ControllerBase
     /// </summary>
     private async Task<IActionResult> HandlePkiOperationGet(string? message, string? caLabel)
     {
-        if (await ModularCA.Auth.Authorization.ModeGateFilter.RequireAsync(
-                HttpContext, ModularCA.Shared.Modes.ModeOperation.Issue, "SCEP enrollment") is { } modeRefusal)
-            return modeRefusal;
-
         if (string.IsNullOrWhiteSpace(message))
             return BadRequest("Missing 'message' parameter for PKIOperation.");
 
@@ -298,7 +327,27 @@ public class ScepController(IScepService scepService) : ControllerBase
             return BadRequest("Invalid base64 encoding in PKIOperation message parameter.");
         }
 
+        if (await ModularCA.Auth.Authorization.ModeGateFilter.RequireAsync(
+                HttpContext, ModeOperationOf(cmsRequest), "This SCEP request") is { } modeRefusal)
+            return modeRefusal;
+
         var cmsResponse = await scepService.PkiOperationAsync(cmsRequest, caLabel, HttpContext.Connection.RemoteIpAddress?.ToString());
         return File(cmsResponse, "application/x-pki-message");
+    }
+
+    /// <summary>
+    /// The mode class of a SCEP PKIOperation, read by
+    /// <see cref="ModularCA.Core.Services.Scep.ScepService.IsCertPoll"/> from the messageType the
+    /// service dispatches on: a <c>CertPoll</c>
+    /// (<c>GetCertInitial</c>, 20) is a fact, since it never issues and its answer is a CertRep the
+    /// CA signs, as an OCSP answer is; it goes on in maintenance mode and stops in DR mode.
+    /// Everything else, and a message that cannot be read, is an enrollment, the stricter answer.
+    /// </summary>
+    /// <param name="cmsRequest">The PKIOperation message, a CMS SignedData.</param>
+    internal static ModularCA.Shared.Modes.ModeOperation ModeOperationOf(byte[] cmsRequest)
+    {
+        return ModularCA.Core.Services.Scep.ScepService.IsCertPoll(cmsRequest)
+            ? ModularCA.Shared.Modes.ModeOperation.Fact
+            : ModularCA.Shared.Modes.ModeOperation.Issue;
     }
 }

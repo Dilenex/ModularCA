@@ -992,6 +992,8 @@ public sealed partial class InProcessSigningService
     /// refuses the activation. A stop between the two leaves the CA with no key that issues,
     /// never two: calling again completes it. A call once both are recorded succeeds and records
     /// nothing more. Every classification is dropped, so the next decision reads the new states.
+    /// A CA out of service (<see cref="JudgeCaServiceAsync"/>) has no key activated until it issues
+    /// again; an activation already recorded still answers as done.
     /// </para>
     /// </remarks>
     public async Task ActivateCaKeyAsync(KeyRef newKey, SigningContext context, CancellationToken cancellationToken = default)
@@ -1003,6 +1005,8 @@ public sealed partial class InProcessSigningService
         try
         {
             var (refusal, plan) = await JudgeActivationAsync(newKey, context, cancellationToken);
+            if (refusal == null && plan is { AlreadyDone: false })
+                refusal = await CaNotIssuingActivationAsync(plan.CaId, cancellationToken);
             if (refusal == null && plan is { AlreadyDone: false })
             {
                 try

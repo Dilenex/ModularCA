@@ -31,6 +31,7 @@ public class AdminNotificationController(ModularCADbContext db, IEmailService em
     /// <c>id</c>.
     /// </remarks>
     [HttpGet]
+    [ProducesResponseType(typeof(List<NotificationPreferenceView>), 200)]
     public async Task<IActionResult> GetPreferences()
     {
         var stored = await db.NotificationPreferences.AsNoTracking()
@@ -50,6 +51,7 @@ public class AdminNotificationController(ModularCADbContext db, IEmailService em
     /// <c>GET /api/v1/admin/config</c> (system admin).
     /// </summary>
     [HttpGet("delivery")]
+    [ProducesResponseType(typeof(NotificationDelivery), 200)]
     public IActionResult GetDelivery() => Ok(new
     {
         Email = new
@@ -83,6 +85,7 @@ public class AdminNotificationController(ModularCADbContext db, IEmailService em
     /// <param name="request">The fields to change.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{eventType}")]
+    [ProducesResponseType(typeof(NotificationPreferenceView), 200)]
     public async Task<IActionResult> UpdatePreference(string eventType, [FromBody] UpdateNotificationRequest request)
     {
         var pref = await db.NotificationPreferences.FirstOrDefaultAsync(p => p.EventType == eventType);
@@ -112,6 +115,7 @@ public class AdminNotificationController(ModularCADbContext db, IEmailService em
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("test")]
+    [ProducesResponseType(typeof(NotificationTestEmailResult), 200)]
     public async Task<IActionResult> SendTestEmail()
     {
         if (EmailService.TestRefusal(config.Email) is { } refusal)
@@ -141,6 +145,7 @@ public class AdminNotificationController(ModularCADbContext db, IEmailService em
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("test-webhook")]
+    [ProducesResponseType(typeof(NotificationWebhookTestResult), 200)]
     public async Task<IActionResult> TestWebhook([FromQuery] int? index = null)
     {
         var webhookConfig = config.Webhook;
@@ -204,3 +209,46 @@ public class UpdateNotificationRequest
 /// <param name="Recipients">Comma-separated override recipients; null or empty sends to the admin recipients.</param>
 /// <param name="Description">What the event is, for the console.</param>
 public record NotificationPreferenceView(Guid Id, string EventType, bool Enabled, string? Recipients, string? Description);
+
+/// <summary>
+/// The notification delivery settings anyone who may open the notification page can read: the
+/// email server and recipients, and the events each webhook endpoint subscribes to. No credential,
+/// token, endpoint URL or signing secret is included.
+/// </summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Email">The email delivery settings.</param>
+/// <param name="Webhook">The webhook delivery settings.</param>
+public sealed record NotificationDelivery(NotificationDeliveryEmail Email, NotificationDeliveryWebhook Webhook);
+
+/// <summary>The email delivery settings of the notification page.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Enabled">Whether email is sent.</param>
+/// <param name="SmtpHost">The SMTP server.</param>
+/// <param name="SmtpPort">The SMTP server's port.</param>
+/// <param name="UseTls">Whether the connection to the SMTP server uses TLS.</param>
+/// <param name="FromAddress">The sender address.</param>
+/// <param name="AdminRecipients">The admin recipients, comma-separated.</param>
+public sealed record NotificationDeliveryEmail(bool Enabled, string SmtpHost, int SmtpPort, bool UseTls, string FromAddress, string AdminRecipients);
+
+/// <summary>The webhook delivery settings of the notification page.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Enabled">Whether webhooks are sent.</param>
+/// <param name="Endpoints">Each configured endpoint, in order, with only the events it subscribes to.</param>
+public sealed record NotificationDeliveryWebhook(bool Enabled, IReadOnlyList<NotificationDeliveryEndpoint> Endpoints);
+
+/// <summary>One webhook endpoint of the notification page: the events it subscribes to, and nothing else.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Events">The event names it subscribes to; empty for every event.</param>
+public sealed record NotificationDeliveryEndpoint(IReadOnlyList<string> Events);
+
+/// <summary>The answer to sending a test email.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message">What happened.</param>
+public sealed record NotificationTestEmailResult(string Message);
+
+/// <summary>The answer to sending a test event to the webhook endpoints.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message">How many endpoints the test event reached.</param>
+/// <param name="EndpointCount">How many endpoints are configured.</param>
+/// <param name="Results">Each tested endpoint's result.</param>
+public sealed record NotificationWebhookTestResult(string Message, int EndpointCount, IReadOnlyList<WebhookTestView> Results);

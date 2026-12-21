@@ -10,7 +10,7 @@ import type { CertificateLifecycleSummaryModel, InstanceModeStatus, ProtocolActi
 import { listDate } from './listDisplay';
 import { ocspRefusingText, ocspRows } from './ocspReadiness';
 import {
-    PROTOCOL_CANNOT_RUN, PROTOCOL_MISCONFIGURED, cmpSignerFindings, profileNotAllowedFindings, protocolFindings, systemProfileFindings,
+    PROTOCOL_CANNOT_RUN, PROTOCOL_MISCONFIGURED, cmpSignerFindings, profileNotAllowedFindings, protocolAdvisoryTitle, protocolFindings, systemProfileFindings,
 } from './protocolAdvisories';
 import { journalBadge } from './journalHealth';
 import { sshKeyReadiness } from './sshKeyCustody';
@@ -112,6 +112,18 @@ export const CERTIFICATE_POLICY_OFF = {
     linkText: 'Certificate Policy in Settings',
 } as const;
 
+/**
+ * The finding for certificate sign-in that is on with no public domain set
+ * (`checks.certificateSignIn`): the certificate host sends the browser back to the public domain
+ * only, so every certificate sign-in is refused. Until 0.5.0 a startup log line was the only sign.
+ */
+export const CERTIFICATE_SIGN_IN_NO_DOMAIN = {
+    text: 'Certificate sign-in is on but no public domain is set',
+    detail: 'Sign-in with a client certificate cannot send the browser back to the console, so it is refused. Set the public domain in the Public Domain card of Settings, then restart.',
+    to: '/settings?tab=General',
+    linkText: 'Public Domain in Settings',
+} as const;
+
 /** Why CMP without a signer needs attention, as the CMP settings say it. */
 const CMP_SIGNER_DETAIL = 'Its responses are signed with the CA certificate, which OpenSSL-based clients reject; shared-secret clients are unaffected. Issue a CMP signer on the CA page.';
 
@@ -201,6 +213,8 @@ function readinessItems(health: any): AttentionItem[] {
 
     if (checks.certificatePolicy?.enabled === false)
         items.push({ key: 'certificate-policy-off', tone: 'warn', card: 'checks', ...CERTIFICATE_POLICY_OFF });
+    if (checks.certificateSignIn?.enabled === true && checks.certificateSignIn.publicDomainSet === false)
+        items.push({ key: 'certificate-sign-in-no-domain', tone: 'warn', card: 'checks', ...CERTIFICATE_SIGN_IN_NO_DOMAIN });
 
     const ssh = sshKeyReadiness(checks.signer?.sshKeys);
     for (const k of ssh?.notHeld ?? [])
@@ -237,7 +251,7 @@ export function attentionItems(inputs: HealthInputs): AttentionItem[] {
         for (const r of ocspRows(hierarchy).filter((row) => row.problem))
             items.push({ key: `ocsp-${r.id}`, tone: 'crit', card: 'ocsp', text: ocspRefusingText(r), to: `/authorities/manage/${encodeURIComponent(r.id)}`, linkText: 'CA page' });
         for (const f of protocolFindings(hierarchy))
-            items.push({ key: `protocol-${f.caId}-${f.protocol}-${f.advisory.reason}`, tone: PROTOCOL_CANNOT_RUN.tone, card: 'protocols', text: `${f.protocol} on ${f.caName} refuses every client`, detail: f.advisory.message || undefined, to: '/authorities/protocols', linkText: 'Protocol Configuration' });
+            items.push({ key: `protocol-${f.caId}-${f.protocol}-${f.advisory.reason}`, tone: PROTOCOL_CANNOT_RUN.tone, card: 'protocols', text: protocolAdvisoryTitle(f.protocol, f.advisory, f.caName), detail: f.advisory.message || undefined, to: '/authorities/protocols', linkText: 'Protocol Configuration' });
         for (const f of systemProfileFindings(hierarchy))
             items.push({ key: `system-profile-${f.caId}-${f.protocol}`, tone: PROTOCOL_MISCONFIGURED.tone, card: 'protocols', text: `${f.protocol} on ${f.caName} issues under a system profile`, to: '/authorities/protocols', linkText: 'Protocol Configuration' });
         for (const f of cmpSignerFindings(hierarchy))

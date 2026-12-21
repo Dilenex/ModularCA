@@ -19,6 +19,13 @@ public sealed record ProtocolRunFacts
     /// <summary>Whether the CA is enabled.</summary>
     public bool CaEnabled { get; init; } = true;
 
+    /// <summary>
+    /// For an enabled CA that is out of service all the same (its space, or a CA above it, is
+    /// disabled), the sentence that says why, as <c>CaServiceStatus.Sentence</c> gives it; null
+    /// when it issues.
+    /// </summary>
+    public string? CaNotIssuing { get; init; }
+
     /// <summary>The CA's key algorithm, read from its certificate; null when unknown.</summary>
     public string? KeyAlgorithm { get; init; }
 
@@ -78,12 +85,15 @@ public sealed record ProtocolRunFacts
     /// <param name="keyAlgorithm">The CA's key algorithm (<see cref="ProtocolCompatibility.KeyAlgorithmOf"/>).</param>
     /// <param name="caValidity">The CA certificate's validity (<see cref="ProtocolRunnability.ValidityOf"/>).</param>
     /// <param name="ocspProblem">For OCSP, the responder readiness problem; null otherwise.</param>
+    /// <param name="caNotIssuing">Why the CA is out of service (<see cref="ProtocolRunFacts.CaNotIssuing"/>); null when it issues or is disabled itself.</param>
     public static ProtocolRunFacts Of(CertificateAuthorityEntity ca, CaProtocolConfigEntity config, Guid? signingProfileIssuerId,
-        bool servedInstanceWide, string? keyAlgorithm, (DateTime NotBefore, DateTime NotAfter)? caValidity, string? ocspProblem) => new()
+        bool servedInstanceWide, string? keyAlgorithm, (DateTime NotBefore, DateTime NotAfter)? caValidity, string? ocspProblem,
+        string? caNotIssuing = null) => new()
     {
         Protocol = config.Protocol,
         ServedInstanceWide = servedInstanceWide,
         CaEnabled = ca.IsEnabled,
+        CaNotIssuing = ca.IsEnabled ? caNotIssuing : null,
         KeyAlgorithm = keyAlgorithm,
         CaCertificateRevoked = ca.Certificate?.Revoked == true,
         CaValidity = caValidity,
@@ -210,8 +220,14 @@ public static class ProtocolRunnability
 
         if (!facts.ServedInstanceWide)
             found.Add(new(SwitchedOffInstanceWide, $"{protocol} is switched off instance-wide, so no CA serves it and every request is refused at the edge. Turn it on under Settings, Features."));
-        if (!facts.CaEnabled)
-            found.Add(new(CaDisabled, "The CA is disabled, so it issues nothing; it still answers revocation and status requests through this protocol. Enable the CA, or turn the protocol off."));
+        // OCSP issues nothing and keeps answering for a CA that is not issuing, so nothing is said of it.
+        if (protocol != "OCSP")
+        {
+            if (!facts.CaEnabled)
+                found.Add(new(CaDisabled, "The CA is disabled, so it issues nothing; it still answers revocation and status requests through this protocol. Enable the CA, or turn the protocol off."));
+            else if (facts.CaNotIssuing is { Length: > 0 } notIssuing)
+                found.Add(new(CaDisabled, $"{notIssuing} The CA issues nothing; it still answers revocation and status requests through this protocol."));
+        }
         if (facts.CaCertificateRevoked)
             found.Add(new(CaCertificateRevoked, "The CA's certificate is revoked, so the CA signs nothing and every request is refused at issuance. Serve the protocol from another CA."));
         else if (facts.CaValidity is { } validity && (nowUtc < validity.NotBefore || nowUtc > validity.NotAfter))

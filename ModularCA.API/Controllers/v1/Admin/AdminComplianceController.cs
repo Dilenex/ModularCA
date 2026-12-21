@@ -72,6 +72,7 @@ public class AdminComplianceController : ControllerBase
     /// <returns>A JSON compliance report.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
     [HttpPost("report")]
+    [ProducesResponseType(typeof(ComplianceReport), 200)]
     public async Task<IActionResult> GenerateReport([FromBody] ComplianceReportRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -95,6 +96,7 @@ public class AdminComplianceController : ControllerBase
     /// <returns>A CSV file download containing the certificate inventory.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
     [HttpPost("export/csv")]
+    [ProducesResponseType(typeof(FileResult), 200, "text/csv")]
     public async Task<IActionResult> ExportCsv([FromBody] ComplianceReportRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -124,7 +126,10 @@ public class AdminComplianceController : ControllerBase
     /// <para>
     /// The answer is <c>{ items, totalCount, page, pageSize, totalPages }</c>. Each item has
     /// <c>id</c>, <c>certificateId</c>, <c>certificateSerial</c> (null when the certificate is
-    /// gone), <c>severity</c>, <c>type</c>, <c>description</c>, <c>detectedAt</c>,
+    /// gone), <c>severity</c>, <c>type</c>, <c>description</c>, <c>sourceCertificateId</c> and
+    /// <c>sourceCertificateSerial</c> (the revoked certificate behind a flag a revocation raised;
+    /// null for a finding the scan raised; every reader of this list holds a system-scope role),
+    /// <c>detectedAt</c>,
     /// <c>resolvedAt</c>, the acceptance (<c>acceptedAt</c>, <c>acceptedByUsername</c>,
     /// <c>acceptReason</c>, <c>acceptedUntil</c>) and <c>state</c>. A page below 1 reads as 1, and
     /// the page size is held to 1 to 200. A <c>tenantId</c> query key is refused with 400.
@@ -132,7 +137,7 @@ public class AdminComplianceController : ControllerBase
     /// </remarks>
     /// <param name="state">open, accepted or closed; open when omitted.</param>
     /// <param name="severity">Optional filter by severity: <c>Critical</c>, <c>Warning</c> or <c>Info</c>.</param>
-    /// <param name="type">Optional filter by finding type: <c>WeakKey</c>, <c>DeprecatedAlgorithm</c>, <c>OutlivesAlgorithmSunset</c>, <c>OverLongValidity</c>, <c>MissingSANs</c>, <c>WildcardCert</c> or <c>ExpiringWithoutRenewal</c>.</param>
+    /// <param name="type">Optional filter by finding type: <c>WeakKey</c>, <c>DeprecatedAlgorithm</c>, <c>OutlivesAlgorithmSunset</c>, <c>OverLongValidity</c>, <c>MissingSANs</c>, <c>WildcardCert</c>, <c>ExpiringWithoutRenewal</c>, <c>RenewedFromRevoked</c> (renewed from a certificate since revoked) or <c>SharesCompromisedKey</c> (over a key another certificate was revoked for as compromised); the last two are raised by the revocation, not the scan.</param>
     /// <param name="page">Page number (1-based). Default 1.</param>
     /// <param name="pageSize">Number of items per page. Default 50, max 200.</param>
     /// <param name="sort">
@@ -143,6 +148,7 @@ public class AdminComplianceController : ControllerBase
     /// <param name="spaceId">Optional: only findings on certificates the CAs of this space issued.</param>
     [HttpGet]
     [RefuseQueryKey("tenantId", "spaceId")]
+    [ProducesResponseType(typeof(ComplianceFindingPage), 200)]
     public async Task<IActionResult> GetFindings(
         [FromQuery] string? state,
         [FromQuery] string? severity,
@@ -190,6 +196,14 @@ public class AdminComplianceController : ControllerBase
                 v.Severity,
                 v.Type,
                 v.Description,
+                // The revoked certificate behind a flag a revocation raised. Every reader of this
+                // list holds a system-scope role, so may see every certificate; the console's
+                // certificate pages name it only to a reader who may see it.
+                v.SourceCertificateId,
+                SourceCertificateSerial = v.SourceCertificateId == null ? null : _db.Certificates
+                    .Where(c => c.CertificateId == v.SourceCertificateId)
+                    .Select(c => c.SerialNumber)
+                    .FirstOrDefault(),
                 v.DetectedAt,
                 v.ResolvedAt,
                 v.AcceptedAt,
@@ -253,6 +267,7 @@ public class AdminComplianceController : ControllerBase
     /// <param name="spaceId">Optional: only findings on certificates the CAs of this space issued.</param>
     [HttpGet("summary")]
     [RefuseQueryKey("tenantId", "spaceId")]
+    [ProducesResponseType(typeof(ComplianceFindingSummary), 200)]
     public async Task<IActionResult> GetSummary([FromQuery] Guid? caId = null, [FromQuery] Guid? spaceId = null)
     {
         var now = _time.GetUtcNow().UtcDateTime;
@@ -318,6 +333,7 @@ public class AdminComplianceController : ControllerBase
     [Authorize(Policy = "SystemOperator")]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
     [HttpPost("{id}/accept")]
+    [ProducesResponseType(typeof(ComplianceFindingAcceptResult), 200)]
     public async Task<IActionResult> Accept(Guid id, [FromBody] ComplianceFindingAcceptRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -374,6 +390,7 @@ public class AdminComplianceController : ControllerBase
     [Authorize(Policy = "SystemOperator")]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
     [HttpPost("{id}/reopen")]
+    [ProducesResponseType(typeof(ComplianceFindingReopenResult), 200)]
     public async Task<IActionResult> Reopen(Guid id)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -417,3 +434,93 @@ public class ComplianceFindingAcceptRequest
     /// <summary>When the acceptance ends; omit for no end. Must be in the future.</summary>
     public DateTimeOffset? Until { get; set; }
 }
+
+/// <summary>One page of compliance findings, as <c>GET /api/v1/admin/compliance</c> returns it.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Items">The findings of the page.</param>
+/// <param name="TotalCount">The findings that match, over every page.</param>
+/// <param name="Page">The 1-based page returned.</param>
+/// <param name="PageSize">Findings per page, as applied (1 to 200).</param>
+/// <param name="TotalPages">The pages at this page size.</param>
+public sealed record ComplianceFindingPage(
+    IReadOnlyList<ComplianceFindingListItem> Items,
+    int TotalCount,
+    int Page,
+    int PageSize,
+    int TotalPages);
+
+/// <summary>One compliance finding in the findings list.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="CertificateId"/>
+/// <param name="CertificateSerial">The certificate's serial; null when the certificate is gone.</param>
+/// <param name="Severity"><c>Critical</c>, <c>Warning</c> or <c>Info</c>.</param>
+/// <param name="Type">The finding type, such as <c>WeakKey</c> or <c>RenewedFromRevoked</c>.</param>
+/// <param name="Description"/>
+/// <param name="SourceCertificateId">The revoked certificate behind a flag a revocation raised; null for a finding the scan raised.</param>
+/// <param name="SourceCertificateSerial">That revoked certificate's serial; null for a finding the scan raised.</param>
+/// <param name="DetectedAt"/>
+/// <param name="ResolvedAt">When the scan closed the finding, or null.</param>
+/// <param name="AcceptedAt">When a person accepted the finding, or null.</param>
+/// <param name="AcceptedByUsername"/>
+/// <param name="AcceptReason"/>
+/// <param name="AcceptedUntil">When the acceptance ends; null for no end.</param>
+/// <param name="State">The finding's state now: <c>open</c>, <c>accepted</c> or <c>closed</c>.</param>
+public sealed record ComplianceFindingListItem(
+    Guid Id,
+    Guid CertificateId,
+    string? CertificateSerial,
+    string Severity,
+    string Type,
+    string Description,
+    Guid? SourceCertificateId,
+    string? SourceCertificateSerial,
+    DateTime DetectedAt,
+    DateTime? ResolvedAt,
+    DateTime? AcceptedAt,
+    string? AcceptedByUsername,
+    string? AcceptReason,
+    DateTime? AcceptedUntil,
+    string State);
+
+/// <summary>The counts the Compliance page shows, as <c>GET /api/v1/admin/compliance/summary</c> returns them.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Critical">Open critical findings.</param>
+/// <param name="Warning">Open warning findings.</param>
+/// <param name="Info">Open informational findings.</param>
+/// <param name="Accepted">Findings accepted now.</param>
+/// <param name="Closed">Findings the scan closed.</param>
+/// <param name="Scan">Whether the compliance scan is switched on, and its last run.</param>
+/// <param name="Inventory">The end-entity certificates in scope, as the compliance report counts them.</param>
+/// <param name="CaCertificates">The CA certificates in scope, as the compliance report counts them.</param>
+public sealed record ComplianceFindingSummary(
+    int Critical,
+    int Warning,
+    int Info,
+    int Accepted,
+    int Closed,
+    ComplianceScanStatus Scan,
+    CertificateInventory Inventory,
+    CertificateInventory CaCertificates);
+
+/// <summary>A compliance finding's acceptance, as the accept call returns it.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message"/>
+/// <param name="Id">The finding.</param>
+/// <param name="AcceptedAt"/>
+/// <param name="AcceptedByUsername"/>
+/// <param name="AcceptReason"/>
+/// <param name="AcceptedUntil">When the acceptance ends; null for no end.</param>
+public sealed record ComplianceFindingAcceptResult(
+    string Message,
+    Guid Id,
+    DateTime? AcceptedAt,
+    string? AcceptedByUsername,
+    string? AcceptReason,
+    DateTime? AcceptedUntil);
+
+/// <summary>The answer of the reopen call: a message and the finding's id.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message"><c>Finding reopened</c>, or <c>Finding is not accepted</c> when nothing changed.</param>
+/// <param name="Id">The finding.</param>
+public sealed record ComplianceFindingReopenResult(string Message, Guid Id);

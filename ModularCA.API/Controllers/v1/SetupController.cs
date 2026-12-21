@@ -46,13 +46,6 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
     /// </summary>
     private static readonly System.Threading.SemaphoreSlim _initializeLock = new(1, 1);
     /// <summary>
-    /// Returns the SHA-256 fingerprint of the setup-mode self-signed
-    /// Web TLS certificate that is currently being served. The operator compares this value
-    /// to the fingerprint the server prints on its console at boot (and to the browser's
-    /// cert-details dialog) to detect MITM on the first contact of the wizard. Only reachable
-    /// when the system is unconfigured; returns 404 once bootstrap has completed.
-    /// </summary>
-    /// <summary>
     /// KC-11: Defense-in-depth network check. Even if the setup-mode middleware is
     /// misconfigured or bypassed, each endpoint rejects callers from outside the permitted
     /// networks directly. Loopback and private networks are permitted by default;
@@ -198,6 +191,7 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
     /// is configured or when no fingerprint is held.
     /// </summary>
     [HttpGet("fingerprint")]
+    [ProducesResponseType(typeof(SetupFingerprintResult), 200)]
     public IActionResult GetSetupFingerprint()
     {
         var rejected = RejectNonLocalRequestNoToken();
@@ -238,6 +232,7 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
     /// </para>
     /// </remarks>
     [HttpGet("validate-token")]
+    [ProducesResponseType(typeof(SetupTokenCheckResult), 200)]
     public IActionResult ValidateToken()
     {
         // Network check without token validation — we validate the token explicitly below
@@ -318,6 +313,7 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
     /// </para>
     /// </remarks>
     [HttpGet("status")]
+    [ProducesResponseType(typeof(SetupStatusResult), 200)]
     public IActionResult GetStatus()
     {
         // Status is a read-only informational endpoint — no token required.
@@ -395,6 +391,7 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
     /// <param name="request">Whether to drop the audit database as well; optional.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("database/drop")]
+    [ProducesResponseType(typeof(SetupDropDatabasesResult), 200)]
     public IActionResult DropDatabases(
         [FromBody(EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow)] SetupDropDatabasesRequest? request = null)
     {
@@ -475,11 +472,8 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
     /// <summary>
     /// Detects "stale DB" condition: the previous install left CertificateAuthorities rows behind
     /// but config.yaml is missing (fresh install on disk). Used by the wizard to surface the
-    /// recovery flow without forcing the operator to drop to a CLI.
-    /// </summary>
-    /// <summary>
-    /// Checks whether the database has CAs from a previous installation (stale state).
-    /// Uses a raw NpgsqlConnection to avoid EF Core logging stack traces on connection failure.
+    /// recovery flow without forcing the operator to drop to a CLI. Uses a raw NpgsqlConnection
+    /// to avoid EF Core logging stack traces on connection failure.
     /// </summary>
     private bool HasStaleDatabaseState()
     {
@@ -633,6 +627,7 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
     /// </para>
     /// </remarks>
     [HttpGet("defaults")]
+    [ProducesResponseType(typeof(SetupDefaultsResponse), 200)]
     public IActionResult GetDefaults()
     {
         var rejected = RejectNonLocalRequest();
@@ -735,6 +730,7 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
     /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("database/save")]
+    [ProducesResponseType(typeof(SetupDatabaseSavedResult), 200)]
     public IActionResult SaveDatabaseCredentials([FromBody] SetupDatabase dbConfig)
     {
         var rejected = RejectNonLocalRequest();
@@ -892,6 +888,7 @@ public class SetupController(ModularCADbContext db, IHostApplicationLifetime app
     /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("initialize")]
+    [ProducesResponseType(typeof(SetupResponse), 200)]
     public IActionResult Initialize([FromBody] SetupRequest request)
     {
         var rejected = RejectNonLocalRequest();
@@ -1222,6 +1219,39 @@ public sealed class SetupDropDatabasesRequest
     /// </summary>
     public bool WipeAudit { get; set; }
 }
+
+/// <summary>The setup listener's certificate fingerprint, to compare with the one the server printed at boot.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Fingerprint">The fingerprint of the setup listener's self-signed certificate.</param>
+/// <param name="Algorithm">Always <c>SHA-256</c>.</param>
+public sealed record SetupFingerprintResult(string Fingerprint, string Algorithm);
+
+/// <summary>The answer to a setup token check that succeeded.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Valid">Always true on a 200; a refused token is answered 403.</param>
+public sealed record SetupTokenCheckResult(bool Valid);
+
+/// <summary>Which step of the first-run wizard the instance is at.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Configured">Always false; a configured instance answers 404.</param>
+/// <param name="DatabaseConnected">Whether database administrator credentials are saved (not that a connection was made).</param>
+/// <param name="NeedsDbConfig">The opposite of <c>databaseConnected</c>.</param>
+/// <param name="StaleDb">Whether the application database holds CAs of an earlier installation while this one has no configuration file.</param>
+/// <param name="Step"><c>database</c>, <c>stale-db-recovery</c> or <c>bootstrap</c>.</param>
+public sealed record SetupStatusResult(bool Configured, bool DatabaseConnected, bool NeedsDbConfig, bool StaleDb, string Step);
+
+/// <summary>The outcome of the wizard's stale-database recovery.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Dropped">The databases dropped.</param>
+/// <param name="AuditKept">Whether the audit database was kept.</param>
+/// <param name="Message"/>
+public sealed record SetupDropDatabasesResult(IReadOnlyList<string> Dropped, bool AuditKept, string Message);
+
+/// <summary>The answer once the wizard's database settings are saved; the server then restarts.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message"/>
+/// <param name="Restarting">Always true: the server stops once the answer is sent, for its service manager to start it again.</param>
+public sealed record SetupDatabaseSavedResult(string Message, bool Restarting);
 
 /// <summary>
 /// Shape-validation helpers for the unauthenticated setup wizard.

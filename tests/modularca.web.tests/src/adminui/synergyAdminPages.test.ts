@@ -145,14 +145,15 @@ describe('Software Update', () => {
     const listed = (cards: readonly CardSpec[], C: number) => planCardLayout(cards, C, { narrow: false, mediumOrder: 'listed' });
 
     it('declares the medium cards about 600 px, Earlier Updates wide and trailing (its columns and frame), the followed installer output static below', () => {
-        expect(SOFTWARE_UPDATE_ASKS).toEqual({ instance: 560, follow: 560, staged: 560, upload: 520, last: 560, earlier: 1060 });
+        expect(SOFTWARE_UPDATE_ASKS).toEqual({ instance: 640, follow: 560, staged: 560, upload: 520, last: 560, earlier: 968 });
         const all = softwareUpdateCards({ follow: true, staged: true, lastUpdate: true, followedLog: true, earlier: true });
         expect(all.map((c) => [c.id, c.static ?? (c.trailing ? 'trailing' : 'medium')])).toEqual([
             ['instance', 'medium'], ['follow', 'medium'], ['staged', 'medium'], ['upload', 'medium'], ['last', 'medium'], ['log', 'bottom'], ['earlier', 'trailing'],
         ]);
-        // Earlier Updates fits half of a 2,288 px page, not half of a 1,648 px one.
+        // Earlier Updates fits half of a 2,288 px page, not half of a 1,648 px one; This Instance fits half of a 1,296 px one.
         expect(cardSteps(2288).half - SOFTWARE_UPDATE_ASKS.earlier).toBeGreaterThanOrEqual(20);
         expect(SOFTWARE_UPDATE_ASKS.earlier).toBeGreaterThan(cardSteps(1648).half);
+        expect(SOFTWARE_UPDATE_ASKS.instance).toBeLessThanOrEqual(cardSteps(1296).half);
     });
 
     it('sets the cards in two columns from 1296, Earlier Updates under them as wide until it fits beside them at 2288, in listed order', () => {

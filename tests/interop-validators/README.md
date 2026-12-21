@@ -70,6 +70,25 @@ The case also holds:
 The mixed chains are made by `CaCreationService.CreateIntermediateAsync` under a parent of the
 other kind. The re-key and cross-certification paths are not exported.
 
+### The four SCEP cases
+
+`scep-certrep-rsa-2048`, `scep-certrep-p-256`, `scep-certrep-p-384` and `scep-certrep-p-521`
+(family `scep`) are what a SCEP client receives. `ScepService` answers a PKCSReq and then a poll
+from a requester whose key is RSA, P-256, P-384 or P-521, at an RSA CA. Each case holds:
+
+- `ca.pem`, the CA certificate the CertReps are signed under;
+- `requester.pem` and `requester.key.pem`, the requester's self-signed certificate and test key;
+- `issued.pem`, the certificate issued;
+- `certrep-pkcsreq.der` and `certrep-poll.der`, the two CertReps. Each carries its certificates
+  as a certs-only PKCS#7 inside an EnvelopedData encrypted to the requester (RFC 8894 section
+  3.3.2): RSA key transport for the RSA requester, ECDH key agreement (RFC 5753) for the others,
+  with AES-128-CBC.
+
+The EC cases matter most. The unit tests cannot open an ECDH envelope with BouncyCastle for .NET,
+which opens neither OpenSSL's nor the product's. They use their own receiver, checked against
+envelopes OpenSSL made. Before `ScepResponseEnvelope` built its own key agreement recipient,
+BouncyCastle's generator made envelopes that round-tripped in BouncyCastle and failed here.
+
 `manifest.json` describes each case:
 
 - its algorithms, with key and signature OIDs, and whether their parameters are absent;
@@ -143,6 +162,7 @@ case.
 | `kem-key` | `pkey` reads the holder's PKCS#8 and derives the certificate's public key | SKIP | SKIP |
 | `cms-decrypt` | 3.6 or later: `cms -decrypt` opens `delivery.p7m` to `delivery.expected.bin`. 3.5 skips it. | SKIP: no CMS in the JDK | SKIP |
 | `delivered-key` | 3.6 or later: `pkey` reads the delivered key and derives `held.pem`'s public key | SKIP | SKIP |
+| `scep-certrep` | for each CertRep: `cms -verify` of its signature under `ca.pem` (`-purpose any`); the content is an EnvelopedData with one recipient, `ktri` (RSA) or `kari` (EC), and AES-CBC; `cms -decrypt` with the requester's key; `pkcs7 -print_certs` finds `issued.pem` | SKIP: no CMS in the JDK | SKIP |
 
 **Timestamps.** `openssl ts -verify` checks the token through OpenSSL's PKCS#7 code. That code
 does not verify ML-DSA, SLH-DSA or RSA-PSS signatures (openssl issue #27339). So where
@@ -177,6 +197,8 @@ these happens:
 - any check fails;
 - a validator exits non-zero without reporting a failed check;
 - a control case (`control-*`) has no pass or has a failure in any validator;
+- with an OpenSSL validator in the run, one of the four SCEP cases is missing from the manifest,
+  or has no pass or a failure in an OpenSSL validator;
 - no post-quantum check other than `parse` passed in any validator, so a run where everything
   skipped cannot look green;
 - the export failed.
@@ -223,7 +245,9 @@ decides what the validators do:
 
 - `classical` makes it a control;
 - `composite` is skipped by OpenSSL unless it lists the OIDs;
-- `bc-java` runs only `composite` and `classical`.
+- `bc-java` runs only `composite` and `classical`;
+- `scep` is checked by the OpenSSL validators only, must pass there, and does not count as
+  post-quantum. Its cases are added by `ExportScepCaseAsync`, not `Cases()`.
 
 **To add a check:**
 

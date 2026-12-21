@@ -1,6 +1,4 @@
-using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using ModularCA.API.Middleware;
 using ModularCA.Core.Helpers;
 using ModularCA.Database;
 using ModularCA.Shared.Interfaces;
@@ -13,9 +11,10 @@ namespace ModularCA.API.Controllers.v1.Public;
 /// the long ones (<c>/api/v1/public/ca/{serial}</c>, <c>/api/v1/public/crl/{serial}</c>) and the
 /// short ones a CA writes into the certificates it issues (<c>/ca/{serialOrLabel}</c>,
 /// <c>/crl/{serialOrLabel}</c>). Both find a CA certificate the same way and refuse a withdrawn one
-/// the same way, so the address a client follows does not decide what it is given. The certificate
-/// downloads also answer 503 while the CA or its space is disabled; the CRL downloads do not, since a
-/// CA taken out of service must keep publishing revocations until its certificates expire.
+/// the same way, so the address a client follows does not decide what it is given. A CA out of
+/// service (disabled, in a disabled space or beneath a disabled CA) is served like any other at
+/// both: "A disabled CA stops issuing, but continues responding and revoking through the protocols
+/// it has enabled", and providing its certificate and CRLs counts as answering.
 /// </summary>
 internal static class PublicCaLookup
 {
@@ -67,58 +66,4 @@ internal static class PublicCaLookup
         => CaKeyRing.LinksAreMapped(db)
             ? db.CaCertificates.AsNoTracking().AnyAsync(h => h.CertificateId == certificateId && h.WithdrawnAt != null, ct)
             : Task.FromResult(false);
-
-    /// <summary>
-    /// Whether certificate <paramref name="certificateId"/> belongs to a CA out of service, disabled
-    /// itself or in a disabled space (<see cref="ModularCA.Core.Services.CaServiceRule"/>), whose
-    /// anonymous certificate downloads stop. The owning CA is the one the CRL service and certificate access
-    /// assign (<see cref="IssuerChainResolver.OwnerOf(ModularCADbContext, Guid)"/>): the CA whose
-    /// current certificate it is, the one its history records it under, or, for a certificate
-    /// superseded before that history existed, the CA with its subject and key. Where that gives no
-    /// single CA, every CA row that names the certificate and every CA with a key generation it heads
-    /// is a candidate, and the certificate is held back when any of them is disabled, so the answer
-    /// does not depend on row order. A certificate of no CA, or of a deleted CA, is not held back.
-    /// Revoked, expired and retired certificates are judged by their CA like any other.
-    /// </summary>
-    public static async Task<bool> CaDisabledAsync(ModularCADbContext db, Guid certificateId, CancellationToken ct)
-    {
-        List<Guid> candidates;
-        if (IssuerChainResolver.OwnerOf(db, certificateId) is { } owner)
-        {
-            candidates = [owner.CaId];
-        }
-        else
-        {
-            candidates = await db.CertificateAuthorities.AsNoTracking()
-                .Where(c => c.CertificateId == certificateId)
-                .Select(c => c.Id)
-                .ToListAsync(ct);
-            if (CaKeyRing.IsMapped(db))
-                candidates.AddRange(await db.CaKeyGenerations.AsNoTracking()
-                    .Where(g => g.HeadCertificateId == certificateId)
-                    .Select(g => g.CertificateAuthorityId)
-                    .ToListAsync(ct));
-            if (candidates.Count == 0)
-                return false;
-        }
-
-        var cas = await db.CertificateAuthorities.AsNoTracking()
-            .Where(c => candidates.Contains(c.Id))
-            .ToListAsync(ct);
-        foreach (var ca in cas)
-            if (await ModularCA.Core.Services.CaServiceRule.OutOfServiceAsync(db, ca, ct))
-                return true;
-        return false;
-    }
-
-    /// <summary>
-    /// The answer for a CA certificate download held back by <see cref="CaDisabledAsync"/>: 503 with
-    /// the body and media type the instance-wide protocol switches answer with.
-    /// </summary>
-    public static IActionResult Unavailable() => new ContentResult
-    {
-        StatusCode = StatusCodes.Status503ServiceUnavailable,
-        ContentType = ProtocolFeatureGateMiddleware.UnavailableContentType,
-        Content = ProtocolFeatureGateMiddleware.UnavailableBody,
-    };
 }

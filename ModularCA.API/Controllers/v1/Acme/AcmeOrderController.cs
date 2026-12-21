@@ -84,7 +84,7 @@ public class AcmeOrderController(
     /// </para>
     /// <para>
     /// 403 <c>unauthorized</c>, with the reason, when the account's CA does not serve ACME, when it
-    /// or its space is disabled (saying the CA is not issuing), for a request from a deactivated account, and at a
+    /// is out of service: disabled, in a disabled space or beneath a disabled CA (saying the CA is not issuing), for a request from a deactivated account, and at a
     /// route whose label names another CA than the account's; a JWS that cannot be verified is 400, and another content type 415.
     /// 503 in maintenance and DR mode, while ACME is switched off for the instance, and while the
     /// signer is locked or unreachable.
@@ -94,6 +94,7 @@ public class AcmeOrderController(
     [AcmeJws]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("new-order")]
+    [ProducesResponseType(typeof(AcmeOrderDto), 201)]
     public async Task<IActionResult> NewOrder()
     {
         var jws = GetJws();
@@ -165,6 +166,7 @@ public class AcmeOrderController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("order/{id:guid}")]
     [AcmeServedOutOfService]
+    [ProducesResponseType(typeof(AcmeOrderDto), 200)]
     public async Task<IActionResult> GetOrder(Guid id)
     {
         var jws = GetJws();
@@ -201,12 +203,13 @@ public class AcmeOrderController(
     /// <c>orderNotReady</c> for an order that is not ready or has expired, and for any other
     /// refusal, which is logged as an error and audited as <c>FinalizeFailed</c>. 429
     /// <c>rateLimited</c>, with <c>Retry-After</c>, past 10 finalizes an hour for the account.
-    /// At a CA that is disabled, or in a disabled space, finalize is refused with 403
+    /// At a CA that is disabled, in a disabled space or beneath a disabled CA, finalize is refused with 403
     /// <c>unauthorized</c> saying the CA is not issuing.
     /// </summary>
     [AcmeJws]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("order/{id:guid}/finalize")]
+    [ProducesResponseType(typeof(AcmeOrderDto), 200)]
     public async Task<IActionResult> FinalizeOrder(Guid id)
     {
         var jws = GetJws();
@@ -293,6 +296,7 @@ public class AcmeOrderController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("cert/{id:guid}")]
     [AcmeServedOutOfService]
+    [ProducesResponseType(typeof(string), 200, "application/pem-certificate-chain")]
     public async Task<IActionResult> DownloadCertificate(Guid id)
     {
         var jws = GetJws();

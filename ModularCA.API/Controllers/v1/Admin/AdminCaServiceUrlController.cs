@@ -51,6 +51,7 @@ public class AdminCaServiceUrlController(
     /// </summary>
     [HttpGet]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(List<CaServiceUrlItem>), 200)]
     public async Task<IActionResult> GetAll()
     {
         var all = await caServiceUrlService.GetAllAsync();
@@ -82,10 +83,13 @@ public class AdminCaServiceUrlController(
     /// <summary>
     /// The service URL configuration of one CA, keyed by the id of the CA's certificate. Answers 404
     /// both when no configuration exists and when the CA lies outside the caller's
-    /// space fence, so the reply does not reveal whether the CA exists.
+    /// space fence, so the reply does not reveal whether the CA exists. The answer is
+    /// <see cref="CaServiceUrlView"/>: <c>id</c>, <c>caCertificateId</c>, <c>publicBaseUrl</c>,
+    /// <c>createdAt</c> and <c>updatedAt</c>.
     /// </summary>
     [HttpGet("{caCertificateId:guid}")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(CaServiceUrlView), 200)]
     public async Task<IActionResult> GetByCa(Guid caCertificateId)
     {
         // Space fence — 404 on mismatch to avoid existence oracles.
@@ -96,7 +100,7 @@ public class AdminCaServiceUrlController(
         var entity = await caServiceUrlService.GetByCaCertificateIdAsync(caCertificateId);
         if (entity == null)
             return NotFound();
-        return Ok(entity);
+        return Ok(CaServiceUrlView.From(entity));
     }
 
     /// <summary>
@@ -131,6 +135,7 @@ public class AdminCaServiceUrlController(
     [HttpPut("{caCertificateId:guid}")]
     [Authorize(Policy = "CaAdmin")]
     [RequireStepUp(StepUpOps.UpdateCaServiceUrl, "caCertificateId")]
+    [ProducesResponseType(typeof(CaServiceUrlView), 200)]
     public async Task<IActionResult> CreateOrUpdate(Guid caCertificateId, [FromBody] CaServiceUrlRequest request)
     {
         var cert = await certStore.GetCertificateByIdAsync(caCertificateId);
@@ -162,7 +167,7 @@ public class AdminCaServiceUrlController(
             HttpContext.Connection.RemoteIpAddress?.ToString(),
             certificateAuthorityId: owningCa.Id, spaceId: owningCa.SpaceId);
 
-        return Ok(entity);
+        return Ok(CaServiceUrlView.From(entity));
     }
 
     /// <summary>
@@ -174,6 +179,7 @@ public class AdminCaServiceUrlController(
     [HttpDelete("{caCertificateId:guid}")]
     [Authorize(Policy = "CaAdmin")]
     [RequireStepUp(StepUpOps.DeleteCaServiceUrl, "caCertificateId")]
+    [ProducesResponseType(204)]
     public async Task<IActionResult> Delete(Guid caCertificateId)
     {
         // Space fence.
@@ -209,4 +215,38 @@ public class CaServiceUrlRequest
     /// it.
     /// </summary>
     public string? PublicBaseUrl { get; set; }
+}
+
+/// <summary>One CA's service URL configuration in the list of <c>GET /api/v1/admin/ca-service-urls</c>.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="CaCertificateId">The id of the CA's certificate, which names the CA here.</param>
+/// <param name="CaSubjectDN">The subject of the CA's certificate.</param>
+/// <param name="CaSerial">The serial of the CA's certificate.</param>
+/// <param name="PublicBaseUrl">The base from which the CRL, OCSP and CA certificate addresses are made; null when cleared.</param>
+/// <param name="CreatedAt"/>
+/// <param name="UpdatedAt"/>
+public sealed record CaServiceUrlItem(
+    Guid Id,
+    Guid CaCertificateId,
+    string? CaSubjectDN,
+    string? CaSerial,
+    string? PublicBaseUrl,
+    DateTime CreatedAt,
+    DateTime UpdatedAt);
+
+/// <summary>
+/// A CA's stored public base URL setting. Never the entity itself: the entity's CA certificate,
+/// filled in when the request has already loaded that certificate, would carry its key material.
+/// </summary>
+/// <param name="Id">The setting's id.</param>
+/// <param name="CaCertificateId">The id of the CA's certificate.</param>
+/// <param name="PublicBaseUrl">The public base URL, or null when none is set.</param>
+/// <param name="CreatedAt">When the setting was first stored.</param>
+/// <param name="UpdatedAt">When it last changed.</param>
+public sealed record CaServiceUrlView(Guid Id, Guid CaCertificateId, string? PublicBaseUrl, DateTime CreatedAt, DateTime UpdatedAt)
+{
+    /// <summary>The view of <paramref name="entity"/>.</summary>
+    public static CaServiceUrlView From(Shared.Entities.CaServiceUrlEntity entity)
+        => new(entity.Id, entity.CaCertificateId, entity.PublicBaseUrl, entity.CreatedAt, entity.UpdatedAt);
 }

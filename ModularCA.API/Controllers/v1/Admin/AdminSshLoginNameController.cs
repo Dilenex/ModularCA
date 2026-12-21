@@ -90,6 +90,7 @@ public class AdminSshLoginNameController(ISshLoginNameService loginNames, ICurre
     /// </summary>
     [HttpGet("ca-keys/{caKeyId:guid}/login-names")]
     [Authorize(Policy = "CaAuditor")]
+    [ProducesResponseType(typeof(SshLoginNameGrantList), 200)]
     public async Task<IActionResult> GetLoginNames(Guid caKeyId)
     {
         if (!await InFenceAsync(caKeyId, Capabilities.CertView))
@@ -108,6 +109,7 @@ public class AdminSshLoginNameController(ISshLoginNameService loginNames, ICurre
     [HttpPost("ca-keys/{caKeyId:guid}/login-names")]
     [Authorize(Policy = "CaAdmin")]
     [RequireStepUp(StepUpOps.ManageSshLoginNames, "caKeyId")]
+    [ProducesResponseType(typeof(SshLoginNameGrantsResult), 200)]
     public async Task<IActionResult> GrantLoginNames(Guid caKeyId, [FromBody] GrantSshLoginNamesRequest request)
     {
         await currentUser.EnsureLoadedAsync();
@@ -129,6 +131,7 @@ public class AdminSshLoginNameController(ISshLoginNameService loginNames, ICurre
     [HttpPut("ca-keys/{caKeyId:guid}/login-names/{grantId:guid}")]
     [Authorize(Policy = "CaAdmin")]
     [RequireStepUp(StepUpOps.ManageSshLoginNames, "caKeyId")]
+    [ProducesResponseType(typeof(SshLoginNameGrantChanged), 200)]
     public async Task<IActionResult> ChangeLoginNameGrant(Guid caKeyId, Guid grantId, [FromBody] ChangeSshLoginNameGrantRequest request)
     {
         await currentUser.EnsureLoadedAsync();
@@ -147,6 +150,7 @@ public class AdminSshLoginNameController(ISshLoginNameService loginNames, ICurre
     [HttpDelete("ca-keys/{caKeyId:guid}/login-names/{grantId:guid}")]
     [Authorize(Policy = "CaAdmin")]
     [RequireStepUp(StepUpOps.ManageSshLoginNames, "caKeyId")]
+    [ProducesResponseType(typeof(SshLoginNameRevokedResult), 200)]
     public async Task<IActionResult> RemoveLoginNameGrant(Guid caKeyId, Guid grantId)
     {
         await currentUser.EnsureLoadedAsync();
@@ -164,6 +168,7 @@ public class AdminSshLoginNameController(ISshLoginNameService loginNames, ICurre
     [HttpPut("ca-keys/{caKeyId:guid}/login-names/own-username")]
     [Authorize(Policy = "CaAdmin")]
     [RequireStepUp(StepUpOps.ManageSshLoginNames, "caKeyId")]
+    [ProducesResponseType(typeof(SshLoginNameOwnUsernameResult), 200)]
     public async Task<IActionResult> SetOwnUsername(Guid caKeyId, [FromBody] SetSshOwnUsernameRequest request)
     {
         await currentUser.EnsureLoadedAsync();
@@ -185,6 +190,7 @@ public class AdminSshLoginNameController(ISshLoginNameService loginNames, ICurre
     /// </summary>
     [HttpGet("ca-keys/{caKeyId:guid}/users/{userId:guid}/login-names")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(SshLoginNameUserOnKeyResult), 200)]
     public async Task<IActionResult> GetUserLoginNamesOnKey(Guid caKeyId, Guid userId)
     {
         if (!await InFenceAsync(caKeyId, Capabilities.CertRevoke))
@@ -213,6 +219,7 @@ public class AdminSshLoginNameController(ISshLoginNameService loginNames, ICurre
     [HttpGet("users/{userId:guid}/login-names")]
     [Authorize]
     [RequireCaCapability(Capabilities.UserManage, CaTarget.AnyCa)]
+    [ProducesResponseType(typeof(SshLoginNameUserResult), 200)]
     public async Task<IActionResult> GetUserLoginNames(Guid userId)
     {
         await currentUser.EnsureLoadedAsync();
@@ -228,6 +235,7 @@ public class AdminSshLoginNameController(ISshLoginNameService loginNames, ICurre
     /// </summary>
     [HttpGet("groups/{groupId:guid}/login-names")]
     [Authorize(Policy = "CaAuditor")]
+    [ProducesResponseType(typeof(SshLoginNameGroupResult), 200)]
     public async Task<IActionResult> GetGroupLoginNames(Guid groupId)
     {
         await currentUser.EnsureLoadedAsync();
@@ -248,6 +256,7 @@ public class AdminSshLoginNameController(ISshLoginNameService loginNames, ICurre
     [HttpGet("users/{userId:guid}/certificates")]
     [Authorize]
     [RequireCaCapability(Capabilities.UserManage, CaTarget.AnyCa)]
+    [ProducesResponseType(typeof(IReadOnlyList<SshCertificateView>), 200)]
     public async Task<IActionResult> GetUserCertificates(Guid userId, [FromQuery] bool live = false)
     {
         await currentUser.EnsureLoadedAsync();
@@ -267,6 +276,7 @@ public class AdminSshLoginNameController(ISshLoginNameService loginNames, ICurre
     [Authorize]
     [RequireCaCapability(Capabilities.UserManage, CaTarget.AnyCa)]
     [RequireStepUp(StepUpOps.RevokeSshCert, "userId")]
+    [ProducesResponseType(typeof(SshSubjectRevocation), 200)]
     public async Task<IActionResult> RevokeUserCertificates(Guid userId)
     {
         await currentUser.EnsureLoadedAsync();
@@ -305,6 +315,7 @@ public class AdminSshLoginNameController(ISshLoginNameService loginNames, ICurre
     /// <param name="caKeyId">Optional: only the certificates of this SSH CA key.</param>
     [HttpGet("certificates")]
     [Authorize(Policy = "CaAuditor")]
+    [ProducesResponseType(typeof(IReadOnlyList<SshCertificateView>), 200)]
     public async Task<IActionResult> GetCertificates([FromQuery] int page = 1, [FromQuery] int pageSize = 50, [FromQuery] string? sort = null,
         [FromQuery] Guid? caKeyId = null)
     {
@@ -321,11 +332,15 @@ public class AdminSshLoginNameController(ISshLoginNameService loginNames, ICurre
     /// Finds certificates from what a host logged with a login: the serial, required; the SSH CA
     /// key's fingerprint as <c>sshd</c> prints it (<c>SHA256:...</c>) and the key id narrow it.
     /// Searches the SSH CA keys the caller holds cert.view on, and answers each certificate with
-    /// its key. The console reads the log line; the server takes the three values.
+    /// its key. The console reads the log line; the server takes the three values. A fingerprint
+    /// or key id over 255 characters is 400.
     /// </summary>
     [HttpGet("certificates/find")]
     [Authorize(Policy = "CaAuditor")]
-    public async Task<IActionResult> FindCertificates([FromQuery] long? serial = null, [FromQuery] string? caFingerprint = null, [FromQuery] string? keyId = null)
+    [ProducesResponseType(typeof(IReadOnlyList<SshCertificateView>), 200)]
+    public async Task<IActionResult> FindCertificates([FromQuery] long? serial = null,
+        [FromQuery, SearchLength(ModularCA.Core.ListPage.MaxSearchLength)] string? caFingerprint = null,
+        [FromQuery, SearchLength(ModularCA.Core.ListPage.MaxSearchLength)] string? keyId = null)
     {
         await currentUser.EnsureLoadedAsync();
         if (serial == null)
@@ -339,6 +354,7 @@ public class AdminSshLoginNameController(ISshLoginNameService loginNames, ICurre
     /// </summary>
     [HttpGet("certificates/{id:guid}")]
     [Authorize(Policy = "CaAuditor")]
+    [ProducesResponseType(typeof(SshCertificateView), 200)]
     public async Task<IActionResult> GetCertificate(Guid id)
     {
         await currentUser.EnsureLoadedAsync();
@@ -383,3 +399,38 @@ public class SetSshOwnUsernameRequest
     /// <summary>Whether everyone may log in as their own username without a grant.</summary>
     public bool? Allowed { get; set; }
 }
+
+/// <summary>The login name grants just made, one per name.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Grants">The grants made.</param>
+public sealed record SshLoginNameGrantsResult(IReadOnlyList<SshLoginNameGrantView> Grants);
+
+/// <summary>How many certificates a change to login names revoked.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="RevokedCertificates">How many certificates were revoked because their subject no longer holds a name.</param>
+public sealed record SshLoginNameRevokedResult(int RevokedCertificates);
+
+/// <summary>Whether everyone may now log in as their own username on the key, and how many certificates the change revoked.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="AllowOwnUsername">Whether everyone may log in as their own username without a grant.</param>
+/// <param name="RevokedCertificates">How many certificates were revoked because their subject no longer holds a name.</param>
+public sealed record SshLoginNameOwnUsernameResult(bool AllowOwnUsername, int RevokedCertificates);
+
+/// <summary>The login names one user holds on one SSH CA key, for signing a certificate for that user.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="User">The user.</param>
+/// <param name="MayRequest">Whether the user holds cert.request on the SSH CA; when false the sign route refuses to sign for them.</param>
+/// <param name="LoginNames">Each name with the ground that counts, its limit in hours and its end.</param>
+public sealed record SshLoginNameUserOnKeyResult(SshUserRef User, bool MayRequest, IReadOnlyList<SshRequestLoginName> LoginNames);
+
+/// <summary>Every ground on which a user holds a login name, on the SSH CA keys the caller may view.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="User">The user.</param>
+/// <param name="LoginNames">The grounds, per key and name.</param>
+public sealed record SshLoginNameUserResult(SshUserRef User, IReadOnlyList<SshUserLoginNameView> LoginNames);
+
+/// <summary>The login names granted to a group, on the SSH CA keys the caller may view.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Group">The group, with its member count.</param>
+/// <param name="Grants">The grants made to it.</param>
+public sealed record SshLoginNameGroupResult(SshGroupRef Group, IReadOnlyList<SshLoginNameGrantView> Grants);

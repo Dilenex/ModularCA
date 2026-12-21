@@ -831,4 +831,115 @@ public sealed class CaRekeyTests
         Assert.Single(operations, o => o.KeyOp == KeyOperationKind.Activated && Convert.ToHexStringLower(o.CaKey) == staged.Generation.KeyId);
         Assert.Null(world.Sandbox.Verify().Fault);
     }
+
+    /// <summary>
+    /// Activating a staged key is refused while the CA is out of service, in the words planning
+    /// uses, and reconcile does not activate it either; once the CA issues again it activates.
+    /// </summary>
+    [Fact]
+    public async Task A_staged_key_is_not_activated_while_the_ca_is_out_of_service()
+    {
+        await using var world = await RekeyWorld.CreateAsync();
+        var staged = await world.StageAsync(world.Issuing);
+        var oldHead = world.Issuing.CertificateId!.Value;
+        void SetEnabled(Guid caId, bool enabled)
+        {
+            using var db = world.W.World.OpenDb();
+            db.CertificateAuthorities.Single(c => c.Id == caId).IsEnabled = enabled;
+            db.SaveChanges();
+        }
+
+        SetEnabled(world.Issuing.Id, false);
+        var disabled = await Assert.ThrowsAsync<ConfigurationValidationException>(() => world.Rekey().ActivateAsync(world.Issuing.Id, "tester"));
+        Assert.Equal(ErrorCodes.IssuingCaDisabled, disabled.Code);
+        Assert.Equal($"CA '{world.Issuing.Name}' is disabled. Enable it before its new key is activated.", disabled.Message);
+        SetEnabled(world.Issuing.Id, true);
+
+        SetEnabled(world.Root.Id, false);
+        var fromAbove = await Assert.ThrowsAsync<ConfigurationValidationException>(() => world.Rekey().ActivateAsync(world.Issuing.Id, "tester"));
+        Assert.Equal(ErrorCodes.IssuingCaDisabled, fromAbove.Code);
+        Assert.Contains("a CA above it is disabled", fromAbove.Message);
+        Assert.DoesNotContain(world.Root.Name, fromAbove.Message);
+        var reconciled = await world.Rekey().ReconcileAsync(world.Issuing.Id, "tester");
+        Assert.False(reconciled.Changed);
+        Assert.Contains("is not issuing: a CA above it is disabled. It must issue again before its new key is activated.", reconciled.Outcome);
+        Assert.Equal(oldHead, world.Ca(world.Issuing.Id).CertificateId);
+        Assert.DoesNotContain(world.KeyOperations(), o => o.KeyOp == KeyOperationKind.Activated);
+
+        SetEnabled(world.Root.Id, true);
+        await world.Rekey().ActivateAsync(world.Issuing.Id, "tester");
+        Assert.Equal(staged.Head.CertificateId, world.Ca(world.Issuing.Id).CertificateId);
+    }
+
+    /// <summary>
+    /// A re-key reconciled while the CA is out of service issues the new key's OCSP responder
+    /// alone: the timestamp signer the earlier key had is reported as not issued, and asking for
+    /// it does not cost the responder.
+    /// </summary>
+    [Fact]
+    public async Task Reconciled_while_out_of_service_the_new_key_gets_its_responder_alone()
+    {
+        await using var world = await RekeyWorld.CreateAsync();
+        await world.StageAsync(world.Issuing);
+        world.W.Db.ChangeTracker.Clear();
+        var creation = new CaCreationService(world.W.Db, InstanceCeremonyEndpointTests.Fake<ModularCA.Shared.Interfaces.ICrlService>.Create(),
+            InstanceCeremonyEndpointTests.Fake<ModularCA.Shared.Interfaces.ICaServiceUrlService>.Create(),
+            new CsrService(world.W.Db, new HeldKeyService(world.W.Db, new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider(), new RecordingAuditService())),
+            world.W.Issuance, world.W.Config, NullLogger<CaCreationService>.Instance,
+            StoppingSigner.Over(world.W.Signer, nameof(ISigningService.GenerateKeyAsync), after: false));
+        var rekey = new CaRekeyService(world.W.Db, world.W.Signer, world.W.World.Keystore, new CaServiceUrlService(world.W.Db), world.Crls.AsService, creation,
+            NullLogger<CaRekeyService>.Instance);
+        await rekey.ActivateAsync(world.Issuing.Id, "tester");
+        Assert.Null(world.Ca(world.Issuing.Id).OcspResponderCertificateId);
+        using (var db = world.W.World.OpenDb())
+        {
+            db.CaKeyGenerations.Single(g => g.CertificateAuthorityId == world.Issuing.Id && g.Generation == 1).TsaCertificateId = Guid.NewGuid();
+            db.CertificateAuthorities.Single(c => c.Id == world.Issuing.Id).IsEnabled = false;
+            db.SaveChanges();
+            CaServiceCascadeTests.InstanceOcsp(db, true);
+        }
+
+        var reconciled = await world.Rekey().ReconcileAsync(world.Issuing.Id, "tester");
+
+        Assert.NotNull(world.Ca(world.Issuing.Id).OcspResponderCertificateId);
+        Assert.Null(world.Ca(world.Issuing.Id).TsaCertificateId);
+        Assert.Contains(reconciled.Incomplete, i => i.Contains("timestamp or CMP signer was not issued: the CA is not issuing"));
+        Assert.DoesNotContain(reconciled.Incomplete, i => i.Contains("OCSP responder, timestamp or CMP signer was not issued"));
+    }
+
+    /// <summary>
+    /// The re-key plan's refusal for a CA in a disabled space names the space only to a caller who
+    /// may see it, and says plainly when the space was deleted.
+    /// </summary>
+    [Fact]
+    public async Task The_rekey_refusal_for_a_ca_in_a_disabled_space_names_the_space_only_to_a_reader_of_it()
+    {
+        await using var world = await RekeyWorld.CreateAsync();
+        var space = new SpaceEntity { Id = Guid.NewGuid(), Name = "Hidden Wing", Slug = "hidden-wing", IsEnabled = false };
+        using (var db = world.W.World.OpenDb())
+        {
+            db.Spaces.Add(space);
+            db.CertificateAuthorities.Single(c => c.Id == world.Issuing.Id).SpaceId = space.Id;
+            db.SaveChanges();
+        }
+        async Task<string> RefusalAsync(Func<Guid?, bool> maySee)
+            => (await Assert.ThrowsAsync<ConfigurationValidationException>(() =>
+                world.Rekey().PlanAsync(world.Issuing.Id, "ECDSA", 384, 2, DateTime.UtcNow, default, maySee))).Message;
+
+        var hidden = await RefusalAsync(_ => false);
+        var shown = await RefusalAsync(_ => true);
+
+        Assert.DoesNotContain("Hidden Wing", hidden);
+        Assert.Contains("The space that holds CA", hidden);
+        Assert.Contains("'Hidden Wing'", shown);
+        using (var db = world.W.World.OpenDb())
+        {
+            var row = db.Spaces.IgnoreQueryFilters().Single(s => s.Id == space.Id);
+            (row.IsEnabled, row.IsDeleted) = (true, true);
+            db.SaveChanges();
+        }
+        var deleted = await RefusalAsync(_ => true);
+        Assert.Contains("was deleted", deleted);
+        Assert.DoesNotContain("Hidden Wing", deleted);
+    }
 }

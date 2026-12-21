@@ -61,6 +61,9 @@ public partial class ModularCADbContext : DbContext
     public DbSet<SigningProfileEntity> SigningProfiles { get; set; }
     public DbSet<CertRequestEntity> CertificateRequests { get; set; }
     public DbSet<CertificateEntity> Certificates { get; set; }
+
+    /// <summary>The components of composite certificate keys, by fingerprint (<see cref="CertificateKeyComponentEntity"/>).</summary>
+    public DbSet<CertificateKeyComponentEntity> CertificateKeyComponents { get; set; }
     public DbSet<KeystoreEntryEntity> Keystores { get; set; }
     public DbSet<OIDOptionEntity> OIDOptions { get; set; }
 
@@ -375,6 +378,12 @@ public partial class ModularCADbContext : DbContext
             // The expiry warning: the summary, the list's expiring status, the chart and the
             // notification job ask for ExpiryWarningAt <= now alongside NotAfter >= now.
             c.HasIndex(c => c.ExpiryWarningAt);
+
+            // The key fingerprint: the compromised-key check and the flags a compromise raises find
+            // a key among every certificate with one lookup, and the backfill its unfilled rows
+            // (a btree index holds NULLs, so IS NULL is served too).
+            c.Property(c => c.SubjectPublicKeySha256).HasMaxLength(Shared.Signing.KeyFingerprint.Length);
+            c.HasIndex(c => c.SubjectPublicKeySha256);
 
             c.HasOne(c => c.SigningProfile)
                 .WithMany()
@@ -1151,10 +1160,23 @@ public partial class ModularCADbContext : DbContext
                   .OnDelete(DeleteBehavior.SetNull);
         });
 
+        // The components of composite certificate keys, matched by fingerprint.
+        modelBuilder.Entity<CertificateKeyComponentEntity>(entity =>
+        {
+            entity.HasKey(e => new { e.CertificateId, e.KeySha256 });
+            entity.Property(e => e.KeySha256).HasMaxLength(Shared.Signing.KeyFingerprint.Length);
+            entity.HasIndex(e => e.KeySha256);
+            entity.HasOne<CertificateEntity>()
+                .WithMany()
+                .HasForeignKey(e => e.CertificateId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
         // Certificate compliance findings
         modelBuilder.Entity<CertComplianceFindingEntity>(entity =>
         {
             entity.HasIndex(e => e.CertificateId);
+            entity.HasIndex(e => e.SourceCertificateId);
             entity.HasIndex(e => e.IsResolved);
             entity.HasIndex(e => new { e.CertificateId, e.Type, e.IsResolved });
         });
@@ -1372,32 +1394,42 @@ public partial class ModularCADbContext : DbContext
     public bool SuppressSignerFacts { get; set; }
 
     /// <summary>
-    /// Saves, after <see cref="StampDefaultExpiryWarnings"/>, the CERT-FK-DIAG trace and the
+    /// Saves, after <see cref="StampDefaultExpiryWarnings"/>, <see cref="StampKeyFingerprints"/>, the CERT-FK-DIAG trace and the
     /// facts the changes amount to for the signer's journal
     /// (<see cref="QueueSignerFactsForTrackedChanges"/>), which are written in this same save.
     /// </summary>
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
         StampDefaultExpiryWarnings();
+        var unfilledRevoked = StampKeyFingerprints();
         LogCertFkCorruptionDiagnostics();
         var queued = !SuppressSignerFacts && QueueSignerFactsForTrackedChanges();
+        if (unfilledRevoked)
+            Interlocked.Increment(ref _unfilledRevokedVersion);
         var saved = base.SaveChanges(acceptAllChangesOnSuccess);
+        if (unfilledRevoked)
+            Interlocked.Increment(ref _unfilledRevokedVersion);
         if (queued)
             SignalSignerFactQueued();
         return saved;
     }
 
     /// <summary>
-    /// Saves, after <see cref="StampDefaultExpiryWarnings"/>, the CERT-FK-DIAG trace and the
+    /// Saves, after <see cref="StampDefaultExpiryWarnings"/>, <see cref="StampKeyFingerprints"/>, the CERT-FK-DIAG trace and the
     /// facts the changes amount to for the signer's journal
     /// (<see cref="QueueSignerFactsForTrackedChanges"/>), which are written in this same save.
     /// </summary>
     public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
     {
         StampDefaultExpiryWarnings();
+        var unfilledRevoked = StampKeyFingerprints();
         LogCertFkCorruptionDiagnostics();
         var queued = !SuppressSignerFacts && QueueSignerFactsForTrackedChanges();
+        if (unfilledRevoked)
+            Interlocked.Increment(ref _unfilledRevokedVersion);
         var saved = await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        if (unfilledRevoked)
+            Interlocked.Increment(ref _unfilledRevokedVersion);
         if (queued)
             SignalSignerFactQueued();
         return saved;
@@ -1429,6 +1461,85 @@ public partial class ModularCADbContext : DbContext
                 c.ExpiryWarningAt = warningAt;
             if (c.ExpiryAlertAt == default)
                 c.ExpiryAlertAt = c.ExpiryWarningAt > alertAt ? c.ExpiryWarningAt : alertAt;
+        }
+    }
+
+    /// <summary>
+    /// Counts the saves of a revoked certificate row with no key fingerprint, before and after
+    /// each such save commits, so a cached "no unfilled revoked row is left" in this process is
+    /// dropped the moment one appears (<c>CompromisedKeyGuard</c>).
+    /// </summary>
+    public static long UnfilledRevokedVersion => Interlocked.Read(ref _unfilledRevokedVersion);
+
+    private static long _unfilledRevokedVersion;
+
+    /// <summary>
+    /// Gives every certificate row being added, or whose certificate is being changed, the
+    /// fingerprint of its key (<see cref="CertificateEntity.SubjectPublicKeySha256"/>), and the
+    /// component rows of a composite key (<see cref="CertificateKeyComponentEntity"/>) for every
+    /// row it reads: an added row (one with a fingerprint already set keeps it and still gets its
+    /// components) and a row whose certificate changed (its earlier component rows are replaced).
+    /// A row with no certificate yet is left null; one whose certificate cannot be read gets
+    /// <see cref="Shared.Signing.KeyFingerprint.Unreadable"/>. Returns whether a revoked row is
+    /// saved with no fingerprint, which the caller counts in <see cref="UnfilledRevokedVersion"/>.
+    /// </summary>
+    private bool StampKeyFingerprints()
+    {
+        var unfilledRevoked = false;
+        foreach (var entry in ChangeTracker.Entries<CertificateEntity>().ToList())
+        {
+            var c = entry.Entity;
+            if (entry.State is not (EntityState.Added or EntityState.Modified))
+                continue;
+            var changed = entry.State == EntityState.Modified
+                && (entry.Property(nameof(CertificateEntity.RawCertificate)).IsModified || entry.Property(nameof(CertificateEntity.Pem)).IsModified);
+            var hasCertificate = c.RawCertificate is { Length: > 0 } || !string.IsNullOrWhiteSpace(c.Pem);
+            if ((entry.State == EntityState.Added || changed) && hasCertificate)
+            {
+                var stored = Shared.Signing.KeyFingerprint.TryOfStored(c.RawCertificate, c.Pem);
+                if (changed || c.SubjectPublicKeySha256 == null)
+                    c.SubjectPublicKeySha256 = stored?.Key ?? Shared.Signing.KeyFingerprint.Unreadable;
+                StampComponents(c.CertificateId, stored?.Components ?? [], replace: changed);
+            }
+            if (c.SubjectPublicKeySha256 == null && c.Revoked)
+                unfilledRevoked = true;
+        }
+        return unfilledRevoked;
+    }
+
+    /// <summary>
+    /// Tracks the component rows of certificate <paramref name="certificateId"/> as
+    /// <paramref name="components"/>: adds those not yet there and, when
+    /// <paramref name="replace"/> (its certificate changed), removes the stored ones that are not
+    /// among them.
+    /// </summary>
+    private void StampComponents(Guid certificateId, IReadOnlyList<byte[]> components, bool replace)
+    {
+        var present = ChangeTracker.Entries<CertificateKeyComponentEntity>()
+            .Where(k => k.Entity.CertificateId == certificateId && k.State != EntityState.Deleted)
+            .Select(k => k.Entity)
+            .ToList();
+        if (replace)
+        {
+            foreach (var stale in CertificateKeyComponents.Where(k => k.CertificateId == certificateId).ToList())
+            {
+                if (components.Any(n => n.AsSpan().SequenceEqual(stale.KeySha256)))
+                {
+                    if (!present.Contains(stale))
+                        present.Add(stale);
+                    continue;
+                }
+                CertificateKeyComponents.Remove(stale);
+                present.Remove(stale);
+            }
+        }
+        foreach (var component in components)
+        {
+            if (present.Any(k => k.KeySha256.AsSpan().SequenceEqual(component)))
+                continue;
+            var row = new CertificateKeyComponentEntity { CertificateId = certificateId, KeySha256 = component };
+            CertificateKeyComponents.Add(row);
+            present.Add(row);
         }
     }
 

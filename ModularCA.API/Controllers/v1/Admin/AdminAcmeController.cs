@@ -64,7 +64,9 @@ public class AdminAcmeController(
     /// <c>offForCa</c>, the CA is disabled or ACME is not switched on for it; or
     /// <c>cannotRun</c>, the directory answers but every order is refused (for example the CA's
     /// certificate is revoked or expired, its ACME configuration lacks a signing or certificate
-    /// profile, or PQC Only is on and the CA's key or chain is classical).
+    /// profile, or PQC Only is on and the CA's key or chain is classical). With <c>cannotRun</c>,
+    /// <c>notIssuing</c> is true when all that stops orders is a CA that is not issuing: revocation
+    /// and reads still work there.
     /// </para>
     /// <para>
     /// <c>eabRequired</c> says whether a new account there needs an external account binding, by
@@ -78,6 +80,7 @@ public class AdminAcmeController(
     /// <returns>The directories.</returns>
     [HttpGet("directories")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(AcmeDirectoryOverview), 200)]
     public async Task<IActionResult> ListDirectories()
     {
         await currentUser.EnsureLoadedAsync();
@@ -127,6 +130,7 @@ public class AdminAcmeController(
                 && (ca.Certificate == null || await pqcOnly.ChainFindingAsync(ca.Certificate, HttpContext.RequestAborted) is not null);
             string state;
             IReadOnlyList<string> reasons;
+            var notIssuing = false;
             if (!servedInstanceWide)
             {
                 state = "offInstanceWide";
@@ -144,6 +148,7 @@ public class AdminAcmeController(
             {
                 state = "cannotRun";
                 reasons = blockers.Select(b => b.Message).ToList();
+                notIssuing = blockers.All(b => b.Reason == ProtocolRunnability.CaDisabled);
             }
             else
             {
@@ -161,6 +166,7 @@ public class AdminAcmeController(
                 clientAddress = ProtocolClientAddress.For("ACME", ca.Label, https, null, false, null),
                 state,
                 reasons,
+                notIssuing,
                 eabRequired = await AcmeCaPolicy.EabRequiredAsync(db, config.Acme.ExternalAccountRequired, ca.Id, HttpContext.RequestAborted),
                 eabRequiredByCa = row?.AcmeRequireEab == true,
                 stockClientsRefused = AcmeStockClientKeys.Refusal(policy, pqcOnlyScope,
@@ -220,6 +226,7 @@ public class AdminAcmeController(
     [HttpGet("accounts")]
     [Authorize(Policy = "CaOperator")]
     [RefuseQueryKey("tenantId", "spaceId")]
+    [ProducesResponseType(typeof(AcmeAccountPage), 200)]
     public async Task<IActionResult> ListAccounts([FromQuery] Guid? caId = null, [FromQuery] Guid? spaceId = null,
         [FromQuery] string? status = null, [FromQuery] string? search = null, [FromQuery] int page = 1, [FromQuery] int pageSize = 25)
     {
@@ -334,6 +341,7 @@ public class AdminAcmeController(
     [HttpPost("accounts/{id:guid}/deactivate")]
     [RequireCaCapability(Capability, CaTarget.AnyCa)]
     [RequireStepUp(StepUpOps.DeactivateAcmeAccount, "id")]
+    [ProducesResponseType(typeof(AcmeAccountDeactivation), 200)]
     public async Task<IActionResult> DeactivateAccount(Guid id)
     {
         await currentUser.EnsureLoadedAsync();
@@ -394,3 +402,80 @@ public class AdminAcmeController(
         }
     }
 }
+
+/// <summary>The ACME directories of the CAs the caller manages, from <c>GET /api/v1/admin/acme/directories</c>.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="ProtocolEnabledInstanceWide">Whether the ACME feature flag is on.</param>
+/// <param name="ExternalAccountRequiredInstanceWide">Whether ACME Policies requires an external account binding at every CA.</param>
+/// <param name="Directories">One entry per CA that could serve ACME, ordered by name.</param>
+public sealed record AcmeDirectoryOverview(
+    bool ProtocolEnabledInstanceWide,
+    bool ExternalAccountRequiredInstanceWide,
+    IReadOnlyList<AcmeDirectoryOverviewItem> Directories);
+
+/// <summary>One CA's ACME directory in <c>GET /api/v1/admin/acme/directories</c>.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="CaId">The CA's id.</param>
+/// <param name="CaName">The CA's name.</param>
+/// <param name="CaLabel">The CA's label; null for a CA without one.</param>
+/// <param name="SpaceId">The CA's space; null for an instance CA.</param>
+/// <param name="SpaceName">The space's name; null for an instance CA.</param>
+/// <param name="ClientAddress">The absolute directory URL to give an ACME client; null for a CA without a label.</param>
+/// <param name="State"><c>answering</c>, <c>offInstanceWide</c>, <c>offForCa</c> or <c>cannotRun</c>.</param>
+/// <param name="Reasons">The sentences that say why the directory is in its state; empty when it answers.</param>
+/// <param name="NotIssuing">With <c>cannotRun</c>: all that stops orders is a CA that is not issuing, so revocation and reads still work there.</param>
+/// <param name="EabRequired">Whether a new account there needs an external account binding.</param>
+/// <param name="EabRequiredByCa">Whether the CA's own ACME configuration asks for an external account binding.</param>
+/// <param name="StockClientsRefused">Why clients that make RSA or ECDSA keys would be refused every order there; null when they can be issued for.</param>
+public sealed record AcmeDirectoryOverviewItem(
+    Guid CaId,
+    string CaName,
+    string? CaLabel,
+    Guid? SpaceId,
+    string? SpaceName,
+    string? ClientAddress,
+    string State,
+    IReadOnlyList<string> Reasons,
+    bool NotIssuing,
+    bool EabRequired,
+    bool EabRequiredByCa,
+    string? StockClientsRefused);
+
+/// <summary>One page of ACME accounts, from <c>GET /api/v1/admin/acme/accounts</c>.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record AcmeAccountPage(
+    IReadOnlyList<AcmeAccountListItem> Items,
+    int TotalCount,
+    int Page,
+    int PageSize,
+    int TotalPages);
+
+/// <summary>One ACME account in the administrators' account list.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The account's id, the last segment of its account URL.</param>
+/// <param name="Status"><c>valid</c>, <c>deactivated</c> (by its client) or <c>revoked</c> (deactivated by an administrator).</param>
+/// <param name="Contact">The contact URLs the account lists.</param>
+/// <param name="CreatedAt">When the account was registered.</param>
+/// <param name="CertificateAuthorityId">The CA the account is bound to; null for an account an upgrade left unbound.</param>
+/// <param name="CaName">That CA's name; null for an unbound account.</param>
+/// <param name="CaLabel">That CA's label, or the label the account was registered under.</param>
+/// <param name="JwkThumbprint">The thumbprint of the account key.</param>
+/// <param name="EabKeyId">The key ID of the external account binding key it registered with; null for none.</param>
+/// <param name="Orders">How many orders the account has placed.</param>
+/// <param name="LastOrderAt">When it placed its last order; null for none.</param>
+public sealed record AcmeAccountListItem(
+    Guid Id,
+    string Status,
+    IReadOnlyList<string> Contact,
+    DateTime CreatedAt,
+    Guid? CertificateAuthorityId,
+    string? CaName,
+    string? CaLabel,
+    string JwkThumbprint,
+    string? EabKeyId,
+    int Orders,
+    DateTime? LastOrderAt);
+
+/// <summary>An ACME account an administrator deactivated: its id and new status.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record AcmeAccountDeactivation(Guid Id, string Status);

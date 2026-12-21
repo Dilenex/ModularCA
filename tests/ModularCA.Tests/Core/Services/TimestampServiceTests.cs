@@ -65,6 +65,30 @@ public sealed class TimestampServiceTests
     }
 
     /// <summary>
+    /// A token is new evidence, which counts as issuing: a CA beneath a disabled CA signs none,
+    /// and the signer is not asked.
+    /// </summary>
+    [Fact]
+    public async Task A_ca_beneath_a_disabled_ca_signs_no_timestamp()
+    {
+        var world = SignerTestWorld.Create();
+        var signer = TestSigner.Over(world.Keystore, world.DatabaseName);
+        using var db = world.OpenDb();
+        var stopped = new ModularCA.Shared.Entities.CertificateAuthorityEntity { Id = Guid.NewGuid(), Name = "Stopped Above", Label = "stopped-above", IsEnabled = false };
+        db.CertificateAuthorities.Add(stopped);
+        db.CertificateAuthorities.Single(c => c.Id == world.CaRsaId).ParentCaId = stopped.Id;
+        db.SaveChanges();
+        var service = new TimestampService(db, NullLogger<TimestampService>.Instance, signer, new SystemConfig());
+
+        var request = new TimeStampRequestGenerator().Generate(TspAlgorithms.Sha256, new byte[32], BigInteger.One);
+        var response = new TimeStampResponse(await service.ProcessTimestampRequestAsync(request.GetEncoded(), "signer-test-rsa"));
+
+        Assert.NotEqual(0, response.Status);
+        Assert.Null(response.TimeStampToken);
+        Assert.Empty(await ReadAuditAsync(world));
+    }
+
+    /// <summary>
     /// A SHA-1 message imprint is refused with badAlg (RFC 3161 section 2.4.2) and nothing is
     /// signed: a token over a SHA-1 imprint attests to every document that collides with it.
     /// </summary>

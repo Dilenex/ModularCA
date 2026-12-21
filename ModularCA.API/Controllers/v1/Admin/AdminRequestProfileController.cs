@@ -101,6 +101,7 @@ public class AdminRequestProfileController(
     [HttpGet]
     [Authorize(Policy = "CaOperator")]
     [RefuseQueryKey("tenantId", "spaceId")]
+    [ProducesResponseType(typeof(List<RequestProfileDto>), 200)]
     public async Task<IActionResult> GetAll([FromQuery] Guid? caId = null, [FromQuery] Guid? spaceId = null)
     {
         await currentUser.EnsureLoadedAsync();
@@ -148,6 +149,7 @@ public class AdminRequestProfileController(
     /// </summary>
     [HttpGet("{id}")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(RequestProfileDto), 200)]
     public async Task<IActionResult> GetById(Guid id)
     {
         var profile = await requestProfileService.GetByIdAsync(id);
@@ -189,6 +191,7 @@ public class AdminRequestProfileController(
     [Authorize]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.Ca, "request.CertificateAuthorityId")]
     [RequireStepUp(StepUpOps.CreateRequestProfile)]
+    [ProducesResponseType(typeof(RequestProfileDto), 201)]
     public async Task<IActionResult> Create([FromBody] CreateRequestProfileRequest request)
     {
         if (RequestProfileRules.Normalize(request.SubjectDnRules, request.SanRules) is string rulesError)
@@ -229,6 +232,7 @@ public class AdminRequestProfileController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id}")]
     [Authorize(Policy = "CaAdmin")]
+    [ProducesResponseType(typeof(RequestProfileDto), 200)]
     public async Task<IActionResult> Update(Guid id, [FromBody] UpdateRequestProfileRequest request, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
         await currentUser.EnsureLoadedAsync();
@@ -286,6 +290,7 @@ public class AdminRequestProfileController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{id}")]
     [Authorize(Policy = "CaAdmin")]
+    [ProducesResponseType(204)]
     public async Task<IActionResult> Delete(Guid id, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
         await currentUser.EnsureLoadedAsync();
@@ -332,6 +337,7 @@ public class AdminRequestProfileController(
     /// <param name="id">The request profile.</param>
     [HttpGet("{id}/usage")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(ModularCA.Shared.Models.ProfileUsage.ProfileUsageModel), 200)]
     public async Task<IActionResult> GetUsage(Guid id)
     {
         var profile = await requestProfileService.GetByIdAsync(id);
@@ -360,6 +366,7 @@ public class AdminRequestProfileController(
     /// <param name="id">The GUID of the request profile to resolve.</param>
     [HttpGet("{id}/resolved")]
     [Authorize(Policy = "CaAuditor")]
+    [ProducesResponseType(typeof(ModularCA.Core.Models.EffectiveRequestProfile), 200)]
     public async Task<IActionResult> GetResolved(Guid id)
     {
         var profile = await requestProfileService.GetByIdAsync(id);
@@ -377,6 +384,7 @@ public class AdminRequestProfileController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("{id}/validate-inheritance")]
     [Authorize(Policy = "CaAuditor")]
+    [ProducesResponseType(typeof(ProfileInheritanceValidation), 200)]
     public async Task<IActionResult> ValidateInheritance(Guid id)
     {
         var profile = await requestProfileService.GetByIdAsync(id);
@@ -386,3 +394,12 @@ public class AdminRequestProfileController(
         return Ok(new { isValid = errors.Count == 0, errors });
     }
 }
+
+/// <summary>
+/// The result of checking a profile's inheritance: whether its overrides keep within its parent's
+/// constraints, and every violation found.
+/// </summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="IsValid">True when no violation was found.</param>
+/// <param name="Errors">One sentence per violation; empty when valid.</param>
+public sealed record ProfileInheritanceValidation(bool IsValid, IReadOnlyList<string> Errors);

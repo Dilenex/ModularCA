@@ -129,6 +129,7 @@ public sealed class SpaceFenceGuardTests
         ["AdminCrlScheduleController.GetCurrent"] = "SpaceFence.Predicate over the CAs (cert.view)",
         ["AdminLdapPublisherListController.List"] = "capability: the CAs of GetAccessibleCaIdsAsync (ca.manage); every CA at system scope",
         ["AdminEnrollmentTokenController.ListTokens"] = "ManageScopeAsync in the query: cert.revoke on the token's CA, across its space for a space token, at system scope for the rest; inside the SpaceFence",
+        ["AdminEnrollmentTokenController.CountEndedWithoutCa"] = "ManageScopeAsync in the query, as ListTokens: only the tokens the caller may manage are counted",
         ["AdminEnrollmentTokenController.ListRequests"] = "ManageScopeAsync on the token (cert.revoke), else 404; the requests made with it",
         ["AdminGroupController.GetAll"] = "SpaceFence.Predicate",
         ["AdminGroupController.GetById"] = "SpaceFence.Allows",

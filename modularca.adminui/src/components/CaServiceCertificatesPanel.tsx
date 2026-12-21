@@ -19,7 +19,7 @@ import {
     DEFAULT_CHOICE, changedRoles, choicesFor, otherDefaultNames, roleConstraintGroups, roleLabel, savedChoices, sharedConstraintGroup, toRequest,
     type InfrastructureChoices, type InfrastructureProfilesAnswer,
 } from '../pages/infrastructureProfiles';
-import { cmpSignerNotice, offersRevokeReplaced, reissueBody, reissueLabel, serviceState, type ServiceRole } from '../pages/caServiceCertificates';
+import { cmpSignerNotice, offersRevokeReplaced, reissueBody, reissueLabel, reissueRefusal, serviceState, type ServiceRole } from '../pages/caServiceCertificates';
 
 type ServiceAnswer = Omit<InfrastructureProfilesAnswer, 'roles'> & { roles: ServiceRole[] };
 
@@ -30,7 +30,9 @@ type ServiceAnswer = Omit<InfrastructureProfilesAnswer, 'roles'> & { roles: Serv
 /// a Reissue. Reissue confirms first, with "Revoke the replaced certificate" on by default, then
 /// issues the new certificate behind step-up, points the CA at it and registers it with the
 /// running service. A row whose certificate the CA cannot use (OCSP refusing, revoked, expired)
-/// carries the page's one primary Reissue. Below, what each profile gives its certificate.
+/// carries the page's one primary Reissue. For a CA that is not issuing only the OCSP responder's
+/// Reissue stays on, while OCSP is on for it (reissueRefusal). Below, what each profile gives its
+/// certificate.
 /// </summary>
 const CaServiceCertificatesPanel: React.FC<{ ca: any; caKey: string; onChanged: () => void }> = ({ ca, caKey, onChanged }) => {
     const { requireStepUp } = useStepUp();
@@ -167,11 +169,12 @@ const CaServiceCertificatesPanel: React.FC<{ ca: any; caKey: string; onChanged: 
             key: 'actions', header: 'Actions', defaultWidth: 120, truncate: false, exportValue: () => '',
             render: (r) => {
                 const unsaved = changed.some((c) => c.key === r.key);
+                const refusal = reissueRefusal(r, ca);
                 return (
                     <button type="button"
-                        className={serviceState(r, ocspProblem).broken && !unsaved && mayReissue ? actionButtonPrimary : actionButton}
-                        disabled={reissuing || unsaved || !mayReissue}
-                        title={!mayReissue ? 'A system operator reissues these certificates' : unsaved ? 'Save the certificate profile first: a reissue uses the saved one' : undefined}
+                        className={serviceState(r, ocspProblem).broken && !unsaved && mayReissue && !refusal ? actionButtonPrimary : actionButton}
+                        disabled={reissuing || unsaved || !mayReissue || !!refusal}
+                        title={!mayReissue ? 'A system operator reissues these certificates' : refusal ?? (unsaved ? 'Save the certificate profile first: a reissue uses the saved one' : undefined)}
                         onClick={() => openConfirm(r)}>
                         {reissueLabel(r)}
                     </button>

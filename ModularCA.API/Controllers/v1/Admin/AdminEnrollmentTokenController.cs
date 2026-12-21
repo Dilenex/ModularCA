@@ -161,12 +161,58 @@ public class AdminEnrollmentTokenController(
     private static string EnrollmentPageAddress(string https, string token)
         => $"{https.TrimEnd('/')}/api/v1/public/enroll/{Uri.EscapeDataString(token)}/page";
 
-    /// <summary>Where a token or credential stands: Revoked, Expired, UsedUp or Active, in that order.</summary>
+    /// <summary>
+    /// Where a token or credential stands: Revoked, Expired, UsedUp or Active, in that order. A
+    /// token made before the named-target change (0.4.7) that names no CA
+    /// (<see cref="CaLessEnrollmentTokens"/>) is Expired unless it was revoked.
+    /// </summary>
     private static string StatusOf(EnrollmentTokenEntity t, DateTime now)
         => t.IsRevoked ? "Revoked"
-            : t.ExpiresAt < now ? "Expired"
+            : t.ExpiresAt < now || CaLessEnrollmentTokens.Is(t) ? "Expired"
             : t.MaxUses > 0 && t.UsesRemaining <= 0 ? "UsedUp"
             : "Active";
+
+    /// <summary>Why a token stands where it does, when its dates and uses do not say: for a token expired by <see cref="CaLessEnrollmentTokens"/>, its reason; otherwise null.</summary>
+    private static string? StatusReasonOf(EnrollmentTokenEntity t)
+        => !t.IsRevoked && CaLessEnrollmentTokens.Is(t) ? CaLessEnrollmentTokens.Reason : null;
+
+    /// <summary>The credentials <paramref name="scope"/> may manage, as the list and the count of tokens made before 0.5.0 without a CA read them.</summary>
+    private static IQueryable<EnrollmentTokenEntity> Manageable(IQueryable<EnrollmentTokenEntity> query, ManageScope scope)
+    {
+        if (scope.All)
+            return query;
+        var heldCas = scope.CaIds;
+        var heldSpaces = scope.SpaceIds;
+        return query.Where(t => (t.CertificateAuthorityId != null && heldCas.Contains(t.CertificateAuthorityId.Value))
+            || (t.CertificateAuthorityId == null && t.SpaceId != null && heldSpaces.Contains(t.SpaceId.Value)));
+    }
+
+    /// <summary>
+    /// Counts the enrollment tokens made before 0.5.0 without a CA that are no longer valid, among
+    /// those the caller may manage.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A token made before 0.5.0 without a CA (it names neither a CA nor both a signing and a
+    /// certificate profile) is expired from 0.5.0 on: the public enrollment page used to send it to the default
+    /// CA, or to the next enabled one. The answer is <c>{ count }</c>: how many such tokens the
+    /// caller may manage (the rule of the list) that are not revoked, past their own expiry or used
+    /// up, so would still work but for this. The console warns about them after sign-in until they
+    /// are revoked or replaced; <c>GET /api/v1/admin/enrollment-tokens?endedWithoutCa=true</c>
+    /// lists them.
+    /// </para>
+    /// </remarks>
+    [HttpGet("ended-without-ca")]
+    [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(EndedWithoutCaCount), 200)]
+    public async Task<IActionResult> CountEndedWithoutCa()
+    {
+        var scope = await ManageScopeAsync();
+        if (scope == null)
+            return Unauthorized();
+        var count = await CaLessEnrollmentTokens.EndedByRule(Manageable(db.EnrollmentTokens.AsNoTracking(), scope), DateTime.UtcNow).CountAsync();
+        return Ok(new EndedWithoutCaCount(count));
+    }
 
     /// <summary>
     /// Lists one page of the enrollment credentials the caller may manage, newest first.
@@ -183,12 +229,21 @@ public class AdminEnrollmentTokenController(
     /// <para>
     /// The answer is <c>{ items, totalCount, page, pageSize, totalPages }</c>. Each item carries
     /// <c>id</c>, <c>name</c>, <c>status</c> (<c>Active</c>, <c>UsedUp</c>, <c>Expired</c> or
-    /// <c>Revoked</c>), <c>createdAt</c>, <c>createdBy</c> (the creator's username, given only to
+    /// <c>Revoked</c>), <c>statusReason</c> (why a token is expired when its dates do not say, else
+    /// null), <c>createdAt</c>, <c>createdBy</c> (the creator's username, given only to
     /// the creator and to a holder of <c>cert.revoke</c> at system scope), <c>expiresAt</c>,
     /// <c>revokedAt</c>, <c>maxUses</c>, <c>usesRemaining</c>, <c>issued</c> (the requests made
     /// with it), the subject and SAN restrictions, <c>protocol</c>, the CA and profiles it names
     /// with their names, and <c>namedTarget</c>, false for an older token that keeps the earlier
     /// profile choice on the public enrollment page.
+    /// </para>
+    /// <para>
+    /// A token made before 0.5.0 without a CA (it names neither a CA nor both a signing and a
+    /// certificate profile) is expired from 0.5.0 on, whatever its expiry date says: its <c>status</c> is
+    /// <c>Expired</c> and its <c>statusReason</c> "Made before 0.5.0 without a CA; no longer valid.
+    /// Create a new token." It is left out of the usable list and shown with
+    /// <c>includeInactive</c>, and <c>endedWithoutCa</c> lists only those not revoked, past their
+    /// own expiry or used up.
     /// </para>
     /// <para>
     /// <c>token</c> is always null: only a hash of a token is stored, so its value is returned
@@ -199,14 +254,16 @@ public class AdminEnrollmentTokenController(
     /// <param name="caId">Optional CA view: only the credentials bound to this CA.</param>
     /// <param name="spaceId">Optional space view: the credentials of this space and of its CAs. A <c>tenantId</c> query key is refused with 400.</param>
     /// <param name="includeInactive">Whether expired, used-up and revoked credentials are listed too.</param>
+    /// <param name="endedWithoutCa">Only the tokens made before 0.5.0 without a CA that are no longer valid and would otherwise still work, as <c>GET .../ended-without-ca</c> counts them; <c>includeInactive</c> is then not read.</param>
     /// <param name="search">Optional: part of a credential's name or CMP reference value, without regard to case.</param>
     /// <param name="page">The 1-based page. Defaults to 1.</param>
     /// <param name="pageSize">Credentials per page. Defaults to 25, clamped to 1-100.</param>
     [HttpGet]
     [Authorize(Policy = "CaOperator")]
     [RefuseQueryKey("tenantId", "spaceId")]
+    [ProducesResponseType(typeof(EnrollmentTokenPage), 200)]
     public async Task<IActionResult> ListTokens([FromQuery] Guid? caId = null, [FromQuery] Guid? spaceId = null, [FromQuery] bool includeInactive = false,
-        [FromQuery] string? search = null, [FromQuery] int page = 1, [FromQuery] int pageSize = 25)
+        [FromQuery] string? search = null, [FromQuery] int page = 1, [FromQuery] int pageSize = 25, [FromQuery] bool endedWithoutCa = false)
     {
         var window = ListPage.Of(page, pageSize);
         page = window.Page;
@@ -216,16 +273,12 @@ public class AdminEnrollmentTokenController(
             return Unauthorized();
 
         var now = DateTime.UtcNow;
-        var query = db.EnrollmentTokens.AsNoTracking();
-        if (!scope.All)
-        {
-            var heldCas = scope.CaIds;
-            var heldSpaces = scope.SpaceIds;
-            query = query.Where(t => (t.CertificateAuthorityId != null && heldCas.Contains(t.CertificateAuthorityId.Value))
-                || (t.CertificateAuthorityId == null && t.SpaceId != null && heldSpaces.Contains(t.SpaceId.Value)));
-        }
-        if (!includeInactive)
-            query = query.Where(t => !t.IsRevoked && t.ExpiresAt > now && (t.MaxUses <= 0 || t.UsesRemaining > 0));
+        var query = Manageable(db.EnrollmentTokens.AsNoTracking(), scope);
+        if (endedWithoutCa)
+            query = CaLessEnrollmentTokens.EndedByRule(query, now);
+        else if (!includeInactive)
+            query = query.Where(t => !t.IsRevoked && t.ExpiresAt > now && (t.MaxUses <= 0 || t.UsesRemaining > 0))
+                .Where(CaLessEnrollmentTokens.NotPredicate);
         if (caId.HasValue)
             query = query.Where(t => t.CertificateAuthorityId == caId.Value);
         if (spaceId.HasValue)
@@ -275,6 +328,7 @@ public class AdminEnrollmentTokenController(
             t.CmpReferenceValue,
             t.Name,
             Status = StatusOf(t, now),
+            StatusReason = StatusReasonOf(t),
             t.CreatedAt,
             CreatedBy = creators.GetValueOrDefault(t.CreatedByUserId),
             t.ExpiresAt,
@@ -319,6 +373,8 @@ public class AdminEnrollmentTokenController(
     /// <param name="id">The credential's id.</param>
     [HttpGet("{id:guid}/requests")]
     [Authorize]
+    [AccessRule("cert.revoke on the credential", "A system administrator or a holder of cert.revoke at system scope; otherwise a holder of cert.revoke on the credential's CA, or space-wide in its space for one accepted across a space. 404 for anyone else.")]
+    [ProducesResponseType(typeof(List<EnrollmentTokenRequestItem>), 200)]
     public async Task<IActionResult> ListRequests(Guid id)
     {
         var token = await tokenService.GetByIdAsync(id);
@@ -379,6 +435,7 @@ public class AdminEnrollmentTokenController(
     /// <param name="caId">The CA.</param>
     [HttpGet("by-ca/{caId:guid}/defaults")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(EnrollmentTokenCaDefaults), 200)]
     public async Task<IActionResult> Defaults(Guid caId)
     {
         var ca = await db.CertificateAuthorities.AsNoTracking().Include(c => c.Certificate).FirstOrDefaultAsync(c => c.Id == caId);
@@ -458,6 +515,7 @@ public class AdminEnrollmentTokenController(
     [Authorize]
     [RequireCaCapability(Capabilities.CertRevoke, CaTarget.SigningProfile, "request.SigningProfileId")]
     [RequireStepUp(StepUpOps.CreateEnrollmentSecret)]
+    [ProducesResponseType(typeof(EnrollmentTokenCmpSecretCreated), 200)]
     public async Task<IActionResult> GenerateCmpSharedSecret([FromBody] GenerateCmpSharedSecretRequest request)
     {
         await currentUser.EnsureLoadedAsync();
@@ -578,6 +636,8 @@ public class AdminEnrollmentTokenController(
     [HttpPost]
     [Authorize]
     [RequireStepUp(StepUpOps.CreateEnrollmentSecret)]
+    [AccessRule("cert.revoke at the target", "A holder of cert.revoke where the token is accepted: on its CA, or space-wide in its space for a SCEP token accepted across a space. A SCEP token for the instance's CAs needs a system administrator. 404 or 403 otherwise.")]
+    [ProducesResponseType(typeof(EnrollmentTokenCreated), 200)]
     public async Task<IActionResult> GenerateToken([FromBody] GenerateEnrollmentTokenRequest request)
     {
         await currentUser.EnsureLoadedAsync();
@@ -762,6 +822,7 @@ public class AdminEnrollmentTokenController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpDelete("{id:guid}")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(EnrollmentTokenRevokeResult), 200)]
     public async Task<IActionResult> RevokeToken(Guid id)
     {
         // Resolve the token's space and enforce access before revoking.
@@ -859,3 +920,206 @@ public class GenerateEnrollmentTokenRequest
     /// <summary>The CA id for scope <c>Ca</c>, the space id for scope <c>Space</c>; left out for <c>Instance</c>.</summary>
     public Guid? ScopeId { get; set; }
 }
+
+/// <summary>How many enrollment tokens made before 0.5.0 without a CA, among those the caller may manage, would still work but for that.</summary>
+/// <param name="Count">The number of such tokens: not revoked, not past their own expiry, not used up.</param>
+public sealed record EndedWithoutCaCount(int Count);
+
+/// <summary>One page of the enrollment credentials the caller may manage, newest first.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Items">The credentials on this page.</param>
+/// <param name="TotalCount">How many credentials match, across all pages.</param>
+/// <param name="Page">The 1-based page returned.</param>
+/// <param name="PageSize">Credentials per page, after clamping.</param>
+/// <param name="TotalPages">How many pages there are at this page size.</param>
+public sealed record EnrollmentTokenPage(
+    IReadOnlyList<EnrollmentTokenListItem> Items,
+    int TotalCount,
+    int Page,
+    int PageSize,
+    int TotalPages);
+
+/// <summary>One enrollment token or CMP shared-secret credential in the list.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Token">Always null: only a hash of a token is stored.</param>
+/// <param name="LastFourOfToken">For a CMP credential, the last four characters of its secret; null otherwise.</param>
+/// <param name="UsedForCmp">True for a CMP shared-secret credential.</param>
+/// <param name="CmpReferenceValue">For a CMP credential, the <c>senderKID</c> the client presents.</param>
+/// <param name="Name"/>
+/// <param name="Status"><c>Active</c>, <c>UsedUp</c>, <c>Expired</c> or <c>Revoked</c>.</param>
+/// <param name="StatusReason">Why a token is expired when its dates do not say; null otherwise.</param>
+/// <param name="CreatedAt"/>
+/// <param name="CreatedBy">The creator's username, given only to the creator and to a holder of <c>cert.revoke</c> at system scope; null otherwise.</param>
+/// <param name="ExpiresAt"/>
+/// <param name="RevokedAt"/>
+/// <param name="MaxUses">How many enrollments the credential allows; zero or less for no limit.</param>
+/// <param name="UsesRemaining"/>
+/// <param name="Issued">How many certificate requests were made with the credential.</param>
+/// <param name="SubjectRestriction"/>
+/// <param name="SANRestriction"/>
+/// <param name="Protocol">The one protocol the token is accepted on (<c>QR</c> or <c>SCEP</c>), or null for both.</param>
+/// <param name="IsRevoked"/>
+/// <param name="NamedTarget">False for an older token that keeps the earlier profile choice on the public enrollment page.</param>
+/// <param name="RequestProfileId"/>
+/// <param name="RequestProfileName"/>
+/// <param name="CertProfileId"/>
+/// <param name="CertProfileName"/>
+/// <param name="SigningProfileId"/>
+/// <param name="SigningProfileName"/>
+/// <param name="CertificateAuthorityId"/>
+/// <param name="CaName"/>
+/// <param name="SpaceId"/>
+public sealed record EnrollmentTokenListItem(
+    Guid Id,
+    string? Token,
+    string? LastFourOfToken,
+    bool UsedForCmp,
+    string? CmpReferenceValue,
+    string? Name,
+    string Status,
+    string? StatusReason,
+    DateTime CreatedAt,
+    string? CreatedBy,
+    DateTime ExpiresAt,
+    DateTime? RevokedAt,
+    int MaxUses,
+    int UsesRemaining,
+    int Issued,
+    string? SubjectRestriction,
+    string? SANRestriction,
+    string? Protocol,
+    bool IsRevoked,
+    bool NamedTarget,
+    Guid? RequestProfileId,
+    string? RequestProfileName,
+    Guid? CertProfileId,
+    string? CertProfileName,
+    Guid? SigningProfileId,
+    string? SigningProfileName,
+    Guid? CertificateAuthorityId,
+    string? CaName,
+    Guid? SpaceId);
+
+/// <summary>A certificate request made with an enrollment token or CMP credential.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Subject"/>
+/// <param name="Status"/>
+/// <param name="SubmittedAt"/>
+/// <param name="SerialNumber">The serial number of the certificate issued for the request; null while none is.</param>
+/// <param name="NotAfter">When that certificate expires; null while none is issued.</param>
+public sealed record EnrollmentTokenRequestItem(
+    Guid Id,
+    string Subject,
+    string Status,
+    DateTime SubmittedAt,
+    string? SerialNumber,
+    DateTime? NotAfter);
+
+/// <summary>What a new enrollment credential at one CA starts with and may name.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="CaId"/>
+/// <param name="CaName"/>
+/// <param name="CaLabel"/>
+/// <param name="Page">The profiles a token for the public enrollment page is given when the create request leaves them out.</param>
+/// <param name="SigningProfiles">The signing profiles a token may name.</param>
+/// <param name="CertProfiles">The certificate profiles a token may name.</param>
+/// <param name="RequestProfiles">The request profiles a token may name.</param>
+/// <param name="EnrollmentPageBase">The address enrollment links are built on; null when it cannot be given.</param>
+/// <param name="Scep">SCEP at this CA.</param>
+/// <param name="Cmp">CMP at this CA.</param>
+public sealed record EnrollmentTokenCaDefaults(
+    Guid CaId,
+    string CaName,
+    string? CaLabel,
+    EnrollmentPageDefaults Page,
+    IReadOnlyList<EnrollmentProfileOption> SigningProfiles,
+    IReadOnlyList<EnrollmentProfileOption> CertProfiles,
+    IReadOnlyList<EnrollmentProfileOption> RequestProfiles,
+    string? EnrollmentPageBase,
+    EnrollmentTokenScepDefaults Scep,
+    EnrollmentTokenCmpDefaults Cmp);
+
+/// <summary>SCEP at one CA, as the defaults for a new enrollment credential describe it.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Unavailable">Why a SCEP challenge password could never be used at this CA; null when nothing lasting stops it.</param>
+/// <param name="EnabledAtCa">Whether SCEP is switched on for the CA.</param>
+/// <param name="ClientAddress">The CA's SCEP address on the public HTTPS name; null when there is none to give.</param>
+public sealed record EnrollmentTokenScepDefaults(
+    string? Unavailable,
+    bool EnabledAtCa,
+    string? ClientAddress);
+
+/// <summary>CMP at one CA, as the defaults for a new enrollment credential describe it.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="SigningProfileId">The signing profile a new CMP credential starts on; null when there is none.</param>
+/// <param name="CertProfileName">The certificate profile the CA's CMP configuration issues under.</param>
+/// <param name="RequestProfileName">The request profile the CA's CMP configuration uses.</param>
+/// <param name="EnabledAtCa">Whether CMP is switched on for the CA.</param>
+/// <param name="ServedInstanceWide">Whether CMP is switched on for the instance.</param>
+/// <param name="ClientAddress">The CA's CMP address on the public HTTPS name; null when there is none to give.</param>
+public sealed record EnrollmentTokenCmpDefaults(
+    Guid? SigningProfileId,
+    string? CertProfileName,
+    string? RequestProfileName,
+    bool EnabledAtCa,
+    bool ServedInstanceWide,
+    string? ClientAddress);
+
+/// <summary>A new CMP shared-secret credential, with its secret, which is returned only here.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="CmpReferenceValue">The <c>senderKID</c> the client presents.</param>
+/// <param name="SharedSecret">The shared secret; returned only once and never stored in the clear.</param>
+/// <param name="ExpiresAt"/>
+/// <param name="MaxUses">How many enrollments the secret allows; zero for no limit.</param>
+/// <param name="Name"/>
+/// <param name="CertificateAuthorityId"/>
+/// <param name="ClientAddress">The CA's CMP address on the public HTTPS name; null when there is none to give.</param>
+/// <param name="Warning">A reminder to record the secret now.</param>
+public sealed record EnrollmentTokenCmpSecretCreated(
+    Guid Id,
+    string? CmpReferenceValue,
+    string SharedSecret,
+    DateTime ExpiresAt,
+    int MaxUses,
+    string? Name,
+    Guid? CertificateAuthorityId,
+    string? ClientAddress,
+    string Warning);
+
+/// <summary>A new enrollment token, with its value, which is returned only here.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Token">The token's value; returned only once.</param>
+/// <param name="ExpiresIn">The token's lifetime, in hours.</param>
+/// <param name="ExpiresAt"/>
+/// <param name="Name"/>
+/// <param name="Protocol">The one protocol the token is accepted on (<c>QR</c> or <c>SCEP</c>), or null for both.</param>
+/// <param name="CertificateAuthorityId"/>
+/// <param name="SpaceId"/>
+/// <param name="SigningProfileId"/>
+/// <param name="CertProfileId"/>
+/// <param name="RequestProfileId"/>
+/// <param name="EnrollmentUrl">The public enrollment page for a page token, on the public HTTPS name; null otherwise.</param>
+/// <param name="ClientAddress">The CA's SCEP address, for a SCEP token of one CA; null otherwise.</param>
+public sealed record EnrollmentTokenCreated(
+    Guid Id,
+    string Token,
+    double ExpiresIn,
+    DateTime ExpiresAt,
+    string? Name,
+    string? Protocol,
+    Guid? CertificateAuthorityId,
+    Guid? SpaceId,
+    Guid? SigningProfileId,
+    Guid? CertProfileId,
+    Guid? RequestProfileId,
+    string? EnrollmentUrl,
+    string? ClientAddress);
+
+/// <summary>The answer to revoking an enrollment token or CMP shared secret.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message">A short confirmation.</param>
+public sealed record EnrollmentTokenRevokeResult(string Message);

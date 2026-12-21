@@ -56,6 +56,7 @@ public class UserRequestProfileController(
     /// </para>
     /// </remarks>
     [HttpGet]
+    [ProducesResponseType(typeof(List<RequestProfileForRequest>), 200)]
     public async Task<IActionResult> GetAccessibleRequestProfiles()
     {
         await _currentUser.EnsureLoadedAsync();
@@ -121,3 +122,45 @@ public class UserRequestProfileController(
         }));
     }
 }
+
+/// <summary>A request profile the caller can submit a certificate request under, with the rules in force after inheritance.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The request profile's id.</param>
+/// <param name="Name">The request profile's name.</param>
+/// <param name="Description">The request profile's description; null for none.</param>
+/// <param name="CertProfiles">The leaf certificate profiles the request profile names that the caller can request under, the default first; may be empty.</param>
+/// <param name="SubjectDnRules">The subject DN rules in force after inheritance, as JSON text.</param>
+/// <param name="SanRules">The SAN rules in force after inheritance, as JSON text.</param>
+/// <param name="EffectiveSubjectDnRules">The same value as <c>subjectDnRules</c>.</param>
+/// <param name="EffectiveSanRules">The same value as <c>sanRules</c>.</param>
+/// <param name="AllowedCertProfileIds">The allowed certificate profile ids in force after inheritance, as a JSON array in text.</param>
+/// <param name="RequireApproval">Whether requests under the profile need approval, after inheritance.</param>
+/// <param name="DefaultCertProfileId">The default certificate profile after inheritance; null for none.</param>
+/// <param name="CertificateAuthorityId">The CA the profile is bound to; null when unbound.</param>
+/// <param name="RequiredApprovalCount">The profile's own approval count (not inherited).</param>
+/// <param name="InheritsFromId">The parent request profile; null for none.</param>
+/// <param name="InheritanceEnabled">Whether the profile inherits from its parent.</param>
+public sealed record RequestProfileForRequest(
+    Guid Id,
+    string Name,
+    string? Description,
+    IReadOnlyList<RequestProfileCertProfileOption> CertProfiles,
+    string SubjectDnRules,
+    string SanRules,
+    string EffectiveSubjectDnRules,
+    string EffectiveSanRules,
+    string AllowedCertProfileIds,
+    bool RequireApproval,
+    Guid? DefaultCertProfileId,
+    Guid? CertificateAuthorityId,
+    int RequiredApprovalCount,
+    Guid? InheritsFromId,
+    bool InheritanceEnabled);
+
+/// <summary>A certificate profile a request profile offers the caller, with its own scope.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The certificate profile's id.</param>
+/// <param name="Name">The certificate profile's name.</param>
+/// <param name="SpaceId">The profile's space; null, with <c>certificateAuthorityId</c>, for an instance-wide profile.</param>
+/// <param name="CertificateAuthorityId">The CA the profile is bound to; null when unbound.</param>
+public sealed record RequestProfileCertProfileOption(Guid Id, string Name, Guid? SpaceId, Guid? CertificateAuthorityId);

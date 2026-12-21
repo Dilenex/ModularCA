@@ -148,6 +148,29 @@ public sealed class SelfServiceProfileListTests
     /// <summary>A set of ids in one fixed order, so two sets compare as text.</summary>
     private static string Ids(IEnumerable<Guid> ids) => string.Join(",", ids.Distinct().Order());
 
+    /// <summary>
+    /// A signing profile whose CA is not issuing (here beneath a disabled CA) is not offered, so
+    /// the form does not offer what a submission would then be refused.
+    /// </summary>
+    [Fact]
+    public async Task A_signing_profile_of_a_ca_that_is_not_issuing_is_not_offered()
+    {
+        var r = new Rig();
+        var user = r.Users["requester at system scope"];
+        var (_, before) = await SigningListAsync(r, user);
+        Assert.Contains(r.W.A.SigningProfile, before);
+
+        var stopped = new CertificateAuthorityEntity { Id = Guid.NewGuid(), Name = "stopped root", Label = "stopped-root", IsEnabled = false };
+        r.W.Db.CertificateAuthorities.Add(stopped);
+        r.W.Db.CertificateAuthorities.Single(c => c.Id == r.W.A.CaId).ParentCaId = stopped.Id;
+        r.W.Db.SaveChanges();
+        var (status, after) = await SigningListAsync(r, user);
+
+        Assert.Equal(200, status);
+        Assert.DoesNotContain(r.W.A.SigningProfile, after);
+        Assert.Contains(r.W.B.SigningProfile, after);
+    }
+
     /// <summary>The signing profile list as <paramref name="user"/>: its status and the ids it holds.</summary>
     private static async Task<(int Status, List<Guid> Ids)> SigningListAsync(Rig r, Guid user)
     {

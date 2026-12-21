@@ -43,8 +43,8 @@ namespace ModularCA.Core.Services
         /// <see cref="SigningProfileDto.CaSpaceId"/> and <see cref="SigningProfileDto.CaIsDefault"/>
         /// on each profile from the live CA whose certificate its issuer names, the reading a
         /// request submission makes (<see cref="RequestProfileEnforcement.SettleSubmissionAsync"/>).
-        /// <c>CaIsDefault</c> is true only for the default CA while it is enabled, as the default
-        /// CA resolver reads it. A profile with no issuer, or whose issuer is no live CA's
+        /// <c>CaIsDefault</c> is true only for the default CA while it issues (<see cref="CaServiceRule"/>),
+        /// as the default CA resolver reads it. A profile with no issuer, or whose issuer is no live CA's
         /// certificate (a deleted CA is not live), keeps the three null and the flag false.
         /// </summary>
         /// <param name="profiles">The profiles to fill in.</param>
@@ -55,14 +55,15 @@ namespace ModularCA.Core.Services
                 return;
             var cas = (await _db.CertificateAuthorities.AsNoTracking()
                     .Where(ca => ca.CertificateId != null && issuers.Contains(ca.CertificateId.Value))
-                    .Select(ca => new { ca.Id, ca.Name, ca.SpaceId, IsDefault = ca.IsDefault && ca.IsEnabled, CertificateId = ca.CertificateId!.Value })
+                    .Select(ca => new { ca.Id, ca.Name, ca.SpaceId, ca.IsDefault, CertificateId = ca.CertificateId!.Value })
                     .ToListAsync())
                 .GroupBy(ca => ca.CertificateId)
                 .ToDictionary(g => g.Key, g => g.First());
+            var service = cas.Values.Any(ca => ca.IsDefault) ? await CaServiceMap.LoadAsync(_db) : null;
             foreach (var profile in profiles)
             {
                 if (profile.IssuerId is Guid issuer && cas.TryGetValue(issuer, out var ca))
-                    (profile.CaId, profile.CaName, profile.CaSpaceId, profile.CaIsDefault) = (ca.Id, ca.Name, ca.SpaceId, ca.IsDefault);
+                    (profile.CaId, profile.CaName, profile.CaSpaceId, profile.CaIsDefault) = (ca.Id, ca.Name, ca.SpaceId, ca.IsDefault && !service!.OutOfService(ca.Id));
             }
         }
 

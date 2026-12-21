@@ -26,7 +26,7 @@ public class AdminApiKeyController(IApiKeyService keys, ICurrentUserService curr
     /// </summary>
     /// <param name="integration"><c>integration</c> or <c>cert-manager</c>; every key when omitted.</param>
     [HttpGet]
-    [ProducesResponseType(200)]
+    [ProducesResponseType(typeof(IReadOnlyList<ApiKeyListItem>), 200)]
     public async Task<IActionResult> List([FromQuery] string? integration = null)
     {
         if (!string.IsNullOrEmpty(integration) && !ApiKeyIntegrations.All.Contains(integration))
@@ -43,7 +43,7 @@ public class AdminApiKeyController(IApiKeyService keys, ICurrentUserService curr
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
     [RequireStepUp(StepUpOps.CreateApiKey)]
-    [ProducesResponseType(201)]
+    [ProducesResponseType(typeof(ApiKeyCreatedResult), 201)]
     [ProducesResponseType(400)]
     public async Task<IActionResult> Create([FromBody] CreateApiKeyRequest request)
     {
@@ -78,7 +78,7 @@ public class AdminApiKeyController(IApiKeyService keys, ICurrentUserService curr
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpDelete("{id:guid}")]
     [RequireStepUp(StepUpOps.RevokeApiKey, "id")]
-    [ProducesResponseType(200)]
+    [ProducesResponseType(typeof(ApiKeyMessage), 200)]
     [ProducesResponseType(404)]
     public async Task<IActionResult> Revoke(Guid id)
     {
@@ -129,3 +129,45 @@ public class CreateApiKeyRequest
     /// <summary>Days until the key stops working, 1 to 3650; omitted, it does not expire.</summary>
     public int? ExpiresInDays { get; set; }
 }
+
+/// <summary>One API key in the list. Neither the key nor its hash is ever returned.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Integration"><c>integration</c> or <c>cert-manager</c>.</param>
+/// <param name="Name"/>
+/// <param name="Hint">The last four characters of the key, so an administrator can tell which one a client holds.</param>
+/// <param name="SpaceScope">A space id or <c>instance</c> the key is limited to; null when it reaches whatever the integration is allowed.</param>
+/// <param name="Status"><c>active</c>, <c>expired</c> or <c>revoked</c>.</param>
+/// <param name="CreatedAt"/>
+/// <param name="CreatedBy">The username of the administrator who created the key.</param>
+/// <param name="ExpiresAt">When the key stops working by itself; null for never.</param>
+/// <param name="RevokedAt">When the key was revoked; null while it works.</param>
+/// <param name="RevokedBy">The username of the administrator who revoked the key; null while it works.</param>
+/// <param name="LastUsedAt">When the key last opened a request, to within a few minutes; null when it never has.</param>
+public sealed record ApiKeyListItem(
+    Guid Id,
+    string Integration,
+    string Name,
+    string Hint,
+    string? SpaceScope,
+    string Status,
+    DateTime CreatedAt,
+    string CreatedBy,
+    DateTime? ExpiresAt,
+    DateTime? RevokedAt,
+    string? RevokedBy,
+    DateTime? LastUsedAt);
+
+/// <summary>A newly created API key: the key itself, shown this once, and its list entry.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Key">The key. It is not stored and cannot be shown again.</param>
+/// <param name="Message">A reminder to copy the key now.</param>
+/// <param name="ApiKey">The key's entry as the list shows it.</param>
+public sealed record ApiKeyCreatedResult(
+    string Key,
+    string Message,
+    ApiKeyListItem ApiKey);
+
+/// <summary>A confirmation message.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record ApiKeyMessage(string Message);

@@ -221,7 +221,7 @@ public class KerberosAcceptorTests
             InitialToken = new NegTokenInit
             {
                 MechTypes = [new Oid("1.3.6.1.4.1.311.2.2.10")],
-                MechToken = "NTLMSSP "u8.ToArray().Concat(new byte[] { 1, 0, 0, 0 }).ToArray(),
+                MechToken = "NTLMSSP\0"u8.ToArray().Concat(new byte[] { 1, 0, 0, 0 }).ToArray(),
             },
         });
 
@@ -239,5 +239,21 @@ public class KerberosAcceptorTests
         forest.AddAccount("alice", "Alice-P@ss-1");
         var good = await acceptor.AcceptAsync(await forest.ServiceTicketAsync("alice", "Alice-P@ss-1"), SpaceA);
         Assert.True(good.Accepted, good.Refusal.ToString());
+    }
+
+    /// <summary>
+    /// The NTLM signature is the seven letters NTLMSSP and a zero byte. The source wrote the zero
+    /// as a raw NUL character inside the literal; it is now the <c>\0</c> escape, and this pins
+    /// that the compiled check still matches exactly those eight bytes.
+    /// </summary>
+    [Theory]
+    [InlineData(new byte[] { 0x4E, 0x54, 0x4C, 0x4D, 0x53, 0x53, 0x50, 0x00, 1, 0, 0, 0 }, true)]
+    [InlineData(new byte[] { 0x4E, 0x54, 0x4C, 0x4D, 0x53, 0x53, 0x50, 0x30, 1, 0, 0, 0 }, false)]
+    [InlineData(new byte[] { 0x4E, 0x54, 0x4C, 0x4D, 0x53, 0x53, 0x50, 0x01, 1, 0, 0, 0 }, false)]
+    [InlineData(new byte[] { 0x4E, 0x54, 0x4C, 0x4D, 0x53, 0x53, 0x50 }, false)]
+    public void The_NTLM_signature_is_NTLMSSP_and_a_zero_byte(byte[] token, bool ntlm)
+    {
+        var isNtlm = typeof(KerberosAcceptor).GetMethod("IsNtlm", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        Assert.Equal(ntlm, (bool)isNtlm.Invoke(null, [new ReadOnlyMemory<byte>(token)])!);
     }
 }

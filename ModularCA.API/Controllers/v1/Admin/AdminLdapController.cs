@@ -34,6 +34,7 @@ public class AdminLdapController(
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("sync")]
+    [ProducesResponseType(typeof(LdapSyncResult), 200)]
     public async Task<IActionResult> SyncAll()
     {
         await currentUser.EnsureLoadedAsync();
@@ -56,6 +57,7 @@ public class AdminLdapController(
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("sync/{userId:guid}")]
+    [ProducesResponseType(typeof(LdapSyncResult), 200)]
     public async Task<IActionResult> SyncUser(Guid userId, [FromServices] ILdapGroupProvider groupProvider)
     {
         await currentUser.EnsureLoadedAsync();
@@ -86,6 +88,7 @@ public class AdminLdapController(
     /// no effect on anything and are returned because they are stored.
     /// </summary>
     [HttpGet("group-mappings")]
+    [ProducesResponseType(typeof(LdapGroupMappingSettings), 200)]
     public IActionResult GetGroupMappings()
     {
         return Ok(new
@@ -137,6 +140,7 @@ public class AdminLdapController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("group-mappings")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(LdapGroupMappingsSaved), 200)]
     public async Task<IActionResult> UpdateGroupMappings([FromBody] UpdateGroupMappingsRequest request,
         [FromServices] IControlledUserCeremonyService controlledUsers)
     {
@@ -247,3 +251,29 @@ public class UpdateGroupMappingsRequest
     /// </summary>
     public string? GroupToRoleMappings { get; set; }
 }
+
+/// <summary>The answer to an LDAP group sync.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message">What was synced.</param>
+public sealed record LdapSyncResult(string Message);
+
+/// <summary>The LDAP group-sync settings.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="GroupSyncEnabled">Whether group memberships are synced from LDAP.</param>
+/// <param name="AutoProvisionUsers">Stored, and has no effect: an LDAP sign-in never creates an account.</param>
+/// <param name="GroupSearchBaseDn">The DN under which groups are searched.</param>
+/// <param name="GroupSearchFilter">The LDAP filter for a user's groups; <c>{0}</c> stands for the user's DN.</param>
+/// <param name="GroupMemberAttribute">Stored, and has no effect.</param>
+/// <param name="GroupToRoleMappings">The JSON object mapping LDAP group DNs to group names; null when none is stored.</param>
+public sealed record LdapGroupMappingSettings(
+    bool GroupSyncEnabled,
+    bool AutoProvisionUsers,
+    string GroupSearchBaseDn,
+    string GroupSearchFilter,
+    string GroupMemberAttribute,
+    string? GroupToRoleMappings);
+
+/// <summary>The answer to changing the LDAP group-sync settings.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message">What happened.</param>
+public sealed record LdapGroupMappingsSaved(string Message);

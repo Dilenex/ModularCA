@@ -12,7 +12,7 @@
  * request on that CA (ProtocolRunnability.Blockers, the rule System Health and the endpoints'
  * refusals share); an enabled row with any cannot run.
  */
-import { PQC_ONLY_MSAE_ADVISORY } from './protocolAdvisories';
+import { PQC_ONLY_MSAE_ADVISORY, heldWords } from './protocolAdvisories';
 
 /** The protocols with a per-CA configuration, in the order the page lists them. */
 export const PROTOCOLS: readonly string[] = ['EST', 'SCEP', 'CMP', 'ACME', 'OCSP', 'MSAE'];
@@ -105,6 +105,12 @@ export function cellState(ca: TableCa, protocol: string): CellState {
     return (row.blockers?.length ?? 0) > 0 ? 'cannotRun' : 'on';
 }
 
+/** The words of one cell: a protocol held only because its CA is not issuing says Not issuing. */
+export function cellWords(ca: TableCa, protocol: string): string {
+    const state = cellState(ca, protocol);
+    return state === 'cannotRun' ? heldWords(rowOf(ca, protocol)?.blockers) : CELL_WORDS[state];
+}
+
 /**
  * Whether an enabled protocol issues with no request profile, so it takes the names its clients
  * ask for without name rules or approval. Only when the feed says so: a row that does not carry
@@ -120,7 +126,7 @@ export function cellLabel(ca: TableCa, protocol: string): string {
     const row = rowOf(ca, protocol);
     const blocker = state === 'cannotRun' && row?.blockers?.[0] ? ` ${row.blockers[0].message}` : '';
     const lacks = lacksRequestProfile(row) ? ' No request profile.' : '';
-    return `${protocol} on ${ca.name}: ${CELL_WORDS[state]}.${blocker}${lacks} Opens its settings.`;
+    return `${protocol} on ${ca.name}: ${cellWords(ca, protocol)}.${blocker}${lacks} Opens its settings.`;
 }
 
 /** The protocols that get a column: those switched on instance-wide. A list that could not be read (null) hides nothing. */

@@ -104,7 +104,7 @@ public class AcmeAccountController(
     /// <para>
     /// 404 <c>malformed</c> when no enabled CA answers the route, and 403 <c>unauthorized</c>,
     /// with the reason, for a CA that does not serve ACME (an SSH CA, one of the system's own CAs,
-    /// or ACME not switched on for it). At a CA that is disabled, or in a disabled space, a
+    /// or ACME not switched on for it). At a CA that is disabled, in a disabled space or beneath a disabled CA, a
     /// registration is refused with 403 <c>unauthorized</c> saying the CA is not issuing, while
     /// <c>onlyReturnExisting</c> still returns an account already registered at that CA and creates
     /// or binds nothing. A JWS that cannot be verified is 400
@@ -120,6 +120,8 @@ public class AcmeAccountController(
     [HttpPost("new-account")]
     [AcmeJws(AllowNewAccount = true)]
     [AcmeServedOutOfService(OnlyReturnExisting = true)]
+    [ProducesResponseType(typeof(AcmeAccountDto), 200)]
+    [ProducesResponseType(typeof(AcmeAccountDto), 201)]
     public async Task<IActionResult> NewAccount()
     {
         var jws = GetJws();
@@ -316,6 +318,7 @@ public class AcmeAccountController(
     [HttpPost("account/{id:guid}")]
     [AcmeServedOutOfService]
     [AcmeJws]
+    [ProducesResponseType(typeof(AcmeAccountDto), 200)]
     public async Task<IActionResult> UpdateAccount(Guid id)
     {
         var jws = GetJws();

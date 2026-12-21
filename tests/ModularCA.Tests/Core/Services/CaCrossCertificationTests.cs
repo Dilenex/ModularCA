@@ -512,6 +512,14 @@ public sealed class CaCrossCertificationTests
             Assert.All(issued, c => Assert.NotNull(Stored(w, c).History.WithdrawnAt));
             var aCrl = new X509CrlParser().ReadCrl(w.StoredCrls[q.A.CertificateId!.Value].Der);
             Assert.NotNull(aCrl.GetRevokedCertificate(Parse(bByA).SerialNumber));
+
+            // B's key is compromised through B's own certificate; A's key is not, though the
+            // cross-certificate B signed over it was stamped CA compromise.
+            using var db = w.W.World.OpenDb();
+            Assert.NotNull(await new CompromisedKeyGuard(db).FindAsync(KeyCodec.PublicKeyOf(q.Certificate(q.B))));
+            Assert.Null(await new CompromisedKeyGuard(db).FindAsync(KeyCodec.PublicKeyOf(q.Certificate(q.A))));
+            Assert.Empty((await RenewalFlags.LiveSameKeyAsync(db, db.Certificates.AsNoTracking().Single(c => c.CertificateId == aByB.Row.CertificateId),
+                aByB.Row.RevocationReason ?? nameof(ModularCA.Shared.Enums.RevocationReason.CACompromise), DateTime.UtcNow)).Live);
         }
 
         await using (var r = await PairAsync())
@@ -550,6 +558,12 @@ public sealed class CaCrossCertificationTests
         using var db = w.W.World.OpenDb();
         Assert.False(db.Certificates.Single(c => c.CertificateId == p.B.CertificateId).Revoked);
         Assert.Equal(1, db.Certificates.Count(c => c.Revoked));
+
+        // An operator on A cannot make B's key compromised: B's key is still certified, B's own
+        // certificates are not flagged, and A's next cross-certificate over it is not refused.
+        Assert.Null(await new CompromisedKeyGuard(db).FindAsync(KeyCodec.PublicKeyOf(p.Certificate(p.B))));
+        Assert.Empty(db.CertComplianceFindings.Where(f => f.CertificateId == p.B.CertificateId));
+        Assert.Single(await CrossAsync(p, reverse: false));
     }
 
     /// <summary>
@@ -864,5 +878,26 @@ public sealed class CaCrossCertificationTests
         var rerun = Assert.Single(await p.Cross().IssueAsync(single, next, "tester"));
         Assert.False(rerun.Resumed);
         Assert.Equal(4, Journaled());
+    }
+
+    /// <summary>The plan's refusal for a root in a disabled space does not name the space: this path has no reader to fence by.</summary>
+    [Fact]
+    public async Task The_plan_refusal_for_a_root_in_a_disabled_space_does_not_name_the_space()
+    {
+        await using var p = await PairAsync(bInSpaceB: true);
+        var w = p.World;
+        string spaceName = "";
+        Change(w, db =>
+        {
+            var space = db.Spaces.Single(s => s.Id == w.W.World.SpaceB);
+            space.IsEnabled = false;
+            spaceName = space.Name;
+        });
+
+        var refused = await Assert.ThrowsAsync<ConfigurationValidationException>(() => p.Cross().PlanAsync(p.A.Id, p.B.Id, false, 3, null, null, DateTime.UtcNow));
+
+        Assert.Equal(ErrorCodes.CaCrossCertificationIneligible, refused.Code);
+        Assert.Contains("The space that holds CA", refused.Message);
+        Assert.DoesNotContain(spaceName, refused.Message);
     }
 }

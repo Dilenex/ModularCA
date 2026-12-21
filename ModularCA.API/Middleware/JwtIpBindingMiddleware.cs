@@ -2,6 +2,7 @@ using System.Net;
 using ModularCA.Shared.Enums;
 using ModularCA.Shared.Interfaces;
 using ModularCA.Shared.Models.Config;
+using ModularCA.Shared.Utils;
 
 namespace ModularCA.API.Middleware;
 
@@ -51,10 +52,7 @@ public class JwtIpBindingMiddleware
             var boundIp = user.FindFirst("ip")?.Value;
             if (!string.IsNullOrEmpty(boundIp))
             {
-                var remoteIp = context.Connection.RemoteIpAddress;
-                var currentIpAddr = remoteIp != null
-                    ? (remoteIp.IsIPv4MappedToIPv6 ? remoteIp.MapToIPv4() : remoteIp)
-                    : null;
+                var currentIpAddr = ClientAddress.Canonical(context.Connection.RemoteIpAddress);
                 var currentIpStr = currentIpAddr?.ToString() ?? "unknown";
 
                 // Prefer the per-token mode so a token issued as Exact remains Exact
@@ -108,28 +106,22 @@ public class JwtIpBindingMiddleware
 
     /// <summary>
     /// True when <paramref name="currentIp"/> is within the binding granularity of
-    /// <paramref name="boundIp"/> under the chosen <paramref name="mode"/>.
+    /// <paramref name="boundIp"/> under the chosen <paramref name="mode"/>. Addresses are compared
+    /// as addresses (<see cref="ClientAddress"/>), so an IPv4 client matches a token bound to its
+    /// IPv4-mapped IPv6 form and the reverse.
     /// </summary>
     private static bool IpMatches(JwtIpBindingMode mode, string boundIp, IPAddress? currentIp)
     {
-        if (currentIp == null) return false;
-        if (!IPAddress.TryParse(boundIp, out var boundAddr)) return false;
+        if (currentIp == null || ClientAddress.Parse(boundIp) == null) return false;
 
         switch (mode)
         {
             case JwtIpBindingMode.Exact:
-                return boundAddr.Equals(currentIp);
+                return ClientAddress.Same(boundIp, currentIp);
 
             case JwtIpBindingMode.Subnet24:
                 // /24 for IPv4, /64 for IPv6
-                if (boundAddr.AddressFamily != currentIp.AddressFamily) return false;
-                var boundBytes = boundAddr.GetAddressBytes();
-                var currBytes = currentIp.GetAddressBytes();
-                int prefixBytes = boundAddr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? 8 : 3;
-                if (boundBytes.Length < prefixBytes || currBytes.Length < prefixBytes) return false;
-                for (int i = 0; i < prefixBytes; i++)
-                    if (boundBytes[i] != currBytes[i]) return false;
-                return true;
+                return ClientAddress.SameSubnet(boundIp, currentIp);
 
             case JwtIpBindingMode.Off:
             default:

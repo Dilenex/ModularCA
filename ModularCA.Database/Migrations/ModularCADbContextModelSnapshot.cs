@@ -1080,6 +1080,9 @@ namespace ModularCA.Database.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
 
+                    b.Property<Guid?>("SourceCertificateId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Type")
                         .IsRequired()
                         .HasMaxLength(255)
@@ -1090,6 +1093,8 @@ namespace ModularCA.Database.Migrations
                     b.HasIndex("CertificateId");
 
                     b.HasIndex("IsResolved");
+
+                    b.HasIndex("SourceCertificateId");
 
                     b.HasIndex("CertificateId", "Type", "IsResolved");
 
@@ -1670,6 +1675,10 @@ namespace ModularCA.Database.Migrations
                         .HasMaxLength(1024)
                         .HasColumnType("character varying(1024)");
 
+                    b.Property<byte[]>("SubjectPublicKeySha256")
+                        .HasMaxLength(32)
+                        .HasColumnType("bytea");
+
                     b.Property<string>("Thumbprints")
                         .HasColumnType("text");
 
@@ -1691,6 +1700,8 @@ namespace ModularCA.Database.Migrations
 
                     b.HasIndex("SubjectDN");
 
+                    b.HasIndex("SubjectPublicKeySha256");
+
                     b.HasIndex("IssuerCertificateId", "SerialNumber");
 
                     b.HasIndex("SerialNumber", "Issuer")
@@ -1700,6 +1711,22 @@ namespace ModularCA.Database.Migrations
                         {
                             t.HasCheckConstraint("CK_Certificates_SerialNumber_Length", "length(\"SerialNumber\") <= 64");
                         });
+                });
+
+            modelBuilder.Entity("ModularCA.Shared.Entities.CertificateKeyComponentEntity", b =>
+                {
+                    b.Property<Guid>("CertificateId")
+                        .HasColumnType("uuid");
+
+                    b.Property<byte[]>("KeySha256")
+                        .HasMaxLength(32)
+                        .HasColumnType("bytea");
+
+                    b.HasKey("CertificateId", "KeySha256");
+
+                    b.HasIndex("KeySha256");
+
+                    b.ToTable("CertificateKeyComponents");
                 });
 
             modelBuilder.Entity("ModularCA.Shared.Entities.CertificateTagEntity", b =>
@@ -5187,6 +5214,15 @@ namespace ModularCA.Database.Migrations
                     b.Navigation("CertProfile");
 
                     b.Navigation("SigningProfile");
+                });
+
+            modelBuilder.Entity("ModularCA.Shared.Entities.CertificateKeyComponentEntity", b =>
+                {
+                    b.HasOne("ModularCA.Shared.Entities.CertificateEntity", null)
+                        .WithMany()
+                        .HasForeignKey("CertificateId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("ModularCA.Shared.Entities.CertificateTagEntity", b =>

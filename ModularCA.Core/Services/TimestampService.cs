@@ -196,7 +196,9 @@ public class TimestampService : ITimestampService
     /// when the keystore was consulted directly. With no label the CA is the default one, the
     /// first of <see cref="CaResolverService.DefaultCandidates"/> that is marked default; with
     /// none marked the request is rejected rather than answered by whichever CA sorts first, since
-    /// a timestamp token is evidence signed under a TSA the operator should have chosen.
+    /// a timestamp token is evidence signed under a TSA the operator should have chosen. A CA out
+    /// of service (disabled, in a disabled space or beneath a disabled CA, <see cref="CaServiceRule"/>)
+    /// signs no timestamp: a token is new evidence, which the rule counts as issuing.
     /// </summary>
     private async Task<(X509Certificate? cert, KeyRef? key, SigningContext? context)> ResolveTsaSignerAsync(string? caLabel)
     {
@@ -204,7 +206,7 @@ public class TimestampService : ITimestampService
             ? await _db.CertificateAuthorities.FirstOrDefaultAsync(ca => ca.Label == caLabel && ca.IsEnabled)
             : await CaResolverService.DefaultCandidates(_db.CertificateAuthorities.Where(ca => ca.IsDefault)).FirstOrDefaultAsync();
 
-        if (caEntity == null) return (null, null, null);
+        if (caEntity == null || await CaServiceRule.OutOfServiceAsync(_db, caEntity)) return (null, null, null);
 
         // Use dedicated TSA signer cert if available (has critical id-kp-timeStamping EKU per RFC 3161)
         if (caEntity.TsaCertificateId != null)

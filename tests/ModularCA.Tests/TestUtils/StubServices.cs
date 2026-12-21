@@ -97,12 +97,15 @@ internal sealed class RecordingAuditService : ModularCA.Shared.Interfaces.IAudit
     public List<(string Action, string? TargetId, bool Success, string? Error)> Outcomes { get; } = new();
     /// <summary>The entries written as failed, by action, with their error message.</summary>
     public List<(string Action, string? ErrorMessage, object? Details)> Failed { get; } = new();
+    /// <summary>The same rows with their actor and the CA they are scoped to.</summary>
+    public List<(string Action, Guid? ActorUserId, string? ActorUsername, string? TargetId, Guid? CaId, object? Details)> Scoped { get; } = new();
 
     public Task LogAsync(string actionType, Guid? actorUserId, string? actorUsername, string? targetEntityType = null,
         string? targetEntityId = null, object? details = null, string? sourceIp = null, bool success = true,
         string? errorMessage = null, Guid? certificateAuthorityId = null, Guid? spaceId = null)
     {
         Entries.Add((actionType, targetEntityId, details));
+        Scoped.Add((actionType, actorUserId, actorUsername, targetEntityId, certificateAuthorityId, details));
         Outcomes.Add((actionType, targetEntityId, success, errorMessage));
         if (!success)
             Failed.Add((actionType, errorMessage, details));

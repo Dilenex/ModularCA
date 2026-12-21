@@ -95,7 +95,7 @@ export default function CertIssuanceFlow() {
                     <li>The key itself must be one the system accepts (see the algorithm sections below). Its algorithm must be allowed by the certificate profile and by the signing profile; its size and the signature algorithm by the certificate profile. An empty list in a profile allows everything the system accepts</li>
                     <li>The per-CA certificate limit is checked
                         via <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">IQuotaService</code> (skipped for infrastructure certificates)</li>
-                    <li>The CA and its space must be enabled: a disabled space cannot issue</li>
+                    <li>The CA, its space and every CA above it must be enabled, and the spaces of those CAs too: a disabled CA or space stops the CAs beneath it from issuing</li>
                     <li>The certificate profile must be in the issuing CA&apos;s scope (unbound, the CA&apos;s space&apos;s, or bound to the CA)
                         via <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">CertProfileScope</code></li>
                     <li>A profile marked as a CA profile is refused for an end-entity certificate</li>
@@ -249,6 +249,32 @@ export default function CertIssuanceFlow() {
                     RSA key transport, so there is no post-quantum path, and a Composite ML-DSA CA with an RSA half
                     is refused like every other. Devices that have to enroll at an ML-DSA, SLH-DSA or composite CA
                     should move to EST or CMP.
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    The answer is encrypted too (RFC 8894 section 3.3.2). A certificate that a PKCSReq, a RenewalReq or a
+                    poll (GetCertInitial) collects comes as a certs-only PKCS#7 inside an EnvelopedData encrypted to the
+                    certificate the device signed its message with: its self-signed certificate on first enrollment, the
+                    certificate it renews on renewal.
+                </p>
+                <ul className="list-disc pl-5 space-y-1 text-ink mb-3">
+                    <li>An RSA key of at least 2048 bits receives the content key by RSA key transport (PKCS#1 v1.5), as every SCEP client expects</li>
+                    <li>A P-256, P-384 or P-521 key receives it by ECDH key agreement (RFC 5753, ephemeral-static, a SHA-2 KDF and AES key wrap). RFC 8894 describes a password recipient for such a key instead, which no renewal or poll could use</li>
+                    <li>The content is encrypted with AES-CBC, of the key size the device used for its own request when that was AES, and AES-128 otherwise. GetCACaps lists <code>AES</code>; DES and triple DES are never used for an answer</li>
+                    <li>A message signed with any other key (a shorter RSA key, another curve, Ed25519, Ed448, ML-DSA, SLH-DSA, composite) cannot receive an encrypted answer, so it is refused with <code>badAlg</code> before anything is stored or issued. A device whose own key is of that kind can sign its SCEP messages with an RSA certificate of its own</li>
+                </ul>
+                <p className="text-ink leading-relaxed mb-3">
+                    Such a split enrollment works only when the certificate is issued at once. A poll is accepted only when
+                    it is signed with the key the certificate is for, and that key cannot receive the answer. So where the
+                    request profile requires approval, the request is refused with <code>badAlg</code> before an approver
+                    sees it. The certificate it gets cannot be renewed over SCEP either, because a renewal is signed with
+                    the certificate being renewed. Renew it over EST, or enroll again.
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    A CA that is disabled, or in a disabled space, stops issuing but keeps answering SCEP while SCEP is
+                    on for it: GetCACert and GetCACaps (the same list), and polls for requests it already holds. A
+                    PKCSReq or RenewalReq there is refused with <code>badRequest</code>. GetCACert and GetCACaps for such
+                    a CA whose key is not RSA, or that has SCEP off, answer 400 as for a CA that does not exist, not
+                    409 with the reason.
                 </p>
 
                 <h3 className="text-lg font-semibold text-ink mb-2">CMP (RFC 4210)</h3>

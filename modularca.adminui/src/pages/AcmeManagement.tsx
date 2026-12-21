@@ -22,10 +22,10 @@ import { AcmePoliciesCard } from '../components/AcmePoliciesCard';
 import { SYSTEM_ADMIN } from '../gates';
 import { listDate } from './listDisplay';
 import {
-    ACCOUNT_PAGE_SIZES, ACME_TABS, DEFAULT_KEY_DAYS, KEY_STATUS_BADGE, KEY_STATUS_WORDS, STATE_BADGE, STATE_WORDS, UNBOUND_KEYS_NOTICE,
+    ACCOUNT_PAGE_SIZES, ACME_TABS, DEFAULT_KEY_DAYS, KEY_STATUS_BADGE, KEY_STATUS_WORDS, STATE_BADGE, UNBOUND_KEYS_NOTICE,
     accountCa, accountsQuery, accountStatusBadge, accountStatusWords, auditLink, canDeactivate, certbotCommand, dateInputValue,
     deactivateMessage, eabRequiredCaNames, eabRequirementSummary, hasUnboundKeys, keyScope, keyStatus, newKeyBody,
-    newKeyProblem, offersCertbot, pickDirectory, readAccountsPage, readDirectories, readEabKey, servingDirectories, stateSentence, tabFromQuery,
+    newKeyProblem, offersCertbot, pickDirectory, readAccountsPage, readDirectories, readEabKey, servingDirectories, stateSentence, stateWords, tabFromQuery,
     ACCOUNT_COLUMN_SIZES, KEY_COLUMN_SIZES, acmeBlockSets, acmeTabCards,
     type AcmeAccount, type AcmeDirectories, type AcmeTab, type EabKey, type NewEabKey,
 } from './acmePage';
@@ -78,7 +78,7 @@ const ClientAddress: React.FC<{ all: AcmeDirectories | null; loading: boolean; e
                         <li key={d.caId} className="space-y-1">
                             <div className="flex flex-wrap items-center gap-2">
                                 <span className="text-sm font-medium text-ink">{d.caName}</span>
-                                <StatusBadge status={STATE_BADGE[d.state]} label={STATE_WORDS[d.state]} />
+                                <StatusBadge status={STATE_BADGE[d.state]} label={stateWords(d)} />
                             </div>
                             <p className="text-xs text-ink-muted">{stateSentence(d)}</p>
                             {d.state === 'answering' && d.stockClientsRefused && <FieldHint tone="warn">{d.stockClientsRefused}</FieldHint>}

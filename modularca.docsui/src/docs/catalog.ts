@@ -71,10 +71,15 @@ export const CONTENT_AUDIENCES = {
     'arch-space-model': ARCHITECTURE,
     'arch-config-lifecycle': ADMINISTRATOR,
 
-    // API reference. Certificates and Certificate Requests are in two parts: what an account does
-    // for itself, and what an operator does for others. A part an operator or auditor reads has an
-    // "-administrators" sibling on the same page: its operations need a capability only an
-    // administrator holds, so only an administrator reads about them.
+    // API reference. Certificates, Certificate Requests, SSH CA and Groups & Permissions have a
+    // "-self" part: what an account does for itself, which a requester reads (the generator fails
+    // on an operation open to a holder of cert.request, or to any signed-in account, in a unit a
+    // requester cannot read). CA Management and System have one for the few reads any signed-in
+    // account may make there (the key a new CA gets, the ceremonies it may see, the instance mode,
+    // the version). A part
+    // an operator or auditor reads has an "-administrators" sibling on the same page: its
+    // operations need a capability only an administrator holds, so only an administrator reads
+    // about them.
     'api-authentication': EVERYONE,
     'api-certificates-self': EVERYONE,
     'api-certificates-admin': OPERATOR_UP,
@@ -82,11 +87,14 @@ export const CONTENT_AUDIENCES = {
     'api-certificate-requests-self': EVERYONE,
     'api-certificate-requests-admin': OPERATOR_UP,
     'api-certificate-requests-admin-administrators': ADMINISTRATOR,
+    'api-ca-management-self': EVERYONE,
     'api-ca-management': OPERATOR_UP,
     'api-ca-management-administrators': ADMINISTRATOR,
+    'api-ssh-ca-self': EVERYONE,
     'api-ssh-ca': ADMINISTRATOR,
     'api-profiles': OPERATOR_UP,
     'api-profiles-administrators': ADMINISTRATOR,
+    'api-groups-permissions-self': EVERYONE,
     'api-groups-permissions': ADMINISTRATOR,
     'api-users-accounts': ADMINISTRATOR,
     'api-audit-compliance': AUDITOR_UP,
@@ -94,6 +102,7 @@ export const CONTENT_AUDIENCES = {
     'api-protocols': OPERATOR_UP,
     'api-protocols-administrators': ADMINISTRATOR,
     'api-integration': ADMINISTRATOR,
+    'api-system-self': EVERYONE,
     'api-system': ADMINISTRATOR,
     'api-setup': ADMINISTRATOR,
     // The endpoints that need no sign-in. Not in the navigation, as before; reachable by address.
@@ -146,15 +155,15 @@ export const PAGES: readonly DocPage[] = [
     { route: '/api/authentication', label: 'Authentication', section: 'api', kind: 'api', content: ['api-authentication'] },
     { route: '/api/certificates', label: 'Certificates', section: 'api', kind: 'api', content: ['api-certificates-self', 'api-certificates-admin', 'api-certificates-admin-administrators'] },
     { route: '/api/certificate-requests', label: 'Certificate Requests', section: 'api', kind: 'api', content: ['api-certificate-requests-self', 'api-certificate-requests-admin', 'api-certificate-requests-admin-administrators'] },
-    { route: '/api/ca-management', label: 'CA Management', section: 'api', kind: 'api', content: ['api-ca-management', 'api-ca-management-administrators'] },
-    { route: '/api/ssh-ca', label: 'SSH CA', section: 'api', kind: 'api', content: ['api-ssh-ca'] },
+    { route: '/api/ca-management', label: 'CA Management', section: 'api', kind: 'api', content: ['api-ca-management-self', 'api-ca-management', 'api-ca-management-administrators'] },
+    { route: '/api/ssh-ca', label: 'SSH CA', section: 'api', kind: 'api', content: ['api-ssh-ca-self', 'api-ssh-ca'] },
     { route: '/api/profiles', label: 'Profiles', section: 'api', kind: 'api', content: ['api-profiles', 'api-profiles-administrators'] },
-    { route: '/api/groups-permissions', label: 'Groups & Permissions', section: 'api', kind: 'api', content: ['api-groups-permissions'] },
+    { route: '/api/groups-permissions', label: 'Groups & Permissions', section: 'api', kind: 'api', content: ['api-groups-permissions-self', 'api-groups-permissions'] },
     { route: '/api/users-accounts', label: 'Users & Accounts', section: 'api', kind: 'api', content: ['api-users-accounts'] },
     { route: '/api/audit-compliance', label: 'Audit & Compliance', section: 'api', kind: 'api', content: ['api-audit-compliance', 'api-audit-compliance-administrators'] },
     { route: '/api/protocols', label: 'Protocols', section: 'api', kind: 'api', content: ['api-protocols', 'api-protocols-administrators'] },
     { route: '/api/integration', label: 'Integration', section: 'api', kind: 'api', content: ['api-integration'] },
-    { route: '/api/system', label: 'System', section: 'api', kind: 'api', content: ['api-system'] },
+    { route: '/api/system', label: 'System', section: 'api', kind: 'api', content: ['api-system-self', 'api-system'] },
     { route: '/api/setup', label: 'Setup', section: 'api', kind: 'api', content: ['api-setup'] },
     { route: '/api/public', label: 'Public', section: 'api', kind: 'api', content: ['api-public'], hidden: true },
 

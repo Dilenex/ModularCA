@@ -230,6 +230,30 @@ public sealed class IssuanceValidityRefusalTests
         Assert.Equal(ErrorCodes.ValidityBelowProfileMinimum, ex.Code);
     }
 
+    /// <summary>EST enrollment at a CA beneath a disabled CA is refused, and nothing is issued.</summary>
+    [Fact]
+    public async Task Est_refuses_enrollment_at_a_ca_beneath_a_disabled_ca()
+    {
+        var world = await World.CreateAsync();
+        var stopped = new CertificateAuthorityEntity { Id = Guid.NewGuid(), Name = "Stopped Above", Label = "stopped-above", IsEnabled = false };
+        world.W.Db.CertificateAuthorities.Add(stopped);
+        world.W.Db.CertificateAuthorities.Single(c => c.Id == world.Ca.Id).ParentCaId = stopped.Id;
+        world.W.Db.SaveChanges();
+        var certificates = world.W.Db.Certificates.Count();
+        var profiles = new ProfileResolutionService(world.W.Db, NullLogger<ProfileResolutionService>.Instance);
+        var est = new EstService(world.W.Db, world.W.World.Keystore, world.Resolver, InstanceCeremonyEndpointTests.Fake<IProtocolAuditService>.Create(),
+            new RequestProfileValidationService(world.W.Db, profiles), new StubSecurityPolicyService(new SecurityPolicyEntity()),
+            world.Pipeline, NullLogger<EstService>.Instance);
+        var keys = KeyAlgorithmPolicy.GenerateKeyPair("ECDSA", "P-256");
+
+        await Assert.ThrowsAnyAsync<Exception>(() => est.SimpleEnrollAsync(
+            Convert.ToBase64String(Csr(keys, "sensor-02.acme.test").GetDerEncoded()), world.Ca.Label, "10.0.0.5",
+            clientCert: null, isAuthenticated: true, callerUsername: "sensor-02.acme.test"));
+
+        Assert.Equal(certificates, world.W.Db.Certificates.Count());
+        Assert.DoesNotContain("Stopped Above", string.Join(" ", world.W.Db.CertificateRequests.Select(r => r.RejectionReason ?? "")));
+    }
+
     // ── CMP: rejection with badCertTemplate, not systemFailure ─────────────────────────────────
 
     private static readonly AlgorithmIdentifier Sha256 = new(NistObjectIdentifiers.IdSha256, DerNull.Instance);

@@ -22,6 +22,13 @@ namespace ModularCA.Shared.Interfaces
     {
         /// <summary>Serials of the other certificates of the same CA and key that the action also changed.</summary>
         public IReadOnlyList<string> AlsoSerialNumbers { get; init; } = [];
+
+        /// <summary>
+        /// How many live certificates renewed from the revoked one (directly or through other
+        /// renewals) the revocation flagged for review. Zero for a hold, a release, and a reason
+        /// that does not flag.
+        /// </summary>
+        public int RenewalsFlagged { get; init; }
     }
 
     /// <summary>

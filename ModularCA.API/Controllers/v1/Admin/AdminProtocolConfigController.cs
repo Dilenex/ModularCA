@@ -84,6 +84,7 @@ public class AdminProtocolConfigController(
     /// <returns>The protocols switched on.</returns>
     [HttpGet("system-protocols")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(ProtocolConfigEnabledProtocols), 200)]
     public IActionResult GetSystemProtocols()
         => Ok(new
         {
@@ -114,8 +115,8 @@ public class AdminProtocolConfigController(
     /// </para>
     /// <para>
     /// It also has <c>advisories</c>, the sentences naming every reason the protocol cannot serve
-    /// a request on this CA (for example SCEP on a CA whose key is not RSA, a revoked or expired
-    /// CA certificate, a missing profile, EST or MSAE with no authentication method on, PQC Only),
+    /// a request on this CA (for example SCEP on a CA whose key is not RSA, a CA that is disabled,
+    /// in a disabled space or beneath a disabled CA, a revoked or expired CA certificate, a missing profile, EST or MSAE with no authentication method on, PQC Only),
     /// empty when nothing is known to stop it; <c>certProfileInfrastructure</c>, true when the
     /// certificate profile is one the system keeps for its own certificates;
     /// <c>certProfileNotAllowed</c>, for ACME, EST, SCEP and CMP, the <c>MCA-CFG-022</c> sentence
@@ -134,6 +135,7 @@ public class AdminProtocolConfigController(
     /// <returns>The CA's protocol configurations.</returns>
     [HttpGet("{caId:guid}")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(List<ProtocolConfigListItem>), 200)]
     public async Task<IActionResult> GetByCa(Guid caId)
     {
         // SSH CAs don't use X.509 protocols
@@ -167,6 +169,9 @@ public class AdminProtocolConfigController(
         var caValidity = ProtocolRunnability.ValidityOf(ca.Certificate);
         var now = DateTime.UtcNow;
         var (pqcOnlyScope, pqcOnlyCaStops) = await PqcOnlyFactsAsync(ca);
+        // Out of service by its space or a CA above it; the CA above is named where the caller may see it.
+        var fence = ModularCA.Auth.Authorization.SpaceFence.From(HttpContext ?? new DefaultHttpContext(), ModularCA.Shared.Authorization.Capabilities.CertView);
+        var notIssuing = (await ModularCA.Core.Services.CaServiceMap.LoadAsync(_db)).SentenceFor(ca, fence.Allows);
         var addresses = await AddressBasesAsync(ca);
         var notAllowed = new Dictionary<Guid, string>();
         var leading = rows.Where(c => ModularCA.Core.Services.ProtocolDefaults.RequestProfileLeads(c.Protocol)
@@ -216,7 +221,7 @@ public class AdminProtocolConfigController(
                 Capabilities = CapabilitiesOf(c.Protocol),
                 Advisories = ProtocolRunnability.Blockers(
                     ProtocolRunFacts.Of(ca, c, c.SigningProfile?.IssuerId, servedInstanceWide: true, keyAlgorithm, caValidity,
-                        c.Protocol == "OCSP" ? ocspProblem : null) with { PqcOnlyScope = pqcOnlyScope, PqcOnlyCaStops = pqcOnlyCaStops }, now),
+                        c.Protocol == "OCSP" ? ocspProblem : null, notIssuing) with { PqcOnlyScope = pqcOnlyScope, PqcOnlyCaStops = pqcOnlyCaStops }, now),
             }));
     }
 
@@ -232,7 +237,8 @@ public class AdminProtocolConfigController(
     /// <c>requestProfileId</c> set to the all-zero id sets none; OCSP ignores it.
     /// <c>isPublicVisible</c> is accepted and ignored. The answer has <c>id</c>, <c>caId</c>,
     /// <c>protocol</c>, <c>enabled</c>, <c>signingProfileId</c>, <c>certProfileId</c>,
-    /// <c>requestProfileId</c> and <c>advisories</c>. The change is written to the audit log
+    /// <c>requestProfileId</c> and <c>advisories</c>, each a <c>reason</c> code and a
+    /// <c>message</c> as in the list. The change is written to the audit log
     /// (<c>ProtocolConfigUpdated</c>).
     /// </para>
     /// <para>
@@ -269,6 +275,7 @@ public class AdminProtocolConfigController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{caId:guid}/{protocol}")]
     [Authorize(Policy = "CaAdmin")]
+    [ProducesResponseType(typeof(ProtocolConfigSaved), 200)]
     public async Task<IActionResult> Upsert(Guid caId, string protocol, [FromBody] ProtocolConfigUpdateRequest request, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
         await currentUser.EnsureLoadedAsync();
@@ -310,7 +317,7 @@ public class AdminProtocolConfigController(
                 return BadRequest(new { error = refusal });
         }
 
-        var advisories = new List<string>();
+        var advisories = new List<ProtocolAdvisory>();
         if (request.Enabled == true && normalizedProtocol is "SCEP" or "MSAE"
             && await new ModularCA.Core.Services.PqcOnly.PqcOnlyGuard(_db).InModeAsync([ca.SpaceId]) is { Found: true } mode)
         {
@@ -321,7 +328,7 @@ public class AdminProtocolConfigController(
                         + "so every request would be refused. Enroll with ACME, EST or CMP and a post-quantum key instead.",
                     code = ModularCA.Shared.Errors.ErrorCodes.PqcOnlyProtocolUnavailable,
                 });
-            advisories.Add(ProtocolRunnability.PqcOnlyMsaeAdvisory(mode.Describe()));
+            advisories.Add(new(ProtocolRunnability.PqcOnlyMsaeClassicalKeys, ProtocolRunnability.PqcOnlyMsaeAdvisory(mode.Describe())));
         }
 
         if (request.SigningProfileId is Guid signingProfileId)
@@ -614,3 +621,82 @@ public class ProtocolConfigUpdateRequest
     /// <summary>MSAE: accept Kerberos tickets from the space's bound forests. Needs an enabled realm binding.</summary>
     public bool? MsaeAllowKerberos { get; set; }
 }
+
+/// <summary>The protocols with a per-CA configuration that are switched on for the instance.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="EnabledProtocols">Upper-case protocol names (of EST, SCEP, CMP, ACME, OCSP and MSAE) whose feature flag is on.</param>
+public sealed record ProtocolConfigEnabledProtocols(IReadOnlyList<string> EnabledProtocols);
+
+/// <summary>One protocol configuration of a CA, with every reason it cannot serve a request.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The configuration's id.</param>
+/// <param name="CaId">The CA's id.</param>
+/// <param name="Protocol">The protocol: ACME, EST, SCEP, CMP, OCSP or MSAE.</param>
+/// <param name="Enabled">Whether the protocol serves this CA.</param>
+/// <param name="SigningProfileId">The signing profile the protocol issues with; null for none.</param>
+/// <param name="SigningProfileName">That signing profile's name; null for none.</param>
+/// <param name="CertProfileId">The certificate profile the protocol issues under; null for none.</param>
+/// <param name="CertProfileName">That certificate profile's name; null for none.</param>
+/// <param name="CertProfileInfrastructure">True when the certificate profile is one the system keeps for its own certificates.</param>
+/// <param name="RequestProfileId">The request profile that holds the protocol's requests to its rules; null for none.</param>
+/// <param name="RequestProfileName">That request profile's name; null for none.</param>
+/// <param name="CertProfileNotAllowed">For ACME, EST, SCEP and CMP, the sentence saying the request profile does not allow the certificate profile; null otherwise.</param>
+/// <param name="ClientAddress">The absolute address to give clients; null when there is none.</param>
+/// <param name="EstRequireClientCert">EST: whether a client certificate (mTLS) is required.</param>
+/// <param name="EstHttpAuthEnabled">EST: whether HTTP authentication is accepted.</param>
+/// <param name="ScepChallengeRequired">SCEP: whether a challenge password is required.</param>
+/// <param name="CmpRequireSignature">CMP: whether only signature-protected messages are accepted.</param>
+/// <param name="CmpSignerConfigured">Whether the CA has its own CMP message signer.</param>
+/// <param name="AcmeRequireEab">ACME: whether the CA's configuration requires an external account binding.</param>
+/// <param name="AcmeAllowedChallengeTypes">Comma-separated ACME challenge types offered; null or empty allows both.</param>
+/// <param name="AcmeAllowPrivateAddressValidation">ACME: whether http-01 validation may connect to private addresses.</param>
+/// <param name="MsaeAllowUsernameToken">MSAE: whether UsernameToken and Basic credentials are accepted.</param>
+/// <param name="MsaeAllowKerberos">MSAE: whether Kerberos tickets are accepted.</param>
+/// <param name="Capabilities">What the protocol declares it can do (such as <c>Enroll</c>, <c>ReEnroll</c>, <c>Poll</c>); null for a protocol that declares nothing.</param>
+/// <param name="Advisories">Every known reason the protocol cannot serve a request on this CA, each a reason code and a sentence; empty when nothing is known to stop it.</param>
+public sealed record ProtocolConfigListItem(
+    Guid Id,
+    Guid CaId,
+    string Protocol,
+    bool Enabled,
+    Guid? SigningProfileId,
+    string? SigningProfileName,
+    Guid? CertProfileId,
+    string? CertProfileName,
+    bool CertProfileInfrastructure,
+    Guid? RequestProfileId,
+    string? RequestProfileName,
+    string? CertProfileNotAllowed,
+    string? ClientAddress,
+    bool EstRequireClientCert,
+    bool EstHttpAuthEnabled,
+    bool ScepChallengeRequired,
+    bool CmpRequireSignature,
+    bool CmpSignerConfigured,
+    bool AcmeRequireEab,
+    string? AcmeAllowedChallengeTypes,
+    bool AcmeAllowPrivateAddressValidation,
+    bool MsaeAllowUsernameToken,
+    bool MsaeAllowKerberos,
+    IReadOnlyList<string>? Capabilities,
+    IReadOnlyList<ProtocolAdvisory> Advisories);
+
+/// <summary>A protocol configuration as saved, with any advisories.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The configuration's id.</param>
+/// <param name="CaId">The CA's id.</param>
+/// <param name="Protocol">The protocol, upper case.</param>
+/// <param name="Enabled">Whether the protocol serves this CA.</param>
+/// <param name="SigningProfileId">The signing profile the protocol issues with; null for none.</param>
+/// <param name="CertProfileId">The certificate profile the protocol issues under; null for none.</param>
+/// <param name="RequestProfileId">The request profile that holds the protocol's requests to its rules; null for none.</param>
+/// <param name="Advisories">What to know about the saved configuration, each a reason code and a sentence, as the list's <c>advisories</c> are: Windows clients' classical keys being refused for MSAE in PQC Only mode (<c>PqcOnlyMsaeClassicalKeys</c>); usually empty.</param>
+public sealed record ProtocolConfigSaved(
+    Guid Id,
+    Guid CaId,
+    string Protocol,
+    bool Enabled,
+    Guid? SigningProfileId,
+    Guid? CertProfileId,
+    Guid? RequestProfileId,
+    IReadOnlyList<ProtocolAdvisory> Advisories);

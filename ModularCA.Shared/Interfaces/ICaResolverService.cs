@@ -40,8 +40,8 @@ public interface ICaResolverService
     Task<CertificateAuthorityEntity?> ResolveCaEntityAsync(string? caLabel);
 
     /// <summary>
-    /// As <see cref="ResolveAsync"/>, but a CA out of service (disabled, or in a disabled space)
-    /// still resolves, with the protocol's own checks. For revocation requests and answers about
+    /// As <see cref="ResolveAsync"/>, but a CA out of service (disabled, in a disabled space, or
+    /// beneath a CA that is either) still resolves, with the protocol's own checks. For revocation requests and answers about
     /// what already exists only: "A disabled CA stops issuing, but continues responding and
     /// revoking through the protocols it has enabled."
     /// </summary>
@@ -53,7 +53,7 @@ public interface ICaResolverService
     /// </summary>
     Task<CertificateAuthorityEntity?> ResolveCaEntityInAnyStateAsync(string? caLabel) => ResolveCaEntityAsync(caLabel);
 
-    /// <summary>Whether <paramref name="ca"/> is out of service: disabled itself, or in a disabled space.</summary>
+    /// <summary>Whether <paramref name="ca"/> is out of service: disabled itself, in a disabled space, or beneath a CA that is either.</summary>
     Task<bool> IsOutOfServiceAsync(CertificateAuthorityEntity ca) => Task.FromResult(!ca.IsEnabled);
 }
 

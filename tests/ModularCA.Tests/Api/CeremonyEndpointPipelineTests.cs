@@ -189,14 +189,16 @@ public sealed class CeremonyEndpointPipelineTests
     /// <summary>
     /// The single-administrator read as routed: a signed-in plain user, a system operator, a system
     /// auditor and a CA administrator are refused with 403 by the controller's policy; the super
-    /// and a system administrator get 200. The action carries no filter a direct call would skip.
+    /// and a system administrator get 200. The action carries no filter a direct call would skip
+    /// (its [ProducesResponseType] only documents the answer).
     /// </summary>
     [Fact]
     public async Task The_administrators_read_answers_administrators_only()
     {
         var w = new World();
         var type = ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Admin.AdminSecurityPolicyController");
-        Assert.Empty(type.GetMethod("Administrators")!.GetCustomAttributes(true).OfType<IFilterMetadata>());
+        Assert.DoesNotContain(type.GetMethod("Administrators")!.GetCustomAttributes(true).OfType<IFilterMetadata>(),
+            f => f is not Microsoft.AspNetCore.Mvc.ApiExplorer.IApiResponseMetadataProvider);
 
         foreach (var user in new[] { w.W.Plain, w.W.Operator, w.W.Auditor, w.W.A1AdminUser })
             Assert.Equal(403, Status(await w.SendAdministratorsRead(user)));
@@ -207,9 +209,10 @@ public sealed class CeremonyEndpointPipelineTests
     [Fact]
     public void Ceremony_endpoints_carry_no_action_filter_a_direct_call_would_skip()
     {
-        // [ApiController] contributes only automatic model-state validation, which grants nothing.
+        // [ApiController] contributes only automatic model-state validation, which grants nothing;
+        // [ProducesResponseType] only documents the answer.
         static IEnumerable<string> Filters(MemberInfo m) => m.GetCustomAttributes(true).OfType<IFilterMetadata>()
-            .Where(f => f is not Microsoft.AspNetCore.Mvc.Infrastructure.IApiBehaviorMetadata)
+            .Where(f => f is not Microsoft.AspNetCore.Mvc.Infrastructure.IApiBehaviorMetadata and not Microsoft.AspNetCore.Mvc.ApiExplorer.IApiResponseMetadataProvider)
             .Select(f => f.GetType().Name);
         var type = ApiAssembly.TypeNamed(ControllerName);
         Assert.Empty(Filters(type));

@@ -41,6 +41,7 @@ import { X509_COLUMN_SIZES, x509Cards, certificatesBlockSets } from './certifica
 import type { CardSpec } from '@shared/cardLayout';
 import { CardLayout } from '@shared/components/CardLayout';
 import { consoleDateTime } from '@shared/consoleDate';
+import { FLAG_BADGE_LABEL } from './renewalFlag';
 
 function formatDate(d: string | null) {
     return consoleDateTime(d) || '-';
@@ -424,6 +425,7 @@ const X509Certificates: React.FC<{ header: React.ReactNode; blockSets: readonly 
                 <span className="flex items-center gap-2 min-w-0">
                     <span className="text-sm text-ink truncate" title={c.subjectDN || undefined}>{dnDisplayName(c.subjectDN)}</span>
                     {c.caServiceUse && <span className="flex-shrink-0" title={serviceUseText(c.caServiceUse)}><Tag label="Service" /></span>}
+                    {c.renewalFlag && <span className="flex-shrink-0" title={c.renewalFlag.description}><StatusBadge status="held" label={FLAG_BADGE_LABEL} /></span>}
                     {isRestoredFromJournal(c) && <span className="flex-shrink-0 text-[11px] text-info" title="Restored from the signer’s journal: no escrowed private key">restored</span>}
                 </span>
             ) },
@@ -451,6 +453,7 @@ const X509Certificates: React.FC<{ header: React.ReactNode; blockSets: readonly 
                         {!mayRevokeRow(c) && <Link to={caServicePageHref(c.caServiceUse)} className="text-accent-ink hover:underline">{SERVICE_ELSEWHERE}</Link>}
                     </span>
                 ) : null) },
+                { label: 'Review flag', value: (c) => (c.renewalFlag ? c.renewalFlag.description : null) },
                 { label: 'Restored', value: (c) => (isRestoredFromJournal(c) ? `From the signer’s journal on ${formatDate(c.journalRestoredAt)}; no escrowed private key` : null) },
             ] },
             { title: 'Validity', fields: [

@@ -647,13 +647,18 @@ public sealed class JournalRevocationMerge(
                             }
                         }
 
+                        MtlsIssuerSignOut? signedOut = null;
                         if (made.Count == 0)
                             db.ChangeTracker.Clear();
                         else
                         {
                             try
                             {
-                                await db.SaveChangesAsync(cancellationToken);
+                                // A revocation restored here stops client certificates as any revocation does.
+                                var revokedIds = made.Where(m => m.CertificateId != null).Select(m => m.CertificateId!.Value).Distinct().ToList();
+                                if (revokedIds.Count > 0)
+                                    signedOut = await MtlsIssuerSignOut.EndForRevocationAsync(db, revokedIds, "mtls_revocation_merged_from_journal", now, ct: cancellationToken);
+                                await UserSessionTermination.SaveChangesAsync(db, now, ct: cancellationToken);
                                 if (transaction != null)
                                     await transaction.CommitAsync(cancellationToken);
                             }
@@ -664,6 +669,8 @@ public sealed class JournalRevocationMerge(
                                 throw;
                             }
                             db.ChangeTracker.Clear();
+                            if (signedOut != null)
+                                await signedOut.RecordAsync(null, audit, null, Actor);
                             foreach (var (entry, what, _) in made)
                             {
                                 MetricsService.CertsRevoked.WithLabels(issuerDn, ReasonName(entry)).Inc();

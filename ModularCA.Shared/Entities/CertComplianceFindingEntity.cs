@@ -26,10 +26,19 @@ public class CertComplianceFindingEntity
 
     /// <summary>
     /// Finding type identifier such as WeakKey, DeprecatedAlgorithm,
-    /// OverLongValidity, MissingSANs, ExpiringWithoutRenewal, or WildcardCert.
+    /// OverLongValidity, MissingSANs, ExpiringWithoutRenewal, or WildcardCert, which the scan
+    /// raises, or RenewedFromRevoked and SharesCompromisedKey, which a revocation raises on the
+    /// certificates renewed from the one revoked and on those of its key (<c>RenewalFlags</c>).
     /// </summary>
     [MaxLength(255)]
     public string Type { get; set; } = string.Empty;
+
+    /// <summary>
+    /// The certificate whose revocation raised the finding, for a finding a revocation raises
+    /// (<c>RenewedFromRevoked</c>, <c>SharesCompromisedKey</c>); null for a finding the scan raises.
+    /// Shown only to a reader who may see that certificate; the description never names it.
+    /// </summary>
+    public Guid? SourceCertificateId { get; set; }
 
     /// <summary>Human-readable description of the finding.</summary>
     [MaxLength(500)]

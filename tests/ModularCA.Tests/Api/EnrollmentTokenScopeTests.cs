@@ -20,8 +20,9 @@ public sealed class EnrollmentTokenScopeTests
     /// <summary>The extra credentials of the scope matrix: one per way a credential can be placed.</summary>
     private sealed record Extra(Guid SpaceOnlyA, Guid CaBoundNoSpaceA, Guid SystemWide, Guid InstanceCa);
 
+    /// <summary>A credential as one is made today (named target), so one without a CA is listed as usable.</summary>
     private static EnrollmentTokenEntity Token(string hash, Guid? spaceId, Guid? caId)
-        => new() { Id = Guid.NewGuid(), Token = hash, ExpiresAt = DateTime.UtcNow.AddDays(1), MaxUses = 1, UsesRemaining = 1, SpaceId = spaceId, CertificateAuthorityId = caId };
+        => new() { Id = Guid.NewGuid(), Token = hash, ExpiresAt = DateTime.UtcNow.AddDays(1), MaxUses = 1, UsesRemaining = 1, SpaceId = spaceId, CertificateAuthorityId = caId, NamedTarget = true };
 
     private static Extra Seed(World w)
     {

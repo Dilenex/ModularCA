@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.Extensions.Caching.Distributed;
 using ModularCA.Database;
 using ModularCA.Shared.Entities;
@@ -126,6 +127,71 @@ public static class UserSessionTermination
             await own.CommitAsync(ct);
         return new EndedSessions(user.Id, user.Username, revoked);
     }
+
+    /// <summary>The saves <see cref="SaveChangesAsync"/> makes at most before it lets a conflict through.</summary>
+    public const int SaveAttempts = 3;
+
+    /// <summary>
+    /// Saves <paramref name="db"/> after <see cref="EndAllSessionsAsync(ModularCADbContext, IReadOnlyCollection{Guid}, DateTime, CancellationToken)"/>,
+    /// so that a write to one of those accounts made meanwhile (a sign-in, a failed sign-in, its
+    /// last sign-in time) does not fail the whole save on the account row's concurrency token. On
+    /// such a conflict, and only when every conflicting row is an account whose one change in this
+    /// save is its rotated stamp, the rows are read again, what the other writer wrote is kept, the
+    /// new stamp is applied over it, refresh tokens issued to those accounts meanwhile are revoked
+    /// too, and the save is made again, at most <see cref="SaveAttempts"/> times in all. Any other
+    /// conflict, or one that outlasts the attempts, is thrown as before. A failed save writes
+    /// nothing (EF rolls it back, to its savepoint inside a caller's transaction), and journal
+    /// facts it queued are dropped before the next attempt queues them again.
+    /// </summary>
+    /// <param name="db">The context holding the change and the ended sessions.</param>
+    /// <param name="nowUtc">The revocation instant for refresh tokens found on a retry.</param>
+    /// <param name="acceptAllChangesOnSuccess">Passed to the save.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The rows the successful save wrote.</returns>
+    public static async Task<int> SaveChangesAsync(ModularCADbContext db, DateTime nowUtc, bool acceptAllChangesOnSuccess = true, CancellationToken ct = default)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            var factsBefore = db.ChangeTracker.Entries<SignerFactEntity>().Where(e => e.State == EntityState.Added).Select(e => e.Entity).ToHashSet();
+            try
+            {
+                return await db.SaveChangesAsync(acceptAllChangesOnSuccess, ct);
+            }
+            catch (DbUpdateConcurrencyException ex) when (attempt < SaveAttempts && ex.Entries.Count > 0 && ex.Entries.All(OnlyStampRotated))
+            {
+                foreach (var fact in db.ChangeTracker.Entries<SignerFactEntity>().Where(e => e.State == EntityState.Added && !factsBefore.Contains(e.Entity)).ToList())
+                    fact.State = EntityState.Detached;
+
+                var userIds = new List<Guid>();
+                foreach (var entry in ex.Entries)
+                {
+                    var stamp = entry.Property(nameof(UserEntity.SecurityStamp)).CurrentValue;
+                    var stored = await entry.GetDatabaseValuesAsync(ct);
+                    if (stored == null)
+                    {
+                        entry.State = EntityState.Detached;
+                        continue;
+                    }
+                    entry.OriginalValues.SetValues(stored);
+                    entry.CurrentValues.SetValues(stored);
+                    entry.Property(nameof(UserEntity.SecurityStamp)).CurrentValue = stamp;
+                    userIds.Add(((UserEntity)entry.Entity).Id);
+                }
+                foreach (var token in await db.RefreshTokens.Where(t => userIds.Contains(t.UserId) && !t.IsRevoked).ToListAsync(ct))
+                {
+                    if (token.IsRevoked)
+                        continue;
+                    token.IsRevoked = true;
+                    token.RevokedAt = nowUtc;
+                }
+            }
+        }
+    }
+
+    /// <summary>Whether <paramref name="entry"/> is an account whose one change is a rotated stamp.</summary>
+    private static bool OnlyStampRotated(EntityEntry entry)
+        => entry.Entity is UserEntity && entry.State == EntityState.Modified
+            && entry.Properties.Where(p => p.IsModified).Select(p => p.Metadata.Name).SequenceEqual([nameof(UserEntity.SecurityStamp)]);
 
     /// <summary>
     /// Drops the cached stamp of each account so a stamp rotated by

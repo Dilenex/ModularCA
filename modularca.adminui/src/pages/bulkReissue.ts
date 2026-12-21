@@ -141,6 +141,7 @@ export interface ReasonText {
 export const REASONS: Record<string, ReasonText> = {
     RequiresApproval: { label: 'Profile requires approval', meaning: 'Its request profile requires an approval, and a bulk run approves nothing. Renew it through a request that someone approves.' },
     KeyNotAllowed: { label: 'Key not allowed at the target', meaning: 'The certificate profile or the target\'s signing profile does not list the certificate\'s key algorithm, key size or signature algorithm.' },
+    KeyCompromised: { label: 'Key revoked as compromised', meaning: 'The certificate\'s key belongs to a certificate revoked because its key was compromised. A reissue keeps the key, so its holder enrolls again with a new key.' },
     AlgorithmPolicy: { label: 'Refused by the algorithm policy', meaning: 'The algorithm policy forbids the key or its signature algorithm, or its sunset date has passed.' },
     NameConstraints: { label: 'Outside the name constraints', meaning: 'A name in the certificate is outside the name constraints of the target CA or of a CA above it.' },
     PqcOnly: { label: 'Refused by PQC Only', meaning: 'The target is in a PQC Only scope, and the key of the certificate, or the target CA or a CA above it, is not post-quantum. A reissue keeps the key, so its holder enrolls again with a post-quantum key.' },

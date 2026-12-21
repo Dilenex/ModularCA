@@ -110,6 +110,7 @@ public sealed class VocabularyTests
         new(Tests + "Core/AuditChain*Tests.cs", Reason.Audit),
         new(Tests + "Core/Services/SchedulerJobs/AuditRetentionMarkerTests.cs", Reason.Audit, Text: "TenantId"),
         new(Tests + "Api/SpaceBindingTests.cs", Reason.Audit, Text: "keeps its TenantId column"),
+        new(Tests + "Api/OpenApiDocumentTests.cs", Reason.Audit, Text: "p.Key == \"tenantId\""),
         new(Tests + "Api/AuditReadScopeTests.cs", Reason.Audit, Text: "TenantId = _caA.SpaceId"),
         new(Tests + "Database/PostgresProtocolAuditSpaceTests.cs", Reason.Audit, Text: "TenantId = spaceA"),
 

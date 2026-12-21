@@ -7,7 +7,10 @@
 // Which unit an operation belongs to is said explicitly in api-reference-units.json, by
 // controller or by operation, and an operation that lands in no unit or in two fails the
 // generation: nothing reaches a wider audience by default, and nothing silently drops out. A
-// British spelling in any text the reference shows fails it too (BRITISH_SPELLINGS).
+// British spelling in any text the reference shows fails it too (BRITISH_SPELLINGS), and so does
+// an operation in DECLARED_RULE_AREAS whose attributes demand only a sign-in and that declares no
+// rule of its own (accessRuleProblems), and so does an operation open to a requester, or to any
+// signed-in account, in a unit a requester cannot read (requesterUnitProblems).
 //
 // Pure functions only; scripts/generate-api-reference.mjs reads and writes the files.
 
@@ -142,6 +145,104 @@ function accessOf(operation) {
     return record && typeof record === 'object' ? record : undefined;
 }
 
+/**
+ * The path prefixes where "any signed-in account" is implausible: an operation there whose
+ * attributes demand only a sign-in (a plain [Authorize]) checks rights in its own code, so it must
+ * declare its rule with [AccessRule], even when that rule is "any signed-in account".
+ */
+export const DECLARED_RULE_AREAS = ['/api/v1/admin/', '/api/v1/user/'];
+
+/** The longest badge a declared rule may have (AccessRuleAttribute.MaxBadgeLength). */
+export const MAX_RULE_BADGE_LENGTH = 32;
+
+/**
+ * The problems with an operation's access record and declared rule: a rule missing where
+ * DECLARED_RULE_AREAS needs one, a rule beside attributes that already say who may call it, and a
+ * badge or text out of shape.
+ *
+ * @param {string} key `METHOD /path`.
+ * @param {string} path
+ * @param {{ access?: string, rule?: { badge?: unknown, text?: unknown } } | undefined} access
+ * @returns {string[]}
+ */
+export function accessRuleProblems(key, path, access) {
+    if (!access) return [];
+    const rule = access.rule;
+    if (!rule) {
+        return access.access === 'signed-in' && DECLARED_RULE_AREAS.some((prefix) => path.startsWith(prefix))
+            ? [`${key} has a plain [Authorize] and declares no rule: put [AccessRule("badge", "rule.")] on the action, naming who its code lets call it (or that any signed-in account may).`]
+            : [];
+    }
+    const problems = [];
+    if (access.access !== 'signed-in') problems.push(`${key} declares a rule, but its attributes already say who may call it (${access.access}): drop the [AccessRule].`);
+    if (typeof rule.badge !== 'string' || rule.badge.trim() === '' || rule.badge.length > MAX_RULE_BADGE_LENGTH || /[.;]$/.test(rule.badge)) {
+        problems.push(`${key} has a rule badge that is empty, over ${MAX_RULE_BADGE_LENGTH} characters or ends in punctuation.`);
+    }
+    if (typeof rule.text !== 'string' || !/^[A-Z].*\.$/s.test(rule.text.trim())) problems.push(`${key} has a rule text that is not a sentence starting with a capital and ending with a period.`);
+    return problems;
+}
+
+/** The capability that makes an account a requester (the Requester role template's cert.request). */
+export const REQUESTER_CAPABILITY = 'cert.request';
+
+/**
+ * Whether an operation's access record lets a requester call it: its declared rule's badge names
+ * REQUESTER_CAPABILITY, or every policy and capability its attributes demand is that one (no
+ * role). cert.view is left out: every role template holds it, and the actions it guards narrow
+ * their answers in code.
+ *
+ * @param {{ access?: string, policies?: { capability?: string }[], roles?: string[], capabilities?: { capability?: string }[], rule?: { badge?: unknown } } | undefined} access
+ * @returns {boolean}
+ */
+export function admitsRequesters(access) {
+    if (!access) return false;
+    const named = new RegExp(`(^|[^a-z.])${REQUESTER_CAPABILITY.replace('.', '\\.')}($|[^a-z.])`);
+    if (typeof access.rule?.badge === 'string' && named.test(access.rule.badge)) return true;
+    if (access.access !== 'restricted' || (access.roles?.length ?? 0) > 0) return false;
+    const demanded = [...(access.policies ?? []), ...(access.capabilities ?? [])].map((p) => p.capability);
+    return demanded.length > 0 && demanded.every((c) => c === REQUESTER_CAPABILITY);
+}
+
+/** The badge a declared rule opens with when its code admits any signed-in account: "Signed in", "Signed in, filtered". */
+export const ANY_ACCOUNT_BADGE = 'Signed in';
+
+/**
+ * Whether an operation's access record lets any signed-in account call it: its attributes demand
+ * only a sign-in, and it declares no rule (outside DECLARED_RULE_AREAS) or a rule whose badge is
+ * ANY_ACCOUNT_BADGE, alone or followed by a comma and a qualifier.
+ *
+ * @param {{ access?: string, rule?: { badge?: unknown } } | undefined} access
+ * @returns {boolean}
+ */
+export function admitsAnyAccount(access) {
+    if (!access || access.access !== 'signed-in') return false;
+    if (!access.rule) return true;
+    const badge = access.rule.badge;
+    return typeof badge === 'string' && (badge === ANY_ACCOUNT_BADGE || badge.startsWith(`${ANY_ACCOUNT_BADGE},`));
+}
+
+/**
+ * The problems with where an operation a requester may call is documented: one open to a holder
+ * of REQUESTER_CAPABILITY, or to any signed-in account, in a unit whose audiences leave out
+ * `requester`, which a requester who may call it could not read about.
+ *
+ * @param {string} key `METHOD /path`.
+ * @param {object | undefined} access The operation's access record.
+ * @param {string} unit The unit the operation is in.
+ * @param {readonly string[] | undefined} audiences The unit's audiences (catalog.ts).
+ * @returns {string[]}
+ */
+export function requesterUnitProblems(key, access, unit, audiences) {
+    if (!audiences || audiences.includes('requester')) return [];
+    if (admitsRequesters(access)) {
+        return [`${key} is open to a holder of ${REQUESTER_CAPABILITY}, but its unit ${unit} is not read by requesters: map it to a unit they read (a "-self" part).`];
+    }
+    if (admitsAnyAccount(access)) {
+        return [`${key} is open to any signed-in account, but its unit ${unit} is not read by requesters: map it to a unit they read (a "-self" part).`];
+    }
+    return [];
+}
+
 /** One operation of the OpenAPI document in the reference's shape; `clean` tidies its texts. */
 export function compactOperation(method, path, operation, clean = cleanText) {
     const out = { method, path, category: categoryOf(path) };
@@ -188,9 +289,12 @@ export function compactOperation(method, path, operation, clean = cleanText) {
     return out;
 }
 
-/** Whether an operation of the reference declares the shape of a success (2xx) response. */
+/**
+ * Whether an operation of the reference declares the shape of a success (2xx) response: a schema
+ * (JSON, or a file or text body declared with its content type), or a 204, which has no body.
+ */
 export function declaresSuccessShape(operation) {
-    return (operation.responses ?? []).some((r) => /^2/.test(r.status) && r.schema);
+    return (operation.responses ?? []).some((r) => /^2/.test(r.status) && (r.schema || r.status === '204'));
 }
 
 /**
@@ -302,7 +406,11 @@ export function spellingProblems(units) {
     const problems = [];
     for (const unit of Object.values(units)) {
         const texts = [];
-        for (const op of unit.operations) textsOf(op, keyOf(op.method ?? '', op.path ?? ''), texts);
+        for (const op of unit.operations) {
+            const where = keyOf(op.method ?? '', op.path ?? '');
+            textsOf(op, where, texts);
+            for (const text of [op.access?.rule?.badge, op.access?.rule?.text]) if (typeof text === 'string') texts.push([where, text]);
+        }
         for (const [name, schema] of Object.entries(unit.schemas)) textsOf(schema, `the schema ${name}`, texts);
         for (const [where, text] of texts) {
             for (const [found, american] of britishSpellingsIn(text)) {
@@ -325,8 +433,10 @@ const byPathThenMethod = (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 :
  * @param {{ operations: { unit: string, method: string, path: string }[] }} manual Operations the
  *        document does not have (served outside a controller), kept by hand.
  * @param {string[]} unitIds The API reference units of the catalog.
- * @param {{ namespaces?: ReadonlySet<string> }} [options] `namespaces`: those the C# sources
- *        declare, so a cref in a summary is named without its namespace.
+ * @param {{ namespaces?: ReadonlySet<string>, audiences?: Record<string, readonly string[]> }} [options]
+ *        `namespaces`: those the C# sources declare, so a cref in a summary is named without its
+ *        namespace. `audiences`: each unit's audiences (catalog.ts); with them an operation open to
+ *        a requester in a unit a requester cannot read fails (requesterUnitProblems).
  * @returns {{ units: Record<string, { operations: object[], schemas: Record<string, object> }>, problems: string[], stats: object }}
  */
 export function buildReference(openapi, mapping, manual, unitIds, options = {}) {
@@ -344,6 +454,7 @@ export function buildReference(openapi, mapping, manual, unitIds, options = {}) 
             const compact = compactOperation(method, path, operation, clean);
             if (!compact.category) problems.push(`${keyOf(method, path)} has no category: add its first path segment to CATEGORY_OF_SEGMENT in build/apiReference.mjs.`);
             if (!compact.access) problems.push(`${keyOf(method, path)} has no access record (x-modularca-access): is AccessRecordFilter still registered?`);
+            problems.push(...accessRuleProblems(keyOf(method, path), path, compact.access));
             operations.push({ key: keyOf(method, path), tag: compact.tag, op: compact });
         }
     }
@@ -356,6 +467,7 @@ export function buildReference(openapi, mapping, manual, unitIds, options = {}) 
     for (const { key, op } of operations) {
         const unit = unitOf.get(key);
         if (unit && units[unit]) units[unit].operations.push(op);
+        if (unit && options.audiences) problems.push(...requesterUnitProblems(key, op.access, unit, options.audiences[unit]));
     }
 
     const documented = new Set(operations.map((o) => o.key));

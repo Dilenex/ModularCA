@@ -16,7 +16,7 @@ import {
     outcomeBadge, refusalNotice, requestersFromAudit, resultWords, runByWords, runsFromAudit, shouldPollUpdate, signatureWords, startApplyFollow,
     type ApplyFollowState, type BackupArchive, type StagedUpdate, type UpdateRun, type UpdateStatus,
 } from './softwareUpdateModel';
-import { EARLIER_UPDATE_COLUMNS, softwareUpdateCards } from './softwareUpdateLayout';
+import { EARLIER_UPDATE_COLUMNS, SOFTWARE_UPDATE_CARD_CLASS, softwareUpdateCards } from './softwareUpdateLayout';
 import { CardLayout } from '@shared/components/CardLayout';
 
 const STATUS_PATH = '/api/v1/admin/update';
@@ -282,7 +282,7 @@ const SoftwareUpdate: React.FC = () => {
     const nodes: Record<string, React.ReactNode> = {
         // Current version
         instance: (
-            <div className="bg-raised border border-line rounded-lg p-6 space-y-3">
+            <div className={`${SOFTWARE_UPDATE_CARD_CLASS} space-y-3`}>
                 <h3 className="text-ink font-semibold">This Instance</h3>
                 {status ? (
                     <>
@@ -312,7 +312,7 @@ const SoftwareUpdate: React.FC = () => {
         ),
         // An update under way, or just finished
         follow: follow && (
-            <div className="bg-raised border border-line rounded-lg p-6 space-y-3" aria-live="polite">
+            <div className={`${SOFTWARE_UPDATE_CARD_CLASS} space-y-3`} aria-live="polite">
                 <h3 className="text-ink font-semibold">Update to {follow.toVersion}</h3>
                 <InlineNotice notice={applyFollowNotice(follow, now)} />
                 {following && (
@@ -333,7 +333,7 @@ const SoftwareUpdate: React.FC = () => {
             </div>
         ),
         staged: status?.staged && (
-            <div className="bg-raised border border-line rounded-lg p-6 space-y-4">
+            <div className={`${SOFTWARE_UPDATE_CARD_CLASS} space-y-4`}>
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                     <h3 className="text-ink font-semibold">Staged Package</h3>
                     <div className="flex gap-2">
@@ -364,7 +364,7 @@ const SoftwareUpdate: React.FC = () => {
             </div>
         ),
         upload: (
-            <div className="bg-raised border border-line rounded-lg p-6 space-y-4">
+            <div className={`${SOFTWARE_UPDATE_CARD_CLASS} space-y-4`}>
                 <h3 className="text-ink font-semibold">Upload a Package</h3>
                 <p className="text-ink-muted text-sm">
                     Choose the release's <span className="data-mono">modularca-&lt;version&gt;-linux-x64.tar.gz</span>. It carries its own
@@ -398,7 +398,7 @@ const SoftwareUpdate: React.FC = () => {
         ),
         // The helper's last run, when it is not the one followed above
         last: result && !resultIsFollowed && (
-            <div className="bg-raised border border-line rounded-lg p-6 space-y-3">
+            <div className={`${SOFTWARE_UPDATE_CARD_CLASS} space-y-3`}>
                 <h3 className="text-ink font-semibold">Last Update</h3>
                 <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm items-center">
                     <RunRows run={result} runBy={runBy(result)} />
@@ -412,17 +412,17 @@ const SoftwareUpdate: React.FC = () => {
             </div>
         ),
         log: resultIsFollowed && result?.log && (
-            <details className="bg-raised border border-line rounded-lg p-6 text-sm">
+            <details className={`${SOFTWARE_UPDATE_CARD_CLASS} text-sm`}>
                 <summary className="cursor-pointer text-ink-muted hover:text-ink">Installer output</summary>
                 <pre className="mt-2 bg-sunken p-2 rounded data-mono text-xs text-ink whitespace-pre-wrap break-all max-h-80 overflow-auto">{result.log}</pre>
             </details>
         ),
         earlier: earlierRuns.length > 0 && (
-            <div className="bg-raised border border-line rounded-lg p-6 space-y-3">
+            <div className={`${SOFTWARE_UPDATE_CARD_CLASS} space-y-3`}>
                 <h3 className="text-ink font-semibold">Earlier Updates</h3>
                 <p className="text-xs text-ink-muted">The latest {earlierRuns.length === 1 ? 'run' : `${earlierRuns.length} runs`} of the host helper before the last one, from the audit log.</p>
                 <div className="overflow-x-auto">
-                    <table className="text-sm text-left">
+                    <table className="w-full text-sm text-left">
                         <thead>
                             <tr className="text-xs text-ink-muted border-b border-line">
                                 <th scope="col" className="py-1.5 pr-4 font-semibold" style={{ minWidth: EARLIER_UPDATE_COLUMNS.outcome }}>Outcome</th>
@@ -432,22 +432,28 @@ const SoftwareUpdate: React.FC = () => {
                                 <th scope="col" className="py-1.5 pr-4 font-semibold" style={{ minWidth: EARLIER_UPDATE_COLUMNS.runBy }}>Run by</th>
                             </tr>
                         </thead>
-                        <tbody className="divide-y divide-line">
+                        <tbody>
                             {earlierRuns.map((run, i) => {
                                 const badge = outcomeBadge(run.outcome);
                                 const signature = signatureWords(run);
                                 const why = resultWords(run);
                                 return (
-                                    <tr key={run.requestId ?? `${run.finishedAt}-${i}`} className="align-top">
-                                        <td className="py-1.5 pr-4">
-                                            <span className="whitespace-nowrap"><StatusBadge status={badge.tone} label={badge.label} /></span>
-                                            {why && <div className="mt-1 text-xs text-ink-muted max-w-xs">{why}</div>}
-                                        </td>
-                                        <td className="py-1.5 pr-4 whitespace-nowrap text-ink">{run.fromVersion || 'unknown'} to {run.toVersion || 'unknown'}</td>
-                                        <td className="py-1.5 pr-4 whitespace-nowrap text-ink">{formatDate(run.finishedAt)}</td>
-                                        <td className={`py-1.5 pr-4 ${signature.warn ? 'text-warn' : 'text-ink'}`}>{signature.text}</td>
-                                        <td className="py-1.5 pr-4 text-ink">{runBy(run) ?? '-'}</td>
-                                    </tr>
+                                    <React.Fragment key={run.requestId ?? `${run.finishedAt}-${i}`}>
+                                        <tr className={i > 0 ? 'align-top border-t border-line' : 'align-top'}>
+                                            <td className="py-1.5 pr-4">
+                                                <span className="whitespace-nowrap"><StatusBadge status={badge.tone} label={badge.label} /></span>
+                                            </td>
+                                            <td className="py-1.5 pr-4 whitespace-nowrap text-ink">{run.fromVersion || 'unknown'} to {run.toVersion || 'unknown'}</td>
+                                            <td className="py-1.5 pr-4 whitespace-nowrap text-ink">{formatDate(run.finishedAt)}</td>
+                                            <td className={`py-1.5 pr-4 ${signature.warn ? 'text-warn' : 'text-ink'}`}>{signature.text}</td>
+                                            <td className="py-1.5 pr-4 text-ink">{runBy(run) ?? '-'}</td>
+                                        </tr>
+                                        {why && (
+                                            <tr>
+                                                <td colSpan={5} className="pb-1.5 pr-4 text-xs text-ink-muted"><span className="sr-only">Result: </span>{why}</td>
+                                            </tr>
+                                        )}
+                                    </React.Fragment>
                                 );
                             })}
                         </tbody>

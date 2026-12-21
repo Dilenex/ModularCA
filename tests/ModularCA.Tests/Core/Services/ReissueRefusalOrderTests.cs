@@ -73,7 +73,7 @@ public sealed class ReissueRefusalOrderTests
     /// </summary>
     [Theory]
     [InlineData("KeyCompromise")]
-    [InlineData("CACompromise")]
+    [InlineData("keyCompromise")]
     public async Task A_compromised_and_expired_certificate_is_not_reissued_with_its_key(string reason)
     {
         var (w, csrId, predecessorId) = await IssuedAsync();
@@ -89,6 +89,26 @@ public sealed class ReissueRefusalOrderTests
 
         Assert.Equal(ErrorCodes.KeyReuseAfterCompromise, Assert.IsType<ConfigurationValidationException>(ex).Code);
         Assert.Equal(before, w.Db.Certificates.AsNoTracking().Count());
+    }
+
+    /// <summary>
+    /// CA compromise of an end-entity certificate says its issuer was compromised, not its key: an
+    /// expired leaf revoked for it is reissued with its key, as the compromised-key check allows.
+    /// </summary>
+    [Fact]
+    public async Task An_expired_leaf_revoked_for_CA_compromise_is_reissued_with_its_key()
+    {
+        var (w, csrId, predecessorId) = await IssuedAsync();
+        var predecessor = await w.Db.Certificates.SingleAsync(c => c.CertificateId == predecessorId);
+        predecessor.Revoked = true;
+        predecessor.RevocationReason = "CACompromise";
+        predecessor.RevocationDate = DateTime.UtcNow.AddDays(-2);
+        predecessor.NotAfter = DateTime.UtcNow.AddDays(-1);
+        await w.Db.SaveChangesAsync();
+
+        var result = await w.Issuance.ReissueCertificateAsync(null, null, csrId, null, null, null, null);
+
+        Assert.Contains("BEGIN CERTIFICATE", result.Pem);
     }
 
     /// <summary>A compromise check that cannot compare the keys refuses rather than allows.</summary>

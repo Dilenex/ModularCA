@@ -114,6 +114,17 @@ internal static class StartupKeystoreLoader
     }
 
     /// <summary>
+    /// The CAs whose key the signer binds from the PKCS#11 token at start: every PKCS#11-backed CA
+    /// that is not deleted, a disabled one included. A disabled CA stops issuing but still signs its
+    /// CRLs, its OCSP answers and its own OCSP responder certificate, so its key is held too; the
+    /// issuance paths refuse it everything else.
+    /// </summary>
+    internal static IQueryable<ModularCA.Shared.Entities.CertificateAuthorityEntity> HsmCas(ModularCADbContext db)
+        => db.CertificateAuthorities
+            .Include(ca => ca.Certificate)
+            .Where(ca => ca.KeyStorageType == "Pkcs11" && !ca.IsDeleted);
+
+    /// <summary>
     /// Loads HSM-backed CA signers by matching CA entities whose <c>KeyStorageType</c>
     /// is "Pkcs11" to private key objects found on the PKCS#11 token. Each CA's key is bound by
     /// <see cref="Pkcs11KeyBinder"/>: the label must name exactly one private key object, held
@@ -125,8 +136,8 @@ internal static class StartupKeystoreLoader
     /// <param name="hsm">An open PKCS#11 session manager connected to the HSM.</param>
     /// <param name="dbConnStr">PostgreSQL connection string for the ModularCA database.</param>
     /// <returns>
-    /// The (certificate, key handle) pairs for every enabled PKCS#11-backed CA whose key was
-    /// found and bound, and the CAs whose key was found and refused.
+    /// The (certificate, key handle) pairs for every PKCS#11-backed CA that is not deleted whose
+    /// key was found and bound, and the CAs whose key was found and refused.
     /// </returns>
     public static (List<(X509Certificate Cert, IPrivateKeyHandle KeyHandle)> Signers, List<HsmKeyRefusal> Refused) LoadHsmSigners(
         Pkcs11SessionManager hsm,
@@ -138,10 +149,7 @@ internal static class StartupKeystoreLoader
                 .Options
         );
 
-        var hsmCas = db.CertificateAuthorities
-            .Include(ca => ca.Certificate)
-            .Where(ca => ca.KeyStorageType == "Pkcs11" && ca.IsEnabled)
-            .ToList();
+        var hsmCas = HsmCas(db).ToList();
 
         var results = new List<(X509Certificate Cert, IPrivateKeyHandle KeyHandle)>();
         var refused = new List<HsmKeyRefusal>();

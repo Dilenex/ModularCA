@@ -33,12 +33,17 @@ function Paragraphs({ text }: { text: string }) {
     );
 }
 
-/** Who may call the operation, in full: the policies and capabilities the API's attributes name. */
+/**
+ * Who may call the operation, in full: the policies and capabilities the API's attributes name,
+ * or the rule an action that checks rights in its own code declares.
+ */
 function AccessDetail({ access, takesStepUpToken }: { access: ApiAccess | undefined; takesStepUpToken: boolean }) {
     if (!access) return null;
     const lines: string[] = [];
     if (access.access === 'anonymous') {
         lines.push('No sign-in required. The endpoint may still check credentials of its own, such as a client certificate, an API key or a protocol\'s authentication.');
+    } else if (access.access === 'signed-in' && access.rule) {
+        lines.push(access.rule.text);
     } else if (access.access === 'signed-in') {
         lines.push('Any signed-in account.');
     } else {

@@ -509,13 +509,28 @@ export function buildCmpRequest(form: EnrollmentFormState): Record<string, unkno
 /** The page sizes the list offers; the server pages, counts and filters. */
 export const CREDENTIAL_PAGE_SIZES = [25, 50, 100];
 
+/** The page's own query parameter that lists only the tokens made before 0.5.0 without a CA that would otherwise still work. */
+export const ENDED_WITHOUT_CA_PARAM = 'endedWithoutCa';
+
+/** The Enrollment Credentials page filtered to the tokens made before 0.5.0 without a CA that would otherwise still work. */
+export const ENDED_WITHOUT_CA_PATH = `/enrollment?${ENDED_WITHOUT_CA_PARAM}=1`;
+
+/** Whether the page's address asks for only the tokens made without a CA. */
+export function endedWithoutCaFilter(search: string | URLSearchParams): boolean {
+    const params = typeof search === 'string' ? new URLSearchParams(search) : search;
+    return params.get(ENDED_WITHOUT_CA_PARAM) === '1';
+}
+
 /**
  * The query of one page of credentials, usable or not: the page, its size and the text to find
- * in a name or CMP reference value. The console's scope is added by the caller.
+ * in a name or CMP reference value. With `endedWithoutCa`, only the tokens made before 0.5.0
+ * without a CA that are not revoked, past their own expiry or used up. The console's scope is
+ * added by the caller.
  */
-export function credentialsQuery(q: { page: number; pageSize: number; search: string }): string {
+export function credentialsQuery(q: { page: number; pageSize: number; search: string; endedWithoutCa?: boolean }): string {
     const params = new URLSearchParams({ includeInactive: 'true', page: String(Math.max(1, q.page)), pageSize: String(q.pageSize) });
     if (q.search.trim()) params.set('search', q.search.trim());
+    if (q.endedWithoutCa) params.set('endedWithoutCa', 'true');
     return params.toString();
 }
 
@@ -530,6 +545,8 @@ export interface CredentialRow {
     id?: string | null;
     name?: string | null;
     status?: string | null;
+    /** Why the row is expired when its dates do not say: a token made before 0.5.0 without a CA. */
+    statusReason?: string | null;
     usedForCmp?: boolean;
     cmpReferenceValue?: string | null;
     protocol?: string | null;

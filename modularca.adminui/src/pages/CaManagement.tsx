@@ -47,6 +47,7 @@ import { TablePage } from '@shared/components/TablePage';
 import { tableAskWidth } from '@shared/tableTracks';
 import type { CardSpec } from '@shared/cardLayout';
 import { CA_COLUMN_SIZES, authoritiesBlockSets } from './listPageLayout';
+import { caServiceState } from './disableWarnings';
 
 /** The CA list's space column was keyed 'tenant' before 0.4.0; a stored layout carries over. Remove in 0.5. */
 const RENAMED_CA_COLUMNS = { tenant: 'space' };
@@ -103,11 +104,11 @@ const CaDrawer: React.FC<{ ca: any }> = ({ ca }) => {
                     {ocspBadgeTitle(ca) && <span className="block text-ink-muted mt-1">{ocspBadgeTitle(ca)}</span>}
                 </span>
             ) : 'Not served'} />
-            <DetailField label="Protocols" value={servedProtocolsText(ca.protocolConfigs, (pc) => advisoriesOf(pc).length > 0)} />
+            <DetailField label="Protocols" value={servedProtocolsText(ca.protocolConfigs, advisoriesOf)} />
             {crl !== null && <DetailField label="CRL Next Update" value={crl === undefined ? 'Loading…' : crl.nextUpdate ? listDate(crl.nextUpdate) : 'No CRL published yet'} />}
             <DetailField label="Label" value={ca.label} mono />
             <DetailField label="Type" value={caTypeBadge(ca).label} />
-            <DetailField label="Status" value={ca.isEnabled ? 'Enabled' : 'Disabled'} />
+            <DetailField label="Status" value={caServiceState(ca).title ?? caServiceState(ca).label} />
             <DetailField label="Space" value={ca.spaceId ? ca.spaceName : INSTANCE_CA_LABEL} />
             <DetailField label="Default" value={ca.isDefault ? 'Yes' : 'No'} />
             {ca.keyAlgorithm && <DetailField label="Key Algorithm" value={isCompositeMlDsa(ca.keyAlgorithm) ? `${algorithmDisplay(ca.keyAlgorithm)}, experimental` : algorithmDisplay(ca.keyAlgorithm)} />}
@@ -425,9 +426,9 @@ const X509Authorities: React.FC<{ header: React.ReactNode; blockSets: readonly C
                 : <span className="text-xs text-ink-faint truncate" title={INSTANCE_CA_TITLE}>{INSTANCE_CA_LABEL}</span>) },
         { key: 'key', header: 'Key', ...CA_COLUMN_SIZES.key, exportValue: (ca) => algorithmDisplay(ca.keyAlgorithm) || '',
             render: (ca) => <span className="text-xs text-ink-muted truncate" title={algorithmDisplay(ca.keyAlgorithm) || undefined}>{algorithmDisplay(ca.keyAlgorithm) || '-'}</span> },
-        // Wire name is `isEnabled` (AdminCaController projects ca.IsEnabled). Reading `ca.enabled`
-        // meant `undefined !== false` — every CA, including disabled ones, rendered as Enabled.
-        { key: 'status', header: 'Status', ...CA_COLUMN_SIZES.status, card: 'status', truncate: false, exportValue: (ca) => (ca.isEnabled ? 'Enabled' : 'Disabled'), render: (ca) => <StatusBadge status={ca.isEnabled ? 'enabled' : 'disabled'} label={ca.isEnabled ? 'Enabled' : 'Disabled'} /> },
+        // Disabled itself, held by its space or a CA above it (Not issuing, the reason on hover), or enabled.
+        { key: 'status', header: 'Status', ...CA_COLUMN_SIZES.status, card: 'status', truncate: false, exportValue: (ca) => caServiceState(ca).label,
+            render: (ca) => { const s = caServiceState(ca); return <span title={s.title ?? undefined}><StatusBadge status={s.status} label={s.label} /></span>; } },
         { key: 'ocsp', header: 'OCSP', ...CA_COLUMN_SIZES.ocsp, truncate: false,
             exportValue: (ca) => ocspStatus(ca.ocspResponder)?.label ?? '',
             render: (ca) => {

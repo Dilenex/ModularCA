@@ -99,6 +99,7 @@ public class AdminWebTlsController(
     /// </remarks>
     /// <returns>The certificate in service and its renewal outlook.</returns>
     [HttpGet]
+    [ProducesResponseType(typeof(WebTlsCertStatusResponse), 200)]
     public async Task<IActionResult> GetStatus()
     {
         var current = _certProvider.GetCertificate();
@@ -217,7 +218,9 @@ public class AdminWebTlsController(
 
     /// <summary>
     /// Issues a new Web TLS certificate with a new key and puts it in service at once, with no
-    /// restart.
+    /// restart. It saves through <see cref="WebTlsCertificateFile.ReplaceAsync"/> rather than
+    /// <see cref="ConfigSave.BeginAsync"/> on purpose: a failed save must put back the certificate
+    /// file and the certificate in service together with the HTTPS settings, which that does.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -274,6 +277,7 @@ public class AdminWebTlsController(
     /// <returns><c>{ message, previousSerialNumber, newSerialNumber, validTo, restartRequired }</c>; <c>restartRequired</c> is always false.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("reissue")]
+    [ProducesResponseType(typeof(WebTlsReissueResult), 200)]
     public async Task<IActionResult> ReissueWebTls(
         [FromBody] ReissueWebTlsRequest request,
         [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
@@ -740,3 +744,12 @@ public class ReissueWebTlsRequest
     /// <summary>Key size in bits: 256, 384 or 521 for ECDSA; 2048, 3072, 4096, 7680 or 8192 for RSA; ignored for an ML-DSA parameter set. Default: 256.</summary>
     public int KeySize { get; set; } = 256;
 }
+
+/// <summary>The answer to reissuing the Web TLS certificate.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message">What happened.</param>
+/// <param name="PreviousSerialNumber">The serial number of the certificate replaced, upper-case hex.</param>
+/// <param name="NewSerialNumber">The serial number of the new certificate, upper-case hex.</param>
+/// <param name="ValidTo">When the new certificate expires (UTC).</param>
+/// <param name="RestartRequired">Always false: the new certificate is in service at once.</param>
+public sealed record WebTlsReissueResult(string Message, string PreviousSerialNumber, string NewSerialNumber, DateTime ValidTo, bool RestartRequired);

@@ -53,8 +53,14 @@ namespace ModularCA.API.Controllers.v1.Account
         /// <c>capabilities</c> to decide what the caller may do: the console builds its navigation
         /// and CA scope switcher from it, and the group list is for display.
         /// </para>
+        /// <para>
+        /// Each CA under <c>capabilities.cas</c> also carries <c>isEnabled</c>, false when the CA
+        /// itself is disabled, and <c>issuing</c>, false when it is disabled, in a disabled space or
+        /// beneath a CA that is either, so the scope switcher can mark it as the CA list does.
+        /// </para>
         /// </remarks>
         [HttpGet]
+        [ProducesResponseType(typeof(MeProfile), 200)]
         public async Task<IActionResult> GetMe()
         {
             await _currentUser.EnsureLoadedAsync();
@@ -110,6 +116,7 @@ namespace ModularCA.API.Controllers.v1.Account
             var mfaConfigured = hasTotp || hasWebAuthn || hasMtls;
 
             var effective = await _groupAuth.GetEffectiveCapabilitiesAsync(user.Id);
+            var service = await ModularCA.Core.Services.CaServiceMap.LoadAsync(_db, HttpContext?.RequestAborted ?? default);
 
             // The worn badge (null when badgeless) and every badge the user could put on.
             var badge = worn == null ? null : new { id = worn.BadgeId, name = worn.Name };
@@ -128,6 +135,8 @@ namespace ModularCA.API.Controllers.v1.Account
                     spaceId = c.SpaceId,
                     spaceName = c.SpaceName,
                     spaceSlug = c.SpaceSlug,
+                    isEnabled = service.StatusOf(c.Id).Cause != ModularCA.Core.Services.CaServiceCause.Disabled,
+                    issuing = !service.OutOfService(c.Id),
                     capabilities = c.Capabilities,
                 }),
                 spaces = effective.Spaces.Select(s => new
@@ -179,6 +188,7 @@ namespace ModularCA.API.Controllers.v1.Account
         /// capability grants, and group role assignments.
         /// </summary>
         [HttpGet("effective-permissions")]
+        [ProducesResponseType(typeof(MeEffectivePermissions), 200)]
         public async Task<IActionResult> GetEffectivePermissions()
         {
             await _currentUser.EnsureLoadedAsync();
@@ -331,6 +341,7 @@ namespace ModularCA.API.Controllers.v1.Account
         /// <param name="value">The JSON value to store for this key.</param>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
         [HttpPut("preferences/{key}")]
+        [ProducesResponseType(204)]
         public async Task<IActionResult> PutPreference(string key, [FromBody] JsonElement value)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -405,6 +416,7 @@ namespace ModularCA.API.Controllers.v1.Account
         /// <returns>The audiences the ticket carries and when it expires; the ticket itself is only in the cookie.</returns>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
         [HttpPost("docs-session")]
+        [ProducesResponseType(typeof(MeDocsSession), 200)]
         public async Task<IActionResult> PostDocsSession(
             [FromServices] ModularCA.Auth.Docs.DocsTicketProtector tickets)
         {
@@ -436,6 +448,7 @@ namespace ModularCA.API.Controllers.v1.Account
         /// </remarks>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
         [HttpDelete("docs-session")]
+        [ProducesResponseType(204)]
         public IActionResult DeleteDocsSession()
         {
             Response.Cookies.Delete(ModularCA.Auth.Docs.DocsTicketProtector.CookieName,
@@ -443,4 +456,130 @@ namespace ModularCA.API.Controllers.v1.Account
             return NoContent();
         }
     }
+
+    /// <summary>Who the caller is and what they may do: identity, groups, capabilities, badges and second factors.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Id"/>
+    /// <param name="Username"/>
+    /// <param name="Email"/>
+    /// <param name="DisplayName"/>
+    /// <param name="FirstName"/>
+    /// <param name="LastName"/>
+    /// <param name="IsActive"/>
+    /// <param name="IsSuper">Whether the account is a system super-administrator (a member of a system-tier super group).</param>
+    /// <param name="Groups">The account's group memberships; while a badge is worn, only those the badge keeps.</param>
+    /// <param name="Scopes">Flat scope strings, <c>system:&lt;template&gt;</c> for a system group and <c>ca:&lt;caId&gt;:&lt;template&gt;</c> for any other, one per distinct pair.</param>
+    /// <param name="Capabilities">The effective capabilities at system scope, per CA and per space; use these to decide what the caller may do.</param>
+    /// <param name="Badge">The badge being worn; null when none.</param>
+    /// <param name="Badges">Every badge the account could put on.</param>
+    /// <param name="Mfa">Which second factors the account has set up.</param>
+    /// <param name="SpaceId">The account's primary space; null when it belongs only to instance-wide groups.</param>
+    public sealed record MeProfile(
+        Guid Id,
+        string Username,
+        string Email,
+        string? DisplayName,
+        string FirstName,
+        string LastName,
+        bool IsActive,
+        bool IsSuper,
+        IReadOnlyList<MeGroup> Groups,
+        IReadOnlyList<string> Scopes,
+        EffectiveCapabilities Capabilities,
+        ModularCA.Shared.Models.AccessBadges.AccessBadgeSummary? Badge,
+        IReadOnlyList<MeBadgeOption> Badges,
+        MeMfaStatus Mfa,
+        Guid? SpaceId);
+
+    /// <summary>One group membership of the caller, as <c>GET /api/v1/me</c> lists it.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Id">The group's id.</param>
+    /// <param name="Name">The group's backend name.</param>
+    /// <param name="DisplayName">The group's display name.</param>
+    /// <param name="TemplateName">The capability template the group was made from; <c>Custom</c> when none.</param>
+    /// <param name="IsSystemGroup">Whether this is a system-wide group.</param>
+    /// <param name="IsSystemTierSuper">Whether membership makes the account a system super-administrator.</param>
+    /// <param name="CertificateAuthorityId">The CA the group is scoped to; null when none.</param>
+    /// <param name="CaLabel">The label of that CA; null when the group has no CA or the CA has no label.</param>
+    /// <param name="SpaceId">The space the group belongs to; null for an instance group.</param>
+    public sealed record MeGroup(
+        Guid Id,
+        string Name,
+        string DisplayName,
+        string TemplateName,
+        bool IsSystemGroup,
+        bool IsSystemTierSuper,
+        Guid? CertificateAuthorityId,
+        string? CaLabel,
+        Guid? SpaceId);
+
+    /// <summary>A badge the caller could put on.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Id">The badge's id, as the badge switch takes it.</param>
+    /// <param name="Name">The badge's name.</param>
+    /// <param name="Description">The badge's description; null when it has none.</param>
+    /// <param name="IsDefault">Whether a new session starts wearing this badge.</param>
+    public sealed record MeBadgeOption(Guid Id, string Name, string? Description, bool IsDefault);
+
+    /// <summary>Which second factors the caller has set up.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Configured">True when any of the three is set up.</param>
+    /// <param name="Totp">Whether a confirmed authenticator app is set up.</param>
+    /// <param name="Webauthn">Whether a security key or passkey is registered.</param>
+    /// <param name="Mtls">Whether a client certificate that would sign in is enrolled.</param>
+    public sealed record MeMfaStatus(bool Configured, bool Totp, bool Webauthn, bool Mtls);
+
+    /// <summary>The caller's permissions by source: direct grants, direct role assignments and group memberships.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="UserId">The caller's account id.</param>
+    /// <param name="DirectGrants">Capabilities granted to the account itself.</param>
+    /// <param name="RoleAssignments">Roles assigned to the account itself, with their scope and capabilities.</param>
+    /// <param name="GroupMemberships">The account's groups, each with its direct capabilities and role assignments.</param>
+    public sealed record MeEffectivePermissions(
+        Guid UserId,
+        IReadOnlyList<MeDirectGrant> DirectGrants,
+        IReadOnlyList<MeRoleAssignment> RoleAssignments,
+        IReadOnlyList<MeGroupMembership> GroupMemberships);
+
+    /// <summary>A capability granted directly to the caller's account.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Capability">The capability's name.</param>
+    /// <param name="SpaceId">The space the grant is limited to; null when not limited to one.</param>
+    /// <param name="CertificateAuthorityId">The CA the grant is limited to; null when not limited to one.</param>
+    /// <param name="ResourceType">The kind of the one resource the grant is limited to; null when none.</param>
+    /// <param name="ResourceId">The id of that resource; null when none.</param>
+    public sealed record MeDirectGrant(string Capability, Guid? SpaceId, Guid? CertificateAuthorityId, string? ResourceType, Guid? ResourceId);
+
+    /// <summary>A role assigned directly to the caller's account.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="RoleName">The role's name.</param>
+    /// <param name="Scope">Where the assignment applies.</param>
+    /// <param name="Capabilities">The capabilities the role carries.</param>
+    public sealed record MeRoleAssignment(string RoleName, MeRoleScope Scope, IReadOnlyList<string> Capabilities);
+
+    /// <summary>Where a role assignment applies.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="SpaceId">The space the assignment is limited to; null when not limited to one.</param>
+    /// <param name="CertificateAuthorityId">The CA the assignment is limited to; null when not limited to one.</param>
+    public sealed record MeRoleScope(Guid? SpaceId, Guid? CertificateAuthorityId);
+
+    /// <summary>One group of the caller's, with what it grants.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="GroupName">The group's display name, or its backend name when it has none.</param>
+    /// <param name="GroupId">The group's id.</param>
+    /// <param name="DirectCapabilities">Capabilities granted to the group itself.</param>
+    /// <param name="RoleAssignments">Roles assigned to the group.</param>
+    public sealed record MeGroupMembership(string GroupName, Guid GroupId, IReadOnlyList<string> DirectCapabilities, IReadOnlyList<MeGroupRoleAssignment> RoleAssignments);
+
+    /// <summary>A role assigned to one of the caller's groups.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="RoleName">The role's name.</param>
+    /// <param name="Capabilities">The capabilities the role carries.</param>
+    public sealed record MeGroupRoleAssignment(string RoleName, IReadOnlyList<string> Capabilities);
+
+    /// <summary>A documentation ticket issued in a cookie: who it lets read what, and until when.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Audiences">The documentation audiences the ticket carries: <c>requester</c>, and <c>administrator</c>, <c>operator</c> or <c>auditor</c> by the account's capabilities.</param>
+    /// <param name="ExpiresAt">When the ticket expires; the ticket itself is only in the cookie.</param>
+    public sealed record MeDocsSession(IReadOnlyList<string> Audiences, DateTimeOffset ExpiresAt);
 }

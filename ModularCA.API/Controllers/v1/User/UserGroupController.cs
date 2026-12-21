@@ -31,6 +31,7 @@ public class UserGroupController(
     /// <param name="pageSize">Number of items per page. Defaults to 25, clamped to 1-100.</param>
     /// <returns>A paginated result containing group memberships and total count metadata.</returns>
     [HttpGet]
+    [ProducesResponseType(typeof(UserGroupMembershipPage), 200)]
     public async Task<IActionResult> GetMyGroups(
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 25)
@@ -79,3 +80,37 @@ public class UserGroupController(
         });
     }
 }
+
+/// <summary>One page of the signed-in user's group memberships.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Total">How many groups the user belongs to in all.</param>
+/// <param name="Page">The page returned, 1-based.</param>
+/// <param name="PageSize">Groups per page.</param>
+/// <param name="TotalPages">How many pages there are at this page size.</param>
+/// <param name="Items">The groups on this page, ordered by name and then id.</param>
+public sealed record UserGroupMembershipPage(
+    int Total,
+    int Page,
+    int PageSize,
+    int TotalPages,
+    IReadOnlyList<UserGroupMembershipItem> Items);
+
+/// <summary>One group the signed-in user belongs to, with the CA it is scoped to.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Name"/>
+/// <param name="DisplayName"/>
+/// <param name="TemplateName"/>
+/// <param name="IsSystemGroup"/>
+/// <param name="CaId">The CA the group is scoped to; null for a group that is not CA-scoped.</param>
+/// <param name="CaName">That CA's name; null when the group has no CA.</param>
+/// <param name="CaLabel">That CA's display label; null when the group has no CA or the CA has no label.</param>
+public sealed record UserGroupMembershipItem(
+    Guid Id,
+    string Name,
+    string DisplayName,
+    string? TemplateName,
+    bool IsSystemGroup,
+    Guid? CaId,
+    string? CaName,
+    string? CaLabel);

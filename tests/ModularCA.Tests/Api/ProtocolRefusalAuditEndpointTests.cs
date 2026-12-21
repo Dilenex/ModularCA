@@ -124,7 +124,7 @@ public sealed class ProtocolRefusalAuditEndpointTests
     public async Task A_subject_outside_the_tokens_restriction_is_refused_and_audited_against_the_token()
     {
         var audit = new RecordingAuditService();
-        var token = new EnrollmentTokenEntity { Id = Guid.NewGuid(), SubjectRestriction = "O=Acme" };
+        var token = new EnrollmentTokenEntity { Id = Guid.NewGuid(), SubjectRestriction = "O=Acme", SigningProfileId = Guid.NewGuid(), CertProfileId = Guid.NewGuid() };
 
         var result = await InvokeAsync(EnrollmentController(token, audit), "SubmitEnrollment",
             "the-token", EnrollmentRequest(CsrPem("CN=intruder, O=Other")));
@@ -140,7 +140,7 @@ public sealed class ProtocolRefusalAuditEndpointTests
     public async Task An_unreadable_csr_is_refused_and_audited()
     {
         var audit = new RecordingAuditService();
-        var token = new EnrollmentTokenEntity { Id = Guid.NewGuid() };
+        var token = new EnrollmentTokenEntity { Id = Guid.NewGuid(), SigningProfileId = Guid.NewGuid(), CertProfileId = Guid.NewGuid() };
 
         await InvokeAsync(EnrollmentController(token, audit), "SubmitEnrollment",
             "the-token", EnrollmentRequest("-----BEGIN CERTIFICATE REQUEST-----\nAAAA\n-----END CERTIFICATE REQUEST-----"));
@@ -162,7 +162,7 @@ public sealed class ProtocolRefusalAuditEndpointTests
     public async Task A_key_outside_the_system_policy_is_refused_before_the_token_is_spent()
     {
         var audit = new RecordingAuditService();
-        var token = new EnrollmentTokenEntity { Id = Guid.NewGuid() };
+        var token = new EnrollmentTokenEntity { Id = Guid.NewGuid(), SigningProfileId = Guid.NewGuid(), CertProfileId = Guid.NewGuid() };
         var controller = EnrollmentController(token, audit, InMemoryDbContextFactory.Create(), null, spendable: true, out var tokens);
 
         var result = await InvokeAsync(controller, "SubmitEnrollment", "the-token", EnrollmentRequest(RsaCsrPem("CN=device", 1024)));

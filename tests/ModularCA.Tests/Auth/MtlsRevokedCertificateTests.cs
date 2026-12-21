@@ -36,7 +36,11 @@ namespace ModularCA.Tests.Auth;
 /// whose certificate record is gone is refused, a certificate whose issuing CA or a CA above it is
 /// revoked, held, disabled or deleted is refused, and a redirect sign-in's session is bound to the
 /// DPoP key that proves possession at the code exchange. Revoking or holding the certificate, or
-/// revoking the credential from the account page, ends every session of its holder. Real
+/// revoking the credential from the account page, ends every session of its holder. An account
+/// outside the system groups whose only second factor is a certificate a CA above it stopped
+/// (revoked, held, disabled, deleted or in a disabled space) is refused a password sign-in (<c>MTLS_FACTOR_UNUSABLE</c>) rather than given factor setup, and
+/// its refresh ends every session rather than turning into factor setup; revoking or holding the
+/// issuing CA's certificate ends the holder's sessions too. Real
 /// certificates and chain validation, SQLite, and the real controllers.
 /// </summary>
 public sealed class MtlsRevokedCertificateTests
@@ -57,6 +61,15 @@ public sealed class MtlsRevokedCertificateTests
         public Task<SecurityPolicyEntity> GetAsync() => Task.FromResult(_policy);
         public void InvalidateCache() { }
     }
+
+    private sealed class NoLdap : ILdapAuthService
+    {
+        public Task<LdapBindOutcome> AuthenticateAsync(string username, string password) => Task.FromResult(LdapBindOutcome.UserNotFound);
+        public Task<List<string>?> GetUserGroupsAsync(string username) => Task.FromResult<List<string>?>(null);
+    }
+
+    /// <summary>The holder's local password.</summary>
+    private const string Password = "The-Holder's-Passw0rd!";
 
     private sealed class CurrentUserStub(Guid id) : ModularCA.Auth.Interfaces.ICurrentUserService
     {
@@ -167,7 +180,7 @@ public sealed class MtlsRevokedCertificateTests
             Leaf = X509CertificateLoader.LoadCertificate(leaf.RawData);
 
             var caCertId = CaCertificateId;
-            db.Users.Add(new UserEntity { Id = UserId, Username = "maya", Email = "maya@example.test", IsActive = true, SecurityStamp = "s" });
+            db.Users.Add(new UserEntity { Id = UserId, Username = "maya", Email = "maya@example.test", IsActive = true, SecurityStamp = "s", PasswordHash = PasswordUtil.HashPassword(Password) });
             db.Users.Add(new UserEntity { Id = OtherUserId, Username = "noor", Email = "noor@example.test", IsActive = true, SecurityStamp = "o" });
             db.Certificates.Add(Row(caCertId, ca, "01", isCa: true, issuerId: root == null ? null : RootCertificateId));
             db.CertificateAuthorities.Add(new CertificateAuthorityEntity
@@ -266,6 +279,25 @@ public sealed class MtlsRevokedCertificateTests
         }
 
         /// <summary>Disables or soft-deletes a CA row, as the CA pages do.</summary>
+        /// <summary>Moves CA <paramref name="caId"/> into a new space that is disabled, or deleted.</summary>
+        public void PutInOffSpace(Guid caId, bool deleted)
+        {
+            using var db = Db();
+            var space = new SpaceEntity { Id = Guid.NewGuid(), Name = "Mtls Off Space", Slug = $"mtls-off-{Guid.NewGuid():N}"[..20], IsEnabled = deleted, IsDeleted = deleted };
+            db.Spaces.Add(space);
+            db.CertificateAuthorities.IgnoreQueryFilters().Single(c => c.Id == caId).SpaceId = space.Id;
+            db.SaveChanges();
+        }
+
+        /// <summary>Enables every space again.</summary>
+        public void EnableSpaces()
+        {
+            using var db = Db();
+            foreach (var space in db.Spaces.IgnoreQueryFilters())
+                (space.IsEnabled, space.IsDeleted) = (true, false);
+            db.SaveChanges();
+        }
+
         public void SetCaState(Guid caId, bool disabled, bool deleted)
         {
             using var db = Db();
@@ -338,6 +370,9 @@ public sealed class MtlsRevokedCertificateTests
             {
                 db, new JwtTokenService(Config), Audit, Config, new FixedPolicy(), Cache, NewRevocationService(db),
                 new CurrentUserStub(UserId), new EphemeralDataProtectionProvider(), new ModularCA.Auth.Services.InProcessReplayGuard(),
+                new NoLdap(), new PasswordPolicyService(db), Notifications,
+                Activator.CreateInstance(ApiAssembly.TypeNamed("ModularCA.API.Validation.Users.LoginRequestValidator"))!,
+                Activator.CreateInstance(ApiAssembly.TypeNamed("ModularCA.API.Validation.Users.PreJwtChangePasswordRequestValidator"))!,
             };
             var controller = ctor.Invoke(ctor.GetParameters()
                 .Select(p => available.FirstOrDefault(a => p.ParameterType.IsInstanceOfType(a)))
@@ -377,6 +412,19 @@ public sealed class MtlsRevokedCertificateTests
 
 
         public async Task<IActionResult> CertLoginAsync() => await InvokeAsync(AuthControllerName, "CertLogin");
+
+        /// <summary>Signs in with the holder's username and password.</summary>
+        public async Task<IActionResult> PasswordLoginAsync()
+            => await InvokeAsync(AuthControllerName, "Login", new ModularCA.Auth.Models.LoginRequest { Username = "maya", Password = Password });
+
+        /// <summary>Calls <c>AuthController.Refresh</c> with a plaintext refresh token.</summary>
+        public async Task<IActionResult> RefreshAsync(string plaintext)
+        {
+            var method = ApiAssembly.TypeNamed(AuthControllerName).GetMethod("Refresh")!;
+            var request = Activator.CreateInstance(method.GetParameters()[0].ParameterType)!;
+            request.GetType().GetProperty("RefreshToken")!.SetValue(request, plaintext);
+            return await InvokeAsync(AuthControllerName, "Refresh", request);
+        }
 
         public async Task<IActionResult> LoginRedirectAsync() => await InvokeAsync(MtlsControllerName, "LoginRedirect");
 
@@ -458,14 +506,21 @@ public sealed class MtlsRevokedCertificateTests
 
         /// <summary>
         /// Presents the client certificate on every sign-in path and on step-up, and asserts each
-        /// is refused, with no session opened and the credential no longer an active factor.
+        /// is refused, with no session opened and the credential no longer an active factor. A
+        /// refusal for the issuer (<paramref name="issuer"/>) is told in the neutral words and the
+        /// <c>cert_unusable</c> code, never as a revoked certificate.
         /// </summary>
-        public async Task AssertRefusedEverywhereAsync()
+        public async Task AssertRefusedEverywhereAsync(bool issuer = true)
         {
-            Assert.IsType<UnauthorizedObjectResult>(await CertLoginAsync());
-            Assert.Contains("error=cert_revoked", Location(await LoginRedirectAsync()));
-            Assert.Contains("error=cert_revoked", Location(await VerifyRedirectAsync()));
-            Assert.IsType<UnauthorizedObjectResult>(await MtlsVerifyAsync());
+            var code = issuer ? "error=cert_unusable" : "error=cert_revoked";
+            var expected = issuer ? MtlsCredentialMatch.UnusableMessage : "This client certificate has been revoked and can no longer be used to sign in.";
+            foreach (var refused in new[] { await CertLoginAsync(), await MtlsVerifyAsync() })
+            {
+                var body = Assert.IsType<UnauthorizedObjectResult>(refused).Value!;
+                Assert.Equal(expected, body.GetType().GetProperty("error")!.GetValue(body));
+            }
+            Assert.Contains(code, Location(await LoginRedirectAsync()));
+            Assert.Contains(code, Location(await VerifyRedirectAsync()));
             AssertStepUpRefused(await StepUpAsync());
             Assert.Empty(RefreshTokens());
             Assert.False(await CountsAsActiveFactorAsync());
@@ -826,7 +881,8 @@ public sealed class MtlsRevokedCertificateTests
     {
         using var w = new World(linkCertificate: false);
 
-        Assert.IsType<UnauthorizedObjectResult>(await w.CertLoginAsync());
+        var refused = Assert.IsType<UnauthorizedObjectResult>(await w.CertLoginAsync()).Value!;
+        Assert.Equal(MtlsCredentialMatch.UnusableMessage, refused.GetType().GetProperty("error")!.GetValue(refused));
         Assert.True(w.AuditedRefusal("mtls_certificate_record_missing"));
         Assert.False(await w.CountsAsActiveFactorAsync());
     }
@@ -993,5 +1049,226 @@ public sealed class MtlsRevokedCertificateTests
 
         await w.AssertRefusedEverywhereAsync();
         Assert.Equal(4, w.AuditedRefusals("mtls_issuer_disabled"));
+    }
+
+    /// <summary>
+    /// A CA in a disabled or deleted space is out of service, so the client certificates it issued
+    /// do not sign in, step up or count as a factor, and the audit says why; enabled again, they do.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_leaf_whose_issuing_CA_is_in_a_disabled_or_deleted_space_cannot_sign_in_step_up_or_count_as_a_factor(bool deleted)
+    {
+        using var w = new World();
+        w.PutInOffSpace(w.CaId, deleted);
+
+        await w.AssertRefusedEverywhereAsync();
+        Assert.Equal(4, w.AuditedRefusals("mtls_issuer_space_disabled"));
+
+        w.EnableSpaces();
+        Assert.IsType<OkObjectResult>(await w.MtlsVerifyAsync());
+        Assert.True(await w.CountsAsActiveFactorAsync());
+    }
+
+    /// <summary>The cascade reaches mTLS: a root in a disabled space stops the leaves of the issuing CA beneath it, which is in no space.</summary>
+    [Fact]
+    public async Task A_leaf_is_refused_when_the_root_above_its_issuing_CA_is_in_a_disabled_space()
+    {
+        using var w = new World(withRoot: true);
+        w.PutInOffSpace(w.RootCaId, deleted: false);
+
+        await w.AssertRefusedEverywhereAsync();
+        Assert.Equal(4, w.AuditedRefusals("mtls_issuer_space_disabled"));
+    }
+
+    /// <summary>A disabled CA outranks a disabled space in the refusal the audit records.</summary>
+    [Fact]
+    public async Task A_disabled_ca_in_a_disabled_space_is_refused_as_disabled()
+    {
+        using var w = new World();
+        w.PutInOffSpace(w.CaId, deleted: false);
+        w.SetCaState(w.CaId, disabled: true, deleted: false);
+
+        await w.AssertRefusedEverywhereAsync();
+        Assert.Equal(4, w.AuditedRefusals("mtls_issuer_disabled"));
+    }
+
+    // ---- a certificate stopped by a CA out of service is a factor present but unusable ----------
+
+    /// <summary>Asserts a password sign-in was refused with <c>MTLS_FACTOR_UNUSABLE</c>, no session opened, and audited.</summary>
+    private static async Task AssertPasswordRefusedAsUnusableAsync(World w)
+    {
+        var refused = Assert.IsType<ObjectResult>(await w.PasswordLoginAsync());
+        Assert.Equal(403, refused.StatusCode);
+        Assert.Equal("MTLS_FACTOR_UNUSABLE", Json(refused).GetProperty("code").GetString());
+        Assert.DoesNotContain("revoked", Json(refused).GetProperty("error").GetString());
+        Assert.Empty(w.RefreshTokens());
+        Assert.True(w.AuditedRefusal("mtls_factor_unusable"));
+    }
+
+    [Theory]
+    [InlineData("disabled")]
+    [InlineData("deleted")]
+    [InlineData("space disabled")]
+    [InlineData("root disabled")]
+    [InlineData("root in a disabled space")]
+    [InlineData("issuer revoked")]
+    [InlineData("issuer held")]
+    public async Task A_password_alone_opens_no_factor_setup_when_the_only_factor_is_a_certificate_a_CA_above_it_stopped(string state)
+    {
+        using var w = new World(withRoot: state.StartsWith("root"));
+        switch (state)
+        {
+            case "disabled": w.SetCaState(w.CaId, disabled: true, deleted: false); break;
+            case "deleted": w.SetCaState(w.CaId, disabled: false, deleted: true); break;
+            case "space disabled": w.PutInOffSpace(w.CaId, deleted: false); break;
+            case "root disabled": w.SetCaState(w.RootCaId, disabled: true, deleted: false); break;
+            case "issuer revoked": await w.RevokeCaCertificateAsync(w.CaCertificateId); break;
+            case "issuer held": await w.HoldCaCertificateAsync(w.CaCertificateId, hold: true); break;
+            default: w.PutInOffSpace(w.RootCaId, deleted: false); break;
+        }
+
+        await AssertPasswordRefusedAsUnusableAsync(w);
+    }
+
+    [Fact]
+    public async Task Enabling_the_CA_again_lets_the_certificate_follow_the_password_again()
+    {
+        using var w = new World();
+        w.SetCaState(w.CaId, disabled: true, deleted: false);
+        await AssertPasswordRefusedAsUnusableAsync(w);
+
+        w.SetCaState(w.CaId, disabled: false, deleted: false);
+
+        var pending = Json(Assert.IsType<OkObjectResult>(await w.PasswordLoginAsync()));
+        Assert.True(pending.GetProperty("requiresMfa").GetBoolean());
+        Assert.Equal("mtls", pending.GetProperty("method").GetString());
+        Assert.IsType<OkObjectResult>(await w.MtlsVerifyAsync());
+    }
+
+    [Fact]
+    public async Task With_another_factor_a_password_sign_in_goes_on_to_that_factor()
+    {
+        using var w = new World();
+        w.AddVerifiedTotp();
+        w.SetCaState(w.CaId, disabled: true, deleted: false);
+
+        var pending = Json(Assert.IsType<OkObjectResult>(await w.PasswordLoginAsync()));
+
+        Assert.True(pending.GetProperty("requiresMfa").GetBoolean());
+        Assert.Equal("totp", pending.GetProperty("method").GetString());
+        Assert.False(w.AuditedRefusal("mtls_factor_unusable"));
+    }
+
+    [Fact]
+    public async Task Releasing_the_issuers_hold_lets_the_certificate_follow_the_password_again()
+    {
+        using var w = new World();
+        await w.HoldCaCertificateAsync(w.CaCertificateId, hold: true);
+        await AssertPasswordRefusedAsUnusableAsync(w);
+
+        await w.HoldCaCertificateAsync(w.CaCertificateId, hold: false);
+
+        var pending = Json(Assert.IsType<OkObjectResult>(await w.PasswordLoginAsync()));
+        Assert.Equal("mtls", pending.GetProperty("method").GetString());
+        Assert.IsType<OkObjectResult>(await w.MtlsVerifyAsync());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Revoking_or_holding_the_issuing_CA_certificate_ends_every_session_of_the_holder(bool hold)
+    {
+        using var w = new World();
+        w.SeedSessions();
+
+        if (hold)
+            await w.HoldCaCertificateAsync(w.CaCertificateId, hold: true);
+        else
+            await w.RevokeCaCertificateAsync(w.CaCertificateId);
+
+        Assert.All(w.RefreshTokensOf(w.UserId), t => Assert.True(t.IsRevoked));
+        Assert.NotEqual("s", w.Stamp(w.UserId));
+        Assert.False(w.StampCached);
+        Assert.True(w.AuditedSessionsEnded(hold ? "mtls_issuer_on_hold" : "mtls_issuer_revoked"));
+        Assert.False(Assert.Single(w.RefreshTokensOf(w.OtherUserId)).IsRevoked);
+        // The holder's own credential stays as it was: the issuer's release makes it count again.
+        Assert.False(w.Credential().IsRevoked);
+    }
+
+    /// <summary>A certificate that is itself revoked, held or expired counts as no factor, as before.</summary>
+    [Theory]
+    [InlineData("revoked")]
+    [InlineData("held")]
+    [InlineData("expired")]
+    public async Task A_certificate_revoked_held_or_expired_still_leaves_a_session_confined_to_factor_setup(string state)
+    {
+        using var w = new World();
+        switch (state)
+        {
+            case "revoked": await w.RevokeAsync(); break;
+            case "held": await w.HoldAsync(true); break;
+            default:
+                using (var db = w.Db())
+                {
+                    db.MtlsCredentials.Single(c => c.Id == w.CredentialId).ExpiresAt = DateTime.UtcNow.AddDays(-1);
+                    db.SaveChanges();
+                }
+                break;
+        }
+
+        var login = Assert.IsType<ModularCA.Auth.Models.LoginResponse>(Assert.IsType<OkObjectResult>(await w.PasswordLoginAsync()).Value);
+
+        Assert.True(login.MfaSetupRequired);
+        Assert.False(w.AuditedRefusal("mtls_factor_unusable"));
+    }
+
+    /// <summary>
+    /// A system group member never had a full session from a certificate: without an authenticator
+    /// app or a security key they get the setup-confined session, certificate or not.
+    /// </summary>
+    [Fact]
+    public async Task A_system_group_member_keeps_the_session_confined_to_factor_setup()
+    {
+        using var w = new World();
+        w.JoinGroup("administrators", systemGroup: true);
+        w.SetCaState(w.CaId, disabled: true, deleted: false);
+
+        var login = Assert.IsType<ModularCA.Auth.Models.LoginResponse>(Assert.IsType<OkObjectResult>(await w.PasswordLoginAsync()).Value);
+
+        Assert.True(login.MfaSetupRequired);
+    }
+
+    [Fact]
+    public async Task A_refresh_ends_every_session_rather_than_turning_into_factor_setup()
+    {
+        using var w = new World();
+        var login = Assert.IsType<ModularCA.Auth.Models.LoginResponse>(Assert.IsType<OkObjectResult>(await w.MtlsVerifyAsync()).Value);
+        w.SeedSessions();
+        // Stopped without the console's disable, as a CA deleted or disabled before 0.5.0 is.
+        w.SetCaState(w.CaId, disabled: true, deleted: false);
+
+        var refused = Assert.IsType<UnauthorizedObjectResult>(await w.RefreshAsync(login.RefreshToken));
+
+        Assert.Equal("SESSION_ENDED", Json(refused).GetProperty("code").GetString());
+        Assert.All(w.RefreshTokensOf(w.UserId), t => Assert.True(t.IsRevoked));
+        Assert.NotEqual("s", w.Stamp(w.UserId));
+        Assert.False(w.StampCached);
+        Assert.True(w.AuditedSessionsEnded("mtls_factor_unusable"));
+        Assert.Contains(w.RefreshTokensOf(w.OtherUserId), t => !t.IsRevoked);
+    }
+
+    [Fact]
+    public async Task A_refresh_with_another_factor_carries_on()
+    {
+        using var w = new World();
+        var login = Assert.IsType<ModularCA.Auth.Models.LoginResponse>(Assert.IsType<OkObjectResult>(await w.MtlsVerifyAsync()).Value);
+        w.AddVerifiedTotp();
+        w.SetCaState(w.CaId, disabled: true, deleted: false);
+
+        var refreshed = Assert.IsType<ModularCA.Auth.Models.LoginResponse>(Assert.IsType<OkObjectResult>(await w.RefreshAsync(login.RefreshToken)).Value);
+
+        Assert.Null(refreshed.MfaSetupRequired);
     }
 }

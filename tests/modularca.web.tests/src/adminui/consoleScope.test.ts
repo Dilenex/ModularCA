@@ -5,7 +5,7 @@ import {
     GROUP_TYPE_FILTERS, INSTANCE_GROUP_SCOPE, createGroupBody, groupKind, groupScopeName, groupTypeLabel, spaceNameMap,
 } from '@adminui/pages/groupScope';
 import { INSTANCE_REALMS_ANCHOR, SPACE_REALMS_ANCHOR, explainMsaeFailure, realmBindingsPath } from '@adminui/pages/msaeRefusals';
-import { quorumProblem } from '@adminui/components/userQuorum';
+import { QUORUM_OVER_LIMIT, quorumLimitHint, quorumProblem } from '@adminui/components/userQuorum';
 
 /**
  * The Create CA panel's button: "Start … CA Ceremony" when the target scope requires a ceremony,
@@ -134,5 +134,17 @@ describe('quorumProblem', () => {
         expect(quorumProblem('3', { allowInherit: true, max: 2, maxLabel: "the instance's quorum" })).toBe("Can't exceed the instance's quorum (2).");
         expect(quorumProblem('2', { allowInherit: true, max: 2 })).toBeNull();
         expect(quorumProblem('5', { allowInherit: true, max: null })).toBeNull();
+    });
+
+    it('refuses a new value above the server limit, keeps a stored one, and names the limit', () => {
+        expect(quorumProblem('4', { allowInherit: true, limit: 3, stored: 1 })).toMatch(/^At most 3:/);
+        expect(quorumProblem('3', { allowInherit: true, limit: 3, stored: 1 })).toBeNull();
+        expect(quorumProblem('6', { allowInherit: true, limit: 3, stored: 6 })).toBeNull();
+        expect(quorumProblem('5', { allowInherit: true, limit: 3, stored: 6 })).toMatch(/^At most 3:/);
+        expect(quorumProblem('', { allowInherit: true, limit: 3, stored: 6 })).toBeNull();
+        expect(quorumLimitHint(3)).toBe('At most 3: the accounts that could approve such a change today.');
+        const words = QUORUM_OVER_LIMIT.split(/\s+/).length;
+        expect(words).toBeGreaterThanOrEqual(20);
+        expect(words).toBeLessThanOrEqual(40);
     });
 });

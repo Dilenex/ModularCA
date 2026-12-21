@@ -436,4 +436,39 @@ public sealed class CaRootRekeyTests
         Assert.False(plain.IssueNewWithOld);
         Assert.Contains(plain.Advisories, a => a.Reason == CaRekeyService.SystemKeyMoveAdvisory);
     }
+
+    /// <summary>
+    /// A staged root whose link a stop left unsigned signs it on the next stage, but not while the
+    /// root is out of service: the resume is refused and signs nothing until the root is enabled.
+    /// </summary>
+    [Fact]
+    public async Task A_resumed_root_rekey_signs_no_missing_link_while_the_root_is_disabled()
+    {
+        await using var world = await RootWorldAsync();
+        var root = world.Root;
+        var plan = await world.Rekey().PlanAsync(root.Id, "ECDSA", 384, 10, DateTime.UtcNow);
+        await world.Rekey().StageAsync(root.Id, plan.ToParameters(false, null), null, "tester");
+        using (var db = world.W.World.OpenDb())
+        {
+            db.CaCertificates.Remove(db.CaCertificates.Single(h => h.CertificateAuthorityId == root.Id && h.Kind == CaCertificateEntity.KindLinkOldWithNew));
+            db.CertificateAuthorities.Single(c => c.Id == root.Id).IsEnabled = false;
+            db.SaveChanges();
+        }
+        var linksBefore = History(world, root.Id).Count(h => h.Kind == CaCertificateEntity.KindLinkOldWithNew);
+
+        var refused = await Assert.ThrowsAsync<ConfigurationValidationException>(() => world.Rekey().StageAsync(root.Id, plan.ToParameters(false, null), null, "tester"));
+
+        Assert.Equal(ErrorCodes.IssuingCaDisabled, refused.Code);
+        Assert.Contains("link certificates are signed", refused.Message);
+        Assert.Equal(linksBefore, History(world, root.Id).Count(h => h.Kind == CaCertificateEntity.KindLinkOldWithNew));
+
+        using (var db = world.W.World.OpenDb())
+        {
+            db.CertificateAuthorities.Single(c => c.Id == root.Id).IsEnabled = true;
+            db.SaveChanges();
+        }
+        var resumed = await world.Rekey().StageAsync(root.Id, plan.ToParameters(false, null), null, "tester");
+        Assert.True(resumed.Resumed);
+        Assert.Contains(resumed.Links!, l => l.Kind == CaCertificateEntity.KindLinkOldWithNew);
+    }
 }

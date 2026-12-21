@@ -109,7 +109,7 @@ export default function PublicUiGuide() {
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>The instance information: the public domain, the HTTPS base URL, and the source code link and license</li>
-                    <li>The CA list: names, serial, subject, issuer, validity, algorithms, SHA-256 fingerprint, the number and dates of the current CRL, whether it is past due, whether a current delta CRL exists, and the CDP, OCSP and CA issuer URLs that every issued certificate carries. A disabled CA, or a CA in a disabled space, is not listed and its certificate downloads answer 503 until it is enabled again: &quot;A disabled CA stops issuing, but continues responding and revoking through the protocols it has enabled.&quot; Its CRLs stay available, and it answers OCSP while its OCSP is on</li>
+                    <li>The CA list: names, serial, subject, issuer, validity, algorithms, SHA-256 fingerprint, the number and dates of the current CRL, whether it is past due, whether a current delta CRL exists, and the CDP, OCSP and CA issuer URLs that every issued certificate carries. A CA that is disabled, in a disabled space or beneath a disabled CA is listed and downloads like any other, and the list does not say which: &quot;A disabled CA stops issuing, but continues responding and revoking through the protocols it has enabled.&quot; Its CRLs stay available, and it answers OCSP while its OCSP is on</li>
                 </ul>
                 <ApiPointer />
             </section>

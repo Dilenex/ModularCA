@@ -185,6 +185,7 @@ public class AdminSigningProfileController(
     [HttpGet]
     [Authorize(Policy = "CaAuditor")]
     [RefuseQueryKey("tenantId", "spaceId")]
+    [ProducesResponseType(typeof(List<SigningProfileDto>), 200)]
     public async Task<IActionResult> GetAll([FromQuery] Guid? caId = null, [FromQuery] Guid? spaceId = null)
     {
         await currentUser.EnsureLoadedAsync();
@@ -277,7 +278,7 @@ public class AdminSigningProfileController(
     /// issuing CA may not issue under: a profile of the CA's own space, one bound to the CA, or an
     /// instance-wide one fits, and an unbound signing profile takes only instance-wide ones. 400
     /// with <c>MCA-POL-006</c> when the CA's scope is in PQC Only mode and the algorithms are
-    /// classical or none are listed. Answers 201 with the profile, as the list shows it. The creation is
+    /// classical or none are listed. Answers 201 with the profile, as the list shows it, its <c>Location</c> the profile's own <c>GET</c>. The creation is
     /// written to the audit log. Refused with 503 unless the instance is in full mode.
     /// </para>
     /// </remarks>
@@ -286,6 +287,7 @@ public class AdminSigningProfileController(
     [Authorize]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.CaCertificate, "r.IssuerId")]
     [RequireStepUp(StepUpOps.CreateSigningProfile)]
+    [ProducesResponseType(typeof(SigningProfileDto), 201)]
     public async Task<IActionResult> Create([FromBody] CreateSigningProfileRequest r)
     {
         await currentUser.EnsureLoadedAsync();
@@ -303,7 +305,7 @@ public class AdminSigningProfileController(
         await audit.LogAsync(AuditActionType.SigningProfileCreated, currentUser.User?.Id, currentUser.User?.Username,
             "SigningProfile", null, new { r.Name },
             HttpContext.Connection.RemoteIpAddress?.ToString());
-        return CreatedAtAction(nameof(GetAll), new { }, result);
+        return CreatedAtAction(nameof(GetById), new { id = result.Id }, result);
     }
 
     /// <summary>
@@ -335,6 +337,7 @@ public class AdminSigningProfileController(
     [HttpPut("{id}")]
     [Authorize(Policy = "CaAdmin")]
     [RequireStepUp(StepUpOps.UpdateSigningProfile, "id")]
+    [ProducesResponseType(204)]
     public async Task<IActionResult> Update(Guid id, [FromBody] UpdateSigningProfileRequest r)
     {
         await currentUser.EnsureLoadedAsync();
@@ -390,6 +393,7 @@ public class AdminSigningProfileController(
     [HttpDelete("{id}")]
     [Authorize(Policy = "CaAdmin")]
     [RequireStepUp(StepUpOps.DeleteSigningProfile, "id")]
+    [ProducesResponseType(204)]
     public async Task<IActionResult> Delete(Guid id)
     {
         await currentUser.EnsureLoadedAsync();
@@ -434,6 +438,7 @@ public class AdminSigningProfileController(
     /// <param name="id">The signing profile.</param>
     [HttpGet("{id}/usage")]
     [Authorize(Policy = "CaAuditor")]
+    [ProducesResponseType(typeof(ModularCA.Shared.Models.ProfileUsage.ProfileUsageModel), 200)]
     public async Task<IActionResult> GetUsage(Guid id)
     {
         var profile = await service.GetByIdAsync(id);
@@ -461,6 +466,7 @@ public class AdminSigningProfileController(
     /// </summary>
     [HttpGet("{id}")]
     [Authorize(Policy = "CaAuditor")]
+    [ProducesResponseType(typeof(SigningProfileDto), 200)]
     public async Task<IActionResult> GetById(Guid id)
     {
         var profile = await service.GetByIdAsync(id);
@@ -492,6 +498,7 @@ public class AdminSigningProfileController(
     [HttpPut("{id}/allowed-cert-profiles")]
     [Authorize(Policy = "CaAdmin")]
     [RequireStepUp(StepUpOps.UpdateSigningProfile, "id")]
+    [ProducesResponseType(204)]
     public async Task<IActionResult> SetAllowedCertProfiles(Guid id, [FromBody] List<Guid> certProfileIds)
     {
         await currentUser.EnsureLoadedAsync();
@@ -520,6 +527,7 @@ public class AdminSigningProfileController(
     /// </summary>
     [HttpGet("{id}/allowed-cert-profiles")]
     [Authorize(Policy = "CaAuditor")]
+    [ProducesResponseType(typeof(List<Guid>), 200)]
     public async Task<IActionResult> GetAllowedCertProfiles(Guid id)
     {
         var profile = await service.GetByIdAsync(id);

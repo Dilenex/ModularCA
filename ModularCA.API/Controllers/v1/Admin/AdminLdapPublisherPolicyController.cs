@@ -28,6 +28,7 @@ public class AdminLdapPublisherPolicyController(
 {
     /// <summary>Returns the current LDAP publisher policy row.</summary>
     [HttpGet]
+    [ProducesResponseType(typeof(LdapPublisherPolicyEntity), 200)]
     public async Task<IActionResult> Get()
     {
         var policy = await db.LdapPublisherPolicies.AsNoTracking().FirstOrDefaultAsync();
@@ -42,6 +43,7 @@ public class AdminLdapPublisherPolicyController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(LdapPublisherPolicyEntity), 200)]
     public async Task<IActionResult> Update([FromBody] LdapPublisherPolicyUpdateRequest request)
     {
         var policy = await db.LdapPublisherPolicies.FirstOrDefaultAsync();

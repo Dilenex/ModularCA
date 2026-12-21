@@ -39,6 +39,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         /// </summary>
         [HttpGet("serial/{serial}")]
         [Authorize(Policy = "CaOperator")]
+        [ProducesResponseType(typeof(CertPermissionList), 200)]
         public async Task<IActionResult> GetBySerial(string serial)
         {
             var cert = await _db.Certificates.AsNoTracking().ResolveBySerialOrNullAsync(serial);
@@ -162,6 +163,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         [HttpPost("serial/{serial}/set")]
         [Authorize(Policy = "CaOperator")]
         [RequireStepUp(StepUpOps.UpdateCertAcl, "serial")]
+        [ProducesResponseType(typeof(CertPermissionSetResult), 200)]
         public async Task<IActionResult> SetBySerial(string serial, [FromBody] SetCertPermissionRequest request)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -194,6 +196,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         [HttpPost("serial/{serial}/revoke-user")]
         [Authorize(Policy = "CaOperator")]
         [RequireStepUp(StepUpOps.UpdateCertAcl, "serial")]
+        [ProducesResponseType(typeof(CertPermissionRevokeResult), 200)]
         public async Task<IActionResult> RevokeBySerial(string serial, [FromBody] SetCertPermissionRequest request)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -226,6 +229,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         [Authorize]
         [RequireCaCapability(Capabilities.CertRevoke, CaTarget.Certificate, "request.CertId")]
         [RequireStepUp(StepUpOps.UpdateCertAcl, "request.CertId")]
+        [ProducesResponseType(typeof(CertPermissionMessage), 200)]
         public async Task<IActionResult> GrantViewPermission([FromBody] PermissionChangeRequest request)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -272,6 +276,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         [Authorize]
         [RequireCaCapability(Capabilities.CertRevoke, CaTarget.Certificate, "request.CertId")]
         [RequireStepUp(StepUpOps.UpdateCertAcl, "request.CertId")]
+        [ProducesResponseType(typeof(CertPermissionMessage), 200)]
         public async Task<IActionResult> GrantManagePermission([FromBody] PermissionChangeRequest request)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -314,6 +319,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         [Authorize]
         [RequireCaCapability(Capabilities.CertRevoke, CaTarget.Certificate, "request.CertId")]
         [RequireStepUp(StepUpOps.UpdateCertAcl, "request.CertId")]
+        [ProducesResponseType(typeof(CertPermissionMessage), 200)]
         public async Task<IActionResult> DowngradePermission([FromBody] PermissionChangeRequest request)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -356,6 +362,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         [Authorize]
         [RequireCaCapability(Capabilities.CertRevoke, CaTarget.Certificate, "request.CertId")]
         [RequireStepUp(StepUpOps.UpdateCertAcl, "request.CertId")]
+        [ProducesResponseType(typeof(CertPermissionMessage), 200)]
         public async Task<IActionResult> RevokePermission([FromBody] PermissionChangeRequest request)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -382,11 +389,68 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
                     "Certificate", certId.ToString(),
                     new { TargetUserId = request.UserId, CertificateId = request.CertId },
                     HttpContext.Connection.RemoteIpAddress?.ToString());
-                return Ok(new { message = $"Revoked access to view only for user {request.UserId} for cert {request.CertId}" });
+                return Ok(new { message = $"Revoked ACL access for user {request.UserId} for cert {request.CertId}" });
             }
             return BadRequest();
         }
     }
 
+    /// <summary>A certificate's explicit access list, its requester, and the groups that reach it through CA-scoped capabilities.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="SerialNumber">The serial as it was given in the path.</param>
+    /// <param name="CertificateId"/>
+    /// <param name="RequestorUserId">The user who requested the certificate, who always has implicit view; null when unknown.</param>
+    /// <param name="Entries">The explicit per-certificate entries, by username.</param>
+    /// <param name="Rbac">A read-only hint: the groups that confer view or manage on the certificate through CA-scoped capabilities.</param>
+    public sealed record CertPermissionList(
+        string SerialNumber,
+        Guid CertificateId,
+        Guid? RequestorUserId,
+        IReadOnlyList<CertPermissionEntry> Entries,
+        CertPermissionRbacHint Rbac);
 
+    /// <summary>One user's explicit access to a certificate.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    public sealed record CertPermissionEntry(
+        Guid UserId,
+        string Username,
+        string Email,
+        CertificateAccessLevel AccessLevel);
+
+    /// <summary>The groups that confer view or manage on a certificate through its CA's scope.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="CaLabel">The label of the certificate's CA; null when it has none or the certificate has no CA.</param>
+    /// <param name="Groups">Manage groups first, then by name.</param>
+    public sealed record CertPermissionRbacHint(
+        string? CaLabel,
+        IReadOnlyList<CertPermissionRbacGroup> Groups);
+
+    /// <summary>One group that confers access to a certificate.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="GroupId"/>
+    /// <param name="Name"/>
+    /// <param name="DisplayName"/>
+    /// <param name="Level"><c>Manage</c> or <c>View</c>.</param>
+    /// <param name="MemberCount">How many distinct users are in the group.</param>
+    public sealed record CertPermissionRbacGroup(
+        Guid GroupId,
+        string Name,
+        string DisplayName,
+        string Level,
+        int MemberCount);
+
+    /// <summary>The access level now set for a user on a certificate.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Message"/>
+    /// <param name="UserId"/>
+    /// <param name="AccessLevel"><c>Manage</c> or <c>View</c>.</param>
+    public sealed record CertPermissionSetResult(string Message, Guid UserId, string AccessLevel);
+
+    /// <summary>A user's access-list entry on a certificate was removed.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    public sealed record CertPermissionRevokeResult(string Message, Guid UserId);
+
+    /// <summary>A confirmation message.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    public sealed record CertPermissionMessage(string Message);
 }

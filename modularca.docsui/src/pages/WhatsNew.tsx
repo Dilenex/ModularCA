@@ -86,11 +86,35 @@ export default function WhatsNew() {
                 </li>
                 <li>
                     <Ui>Disabled CAs and spaces.</Ui> A disabled CA stops issuing, but continues responding and
-                    revoking through the protocols it has enabled, and so does a CA in a disabled space: CRLs, OCSP,
-                    protocol revocation and status requests keep working, enrollment is refused, and the public CA
-                    certificate addresses answer 503. A protocol request that names no CA goes to the default CA
-                    whatever its state, and no longer to the next enabled CA. The per-CA CRL switch, which no console
-                    page showed, is removed.
+                    revoking through the protocols it has enabled, and so does a CA in a disabled space. It cascades
+                    to the CAs it issued, in any space: a CA beneath a disabled CA, or beneath one in a disabled
+                    space, issues nothing either, and the console shows it as &ldquo;Not issuing&rdquo; with the
+                    reason. CRLs, OCSP, protocol revocation and status requests keep working, enrollment is refused,
+                    and every CA certificate can still be downloaded. SCEP&apos;s <Code>GetCACert</Code> and
+                    <Code>GetCACaps</Code> still answer, so a device can poll for a request it made. A CA that is not issuing still has its own OCSP
+                    responder certificate reissued and renewed while OCSP is on for the instance and for it, so it
+                    keeps answering. A CA that is not issuing has no CA certificate renewed, whoever would sign it:
+                    a disabled intermediate is not renewed by its parent, and System Health and the expiry alerts say
+                    so. A staged re-key is not activated while its CA is not issuing. A client certificate issued
+                    beneath a CA that is not issuing, for any of these reasons, no longer signs in to the console,
+                    including one issued under an earlier key of a re-keyed CA, and its holder is told only that it can
+                    no longer be used to sign in. Disabling a CA or a space, or revoking or holding a CA&rsquo;s
+                    certificate, ends every session of each account whose client certificate it stops, as revoking
+                    the certificate does, and an account whose only second factor is such a certificate cannot sign
+                    in with a password alone or set up a new factor in its place until an administrator helps. After
+                    the upgrade this also holds for a certificate beneath a CA that was already disabled: enable the
+                    CA again, or revoke the account&rsquo;s certificate so it sets up a new factor at its next sign-in. Disabling a CA or a space says how many groups&rsquo; mTLS signing
+                    CAs and client certificates that stops; where a client certificate is required on some paths and
+                    the disable would leave no CA to vouch for one, it asks for an explicit confirmation first. A protocol
+                    request that names no CA goes to the default CA whatever its state, and no longer to the next
+                    enabled CA. The per-CA CRL switch, which no console page showed, is removed.
+                </li>
+                <li>
+                    <ConsoleLink to="/admin/enrollment">Enrollment Credentials</ConsoleLink>: a public enrollment page
+                    token made before 0.5.0 without a CA (it names neither a CA nor both a signing and a certificate
+                    profile) no longer works. It went to the default CA, or to the next enabled one; now it is
+                    refused as an expired token is. The list shows it as expired with the reason, and the Dashboard warns while one
+                    would otherwise still work. Revoke such tokens and create new ones that name a CA.
                 </li>
                 <li>
                     <Ui>Anonymous readers.</Ui> <Code>GET /api/v1/public/info</Code> no longer returns{' '}
@@ -106,6 +130,13 @@ export default function WhatsNew() {
                 <li>
                     <Ui>Devices that renew with a certificate</Ui> (EST, SCEP renewal, a CMP message protected by a
                     signature) are refused when the CA has no record of that certificate or has it as revoked.
+                </li>
+                <li>
+                    <Ui>SCEP answers are encrypted.</Ui> A certificate SCEP hands out now comes in an envelope encrypted
+                    to the certificate the device signed its message with, as RFC 8894 asks: RSA key transport, or ECDH
+                    for a P-256, P-384 or P-521 key, with AES. A message signed with any other key, an RSA key under
+                    2048 bits or an Ed25519 or ML-DSA key among them, is refused with <Code>badAlg</Code>. See SCEP in{' '}
+                    <DocLink to="/architecture/certificate-issuance">Certificate Issuance</DocLink>.
                 </li>
                 <li>
                     <Ui>Key usages and CA keys.</Ui> An end-entity certificate leaves out the key usages its key cannot

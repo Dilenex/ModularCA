@@ -376,8 +376,62 @@ public sealed class CaCertificateRenewalTests
             () => world.Renewal.PlanAsync(issuing.Id, 2, DateTime.UtcNow, default, _ => false));
         var disabledOpen = await Assert.ThrowsAsync<ConfigurationValidationException>(
             () => world.Renewal.PlanAsync(issuing.Id, 2, DateTime.UtcNow, default, _ => true));
-        Assert.Equal("The parent CA is disabled and cannot sign a renewed certificate.", disabledFenced.Message);
-        Assert.Equal("The parent CA 'Hidden Anchor' is disabled and cannot sign a renewed certificate.", disabledOpen.Message);
+        Assert.Equal("CA 'Fenced Issuing' is not issuing: a CA above it is disabled. It must issue again before its certificate is renewed.", disabledFenced.Message);
+        Assert.Equal("CA 'Fenced Issuing' is not issuing: Hidden Anchor is disabled. It must issue again before its certificate is renewed.", disabledOpen.Message);
+        Assert.Equal(ErrorCodes.IssuingCaDisabled, disabledFenced.Code);
+    }
+
+    /// <summary>
+    /// A disabled intermediate is not renewed by its parent, which still issues: a CA out of
+    /// service has no certificate renewed, whoever would sign it. Enabled again, it renews.
+    /// </summary>
+    [Fact]
+    public async Task A_disabled_intermediate_is_not_renewed_by_its_parent_and_renews_once_enabled()
+    {
+        await using var world = new World();
+        var w = world.W;
+        var root = await w.CreateRootAsync("Willing Root", null, null);
+        var issuing = await w.CreateIntermediateAsync(root, "Resting Issuing", null, null);
+        void SetEnabled(bool enabled)
+        {
+            using var db = w.World.OpenDb();
+            db.CertificateAuthorities.Single(c => c.Id == issuing.Id).IsEnabled = enabled;
+            db.SaveChanges();
+        }
+
+        SetEnabled(false);
+        var refused = await Assert.ThrowsAsync<ConfigurationValidationException>(() => world.Renewal.PlanAsync(issuing.Id, 2, DateTime.UtcNow));
+        Assert.Equal(ErrorCodes.IssuingCaDisabled, refused.Code);
+        Assert.Equal("CA 'Resting Issuing' is disabled. Enable it before its certificate is renewed.", refused.Message);
+        Assert.Equal(issuing.CertificateId, world.Ca(issuing.Id).CertificateId);
+
+        var before = issuing.CertificateId;
+        SetEnabled(true);
+        var renewed = await world.RenewAsync(world.Ca(issuing.Id), years: 2);
+        Assert.NotEqual(before, world.Ca(issuing.Id).CertificateId);
+        Assert.Equal(renewed.Renewed.CertificateId, world.Ca(issuing.Id).CertificateId);
+    }
+
+    /// <summary>An intermediate in a disabled space is not renewed, and its space is named only to a reader who may see it.</summary>
+    [Fact]
+    public async Task An_intermediate_in_a_disabled_space_is_not_renewed()
+    {
+        await using var world = new World();
+        var w = world.W;
+        var root = await w.CreateRootAsync("Wing Root", null, null);
+        var issuing = await w.CreateIntermediateAsync(root, "Spaced Issuing", null, null);
+        var other = new SpaceEntity { Id = Guid.NewGuid(), Name = "Quiet Wing", Slug = "quiet-wing", IsEnabled = false };
+        using (var db = w.World.OpenDb())
+        {
+            db.Spaces.Add(other);
+            db.CertificateAuthorities.Single(c => c.Id == issuing.Id).SpaceId = other.Id;
+            db.SaveChanges();
+        }
+
+        var fenced = await Assert.ThrowsAsync<ConfigurationValidationException>(() => world.Renewal.PlanAsync(issuing.Id, 2, DateTime.UtcNow, default, _ => false));
+        var open = await Assert.ThrowsAsync<ConfigurationValidationException>(() => world.Renewal.PlanAsync(issuing.Id, 2, DateTime.UtcNow, default, _ => true));
+        Assert.Equal("The space that holds CA 'Spaced Issuing' is disabled. Enable the space before its certificate is renewed.", fenced.Message);
+        Assert.Equal("CA 'Spaced Issuing' is in the disabled space 'Quiet Wing'. Enable the space before its certificate is renewed.", open.Message);
     }
 
     [Theory]
@@ -683,5 +737,40 @@ public sealed class CaCertificateRenewalTests
         var tbs = TbsCertificateStructure.GetInstance(Asn1Object.FromByteArray(renewalRecord.Tbs));
         Assert.Equal(newRoot.GetEncoded(), new DerSequence(tbs, tbs.Signature, new DerBitString(renewalRecord.Signature)).GetDerEncoded());
         Assert.NotNull(renewalRecord.Replaces);
+    }
+
+    /// <summary>
+    /// A root signs its own renewal, which is issuance: a root that is disabled, or in a disabled
+    /// space, renews nothing until it is enabled, and the certificate it has stays as it is.
+    /// </summary>
+    [Fact]
+    public async Task A_disabled_root_or_one_in_a_disabled_space_does_not_renew_its_own_certificate()
+    {
+        await using var world = new World();
+        var w = world.W;
+        var root = await w.CreateRootAsync("Resting Root", null, null);
+        var notAfter = DateTime.SpecifyKind(world.Certificate(root.CertificateId).NotAfter, DateTimeKind.Utc).AddYears(5);
+        using (var db = w.World.OpenDb())
+        {
+            db.CertificateAuthorities.Single(c => c.Id == root.Id).IsEnabled = false;
+            db.SaveChanges();
+        }
+
+        var disabled = await Assert.ThrowsAsync<ConfigurationValidationException>(() => world.Renewal.RenewAsync(root.Id, notAfter, null, "tester"));
+        Assert.Equal(ErrorCodes.IssuingCaDisabled, disabled.Code);
+        Assert.Equal("CA 'Resting Root' is disabled. Enable it before its certificate is renewed.", disabled.Message);
+        Assert.Equal(root.CertificateId, world.Ca(root.Id).CertificateId);
+
+        using (var db = w.World.OpenDb())
+        {
+            db.CertificateAuthorities.Single(c => c.Id == root.Id).IsEnabled = true;
+            db.Spaces.Single(s => s.Id == w.SpaceId).IsEnabled = false;
+            db.SaveChanges();
+        }
+        var inOffSpace = await Assert.ThrowsAsync<ConfigurationValidationException>(() => world.Renewal.RenewAsync(root.Id, notAfter, null, "tester"));
+        Assert.Equal(ErrorCodes.IssuingCaDisabled, inOffSpace.Code);
+        Assert.Contains("Enable the space before its certificate is renewed.", inOffSpace.Message);
+        Assert.DoesNotContain(w.Db.Spaces.AsEnumerable().Single(s => s.Id == w.SpaceId).Name, inOffSpace.Message);
+        Assert.Equal(root.CertificateId, world.Ca(root.Id).CertificateId);
     }
 }

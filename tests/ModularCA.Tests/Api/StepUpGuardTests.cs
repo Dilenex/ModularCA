@@ -52,6 +52,7 @@ public class StepUpGuardTests
         ["AdminCertificateController.RemoveCertificateTag"] = "a label on a certificate; trust is unchanged",
         ["AdminCertificateController.DismissExpiryWarning"] = "silences an expiry warning; trust is unchanged",
         ["AdminCertificateController.RestoreExpiryWarning"] = "brings an expiry warning back; trust is unchanged",
+        ["AdminCertificateController.ClearRenewalFlag"] = "accepts a review flag for a stated reason, as a compliance finding is accepted; trust is unchanged",
         ["AdminComplianceController.Accept"] = "accepts a compliance finding for a stated reason; the certificate and the health score are unchanged",
         ["AdminComplianceController.Reopen"] = "undoes an acceptance, so the finding counts as open again",
         ["AdminLdapController.SyncAll"] = "re-reads the directory; grants nothing the directory does not",

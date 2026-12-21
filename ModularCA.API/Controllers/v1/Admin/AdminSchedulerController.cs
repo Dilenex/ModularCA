@@ -39,7 +39,6 @@ public class AdminSchedulerController(
     IServiceProvider serviceProvider,
     IAuditService audit,
     ICurrentUserService currentUser,
-    EnvVarConfigOverlay envOverlay,
     ILogger<AdminSchedulerController> logger,
     TimeProvider? timeProvider = null,
     ModularCA.Shared.Modes.IInstanceModeGate? modeGate = null) : ControllerBase
@@ -50,7 +49,6 @@ public class AdminSchedulerController(
     private readonly IServiceProvider _serviceProvider = serviceProvider;
     private readonly IAuditService _audit = audit;
     private readonly ICurrentUserService _currentUser = currentUser;
-    private readonly EnvVarConfigOverlay _envOverlay = envOverlay;
     private readonly ILogger<AdminSchedulerController> _logger = logger;
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private readonly ModularCA.Shared.Modes.IInstanceModeGate _modeGate = modeGate ?? ModularCA.Shared.Modes.FullInstanceModeGate.Instance;
@@ -65,6 +63,7 @@ public class AdminSchedulerController(
     /// timeout, consecutive-failure alert threshold).
     /// </summary>
     [HttpGet("health")]
+    [ProducesResponseType(typeof(SchedulerHealth), 200)]
     public async Task<IActionResult> GetHealth()
     {
         var lease = await _db.SchedulerLeases
@@ -108,6 +107,7 @@ public class AdminSchedulerController(
     /// </remarks>
     /// <returns>Every system job.</returns>
     [HttpGet("jobs")]
+    [ProducesResponseType(typeof(List<SchedulerJobItem>), 200)]
     public async Task<IActionResult> ListJobs()
     {
         var states = await _db.SchedulerJobStates
@@ -167,12 +167,15 @@ public class AdminSchedulerController(
     /// <summary>
     /// Updates the cron expression and/or per-job timeout for a registered system job.
     /// Cron is validated via NCrontab before persistence; an invalid expression returns
-    /// 400 without mutating anything. 409 when another settings save kept this node's settings
-    /// for 15 seconds.
+    /// 400 without mutating anything. A refused request leaves the running settings as they were:
+    /// a value the settings store refuses answers 400, a save that kept meeting other changes 409,
+    /// and a save that fails 500 with a <c>correlationId</c>; each puts back what the request
+    /// changed. 409 when another settings save kept this node's settings for 15 seconds.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("jobs/{name}")]
     [RequireStepUp(StepUpOps.UpdateSchedulerJob, "name")]
+    [ProducesResponseType(typeof(SchedulerJobUpdateResult), 200)]
     public async Task<IActionResult> UpdateJob(string name, [FromBody] UpdateSchedulerJobRequest request)
     {
         if (!_registry.IsRegistered(name))
@@ -209,11 +212,11 @@ public class AdminSchedulerController(
         string? afterCron;
         int afterTimeout;
 
-        var (settingsHold, settingsBusy) = await ConfigSave.HoldAsync(HttpContext);
-        if (settingsBusy != null)
-            return settingsBusy;
-        try
+        await using (var settingsChange = await ConfigSave.BeginAsync(HttpContext, _config, _currentUser, _audit))
         {
+            if (settingsChange.Busy is { } busy)
+                return busy;
+
             beforeCron = _registry.GetCron(name);
             beforeTimeout = _registry.GetTimeoutSeconds(name);
 
@@ -224,16 +227,14 @@ public class AdminSchedulerController(
             if (request.TimeoutSeconds.HasValue)
                 _registry.SetTimeoutSeconds(name, request.TimeoutSeconds.Value);
 
-            try { await PersistSystemConfigAsync(); }
-            catch (Exception) { return StatusCode(500, new { error = "Failed to persist scheduler configuration to config.yaml." }); }
+            if (await settingsChange.SaveAsync() is { } refused)
+            {
+                LogRefusedSave(name);
+                return refused;
+            }
 
             afterCron = _registry.GetCron(name);
             afterTimeout = _registry.GetTimeoutSeconds(name);
-        }
-        finally
-        {
-            if (settingsHold != null)
-                await settingsHold.DisposeAsync();
         }
 
         await _currentUser.EnsureLoadedAsync();
@@ -278,8 +279,10 @@ public class AdminSchedulerController(
     /// <para>
     /// 404 for an unknown job; 400 without a body. Needs a step-up token for
     /// <c>update-scheduler-job</c>, issued for this job; 503 unless the instance is in full
-    /// mode. 500 when the change could not be saved, and 409 when another settings save kept this
-    /// node's settings for 15 seconds. Writes a <c>SchedulerJobUpdated</c> audit
+    /// mode. A refused request leaves the running settings as they were: a value the settings store
+    /// refuses answers 400, a save that kept meeting other changes 409, and a save that fails 500
+    /// with a <c>correlationId</c>; each puts back what the request changed. 409 when another
+    /// settings save kept this node's settings for 15 seconds. Writes a <c>SchedulerJobUpdated</c> audit
     /// record with the value before and after. Answers <c>{ name, enabled }</c>.
     /// </para>
     /// </remarks>
@@ -288,6 +291,7 @@ public class AdminSchedulerController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("jobs/{name}/enabled")]
     [RequireStepUp(StepUpOps.UpdateSchedulerJob, "name")]
+    [ProducesResponseType(typeof(SchedulerJobEnabledResult), 200)]
     public async Task<IActionResult> UpdateJobEnabled(string name, [FromBody] UpdateSchedulerJobEnabledRequest request)
     {
         if (!_registry.IsRegistered(name))
@@ -298,25 +302,23 @@ public class AdminSchedulerController(
         bool beforeEnabled;
         bool afterEnabled;
 
-        var (settingsHold, settingsBusy) = await ConfigSave.HoldAsync(HttpContext);
-        if (settingsBusy != null)
-            return settingsBusy;
-        try
+        await using (var settingsChange = await ConfigSave.BeginAsync(HttpContext, _config, _currentUser, _audit))
         {
+            if (settingsChange.Busy is { } busy)
+                return busy;
+
             beforeEnabled = await _registry.GetEnabledAsync(name);
 
             if (!_registry.SetEnabled(name, request.Enabled))
                 return BadRequest(new { error = $"Job '{name}' has no operator-tunable enabled toggle (continuous job)." });
 
-            try { await PersistSystemConfigAsync(); }
-            catch (Exception) { return StatusCode(500, new { error = "Failed to persist scheduler configuration to config.yaml." }); }
+            if (await settingsChange.SaveAsync() is { } refused)
+            {
+                LogRefusedSave(name);
+                return refused;
+            }
 
             afterEnabled = await _registry.GetEnabledAsync(name);
-        }
-        finally
-        {
-            if (settingsHold != null)
-                await settingsHold.DisposeAsync();
         }
 
         await _currentUser.EnsureLoadedAsync();
@@ -345,6 +347,7 @@ public class AdminSchedulerController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage, AnsweredByAction = true)]
     [HttpPost("jobs/{name}/run")]
     [RequireStepUp(StepUpOps.RunSchedulerJob, "name")]
+    [ProducesResponseType(typeof(SchedulerJobDispatched), 202)]
     public async Task<IActionResult> RunJob(string name)
     {
         if (!_registry.IsRegistered(name))
@@ -384,6 +387,7 @@ public class AdminSchedulerController(
     /// can render both groups side-by-side without parsing different schemas.
     /// </summary>
     [HttpGet("schedules")]
+    [ProducesResponseType(typeof(SchedulerScheduleList), 200)]
     public async Task<IActionResult> ListSchedules()
     {
         // CRL configurations join CertificateAuthority.Label so the UI can group by CA.
@@ -450,6 +454,7 @@ public class AdminSchedulerController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
     [HttpPost("schedules/crl/{taskId:guid}/run")]
     [RequireStepUp(StepUpOps.RunSchedulerSchedule, "taskId")]
+    [ProducesResponseType(typeof(SchedulerCrlRunDispatched), 202)]
     public async Task<IActionResult> RunCrlSchedule(Guid taskId)
     {
         var cfg = await _db.CrlConfigurations
@@ -517,6 +522,7 @@ public class AdminSchedulerController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
     [HttpPost("schedules/ldap/{id:guid}/run")]
     [RequireStepUp(StepUpOps.RunSchedulerSchedule, "id")]
+    [ProducesResponseType(typeof(SchedulerLdapRunDispatched), 202)]
     public async Task<IActionResult> RunLdapSchedule(Guid id)
     {
         var cfg = await _db.LdapConfigurations
@@ -573,12 +579,16 @@ public class AdminSchedulerController(
     /// <summary>
     /// Updates scheduler-wide configuration: lease TTL, missed-run policy, default
     /// job timeout, consecutive-failure alert threshold. Validates each field
-    /// independently so a malformed request never partially mutates state. 409 when another
-    /// settings save kept this node's settings for 15 seconds.
+    /// independently so a malformed request never partially mutates state. A refused save leaves
+    /// the running settings as they were: a value the settings store refuses answers 400, a save
+    /// that kept meeting other changes 409, and a save that fails 500 with a
+    /// <c>correlationId</c>; each puts back what the request changed. 409 when another settings
+    /// save kept this node's settings for 15 seconds.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("config")]
     [RequireStepUp(StepUpOps.UpdateSchedulerConfig)]
+    [ProducesResponseType(typeof(SchedulerConfigSettings), 200)]
     public async Task<IActionResult> UpdateConfig([FromBody] UpdateSchedulerConfigRequest request)
     {
         if (request == null)
@@ -600,11 +610,11 @@ public class AdminSchedulerController(
         object before;
         object after;
 
-        var (settingsHold, settingsBusy) = await ConfigSave.HoldAsync(HttpContext);
-        if (settingsBusy != null)
-            return settingsBusy;
-        try
+        await using (var settingsChange = await ConfigSave.BeginAsync(HttpContext, _config, _currentUser, _audit))
         {
+            if (settingsChange.Busy is { } busy)
+                return busy;
+
             before = new
             {
                 leaseTtlSeconds = _config.Scheduler.LeaseTtlSeconds,
@@ -622,8 +632,11 @@ public class AdminSchedulerController(
             if (request.ConsecutiveFailureAlertThreshold.HasValue)
                 _config.Scheduler.ConsecutiveFailureAlertThreshold = request.ConsecutiveFailureAlertThreshold.Value;
 
-            try { await PersistSystemConfigAsync(); }
-            catch (Exception) { return StatusCode(500, new { error = "Failed to persist scheduler configuration to config.yaml." }); }
+            if (await settingsChange.SaveAsync() is { } refused)
+            {
+                LogRefusedSave("scheduler-wide settings");
+                return refused;
+            }
 
             after = new
             {
@@ -632,11 +645,6 @@ public class AdminSchedulerController(
                 defaultJobTimeoutSeconds = _config.Scheduler.DefaultJobTimeoutSeconds,
                 consecutiveFailureAlertThreshold = _config.Scheduler.ConsecutiveFailureAlertThreshold,
             };
-        }
-        finally
-        {
-            if (settingsHold != null)
-                await settingsHold.DisposeAsync();
         }
 
         await _currentUser.EnsureLoadedAsync();
@@ -652,30 +660,9 @@ public class AdminSchedulerController(
         return Ok(after);
     }
 
-    /// <summary>
-    /// Persists the in-memory <see cref="SystemConfig"/> to <c>config.yaml</c> through
-    /// <see cref="ModularCA.Shared.Utils.ConfigYamlWriter"/> (no <c>DB</c> section, written in place
-    /// so the file keeps its owner, group and mode), mirroring
-    /// the env-secret protection pattern used by <c>AdminConfigController.PersistConfig</c>.
-    /// Throws on write failure so callers can surface the failure as 500 to the operator
-    /// instead of silently returning 200 — a swallowed warning produced misleading "saved"
-    /// UX in earlier revisions. The in-memory mutation is left in place either way; the
-    /// operator can retry once the underlying file-permission / disk issue is resolved. The
-    /// caller holds the settings gate (<see cref="ConfigSave.HoldAsync"/>) from the change on.
-    /// </summary>
-    private async Task PersistSystemConfigAsync()
-    {
-        try
-        {
-            await ConfigSave.SaveAsync(HttpContext, _config, _envOverlay, _currentUser);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex,
-                "AdminSchedulerController: saving the scheduler settings failed; the in-memory change still applies but the operator must retry to keep it.");
-            throw;
-        }
-    }
+    /// <summary>Logs that a scheduler settings save of <paramref name="what"/> was refused and its change put back.</summary>
+    private void LogRefusedSave(string what)
+        => _logger.LogWarning("AdminSchedulerController: saving {What} was refused or failed; what the request changed was put back.", what);
 }
 
 /// <summary>Request body for <c>PUT /api/v1/admin/scheduler/jobs/{name}</c>.</summary>
@@ -710,3 +697,161 @@ public class UpdateSchedulerConfigRequest
     /// <summary>New consecutive-failure threshold above which the scheduler escalates alerts to Critical.</summary>
     public int? ConsecutiveFailureAlertThreshold { get; set; }
 }
+
+/// <summary>Scheduler-wide health: the lease holder, the poll interval and the scheduler-wide settings.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="LeaseHolder">The node holding the scheduler lease; null when no lease is stored.</param>
+/// <param name="PollIntervalSeconds">How often the scheduler polls, in seconds (fixed).</param>
+/// <param name="LeaseTtlSeconds">The lease's lifetime in seconds.</param>
+/// <param name="MissedRunPolicy">What a job does about runs it missed: <c>SkipMissed</c>, <c>RunOnce</c> or <c>RunAll</c>.</param>
+/// <param name="DefaultJobTimeoutSeconds">The timeout of a job with none of its own, in seconds.</param>
+/// <param name="ConsecutiveFailureAlertThreshold">The failures in a row after which a job's failure alert turns Critical.</param>
+public sealed record SchedulerHealth(
+    SchedulerLeaseHolder? LeaseHolder,
+    int PollIntervalSeconds,
+    int LeaseTtlSeconds,
+    string MissedRunPolicy,
+    int DefaultJobTimeoutSeconds,
+    int ConsecutiveFailureAlertThreshold);
+
+/// <summary>The node holding the scheduler lease.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="InstanceId">The holding node's instance id.</param>
+/// <param name="AcquiredAtUtc">When it took the lease (UTC).</param>
+/// <param name="ExpiresAtUtc">When the lease runs out unless renewed (UTC).</param>
+public sealed record SchedulerLeaseHolder(string InstanceId, DateTime AcquiredAtUtc, DateTime ExpiresAtUtc);
+
+/// <summary>One system job with its schedule, switch, timeout, last run and next run.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Name">The job's name.</param>
+/// <param name="CronExpression">The job's cron schedule; null or empty for a job without one.</param>
+/// <param name="Enabled">Whether the job is on.</param>
+/// <param name="TimeoutSeconds">The job's timeout in seconds.</param>
+/// <param name="LastRunUtc">When the last run started (UTC); null when it never ran.</param>
+/// <param name="LastResult">The last run's result; null when it never ran.</param>
+/// <param name="LastDurationMs">How long the last run took, in milliseconds.</param>
+/// <param name="LastError">The last run's error; null when there was none.</param>
+/// <param name="ConsecutiveFailureCount">Failed runs in a row.</param>
+/// <param name="NextRunUtc">When the scheduler next runs the job (UTC); in the past while an owed run waits for the next poll, null when the schedule is empty or not a cron expression.</param>
+/// <param name="OverdueSinceUtc">The scheduled run an enabled job has missed (UTC); null when it is not overdue.</param>
+public sealed record SchedulerJobItem(
+    string Name,
+    string? CronExpression,
+    bool Enabled,
+    int TimeoutSeconds,
+    DateTime? LastRunUtc,
+    string? LastResult,
+    long? LastDurationMs,
+    string? LastError,
+    int ConsecutiveFailureCount,
+    DateTime? NextRunUtc,
+    DateTime? OverdueSinceUtc);
+
+/// <summary>A system job's schedule and timeout after a change.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Name">The job's name.</param>
+/// <param name="CronExpression">The job's cron schedule now in force.</param>
+/// <param name="TimeoutSeconds">The job's timeout in seconds now in force.</param>
+public sealed record SchedulerJobUpdateResult(string Name, string? CronExpression, int TimeoutSeconds);
+
+/// <summary>A system job's switch after a change.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Name">The job's name.</param>
+/// <param name="Enabled">Whether the job is now on.</param>
+public sealed record SchedulerJobEnabledResult(string Name, bool Enabled);
+
+/// <summary>The 202 answer to a manual run of a system job.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Name">The job's name.</param>
+/// <param name="Status">Always <c>dispatched</c>.</param>
+public sealed record SchedulerJobDispatched(string Name, string Status);
+
+/// <summary>Every per-row schedule: the CRL configurations and the LDAP publishers.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Crl">Each CRL configuration, by CA label and name.</param>
+/// <param name="Ldap">Each LDAP publisher, by CA label and name.</param>
+public sealed record SchedulerScheduleList(IReadOnlyList<SchedulerCrlSchedule> Crl, IReadOnlyList<SchedulerLdapSchedule> Ldap);
+
+/// <summary>One CRL configuration's schedule.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="TaskId">The CRL configuration's id.</param>
+/// <param name="CaCertificateId">The id of the CA certificate whose CRL it is.</param>
+/// <param name="CaLabel">The CA's label; null when no CA has that certificate or the CA has no label.</param>
+/// <param name="Name">The configuration's name.</param>
+/// <param name="Enabled">Whether the configuration is on.</param>
+/// <param name="UpdateInterval">The full CRL's schedule.</param>
+/// <param name="DeltaInterval">The delta CRL's schedule.</param>
+/// <param name="IsDelta">Whether delta CRLs are issued.</param>
+/// <param name="NextUpdateUtc">When the next full CRL is due (UTC).</param>
+/// <param name="NextDeltaRunUtc">Always null.</param>
+/// <param name="LastUpdatedUtc">When the configuration last ran (UTC).</param>
+/// <param name="LastGenerated">When a CRL was last generated (UTC).</param>
+/// <param name="LastCrlNumber">The last CRL number issued.</param>
+public sealed record SchedulerCrlSchedule(
+    Guid TaskId,
+    Guid CaCertificateId,
+    string? CaLabel,
+    string Name,
+    bool Enabled,
+    string UpdateInterval,
+    string DeltaInterval,
+    bool IsDelta,
+    DateTime NextUpdateUtc,
+    DateTime? NextDeltaRunUtc,
+    DateTime LastUpdatedUtc,
+    DateTime LastGenerated,
+    long LastCrlNumber);
+
+/// <summary>One LDAP publisher's schedule. No credential is included.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The publisher's id.</param>
+/// <param name="CertificateAuthorityId">The CA it publishes for.</param>
+/// <param name="CaLabel">The CA's label; null when the CA is not found or has no label.</param>
+/// <param name="Name">The publisher's name.</param>
+/// <param name="Host">The directory server.</param>
+/// <param name="Port">The directory server's port.</param>
+/// <param name="BaseDn">The DN it publishes under.</param>
+/// <param name="Enabled">Whether the publisher is on.</param>
+/// <param name="UpdateInterval">The publisher's schedule.</param>
+/// <param name="NextUpdateUtc">When it next runs (UTC).</param>
+/// <param name="LastUpdatedUtc">When it last ran (UTC).</param>
+/// <param name="PublishCACert">Whether it publishes the CA certificate.</param>
+/// <param name="PublishCRL">Whether it publishes the CRL.</param>
+/// <param name="PublishDelta">Whether it publishes the delta CRL.</param>
+/// <param name="PublishUserCerts">Whether it publishes user certificates.</param>
+public sealed record SchedulerLdapSchedule(
+    Guid Id,
+    Guid CertificateAuthorityId,
+    string? CaLabel,
+    string? Name,
+    string Host,
+    int Port,
+    string BaseDn,
+    bool Enabled,
+    string UpdateInterval,
+    DateTime NextUpdateUtc,
+    DateTime LastUpdatedUtc,
+    bool PublishCACert,
+    bool PublishCRL,
+    bool PublishDelta,
+    bool PublishUserCerts);
+
+/// <summary>The 202 answer to a manual CRL export run.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="TaskId">The CRL configuration's id.</param>
+/// <param name="Status">Always <c>dispatched</c>.</param>
+public sealed record SchedulerCrlRunDispatched(Guid TaskId, string Status);
+
+/// <summary>The 202 answer to a manual LDAP publish run.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The publisher's id.</param>
+/// <param name="Status">Always <c>dispatched</c>.</param>
+public sealed record SchedulerLdapRunDispatched(Guid Id, string Status);
+
+/// <summary>The scheduler-wide settings now in force.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="LeaseTtlSeconds">The lease's lifetime in seconds.</param>
+/// <param name="MissedRunPolicy">What a job does about runs it missed: <c>SkipMissed</c>, <c>RunOnce</c> or <c>RunAll</c>.</param>
+/// <param name="DefaultJobTimeoutSeconds">The timeout of a job with none of its own, in seconds.</param>
+/// <param name="ConsecutiveFailureAlertThreshold">The failures in a row after which a job's failure alert turns Critical.</param>
+public sealed record SchedulerConfigSettings(int LeaseTtlSeconds, string MissedRunPolicy, int DefaultJobTimeoutSeconds, int ConsecutiveFailureAlertThreshold);

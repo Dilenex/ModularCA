@@ -28,6 +28,8 @@ export interface AcmeDirectory {
     state: DirectoryState;
     /** Why the directory does not answer, or cannot issue; empty when it answers. */
     reasons: string[];
+    /** With `cannotRun`: all that stops orders is a CA that is not issuing, so revocation still works there. */
+    notIssuing: boolean;
     /** Whether a new account at this CA needs an external account binding. */
     eabRequired: boolean;
     /** Whether the CA's own setting requires one, apart from the instance's. */
@@ -65,6 +67,7 @@ export function readDirectories(raw: any): AcmeDirectories {
                 clientAddress: typeof d.clientAddress === 'string' && d.clientAddress ? d.clientAddress : null,
                 state: d.state as DirectoryState,
                 reasons: Array.isArray(d.reasons) ? d.reasons.filter((r: unknown) => typeof r === 'string') : [],
+                notIssuing: d.notIssuing === true,
                 eabRequired: d.eabRequired === true,
                 eabRequiredByCa: d.eabRequiredByCa === true,
                 stockClientsRefused: typeof d.stockClientsRefused === 'string' && d.stockClientsRefused ? d.stockClientsRefused : null,
@@ -79,6 +82,11 @@ export const STATE_WORDS: Record<DirectoryState, string> = {
     offForCa: 'Off for this CA',
     cannotRun: 'Cannot run',
 };
+
+/** The words of one directory's state: Not issuing where all that stops its orders is a CA that is not issuing. */
+export function stateWords(directory: AcmeDirectory): string {
+    return directory.state === 'cannotRun' && directory.notIssuing ? 'Not issuing' : STATE_WORDS[directory.state];
+}
 
 /** How each state is drawn: green when it answers, grey when switched off, PROTOCOL_CANNOT_RUN's color when it cannot run. */
 export const STATE_BADGE: Record<DirectoryState, 'enabled' | 'disabled' | typeof PROTOCOL_CANNOT_RUN.badge> = {
@@ -102,7 +110,9 @@ export function stateSentence(directory: AcmeDirectory): string {
         case 'offForCa':
             return `The directory does not answer. ${why}`.trim();
         case 'cannotRun':
-            return `The directory answers, but every order is refused. ${why}`.trim();
+            return directory.notIssuing
+                ? `The directory answers and revocation works, but every new order is refused. ${why}`.trim()
+                : `The directory answers, but every order is refused. ${why}`.trim();
     }
 }
 

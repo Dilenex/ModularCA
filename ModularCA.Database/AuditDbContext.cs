@@ -145,6 +145,7 @@ public class AuditDbContext(DbContextOptions<AuditDbContext> options) : DbContex
             entity.Ignore(f => f.AcceptedByUsername);
             entity.Ignore(f => f.AcceptReason);
             entity.Ignore(f => f.AcceptedUntil);
+            entity.Ignore(f => f.SourceCertificateId);
         });
     }
 }

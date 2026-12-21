@@ -3,12 +3,12 @@ import ApiOperationList from './ApiOperationList';
 import type { ApiReferenceUnit } from './apiReference';
 import { Notice } from './DocBlocks';
 
-/** The one sentence every API page carries about where the reference comes from and what it lacks. */
+/** The one sentence every API page carries about where the reference comes from. */
 export function GeneratedNotice() {
     return (
         <Notice>
-            Generated from the API itself. Most endpoints do not yet declare the shape of a successful
-            response; where one does not, its card says so.
+            Generated from the API itself. Where an endpoint does not declare the shape of a successful
+            response, its card says so.
         </Notice>
     );
 }

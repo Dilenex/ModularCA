@@ -5,9 +5,12 @@ namespace ModularCA.Auth.Utils;
 
 /// <summary>
 /// The pending-MFA token that bridges a first factor to its second: cache key <c>mfa:{token}</c>,
-/// value <c>{firstFactor}:{userId}</c>. The first factor is recorded so a client certificate cannot
-/// be both factors: certificate completion refuses a token whose first factor was a certificate.
-/// A bare user id (written before the factor was recorded) is read as <see cref="Password"/>.
+/// value <c>{firstFactor}:{userId}</c>, and for a certificate first factor
+/// <c>certificate:{userId}:{credentialId}</c>. The first factor is recorded so a client certificate
+/// cannot be both factors: certificate completion refuses a token whose first factor was a
+/// certificate. The credential is recorded so completion can check that the certificate still
+/// counts; a certificate token written before it was recorded has none. A bare user id (written
+/// before the factor was recorded) is read as <see cref="Password"/>.
 /// </summary>
 public static class PendingMfaToken
 {
@@ -24,8 +27,8 @@ public static class PendingMfaToken
     /// </summary>
     public static readonly TimeSpan MaxLifetime = TimeSpan.FromMinutes(15);
 
-    /// <summary>A pending-MFA token's owner and the factor that minted it.</summary>
-    public readonly record struct Entry(Guid UserId, string FirstFactor)
+    /// <summary>A pending-MFA token's owner, the factor that minted it, and for a certificate the credential it signed in with when recorded.</summary>
+    public readonly record struct Entry(Guid UserId, string FirstFactor, Guid? CredentialId = null)
     {
         /// <summary>True when the first factor was a client certificate.</summary>
         public bool IsCertificateFirst => FirstFactor == Certificate;
@@ -37,20 +40,23 @@ public static class PendingMfaToken
     /// <summary>The <see cref="IReplayGuard"/> key that marks a pending-MFA token as consumed.</summary>
     public static string ConsumedKey(string token) => $"mfa:consumed:{token}";
 
-    /// <summary>Encodes a cache value recording the user and the first factor.</summary>
-    public static string Encode(Guid userId, string firstFactor) => $"{firstFactor}:{userId}";
+    /// <summary>Encodes a cache value recording the user, the first factor and, for a certificate, its credential.</summary>
+    public static string Encode(Guid userId, string firstFactor, Guid? credentialId = null)
+        => credentialId is Guid id && firstFactor == Certificate ? $"{firstFactor}:{userId}:{id}" : $"{firstFactor}:{userId}";
 
     /// <summary>
     /// Stores a pending-MFA token for <paramref name="userId"/> minted by
     /// <paramref name="firstFactor"/>, for <paramref name="ttl"/> but never longer than
-    /// <see cref="MaxLifetime"/>.
+    /// <see cref="MaxLifetime"/>. A certificate first factor passes <paramref name="credentialId"/>,
+    /// the credential it signed in with.
     /// </summary>
-    public static Task StoreAsync(IDistributedCache cache, string token, Guid userId, string firstFactor, TimeSpan ttl) =>
-        cache.SetStringAsync(Key(token), Encode(userId, firstFactor),
+    public static Task StoreAsync(IDistributedCache cache, string token, Guid userId, string firstFactor, TimeSpan ttl, Guid? credentialId = null) =>
+        cache.SetStringAsync(Key(token), Encode(userId, firstFactor, credentialId),
             new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = ttl < MaxLifetime ? ttl : MaxLifetime });
 
     /// <summary>
-    /// Parses a cached value. A bare user id is a legacy entry and means <see cref="Password"/>; an
+    /// Parses a cached value. A bare user id is a legacy entry and means <see cref="Password"/>; a
+    /// certificate entry with no credential is one written before the credential was recorded; an
     /// unknown factor or malformed value is rejected.
     /// </summary>
     public static bool TryParse(string? value, out Entry entry)
@@ -66,8 +72,17 @@ public static class PendingMfaToken
         if (sep <= 0) return false;
         var factor = value[..sep];
         if (factor != Password && factor != Certificate) return false;
-        if (!Guid.TryParse(value[(sep + 1)..], out var userId)) return false;
-        entry = new Entry(userId, factor);
+        var rest = value[(sep + 1)..];
+        Guid? credentialId = null;
+        var second = rest.IndexOf(':');
+        if (second >= 0)
+        {
+            if (factor != Certificate || !Guid.TryParse(rest[(second + 1)..], out var credential)) return false;
+            credentialId = credential;
+            rest = rest[..second];
+        }
+        if (!Guid.TryParse(rest, out var userId)) return false;
+        entry = new Entry(userId, factor, credentialId);
         return true;
     }
 

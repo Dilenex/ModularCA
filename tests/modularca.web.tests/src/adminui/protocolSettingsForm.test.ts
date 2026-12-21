@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-    NO_REQUEST_PROFILE, certProfilesFor, challengeBoxes, challengeValue, cmpSignerNotice, configRunState, designatedRequestProfiles, emptyForm,
+    NO_REQUEST_PROFILE, certProfilesFor, challengeBoxes, challengeValue, cmpSignerNotice, configRunState, designatedRequestProfileHint, designatedRequestProfiles, emptyForm,
     formChanged, formFromConfig, formProblem, groupRequestProfiles, lacksRequestProfileInForm, leadCertProfile, missingAddressText,
     noRequestProfileNotice, pairStateOf, requestBody, requestProfileChoices, requestProfileLeads, requestProfilePairNotice,
 } from '@adminui/pages/protocolSettingsForm';
@@ -231,7 +231,7 @@ describe('the request profile leads the certificate profile', () => {
     });
 
     it('shows Cannot run in the panel header when the protocol is on but blocked, and passes that state to the pair notice', () => {
-        expect(page).toContain("label={runState === 'cannotRun' ? CELL_WORDS.cannotRun : runState === 'on' ? 'Enabled' : 'Disabled'}");
+        expect(page).toContain("label={runState === 'cannotRun' ? heldWords(advisoriesOf(config)) : runState === 'on' ? 'Enabled' : 'Disabled'}");
         expect(page).toContain('state: pairStateOf(runState)');
     });
 });
@@ -252,6 +252,15 @@ describe('the request profile picker', () => {
             { protocol: 'EST', requestProfileId: 'est' }, { protocol: 'acme', requestProfileId: 'acme' }, { protocol: 'OCSP', requestProfileId: null },
         ] })).toEqual({ EST: 'est', ACME: 'acme' });
         expect(designatedRequestProfiles(null)).toEqual({});
+    });
+
+    it('says under the picker what "Designated for" means, only while that group is shown', () => {
+        expect(designatedRequestProfileHint('EST')).toBe(
+            "Designated for EST is the request profile Defaults for New CAs sets for EST in this CA's space, else the instance's. Any listed profile may be chosen.");
+        expect(page).toContain('{requestGroups.designated.length > 0 && <FieldHint>{designatedRequestProfileHint(protocol)}</FieldHint>}');
+        const guide = readFileSync(fileURLToPath(new URL('../../../../modularca.docsui/src/pages/AdminUiGuide.tsx', import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
+        expect(guide).toContain('A request profile is <strong>designated</strong> for a protocol when Defaults for New CAs, on Protocol Config, names it for that protocol');
+        expect(guide).toContain('The picker lists first, under Designated for and the');
     });
 
     it('marks an approval-gated profile as the other pickers do', () => {

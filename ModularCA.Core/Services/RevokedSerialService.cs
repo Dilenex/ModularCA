@@ -411,7 +411,9 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
     /// signed the certificate has issued its last CRL, when nothing is adopted; otherwise the row is
     /// written revoked only when <paramref name="revokeReason"/> is given. A row written revoked
     /// is committed only once the signer's journal has recorded its revocation
-    /// (<see cref="RevocationNotJournaledException"/> otherwise, with nothing adopted).
+    /// (<see cref="RevocationNotJournaledException"/> otherwise, with nothing adopted). A row
+    /// adopted revoked then flags for review what its revocation casts doubt on, as a revocation
+    /// does (<see cref="RenewalFlags"/>).
     /// </summary>
     /// <param name="caId">The certificate authority.</param>
     /// <param name="certificate">The certificate, as PEM or as base64 of its DER.</param>
@@ -541,7 +543,33 @@ public sealed partial class RevokedSerialService(ModularCADbContext db, ICrlServ
             MetricsService.CertsRevoked.WithLabels(ca.IssuerDn, row.RevocationReason!).Inc();
             crlNumber = await TryRegenerateCrlAsync(issuer.Current ? ca.CertificateId : await IssuerChainResolver.CurrentSameKeyCertificateIdAsync(db, issuer.Id, cancellationToken));
         }
+        if (row.Revoked)
+            await FlagFromAdoptedAsync(row, now, cancellationToken);
         return new AdoptionResult(row, row.Revoked, tombstone != null, crlNumber);
+    }
+
+    /// <summary>
+    /// Flags what a certificate adopted already revoked casts doubt on
+    /// (<see cref="RenewalFlags.FlagAsync(ModularCADbContext, CertificateEntity, string, DateTime, DateTime?, CancellationToken)"/>),
+    /// as a revocation does, judged live now. After the adoption has committed and best effort: a
+    /// failure is logged, and the compliance scan's reconciliation, which looks at certificates
+    /// adopted in its window, raises the flags later.
+    /// </summary>
+    private async Task FlagFromAdoptedAsync(CertificateEntity row, DateTime now, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var result = await RenewalFlags.FlagAsync(db, row, row.RevocationReason ?? string.Empty, row.RevocationDate ?? now, now, cancellationToken);
+            if (result.Flagged.Count > 0)
+                logger.LogWarning("Adopting revoked certificate {Serial} ({Reason}) flagged {Count} certificate(s) for review.",
+                    row.SerialNumber, row.RevocationReason, result.Flagged.Count);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            foreach (var entry in db.ChangeTracker.Entries<CertComplianceFindingEntity>().Where(e => e.State == EntityState.Added).ToList())
+                entry.State = EntityState.Detached;
+            logger.LogError(ex, "The certificates adopting revoked certificate {Serial} casts doubt on could not be flagged; the compliance scan flags them later.", row.SerialNumber);
+        }
     }
 
     /// <summary>The tombstones recorded for CA <paramref name="caId"/>, newest first.</summary>

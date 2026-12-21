@@ -91,6 +91,7 @@ public class InfraController(
     /// <returns>The issued certificate details including PEM, chain, and metadata.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("certificates")]
+    [ProducesResponseType(typeof(InfraCertificateResponse), 200)]
     public async Task<IActionResult> IssueCertificate([FromBody] InfraIssueCertificateRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.Csr))
@@ -185,6 +186,7 @@ public class InfraController(
     /// <param name="serial">The serial number of the certificate.</param>
     /// <returns>The certificate details, or 404 if it is missing or outside the key's scope.</returns>
     [HttpGet("certificates/{serial}")]
+    [ProducesResponseType(typeof(InfraCertificateResponse), 200)]
     public async Task<IActionResult> GetCertificate(string serial)
     {
         var certInfo = await _certStore.GetCertificateInfoAsync(serial);
@@ -369,6 +371,7 @@ public class InfraController(
     /// <returns>The newly issued certificate details.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("certificates/{serial}/renew")]
+    [ProducesResponseType(typeof(InfraCertificateResponse), 200)]
     public async Task<IActionResult> RenewCertificate(string serial)
     {
         var certInfo = await _certStore.GetCertificateInfoAsync(serial);
@@ -508,6 +511,7 @@ public class InfraController(
     /// </remarks>
     /// <returns>The certificate profiles inside the key's scope.</returns>
     [HttpGet("cert-profiles")]
+    [ProducesResponseType(typeof(List<ModularCA.Shared.Models.CertProfiles.CertProfileDto>), 200)]
     public async Task<IActionResult> ListCertProfiles()
     {
         var profiles = await _certProfileService.GetAllAsync(Caller.Scope.Allows);
@@ -528,6 +532,7 @@ public class InfraController(
     /// </remarks>
     /// <returns>The signing profiles inside the key's scope.</returns>
     [HttpGet("signing-profiles")]
+    [ProducesResponseType(typeof(List<ModularCA.Shared.Models.SigningProfiles.SigningProfileDto>), 200)]
     public async Task<IActionResult> ListSigningProfiles()
     {
         var profiles = await _signingProfileService.GetAllAsync();
@@ -543,6 +548,7 @@ public class InfraController(
     /// </summary>
     /// <returns>The request profiles inside the key's scope.</returns>
     [HttpGet("request-profiles")]
+    [ProducesResponseType(typeof(List<ModularCA.Shared.Models.RequestProfiles.RequestProfileDto>), 200)]
     public async Task<IActionResult> ListRequestProfiles()
     {
         var profiles = await _requestProfileService.GetAllAsync();
@@ -553,23 +559,34 @@ public class InfraController(
     // ──���────────────────────── CA Read Endpoints ────��────────────────────
 
     /// <summary>
-    /// Lists all enabled Certificate Authorities inside the key's space scope. Returns CA metadata
+    /// Lists the Certificate Authorities inside the key's space scope that issue: a CA that is
+    /// disabled, in a disabled space or beneath a disabled CA is left out. Returns CA metadata
     /// including certificate serial number and subject DN for Terraform data source lookups.
     /// </summary>
-    /// <returns>A list of all CAs with their basic metadata.</returns>
+    /// <remarks>
+    /// Each CA has <c>id</c>, its label (its GUID as text when it has no label), the key the
+    /// lookup by label takes; <c>caId</c>, its GUID; and <c>name</c>, <c>label</c>, <c>type</c>,
+    /// <c>isRoot</c>, <c>isDefault</c>, <c>certificateSerial</c>, <c>subjectDn</c> and
+    /// <c>notAfter</c>.
+    /// </remarks>
+    /// <returns>A list of the issuing CAs with their basic metadata.</returns>
     [HttpGet("authorities")]
+    [ProducesResponseType(typeof(List<InfraAuthorityItem>), 200)]
     public async Task<IActionResult> ListAuthorities()
     {
-        var cas = await InScope(_db.CertificateAuthorities
+        var service = await CaServiceMap.LoadAsync(_db, HttpContext?.RequestAborted ?? CancellationToken.None);
+        var cas = (await InScope(_db.CertificateAuthorities
             .Include(ca => ca.Certificate)
             .AsNoTracking()
             .Where(ca => ca.IsEnabled))
-            .ToListAsync();
+            .ToListAsync())
+            .Where(ca => !service.OutOfService(ca.Id))
+            .ToList();
 
         var result = cas.Select(ca => new
         {
             id = ca.Label ?? ca.Id.ToString(),
-            ca.Id,
+            CaId = ca.Id,
             ca.Name,
             ca.Label,
             ca.Type,
@@ -585,30 +602,40 @@ public class InfraController(
 
     /// <summary>
     /// Retrieves a Certificate Authority by its label, inside the key's space scope. Returns CA
-    /// metadata and the CA certificate PEM for trust anchor configuration in Terraform.
+    /// metadata and the CA certificate PEM for trust anchor configuration in Terraform. A CA out
+    /// of service (disabled, in a disabled space or beneath a disabled CA) is returned too, since
+    /// its certificate still anchors what it issued, with <c>issuing</c> false.
     /// </summary>
     /// <param name="label">The unique label of the Certificate Authority.</param>
+    /// <remarks>
+    /// The object has <c>id</c> (the label), <c>caId</c> (the CA's GUID), <c>name</c>,
+    /// <c>label</c>, <c>type</c>, <c>isRoot</c>, <c>isDefault</c>, <c>issuing</c>,
+    /// <c>certificateSerial</c>, <c>subjectDn</c>, <c>notBefore</c>, <c>notAfter</c> and
+    /// <c>pem</c>.
+    /// </remarks>
     /// <returns>The CA details including certificate PEM, or 404 if not found.</returns>
     [HttpGet("authorities/{label}")]
+    [ProducesResponseType(typeof(InfraAuthorityDetail), 200)]
     public async Task<IActionResult> GetAuthorityByLabel(string label)
     {
         var ca = await InScope(_db.CertificateAuthorities
             .Include(ca => ca.Certificate)
             .AsNoTracking())
-            .FirstOrDefaultAsync(ca => ca.Label == label && ca.IsEnabled);
+            .FirstOrDefaultAsync(ca => ca.Label == label);
 
         if (ca == null)
-            return NotFound(new { error = $"CA with label '{label}' not found or disabled." });
+            return NotFound(new { error = $"CA with label '{label}' not found." });
 
         return Ok(new
         {
             id = ca.Label ?? ca.Id.ToString(),
-            ca.Id,
+            CaId = ca.Id,
             ca.Name,
             ca.Label,
             ca.Type,
             IsRoot = ca.Type == "Root",
             ca.IsDefault,
+            Issuing = !await CaServiceRule.OutOfServiceAsync(_db, ca, HttpContext?.RequestAborted ?? CancellationToken.None),
             certificateSerial = ca.Certificate?.SerialNumber,
             subjectDn = ca.Certificate?.SubjectDN,
             notBefore = ca.Certificate?.NotBefore,
@@ -888,3 +915,57 @@ public class InfraCertificateResponse
     /// <summary>Subject alternative names on the certificate.</summary>
     public List<string> SubjectAlternativeNames { get; set; } = new();
 }
+
+/// <summary>One issuing CA of <c>GET /api/v1/integration/infra/authorities</c>.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The CA's label, or its GUID as text when it has no label: the key the lookup by label takes.</param>
+/// <param name="CaId">The CA's GUID.</param>
+/// <param name="Name">The CA's name.</param>
+/// <param name="Label">The CA's label, or null.</param>
+/// <param name="Type"><c>Root</c> or <c>Intermediate</c>.</param>
+/// <param name="IsRoot">True for a root CA.</param>
+/// <param name="IsDefault">True for the instance's default CA.</param>
+/// <param name="CertificateSerial">The CA certificate's serial number.</param>
+/// <param name="SubjectDn">The CA certificate's subject.</param>
+/// <param name="NotAfter">When the CA certificate expires.</param>
+public sealed record InfraAuthorityItem(
+    string Id,
+    Guid CaId,
+    string Name,
+    string? Label,
+    string Type,
+    bool IsRoot,
+    bool IsDefault,
+    string? CertificateSerial,
+    string? SubjectDn,
+    DateTime? NotAfter);
+
+/// <summary>One CA of <c>GET /api/v1/integration/infra/authorities/{label}</c>, with its certificate.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The CA's label.</param>
+/// <param name="CaId">The CA's GUID.</param>
+/// <param name="Name">The CA's name.</param>
+/// <param name="Label">The CA's label.</param>
+/// <param name="Type"><c>Root</c> or <c>Intermediate</c>.</param>
+/// <param name="IsRoot">True for a root CA.</param>
+/// <param name="IsDefault">True for the instance's default CA.</param>
+/// <param name="Issuing">False when the CA is out of service: disabled, in a disabled space or beneath a disabled CA.</param>
+/// <param name="CertificateSerial">The CA certificate's serial number.</param>
+/// <param name="SubjectDn">The CA certificate's subject.</param>
+/// <param name="NotBefore">When the CA certificate became valid.</param>
+/// <param name="NotAfter">When the CA certificate expires.</param>
+/// <param name="Pem">The CA certificate, PEM.</param>
+public sealed record InfraAuthorityDetail(
+    string Id,
+    Guid CaId,
+    string Name,
+    string? Label,
+    string Type,
+    bool IsRoot,
+    bool IsDefault,
+    bool Issuing,
+    string? CertificateSerial,
+    string? SubjectDn,
+    DateTime? NotBefore,
+    DateTime? NotAfter,
+    string? Pem);

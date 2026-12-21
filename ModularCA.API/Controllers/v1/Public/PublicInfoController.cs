@@ -37,6 +37,7 @@ public class PublicInfoController(SystemConfig config) : ControllerBase
     /// </para>
     /// </remarks>
     [HttpGet]
+    [ProducesResponseType(typeof(PublicInfoResponse), 200)]
     public IActionResult GetInfo()
     {
         var publicDomain = _config.Https.PublicDomain?.Trim() ?? string.Empty;
@@ -64,3 +65,15 @@ public class PublicInfoController(SystemConfig config) : ControllerBase
         });
     }
 }
+
+/// <summary>What anyone may know about the deployment.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="PublicDomain">The deployment's public domain; empty when none is set.</param>
+/// <param name="PublicHttpsBaseUrl">The deployment's HTTPS base address, always <c>https://</c>.</param>
+/// <param name="SourceCodeUrl">Where the source code of the running build is offered.</param>
+/// <param name="License">The license the source code is offered under, such as <c>AGPL-3.0-only</c>.</param>
+public sealed record PublicInfoResponse(
+    string PublicDomain,
+    string PublicHttpsBaseUrl,
+    string SourceCodeUrl,
+    string License);

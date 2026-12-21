@@ -108,6 +108,7 @@ namespace ModularCA.API.Controllers.v1.Auth
         /// </remarks>
         [AllowAnonymous]
         [HttpGet("login-banner")]
+        [ProducesResponseType(typeof(AuthLoginBanner), 200)]
         public async Task<IActionResult> GetLoginBanner()
         {
             var policy = await _securityPolicy.GetAsync();
@@ -129,8 +130,9 @@ namespace ModularCA.API.Controllers.v1.Auth
         /// </para>
         /// <para>
         /// Without a second factor the answer is <c>token</c> (an access token that lasts 7
-        /// minutes), <c>expiresAt</c>, <c>refreshToken</c> and <c>idleTimeoutMinutes</c> (the
-        /// security policy's idle timeout, 0 for none). <c>mfaSetupRequired</c> is true when the
+        /// minutes), <c>expiresAt</c>, <c>refreshToken</c>, <c>idleTimeoutMinutes</c> (the
+        /// security policy's idle timeout, 0 for none) and <c>dpopBound</c>, true when the proof
+        /// bound the session to its key. <c>mfaSetupRequired</c> is true when the
         /// account must set up a second factor before anything else: a member of a system group
         /// needs an authenticator app or a security key, anyone else any second factor, a client
         /// certificate included. <c>mtlsOnlyWarning</c> is true when a client certificate is the
@@ -165,7 +167,11 @@ namespace ModularCA.API.Controllers.v1.Auth
         /// same time. Account states are told only after the password is right: 403 for a disabled
         /// or locked account, a password that must be changed first (<c>requirePasswordChange</c>;
         /// use <c>change-password</c>), an expired password (<c>passwordExpired</c>), or a second
-        /// factor that is required and not set up (<c>requiresMfaEnrollment</c>). The forced
+        /// factor that is required and not set up (<c>requiresMfaEnrollment</c>). Outside the system
+        /// groups, an account whose only second factor is a client certificate stopped by a CA above
+        /// it (revoked, on hold, disabled, deleted, in a disabled space, or beneath one) gets 403
+        /// <c>MTLS_FACTOR_UNUSABLE</c> instead of a session confined to setting up a factor: a
+        /// password alone never enrolls a factor in its place. The forced
         /// change and the expiry concern the local password only. Wrong passwords lock the account
         /// at the security policy's threshold and send the account-locked notification. Limited to
         /// 10 requests in 5 minutes per address, and in failures per username (20 unless changed);
@@ -436,6 +442,20 @@ namespace ModularCA.API.Controllers.v1.Auth
                 });
             }
 
+            // A client certificate stopped only because of a CA above it is a factor present but
+            // unusable, not a missing one: a password alone must not open factor setup.
+            if (availableMfaMethods.Count == 0 && !isAdminRole && !hasMtls
+                && await ModularCA.Core.Helpers.MtlsCredentialStatus.HoldsIssuerStoppedAsync(_db, user.Id, DateTime.UtcNow))
+            {
+                MetricsService.AuthLoginFailures.WithLabels("mtls_factor_unusable").Inc();
+                await _db.SaveChangesAsync();
+                await _audit.LogAsync(AuditActionType.UserLoginFailed, user.Id, user.Username,
+                    sourceIp: sourceIp, success: false,
+                    details: new { reason = "mtls_factor_unusable" },
+                    errorMessage: "LoginFailed");
+                return StatusCode(403, new { error = MtlsFactorUnusableMessage, code = MtlsFactorUnusableCode });
+            }
+
             // SECURITY: do NOT add a `_cache != null` guard here. _cache is non-nullable and is
             // validated at startup. If MFA methods are enrolled we MUST take the MFA step-up
             // branch; falling through to JWT issuance would silently bypass MFA.
@@ -565,7 +585,8 @@ namespace ModularCA.API.Controllers.v1.Auth
                 RefreshToken = refreshPlaintext,
                 MfaSetupRequired = mfaSetupRequired ? true : null,
                 MtlsOnlyWarning = mtlsOnlyWarning ? true : null,
-                IdleTimeoutMinutes = SessionIdle.Effective((await _securityPolicy.GetAsync()).SessionIdleTimeoutMinutes)
+                IdleTimeoutMinutes = SessionIdle.Effective((await _securityPolicy.GetAsync()).SessionIdleTimeoutMinutes),
+                DpopBound = LoginResponse.BoundTo(refreshToken.CnfJkt)
             });
         }
 
@@ -624,6 +645,23 @@ namespace ModularCA.API.Controllers.v1.Auth
             return Unauthorized(new { error = "Token family compromised. Please log in again.", code = RefreshTokenReuseCode });
         }
 
+        /// <summary>The code of the 401 a refresh gets when its session was already ended (a sign-out, the idle timer, a credential change).</summary>
+        internal const string SessionEndedCode = "SESSION_ENDED";
+
+        /// <summary>The 401 for a refresh token whose session was already ended and that was never exchanged: not reuse, nothing more ends.</summary>
+        private UnauthorizedObjectResult SessionEndedRefusal()
+            => Unauthorized(new { error = "Session ended. Please sign in again.", code = SessionEndedCode });
+
+        /// <summary>
+        /// The code of the 403 a password sign-in gets when the account's only second factor is a
+        /// client certificate that a CA above it has stopped (<see cref="ModularCA.Core.Helpers.MtlsCredentialStatus.HoldsIssuerStoppedAsync"/>).
+        /// </summary>
+        internal const string MtlsFactorUnusableCode = "MTLS_FACTOR_UNUSABLE";
+
+        /// <summary>What the holder is told with <see cref="MtlsFactorUnusableCode"/>: no more than the certificate refusal itself says.</summary>
+        internal const string MtlsFactorUnusableMessage =
+            "Your client certificate can no longer be used to sign in, and no other second factor is set up. Ask an administrator to restore your access.";
+
         /// <summary>
         /// Exchanges a refresh token for a new access token and a new refresh token.
         /// </summary>
@@ -635,10 +673,13 @@ namespace ModularCA.API.Controllers.v1.Auth
         /// sign-in (any sign-in that carried a <c>DPoP</c> proof), the request must carry a
         /// <c>DPoP</c> proof from that key, or it is refused with 401 <c>REFRESH_POP_INVALID</c>
         /// (unless the instance is configured only to record the mismatch).
+        /// A refusal for the proof changes nothing: the presented token stays usable, so a client
+        /// may try once more with a fresh proof.
         /// The answer is <c>token</c> (an access token that lasts 7 minutes), <c>expiresAt</c>,
-        /// the new <c>refreshToken</c>, <c>idleTimeoutMinutes</c> and, when the account must set up
-        /// a second factor first, <c>mfaSetupRequired</c>. The presented refresh token is spent;
-        /// the session keeps its badge.
+        /// the new <c>refreshToken</c>, <c>idleTimeoutMinutes</c>, <c>dpopBound</c> (true when the
+        /// new refresh token is bound to a key, so the next refresh must prove it too) and, when
+        /// the account must set up a second factor first, <c>mfaSetupRequired</c>. The presented
+        /// refresh token is spent; the session keeps its badge.
         /// </para>
         /// <para>
         /// A session lasts at most the security policy's maximum session lifetime, counted from
@@ -661,8 +702,12 @@ namespace ModularCA.API.Controllers.v1.Auth
         /// <c>REFRESH_TOKEN_REUSE</c>, and it is audited and raised as a security alert. One
         /// exception covers a lost answer: the same token presented again within 30 seconds, with
         /// a proof from the key the session is bound to, while its successor is unused, gets the
-        /// same answer again. A token revoked by a sign-out gets a 401 with no code and ends
-        /// nothing more.
+        /// same answer again. A token that was never exchanged and whose session has already ended
+        /// (a sign-out, the idle timer, a credential change) gets 401 <c>SESSION_ENDED</c> and ends
+        /// nothing more. Outside the system groups, an account whose only second factor is a client
+        /// certificate stopped by a CA above it (revoked, on hold, disabled, deleted, in a disabled
+        /// space, or beneath one) has every session ended and gets 401 <c>SESSION_ENDED</c>, rather than a
+        /// session confined to setting up a factor.
         /// </para>
         /// <para>
         /// Also 401 for an unknown or expired token, and 401 <c>REFRESH_FINGERPRINT_MISMATCH</c>
@@ -675,6 +720,7 @@ namespace ModularCA.API.Controllers.v1.Auth
         [AllowAnonymous]
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
         [HttpPost("refresh")]
+        [ProducesResponseType(typeof(LoginResponse), 200)]
         public async Task<IActionResult> Refresh([FromBody] SessionRefreshRequest request)
         {
             if (string.IsNullOrWhiteSpace(request.RefreshToken))
@@ -694,7 +740,8 @@ namespace ModularCA.API.Controllers.v1.Auth
 
             // Validated once: the proof's jti is single-use.
             var dpopSvc = HttpContext.RequestServices.GetRequiredService<ModularCA.Auth.Services.IDpopProofService>();
-            var proofJkt = await dpopSvc.GetValidatedJktAsync(HttpContext, HttpContext.RequestAborted);
+            var proof = await dpopSvc.ValidateAsync(HttpContext, HttpContext.RequestAborted);
+            var proofJkt = proof.Jkt;
 
             // A revoked token being replayed is theft: the whole family is revoked.
             if (stored.IsRevoked)
@@ -720,6 +767,15 @@ namespace ModularCA.API.Controllers.v1.Auth
                         return await RefusedForReuseAsync(stored.UserId, stored.User?.Username,
                             HttpContext.Connection.RemoteIpAddress?.ToString(),
                             $"Refresh token reuse detected in family {stored.FamilyId} — every session of the account ended");
+                    }
+                    // Never rotated and nothing of its family left live: the session was ended
+                    // (a sign-out, the idle timer, a credential change) and this is a late renewal.
+                    if (familyTokens.Count == 0)
+                    {
+                        await _audit.LogAsync(AuditActionType.UserLoginFailed, stored.UserId, stored.User?.Username,
+                            sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString(), success: false,
+                            errorMessage: $"Refresh refused: the session (family {stored.FamilyId}) had already ended");
+                        return SessionEndedRefusal();
                     }
                     await _audit.LogAsync(AuditActionType.UserLoginFailed, stored.UserId, stored.User?.Username,
                         sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString(), success: false,
@@ -778,17 +834,18 @@ namespace ModularCA.API.Controllers.v1.Auth
 
             // Refresh token binding checks
             var currentIp = HttpContext.Connection.RemoteIpAddress;
-            var currentIpStr = currentIp != null
-                ? (currentIp.IsIPv4MappedToIPv6 ? currentIp.MapToIPv4().ToString() : currentIp.ToString())
-                : null;
+            var currentIpStr = ModularCA.Shared.Utils.ClientAddress.Text(currentIp);
 
-            if (_config.Security.BindRefreshTokenToIp && stored.CreatedByIp != null && currentIpStr != stored.CreatedByIp)
+            // Compared as addresses: the stored address may be the IPv4-mapped form of this one.
+            if (_config.Security.BindRefreshTokenToIp && stored.CreatedByIp != null
+                && !ModularCA.Shared.Utils.ClientAddress.Same(stored.CreatedByIp, currentIp))
             {
                 // IP is an audit signal only — refresh-token theft is defended by DPoP proof-of-
                 // possession (CnfJkt below) plus rotation/family-reuse detection, NOT by IP pinning,
                 // which breaks legitimate dual-stack (IPv4/IPv6) and roaming clients. Never revoke here.
                 await _audit.LogAsync(AuditActionType.SessionRefreshNotice, stored.UserId, user.Username,
-                    sourceIp: currentIpStr, success: true, errorMessage: $"Refresh token IP changed (allowed): expected {stored.CreatedByIp}, got {currentIpStr}");
+                    sourceIp: currentIpStr, success: true,
+                    errorMessage: $"Refresh token IP changed (allowed): expected {ModularCA.Shared.Utils.ClientAddress.Text(stored.CreatedByIp)}, got {currentIpStr}");
             }
 
             if (_config.Security.BindRefreshTokenToFingerprint && stored.UserAgentHash != null)
@@ -822,12 +879,17 @@ namespace ModularCA.API.Controllers.v1.Auth
                     // Short prefixes only — thumbprints aren't secret but keep the audit log terse.
                     var got = proofJkt == null ? "none" : proofJkt[..Math.Min(12, proofJkt.Length)];
                     var exp = stored.CnfJkt[..Math.Min(12, stored.CnfJkt.Length)];
-                    var kind = proofJkt == null ? "missing" : "mismatch";
+                    // What was wrong goes to the audit row and the server log only, never to the client.
+                    var kind = proofJkt == null
+                        ? (proof.Failure == ModularCA.Auth.Services.DpopProofFailure.Absent ? "missing (header absent)" : $"refused ({proof.Describe()})")
+                        : "mismatch (proof from another key)";
                     if (_config.Security.EnforceRefreshTokenPoP)
                     {
                         await _audit.LogAsync(AuditActionType.UserLoginFailed, stored.UserId, user.Username,
                             sourceIp: currentIpStr, success: false,
                             errorMessage: $"Refresh PoP {kind} (enforced): expected {exp}, got {got}");
+                        Serilog.Log.Warning("Refresh refused for user {UserId}, session {FamilyId}: proof of possession {Kind}",
+                            stored.UserId, stored.FamilyId, kind);
                         return Unauthorized(new { error = "Proof of possession required for this session", code = "REFRESH_POP_INVALID" });
                     }
                     // Observe mode: log and allow; the binding follows the presented key below.
@@ -842,6 +904,18 @@ namespace ModularCA.API.Controllers.v1.Auth
                 && await _db.Fido2Credentials.AnyAsync(c => c.UserId == user.Id);
             var hasMtlsCreds = await _db.MtlsCredentials.Where(await ModularCA.Core.Helpers.MtlsCredentialStatus.UsableAsync(_db, DateTime.UtcNow)).AnyAsync(c => c.UserId == user.Id);
             var mfaSetupNeeded = SignInFactors.SetupRequired(groups.Any(g => g.IsSystemGroup), hasTotp, hasWebAuthn, hasMtlsCreds);
+            // A session whose only factor a CA above it has stopped ends; it never turns into factor setup.
+            if (mfaSetupNeeded && !hasTotp && !hasWebAuthn && !groups.Any(g => g.IsSystemGroup)
+                && await ModularCA.Core.Helpers.MtlsCredentialStatus.HoldsIssuerStoppedAsync(_db, user.Id, DateTime.UtcNow))
+            {
+                await ModularCA.Core.Helpers.UserSessionTermination.EndAllSessionsAsync(_db, [user.Id], DateTime.UtcNow);
+                await _db.SaveChangesAsync();
+                await ModularCA.Core.Helpers.UserSessionTermination.InvalidateStampCacheAsync(_cache, [user.Id]);
+                await _audit.LogAsync(AuditActionType.UserSessionsEnded, null, null,
+                    targetEntityType: "User", targetEntityId: user.Id.ToString(), sourceIp: currentIpStr,
+                    details: new { reason = "mtls_factor_unusable", username = user.Username });
+                return SessionEndedRefusal();
+            }
             var sessionFactors = SignInFactors.FromRefreshToken(request.RefreshToken);
 
             // Keep the session's access badge across rotation; a deleted badge was already
@@ -876,8 +950,10 @@ namespace ModularCA.API.Controllers.v1.Auth
             {
                 // Lost to a revocation that was not a rotation (a logout, an idle sign-out): a revoked session, not reuse.
                 var lostTo = await _db.RefreshTokens.AsNoTracking().FirstOrDefaultAsync(t => t.Id == stored.Id);
-                if (lostTo?.ReplacedByToken == null)
+                if (lostTo == null)
                     return Unauthorized(new { error = "Invalid or expired refresh token" });
+                if (lostTo.ReplacedByToken == null)
+                    return SessionEndedRefusal();
                 if (await SecondChanceAsync(stored.Id, request.RefreshToken, proofJkt) is { } again)
                     return Ok(again);
                 await ModularCA.Auth.Services.RefreshTokenRotation.RevokeFamilyAsync(_db, stored.FamilyId, DateTime.UtcNow, CancellationToken.None);
@@ -892,7 +968,8 @@ namespace ModularCA.API.Controllers.v1.Auth
                 ExpiresAt = newAccessToken.ExpiresAt,
                 RefreshToken = newRefreshPlaintext,
                 MfaSetupRequired = mfaSetupNeeded ? true : null,
-                IdleTimeoutMinutes = idleMinutes
+                IdleTimeoutMinutes = idleMinutes,
+                DpopBound = LoginResponse.BoundTo(newRefreshToken.CnfJkt)
             };
             // Kept even when the client has gone: a lost answer is what the second chance is for.
             // Only for a rotation proved with the presented token's own key (observe mode lets others rotate).
@@ -986,6 +1063,7 @@ namespace ModularCA.API.Controllers.v1.Auth
         [AllowAnonymous]
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
         [HttpPost("change-password")]
+        [ProducesResponseType(typeof(AuthMessage), 200)]
         public async Task<IActionResult> ChangePassword([FromBody] PreJwtChangePasswordRequest request)
         {
             // Same wall-clock budget as the login path.
@@ -1218,6 +1296,7 @@ namespace ModularCA.API.Controllers.v1.Auth
         [AllowAnonymous]
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
         [HttpPost("claim")]
+        [ProducesResponseType(typeof(AuthClaimResult), 200)]
         public async Task<IActionResult> Claim([FromBody] ClaimAccountRequest request)
         {
             var sw = Stopwatch.StartNew();
@@ -1291,6 +1370,7 @@ namespace ModularCA.API.Controllers.v1.Auth
         [Authorize]
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
         [HttpPost("logout")]
+        [ProducesResponseType(typeof(AuthMessage), 200)]
         public async Task<IActionResult> Logout()
         {
             var sourceIp = HttpContext.Connection.RemoteIpAddress?.ToString();
@@ -1348,59 +1428,139 @@ namespace ModularCA.API.Controllers.v1.Auth
         }
 
         /// <summary>
-        /// Ends one session, the one the refresh token in the body belongs to, for an idle sign-out.
+        /// Ends one session, the one the refresh token in the body belongs to, for a sign-out of one browser.
         /// </summary>
         /// <remarks>
-        /// The console calls this when its idle timer runs out. No access token is needed, since
-        /// it may already have expired; when one is sent for the same account, it stops at once
-        /// too, and the browser's documentation cookie is cleared. Only that refresh token is
-        /// revoked: the account's other sessions go on. A session bound to a key at sign-in ends
-        /// only with a <c>DPoP</c> proof from that key. The answer is 204 whether or not anything
-        /// ended (an unknown, expired or already revoked token, or a missing proof, changes
-        /// nothing). Not audited. Limited to 120 requests in 5 minutes per address. To sign out
-        /// everywhere, use <c>logout</c>.
+        /// <para>
+        /// The console calls this when its idle timer runs out and when the user signs out from the
+        /// idle warning. No access token is needed, since it may already have expired. The refresh
+        /// token is enough on its own: the session ends with or without a <c>DPoP</c> proof, also
+        /// when it is bound to a key, so a browser that cannot make a proof can still sign out.
+        /// Ending a session gives nothing to the caller; someone holding only a copied refresh
+        /// token can end that session this way, which also stops the copied token. Every refresh
+        /// token of the session is revoked, including one a renewal running at the same moment
+        /// mints; the account's other sessions go on. A refresh token that was already exchanged
+        /// at a renewal still ends the rest of its session. When an access token of the same
+        /// account is sent, it stops at once too, and the browser's documentation cookie is
+        /// cleared. An access token of the session that is not sent stays valid until it expires,
+        /// at most 7 minutes later.
+        /// </para>
+        /// <para>
+        /// Send <c>reason</c> as <c>user</c> (the user signed out) or <c>idle</c> (the idle timer
+        /// ran out); it is recorded as the client gave it. The answer is 204 whether or not anything
+        /// ended: an unknown or expired token, or one revoked by an earlier sign-out, changes
+        /// nothing. A session that ends is audited as <c>UserLogout</c> with how it ended: the
+        /// reason, whether the presented refresh token was live or already exchanged, whether the
+        /// request carried a proof and whether it came from the session's key, whether the access
+        /// token sent with the request was stopped, and how many refresh tokens were revoked. A
+        /// session bound to a key that ends without a valid proof from that key is also written to
+        /// the server log as a warning and raised as the Warning security alert
+        /// <c>SessionEndedWithoutProof</c>. Limited to 120 requests in 5 minutes per address.
+        /// To sign out everywhere, use <c>logout</c>.
+        /// </para>
         /// </remarks>
         [AllowAnonymous]
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
         [HttpPost("session/end")]
+        [ProducesResponseType(204)]
         public async Task<IActionResult> EndSession([FromBody] SessionEndRequest? request)
         {
             if (string.IsNullOrWhiteSpace(request?.RefreshToken))
                 return NoContent();
 
-            var hashed = JwtTokenService.HashRefreshToken(request.RefreshToken);
-            var row = await _db.RefreshTokens.AsNoTracking().FirstOrDefaultAsync(t => t.Token == hashed && !t.IsRevoked);
-            if (row == null)
-                return NoContent();
-            if (!string.IsNullOrEmpty(row.CnfJkt))
-            {
-                var proofJkt = await HttpContext.RequestServices.GetRequiredService<ModularCA.Auth.Services.IDpopProofService>()
-                    .GetValidatedJktAsync(HttpContext, HttpContext.RequestAborted);
-                if (!string.Equals(proofJkt, row.CnfJkt, StringComparison.Ordinal))
-                    return NoContent();
-            }
-
             var now = DateTime.UtcNow;
-            var revoked = await _db.RefreshTokens
-                .Where(t => t.Id == row.Id && !t.IsRevoked)
-                .ExecuteUpdateAsync(u => u
-                    .SetProperty(t => t.IsRevoked, true)
-                    .SetProperty(t => t.RevokedAt, now));
+            var hashed = JwtTokenService.HashRefreshToken(request.RefreshToken);
+            var row = await _db.RefreshTokens.AsNoTracking().Include(t => t.User)
+                .FirstOrDefaultAsync(t => t.Token == hashed);
+            if (row == null || row.ExpiresAt < now)
+                return NoContent();
+            // A rotated token (ReplacedByToken is set only by rotation) still names its session:
+            // the live rest of its family ends. Any other revoked token has nothing left to end.
+            if (row.IsRevoked && (row.ReplacedByToken == null || row.FamilyId == null))
+                return NoContent();
+            var presentedToken = row.IsRevoked ? "rotated" : "live";
+
+            // The proof decides nothing here; it is validated (its jti claimed) only so the audit row can say what came.
+            var proof = await HttpContext.RequestServices.GetRequiredService<ModularCA.Auth.Services.IDpopProofService>()
+                .ValidateAsync(HttpContext, HttpContext.RequestAborted);
+
+            var familyId = row.FamilyId;
+            // Not the request's token: a client that hangs up must not leave the session half ended.
+            var revoked = await ModularCA.Auth.Services.RefreshTokenRotation.EndSessionAsync(
+                _db, row.Id, familyId, now, CancellationToken.None);
             if (revoked == 0)
                 return NoContent();
 
+            var sessionBound = !string.IsNullOrEmpty(row.CnfJkt);
+            var recordedProof = SessionEndProof(row.CnfJkt, proof);
+            var endedWithoutProof = sessionBound && recordedProof != "valid";
+            var sourceIp = HttpContext.Connection.RemoteIpAddress?.ToString();
+
+            var presentedAccessTokenRevoked = false;
+            // Only the access token sent with this request can be stopped here; others of the
+            // session run until they expire.
             if (User.Identity?.IsAuthenticated == true
                 && Guid.TryParse(User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? User.FindFirst(JwtRegisteredClaimNames.Sub)?.Value, out var bearerUserId)
                 && bearerUserId == row.UserId
                 && (User.FindFirst(JwtRegisteredClaimNames.Jti)?.Value ?? User.FindFirst("jti")?.Value) is { Length: > 0 } jti
                 && long.TryParse(User.FindFirst(JwtRegisteredClaimNames.Exp)?.Value ?? User.FindFirst("exp")?.Value, out var expUnix)
                 && ModularCA.Shared.Utils.SessionLifetime.RevocationLifetime(DateTimeOffset.FromUnixTimeSeconds(expUnix), DateTimeOffset.UtcNow) is { } ttl)
+            {
                 await _cache.SetStringAsync($"revoked-jwt:{jti}", "1",
                     new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = ttl });
+                presentedAccessTokenRevoked = true;
+            }
+
+            await _audit.LogAsync(AuditActionType.UserLogout, row.UserId, row.User?.Username,
+                sourceIp: sourceIp,
+                details: new
+                {
+                    allSessions = false,
+                    endedBy = "session/end",
+                    reason = SessionEndRequest.RecordedReason(request.Reason),
+                    presentedToken,
+                    sessionBound,
+                    proof = recordedProof,
+                    boundSessionEndedWithoutItsProof = endedWithoutProof,
+                    presentedAccessTokenRevoked,
+                    refreshTokensRevoked = revoked,
+                    sessionFamily = familyId,
+                });
+            MetricsService.AuthTokenRevocationsTotal.Inc();
+
+            // Still a successful end; a bound session's own browser normally proves its key, so
+            // anything else may be someone holding a copied refresh token.
+            if (endedWithoutProof)
+            {
+                Serilog.Log.Warning("A key-bound session of user {UserId} (family {FamilyId}) was ended without a proof from its key (proof {Proof})",
+                    row.UserId, familyId, recordedProof);
+                if (HttpContext.RequestServices.GetService<ISecurityAlertService>() is { } alerts)
+                    await alerts.RaiseAlertAsync(SessionEndedWithoutProofAlert, AlertSeverity.Warning,
+                        $"A key-bound session of {row.User?.Username ?? row.UserId.ToString()} was ended with its refresh token but without a proof from its key ({recordedProof}); the refresh token may have been copied",
+                        new { UserId = row.UserId, Username = row.User?.Username, SourceIp = sourceIp, SessionFamily = familyId, Proof = recordedProof });
+            }
 
             Response.Cookies.Delete(ModularCA.Auth.Docs.DocsTicketProtector.CookieName,
                 ModularCA.Auth.Docs.DocsTicketProtector.CookieOptions());
             return NoContent();
+        }
+
+        /// <summary>The security alert raised when a key-bound session is ended through <c>session/end</c> without a valid proof from its key.</summary>
+        internal const string SessionEndedWithoutProofAlert = "SessionEndedWithoutProof";
+
+        /// <summary>
+        /// What the proof on a <c>session/end</c> request was, for its audit row: <c>valid</c> (from
+        /// the session's key, or any valid proof for a session bound to none), <c>other key</c> (valid
+        /// but from a key the session is not bound to), <c>absent</c>, or <c>invalid: ...</c> with
+        /// the reason the validator gave.
+        /// </summary>
+        /// <param name="cnfJkt">The thumbprint the session is bound to, or null when it is bound to none.</param>
+        /// <param name="proof">The outcome of validating the request's proof.</param>
+        internal static string SessionEndProof(string? cnfJkt, ModularCA.Auth.Services.DpopProofResult proof)
+        {
+            if (proof.Jkt != null)
+                return string.IsNullOrEmpty(cnfJkt) || string.Equals(proof.Jkt, cnfJkt, StringComparison.Ordinal) ? "valid" : "other key";
+            return proof.Failure == ModularCA.Auth.Services.DpopProofFailure.Absent ? "absent" : proof.Describe();
         }
 
         /// <summary>
@@ -1427,6 +1587,7 @@ namespace ModularCA.API.Controllers.v1.Auth
         [AllowAnonymous]
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
         [HttpPost("cert-login")]
+        [ProducesResponseType(typeof(AuthCertLoginChallenge), 200)]
         public async Task<IActionResult> CertLogin()
         {
             var sourceIp = HttpContext.Connection.RemoteIpAddress?.ToString();
@@ -1459,7 +1620,7 @@ namespace ModularCA.API.Controllers.v1.Auth
                     details: new { reason = match.AuditReason, thumbprint, credentialId = credential!.Id, certificateId = credential.CertificateId },
                     errorMessage: "LoginFailed");
                 MetricsService.AuthLoginFailures.WithLabels("cert_revoked").Inc();
-                return Unauthorized(new { error = "This client certificate has been revoked and can no longer be used to sign in" });
+                return Unauthorized(new { error = match.HolderMessage });
             }
 
             await ModularCA.Core.Helpers.AccountLockout.ClearElapsedAsync(_db, user, DateTime.UtcNow);
@@ -1514,7 +1675,7 @@ namespace ModularCA.API.Controllers.v1.Auth
             var certMfaToken = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
             var certMfaTtl = Math.Clamp((await _securityPolicy.GetAsync()).MfaSessionTtlSeconds, 60, 900);
             await ModularCA.Auth.Utils.PendingMfaToken.StoreAsync(_cache, certMfaToken, user.Id,
-                ModularCA.Auth.Utils.PendingMfaToken.Certificate, TimeSpan.FromSeconds(certMfaTtl));
+                ModularCA.Auth.Utils.PendingMfaToken.Certificate, TimeSpan.FromSeconds(certMfaTtl), credential!.Id);
 
             return Ok(new
             {
@@ -1534,4 +1695,30 @@ namespace ModularCA.API.Controllers.v1.Auth
         internal const string CertificateAloneMessage =
             "A client certificate cannot sign in on its own. Sign in with your password, then set up an authenticator app or security key.";
     }
+
+    /// <summary>The system use notification sign-in pages show before a user signs in.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Banner">The notice text; null when the security policy sets none.</param>
+    /// <param name="Title">The notice title; null when the security policy sets none.</param>
+    public sealed record AuthLoginBanner(string? Banner, string? Title);
+
+    /// <summary>A confirmation that the call succeeded, as a short sentence for the user.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Message">What happened, in words to show the user.</param>
+    public sealed record AuthMessage(string Message);
+
+    /// <summary>The answer to a successful account claim.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Message">A confirmation to show the user.</param>
+    /// <param name="Username">The username to sign in with, using the new password.</param>
+    public sealed record AuthClaimResult(string Message, string Username);
+
+    /// <summary>The pending sign-in a client certificate starts: a second factor must follow.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="RequiresMfa">Always true: a client certificate never opens a session on its own.</param>
+    /// <param name="MfaToken">The pending sign-in, to send with the second factor.</param>
+    /// <param name="Method">The one second factor available (<c>totp</c> or <c>webauthn</c>); null when there are two.</param>
+    /// <param name="AvailableMethods">The second factors that can complete the sign-in: <c>totp</c>, <c>webauthn</c>.</param>
+    /// <param name="Message">What to do next, in words to show the user.</param>
+    public sealed record AuthCertLoginChallenge(bool RequiresMfa, string MfaToken, string? Method, IReadOnlyList<string> AvailableMethods, string Message);
 }

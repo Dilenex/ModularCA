@@ -3,7 +3,7 @@ import type { NoticeInput } from '@shared/notifications/notice';
 import { InlineNotice } from '@shared/components/InlineNotice';
 import { errorNotice } from '@shared-auth/api/notices';
 import React, { useEffect, useState, useMemo } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { apiGet, apiDelete, apiPostWithMfa } from '../api/client';
 import { recordTableProps } from '../components/RecordDrawer';
 import type { RecordDescriptor } from '@shared/records';
@@ -23,7 +23,7 @@ import {
     buildOpensslCmpCommand, drawerTitle, isCmpCredentialRow, validateReferenceValue,
 } from '../components/cmpCredential';
 import {
-    applyDefaults, buildCmpRequest, buildTokenRequest, caIdOfScope, CREDENTIAL_PAGE_SIZES, credentialsQuery, credentialStatus,
+    applyDefaults, buildCmpRequest, buildTokenRequest, caIdOfScope, CREDENTIAL_PAGE_SIZES, credentialsQuery, credentialStatus, endedWithoutCaFilter, ENDED_WITHOUT_CA_PARAM,
     defaultsMismatch, defaultsMismatchText, defaultsSource, defaultTokenScope, enrollmentFormProblem, readCredentialsPage,
     DURATION_UNITS, emptyEnrollmentForm, enrollmentKind, enrollmentProtocolMeta, madeBeforeNamedProfiles, NAME_MAX_LENGTH,
     namesProfiles, offeredProtocols, protocolOffText, protocolStart, readDefaults, scopeDisplayName, showsQrResult, soleScopeHint, STATUS_BADGE, tokenAcceptedAt,
@@ -169,6 +169,11 @@ const CreatedPanel: React.FC<{ created: CreatedToken | CreatedCmp; onDone: () =>
  */
 const EnrollmentManagement: React.FC = () => {
     const { caQuery, scope, cas, spaces, allows } = useScope();
+    // The Dashboard's warning links here to the tokens made before 0.5.0 without a CA that would
+    // otherwise still work. They name no CA, so the console's scope is not applied to that list.
+    const [searchParams, setSearchParams] = useSearchParams();
+    const endedWithoutCa = endedWithoutCaFilter(searchParams);
+    const showAllCredentials = () => { const next = new URLSearchParams(searchParams); next.delete(ENDED_WITHOUT_CA_PARAM); setSearchParams(next); };
     const currentScope = scopeKey(scope);
     const { capabilities } = useAuth();
     const { showToast } = useToast();
@@ -210,7 +215,7 @@ const EnrollmentManagement: React.FC = () => {
         setLoading(true);
         setError(null);
         try {
-            const data = await apiGet<any>(`/api/v1/admin/enrollment-tokens?${credentialsQuery({ page, pageSize, search })}${caQuery(true)}`);
+            const data = await apiGet<any>(`/api/v1/admin/enrollment-tokens?${credentialsQuery({ page, pageSize, search, endedWithoutCa })}${endedWithoutCa ? '' : caQuery(true)}`);
             if (!current()) return;
             const read = readCredentialsPage(data);
             setTokens(read.items);
@@ -223,11 +228,11 @@ const EnrollmentManagement: React.FC = () => {
     };
 
     // A change of scope or of the text to find starts at the first page.
-    useEffect(() => { setPage(1); }, [currentScope, search]);
+    useEffect(() => { setPage(1); }, [currentScope, search, endedWithoutCa]);
 
     useEffect(() => {
         loadTokens();
-    }, [currentScope, page, pageSize, search]); // eslint-disable-line react-hooks/exhaustive-deps
+    }, [currentScope, page, pageSize, search, endedWithoutCa]); // eslint-disable-line react-hooks/exhaustive-deps
 
     useEffect(() => {
         apiGet<any>('/api/v1/admin/protocol-configs/system-protocols')
@@ -363,7 +368,7 @@ const EnrollmentManagement: React.FC = () => {
                         </span>
                     ) },
                 { key: 'status', header: 'Status', defaultWidth: 100, truncate: false, exportValue: (t) => STATUS_BADGE[credentialStatus(t)].label,
-                    render: (t) => { const b = STATUS_BADGE[credentialStatus(t)]; return <StatusBadge status={b.status} label={b.label} />; } },
+                    render: (t) => { const b = STATUS_BADGE[credentialStatus(t)]; return <span title={t.statusReason || undefined}><StatusBadge status={b.status} label={b.label} /></span>; } },
                 { key: 'protocol', header: 'Protocol', defaultWidth: 100, truncate: false, exportValue: (t) => t.protocol || '',
                     render: (t) => (t.protocol ? <Tag label={t.protocol} /> : <span className="text-ink-muted">Any</span>) },
                 { key: 'acceptedAt', header: 'Accepted at', defaultWidth: 180,
@@ -378,6 +383,7 @@ const EnrollmentManagement: React.FC = () => {
             sections: [
                 { fields: [
                     { label: 'Type', value: (t) => (isCmpCredentialRow(t) ? 'CMP shared-secret credential' : t.protocol === 'SCEP' ? 'SCEP challenge password' : 'Public enrollment page token') },
+                    { label: 'Why expired', value: (t) => t.statusReason || null },
                     { label: 'Name', value: (t) => t.name || null },
                     { label: 'Reference value', value: (t) => (isCmpCredentialRow(t) ? t.cmpReferenceValue : null), mono: true, copyable: true },
                     { label: 'Secret', value: (t) => (isCmpCredentialRow(t) ? 'Shown once at creation; it cannot be shown again.' : null) },
@@ -392,7 +398,7 @@ const EnrollmentManagement: React.FC = () => {
                     { label: 'Certificate profile', value: (t) => (issuesUnderProfiles(t) ? t.certProfileName ?? t.certProfileId : null) },
                     { label: 'Request profile', value: (t) => (issuesUnderProfiles(t) ? t.requestProfileName ?? t.requestProfileId : null) },
                     { label: 'Settings', value: (t) => (isCmpCredentialRow(t) ? 'The CA\'s CMP settings.' : t.protocol === 'SCEP' ? 'The CA\'s SCEP settings.' : null) },
-                    { label: 'Made before 0.5.0', value: (t) => (madeBeforeNamedProfiles(t)
+                    { label: 'Made before 0.5.0', value: (t) => (madeBeforeNamedProfiles(t) && !t.statusReason
                         ? 'The page issues under its own signing and certificate profiles when it names both, otherwise under a protocol setting of its CA, until it expires, is used up or is revoked.'
                         : null) },
                 ] },
@@ -650,6 +656,13 @@ const EnrollmentManagement: React.FC = () => {
             )}
 
             {created && <CreatedPanel created={created} onDone={() => setCreated(null)} />}
+
+            {endedWithoutCa && (
+                <div className="bg-warn-soft border border-warn/40 rounded px-3 py-2 text-xs text-warn flex flex-wrap items-center justify-between gap-2">
+                    <p>Showing only tokens made before 0.5.0 without a CA, in every scope you manage. They are refused as expired; revoke them and create new tokens that name a CA.</p>
+                    <button type="button" onClick={showAllCredentials} className={actionButton}>Show all credentials</button>
+                </div>
+            )}
             </>)}>
             <DataTable<any>
                 width="full"
@@ -663,7 +676,8 @@ const EnrollmentManagement: React.FC = () => {
                 loading={loading}
                 error={error}
                 onRefresh={loadTokens}
-                empty={search.trim() ? 'No enrollment credential matches.'
+                empty={endedWithoutCa ? 'No token made before 0.5.0 without a CA is left to revoke.'
+                    : search.trim() ? 'No enrollment credential matches.'
                     : scope.kind === 'ca' || scope.kind === 'space' ? `No enrollment credentials in ${scopeName}. Change the scope in the top bar to see others.` : 'No enrollment credentials.'}
                 page={page}
                 pageSize={pageSize}

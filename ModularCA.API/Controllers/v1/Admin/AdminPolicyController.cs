@@ -40,6 +40,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         [HttpPost("check")]
         [Authorize]
         [RequireCaCapability(Capabilities.CertRevoke, CaTarget.AnyCa)]
+        [ProducesResponseType(typeof(PolicyCheckResponse), 200)]
         public IActionResult CheckPolicy([FromBody] PolicyCheckRequest request)
         {
             var context = new CertificateIssuanceContext

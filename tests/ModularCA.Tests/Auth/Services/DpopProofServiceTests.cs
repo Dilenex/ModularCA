@@ -11,7 +11,9 @@ namespace ModularCA.Tests.Auth.Services;
 /// <summary>
 /// Pins the freshness and single-use rules of <see cref="DpopProofService"/>: a proof dated beyond
 /// the clock-skew allowance is refused, a consumed jti is remembered for as long as the proof could
-/// still be accepted, and concurrent presentations of one proof admit exactly one.
+/// still be accepted, and concurrent presentations of one proof admit exactly one. Also the reason
+/// <see cref="DpopProofService.ValidateAsync"/> gives for each refusal, which changes nothing that
+/// is accepted.
 /// </summary>
 public sealed class DpopProofServiceTests
 {
@@ -20,8 +22,8 @@ public sealed class DpopProofServiceTests
 
     private static string B64Url(byte[] b) => Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
-    /// <summary>Builds a signed ES256 DPoP proof for POST <see cref="Path"/>.</summary>
-    private static string Proof(ECDsa key, long iat, string? jti = null)
+    /// <summary>Builds a signed ES256 DPoP proof for <paramref name="htm"/> <paramref name="path"/> (POST <see cref="Path"/> by default).</summary>
+    private static string Proof(ECDsa key, long iat, string? jti = null, string htm = "POST", string path = Path)
     {
         var p = key.ExportParameters(false);
         var header = JsonSerializer.Serialize(new
@@ -31,7 +33,7 @@ public sealed class DpopProofServiceTests
         });
         var payload = JsonSerializer.Serialize(new
         {
-            htm = "POST", htu = "https://ca.example.test" + Path, iat, jti = jti ?? Guid.NewGuid().ToString("N"),
+            htm, htu = "https://ca.example.test" + path, iat, jti = jti ?? Guid.NewGuid().ToString("N"),
         });
         var signingInput = B64Url(Encoding.UTF8.GetBytes(header)) + "." + B64Url(Encoding.UTF8.GetBytes(payload));
         var signature = key.SignData(Encoding.ASCII.GetBytes(signingInput), HashAlgorithmName.SHA256,
@@ -39,12 +41,12 @@ public sealed class DpopProofServiceTests
         return signingInput + "." + B64Url(signature);
     }
 
-    private static HttpContext Request(string proof)
+    private static HttpContext Request(string? proof)
     {
         var context = new DefaultHttpContext();
         context.Request.Method = "POST";
         context.Request.Path = Path;
-        context.Request.Headers["DPoP"] = proof;
+        if (proof != null) context.Request.Headers["DPoP"] = proof;
         return context;
     }
 
@@ -163,5 +165,104 @@ public sealed class DpopProofServiceTests
 
         clock.Now = Start + TimeSpan.FromSeconds(10);
         Assert.True(await guard.TryClaimAsync("k", TimeSpan.FromSeconds(10)));
+    }
+
+    [Fact]
+    public async Task A_valid_proof_reports_no_failure_and_its_thumbprint()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var (service, _) = Build();
+
+        var result = await service.ValidateAsync(Request(Proof(key, Start.ToUnixTimeSeconds())));
+
+        Assert.Equal(DpopProofFailure.None, result.Failure);
+        Assert.False(string.IsNullOrEmpty(result.Jkt));
+        Assert.Equal("valid", result.Describe());
+    }
+
+    /// <summary>Each refusal says what was wrong, and is refused by both entry points alike.</summary>
+    [Theory]
+    [InlineData("absent", DpopProofFailure.Absent, "header absent")]
+    [InlineData("three-parts-of-junk", DpopProofFailure.Malformed, "invalid: malformed")]
+    [InlineData("two-parts", DpopProofFailure.Malformed, "invalid: malformed")]
+    [InlineData("method", DpopProofFailure.WrongMethod, "invalid: wrong method")]
+    [InlineData("address", DpopProofFailure.WrongAddress, "invalid: wrong address")]
+    [InlineData("old", DpopProofFailure.TooOld, "invalid: too old")]
+    [InlineData("ahead", DpopProofFailure.DatedAhead, "invalid: dated ahead")]
+    [InlineData("signature", DpopProofFailure.BadSignature, "invalid: signature")]
+    public async Task Each_refusal_reports_its_reason(string kind, DpopProofFailure expected, string described)
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var now = Start.ToUnixTimeSeconds();
+        string? proof = kind switch
+        {
+            "absent" => null,
+            "three-parts-of-junk" => "a.b.c",
+            "two-parts" => "a.b",
+            "method" => Proof(key, now, htm: "GET"),
+            "address" => Proof(key, now, path: "/auth/login"),
+            "old" => Proof(key, now - 61),
+            "ahead" => Proof(key, now + 61),
+            _ => Tampered(Proof(key, now)),
+        };
+
+        var (service, _) = Build();
+        var result = await service.ValidateAsync(Request(proof));
+        Assert.Equal(expected, result.Failure);
+        Assert.Null(result.Jkt);
+        Assert.Equal(described, result.Describe());
+
+        var (other, _) = Build();
+        Assert.Null(await other.GetValidatedJktAsync(Request(proof)));
+    }
+
+    [Fact]
+    public async Task A_replayed_proof_reports_its_jti_already_used()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var (service, _) = Build();
+        var proof = Proof(key, Start.ToUnixTimeSeconds());
+
+        Assert.NotNull((await service.ValidateAsync(Request(proof))).Jkt);
+        var again = await service.ValidateAsync(Request(proof));
+        Assert.Equal(DpopProofFailure.JtiReused, again.Failure);
+        Assert.Equal("invalid: jti already used", again.Describe());
+    }
+
+    /// <summary>A proof whose signature fails does not burn its jti: the genuine proof with that jti is still accepted.</summary>
+    [Fact]
+    public async Task A_bad_signature_does_not_claim_the_jti()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var (service, _) = Build();
+        var proof = Proof(key, Start.ToUnixTimeSeconds(), jti: "fixed-jti");
+
+        Assert.Equal(DpopProofFailure.BadSignature, (await service.ValidateAsync(Request(Tampered(proof)))).Failure);
+        Assert.NotNull(await service.GetValidatedJktAsync(Request(proof)));
+    }
+
+    /// <summary>A service that implements only the thumbprint check still tells an absent header from a refused proof.</summary>
+    [Fact]
+    public async Task The_default_reason_tells_absent_from_refused()
+    {
+        IDpopProofService refusing = new RefusesEverything();
+
+        Assert.Equal(DpopProofFailure.Absent, (await refusing.ValidateAsync(Request(null))).Failure);
+        Assert.Equal(DpopProofFailure.Invalid, (await refusing.ValidateAsync(Request("a.b.c"))).Failure);
+        Assert.Equal("invalid", (await refusing.ValidateAsync(Request("a.b.c"))).Describe());
+    }
+
+    private sealed class RefusesEverything : IDpopProofService
+    {
+        public Task<string?> GetValidatedJktAsync(HttpContext context, CancellationToken ct = default) => Task.FromResult<string?>(null);
+    }
+
+    /// <summary>The proof with the last byte of its signature changed.</summary>
+    private static string Tampered(string proof)
+    {
+        var parts = proof.Split('.');
+        var sig = Convert.FromBase64String(parts[2].Replace('-', '+').Replace('_', '/') + new string('=', (4 - parts[2].Length % 4) % 4));
+        sig[^1] ^= 0x01;
+        return parts[0] + "." + parts[1] + "." + B64Url(sig);
     }
 }

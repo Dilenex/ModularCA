@@ -194,8 +194,9 @@ export interface CaAttentionItem {
 /**
  * The CAs to list under "Needs attention", from the answer of `/health/ready`
  * (`checks.caLifecycle`): one entry for each CA with a notice that is a warning or critical,
- * with its most pressing notice. A notice that is only something to plan for is not listed
- * here; it is on the CA's page and on System Health. Nothing when the answer could not be read.
+ * with its most pressing notice, followed by why the CA is not issuing when it is not. A notice
+ * that is only something to plan for is not listed here; it is on the CA's page and on System
+ * Health. Nothing when the answer could not be read.
  */
 export function caLifecycleAttention(health: unknown): CaAttentionItem[] {
     const cas = (health as { checks?: { caLifecycle?: { cas?: unknown } } } | null | undefined)?.checks?.caLifecycle?.cas;
@@ -212,7 +213,8 @@ export function caLifecycleAttention(health: unknown): CaAttentionItem[] {
             caName: name,
             tone: advisoryTone(first) === 'crit' ? 'crit' : 'warn',
             title: `${name}: ${advisoryTitle(first)}`,
-            message: typeof first.message === 'string' ? first.message : '',
+            message: [typeof first.message === 'string' ? first.message : '', typeof ca.notIssuing === 'string' ? ca.notIssuing : '']
+                .filter((part) => part !== '').join(' '),
             to: `/authorities/manage/${encodeURIComponent(ca.caId)}`,
         });
     }

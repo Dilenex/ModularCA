@@ -1,5 +1,6 @@
 ﻿namespace ModularCA.Auth.Models
 {
+    /// <summary>The tokens of a session, from a sign-in or a refresh.</summary>
     public class LoginResponse
     {
         public string Token { get; set; } = string.Empty;
@@ -24,5 +25,15 @@
         /// the setting reaches a console within one access-token renewal.
         /// </summary>
         public int? IdleTimeoutMinutes { get; set; }
+
+        /// <summary>
+        /// True when the session's refresh token is bound to the key of a <c>DPoP</c> proof: every
+        /// refresh must then carry a proof from that key, or it is refused. False when the session
+        /// is not bound (the sign-in carried no valid proof).
+        /// </summary>
+        public bool DpopBound { get; set; }
+
+        /// <summary>The value of <see cref="DpopBound"/> for a refresh token bound to <paramref name="cnfJkt"/> (null or empty when unbound).</summary>
+        public static bool BoundTo(string? cnfJkt) => !string.IsNullOrEmpty(cnfJkt);
     }
 }

@@ -41,10 +41,12 @@ public class UserSshController(
 
     /// <summary>
     /// Lists SSH CA keys that are designated as user CAs and available for signing,
-    /// filtered to only those belonging to CAs the current user has access to.
+    /// filtered to only those belonging to CAs the current user has access to. A disabled key,
+    /// which signs nothing, is left out, as <c>request-options</c> leaves it out.
     /// </summary>
     [HttpGet("ca-keys")]
     [Authorize(Policy = "CaUser")]
+    [ProducesResponseType(typeof(List<UserSshCaKeyItem>), 200)]
     public async Task<IActionResult> GetCaKeys()
     {
         await _currentUser.EnsureLoadedAsync();
@@ -52,7 +54,7 @@ public class UserSshController(
 
         var accessibleCaIds = await _authService.GetAccessibleCaIdsAsync(_currentUser.User.Id, Capabilities.CertRequest);
         var keys = await _db.SshCaKeys
-            .Where(k => k.IsUserCa && accessibleCaIds.Contains(k.CertificateAuthorityId))
+            .Where(k => k.IsUserCa && k.IsEnabled && accessibleCaIds.Contains(k.CertificateAuthorityId))
             .Select(k => new { k.Id, k.Name, k.KeyType, k.IsUserCa, k.IsHostCa, k.PublicKey, k.MaxValidityHours })
             .ToListAsync();
         return Ok(keys);
@@ -70,6 +72,7 @@ public class UserSshController(
     /// </summary>
     [HttpGet("request-options")]
     [Authorize(Policy = "CaUser")]
+    [ProducesResponseType(typeof(SshRequestOptions), 200)]
     public async Task<IActionResult> GetRequestOptions()
     {
         await _currentUser.EnsureLoadedAsync();
@@ -122,6 +125,8 @@ public class UserSshController(
     [HttpPost("sign-user")]
     [Authorize]
     [ModularCA.API.Filters.RequireUnlockedSigner]
+    [ModularCA.API.Filters.AccessRule("cert.request on the CA", "A holder of cert.request on the CA of the signing profile's key (403 otherwise), signing for their own login names on that key.")]
+    [ProducesResponseType(typeof(UserSshSignedCertificate), 200)]
     public async Task<IActionResult> SignUserKey([FromBody] UserSshSignRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -324,6 +329,7 @@ public class UserSshController(
     /// </summary>
     [HttpGet("certificates")]
     [Authorize(Policy = "CaUser")]
+    [ProducesResponseType(typeof(List<UserSshCertificateItem>), 200)]
     public async Task<IActionResult> GetCertificates()
     {
         await _currentUser.EnsureLoadedAsync();
@@ -360,6 +366,7 @@ public class UserSshController(
     /// </summary>
     [HttpGet("certificates/{id:guid}/download")]
     [Authorize(Policy = "CaUser")]
+    [ProducesResponseType(typeof(string), 200, "text/plain")]
     public async Task<IActionResult> DownloadCertificate(Guid id)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -405,3 +412,60 @@ public class UserSshSignRequest
     /// <summary>Gets or sets an optional SSH cert profile ID; derived from request profile when not specified.</summary>
     public Guid? SshCertProfileId { get; set; }
 }
+
+/// <summary>An SSH CA key that signs user certificates and that the caller may request from.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The SSH CA key.</param>
+/// <param name="Name">Its name.</param>
+/// <param name="KeyType"><c>ed25519</c>, <c>ecdsa</c> or <c>rsa</c>.</param>
+/// <param name="IsUserCa">Whether it signs user certificates; always true in this list.</param>
+/// <param name="IsHostCa">Whether it also signs host certificates.</param>
+/// <param name="PublicKey">The public key, in OpenSSH form.</param>
+/// <param name="MaxValidityHours">The longest certificate it signs, in hours.</param>
+public sealed record UserSshCaKeyItem(Guid Id, string Name, string KeyType, bool IsUserCa, bool IsHostCa, string PublicKey, int MaxValidityHours);
+
+/// <summary>An SSH user certificate just signed for the caller.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The certificate row.</param>
+/// <param name="SerialNumber">The serial number.</param>
+/// <param name="Principals">The login names on it, a JSON array written as a string.</param>
+/// <param name="ValidAfter">The start of validity, UTC.</param>
+/// <param name="ValidBefore">The end of validity, UTC.</param>
+/// <param name="SignedCertificate">The certificate in OpenSSH form.</param>
+/// <param name="KeyId">The key id the CA wrote: the caller's username.</param>
+public sealed record UserSshSignedCertificate(Guid Id, long SerialNumber, string Principals, DateTime ValidAfter, DateTime ValidBefore,
+    string SignedCertificate, string KeyId);
+
+/// <summary>One of the caller's SSH certificates, with who it is for, who asked for it and why the caller held each login name.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The certificate row.</param>
+/// <param name="SerialNumber">The serial number.</param>
+/// <param name="KeyId">The key id the CA wrote: the name hosts log.</param>
+/// <param name="Principals">The login names on it, a JSON array written as a string.</param>
+/// <param name="ValidAfter">The start of validity, UTC.</param>
+/// <param name="ValidBefore">The end of validity, UTC.</param>
+/// <param name="IsRevoked">Whether it is revoked.</param>
+/// <param name="SshCaKeyId">The SSH CA key that signed it.</param>
+/// <param name="CertificateType"><c>user</c> or <c>host</c>.</param>
+/// <param name="Status"><c>active</c>, <c>expired</c> or <c>revoked</c>.</param>
+/// <param name="SshCaKey">The SSH CA key that signed it, with its name and fingerprint.</param>
+/// <param name="KeyFingerprint">The SHA-256 fingerprint of the certified key, as <c>sshd</c> logs it.</param>
+/// <param name="Subject">Who the certificate is for.</param>
+/// <param name="IssuedBy">Who asked for it; <c>sourceIp</c> is always null here.</param>
+/// <param name="LoginNameGrounds">Why the caller held each login name at issuance; null on a certificate from before login names.</param>
+public sealed record UserSshCertificateItem(
+    Guid Id,
+    long SerialNumber,
+    string KeyId,
+    string Principals,
+    DateTime ValidAfter,
+    DateTime ValidBefore,
+    bool IsRevoked,
+    Guid SshCaKeyId,
+    string CertificateType,
+    string Status,
+    SshCaKeyRef? SshCaKey,
+    string? KeyFingerprint,
+    SshCertificateSubjectView Subject,
+    SshCertificateIssuerView IssuedBy,
+    IReadOnlyList<SshLoginNameGround>? LoginNameGrounds);

@@ -66,7 +66,7 @@ public class MtlsMiddleware
     /// the reason: <see cref="ModularCA.Shared.Utils.PlatformChainBuild"/>; a post-quantum chain is
     /// decided by <see cref="ModularCA.Shared.Signing.ManagedChainValidator"/> instead, and its
     /// refusal is logged with the reason too), or if it was issued
-    /// by one of this instance's CAs and is revoked, on hold, not on record, or under a CA that is revoked, on hold, disabled or deleted. Returns 403
+    /// by one of this instance's CAs and is revoked, on hold, not on record, or under a CA that is revoked, on hold, disabled, deleted or in a disabled or deleted space, itself or one above it. Returns 403
     /// too when no database is available to check that against, rather than letting the
     /// certificate through unchecked.
     /// </summary>

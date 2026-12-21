@@ -145,6 +145,51 @@ public sealed class ConfigPartialUpdateTests
         Assert.Equal("", config.Https.PublicDomain);
     }
 
+    /// <summary>
+    /// The public domain must be a bare host name (or an IPv4 address): anything with a scheme,
+    /// port, path, user name, spaces or control characters is refused with 400 and nothing is
+    /// written; an international name must come in punycode, and the refusal says so.
+    /// </summary>
+    [Theory]
+    [InlineData("https://ca.example.com")]
+    [InlineData("ca.example.com:8443")]
+    [InlineData("ca.example.com/console")]
+    [InlineData("admin@ca.example.com")]
+    [InlineData("ca example.com")]
+    [InlineData("ca.example.com\r\nX-Injected: 1")]
+    [InlineData("ca..example.com")]
+    [InlineData("-ca.example.com")]
+    [InlineData("ca.example.com.")]
+    [InlineData("[::1]")]
+    [InlineData("bücher.example")]
+    public async Task A_public_domain_that_is_not_a_bare_host_name_is_refused(string sent)
+    {
+        var config = new SystemConfig();
+        config.Https.PublicDomain = "ca.example.com";
+
+        var error = Error(await Put(Controller(config), "UpdateHttps", new HttpsUpdateRequest { PublicDomain = sent }));
+
+        Assert.StartsWith("PublicDomain must be", error);
+        Assert.Equal("ca.example.com", config.Https.PublicDomain);
+        if (sent.StartsWith("bü", StringComparison.Ordinal))
+            Assert.Contains("punycode", error);
+    }
+
+    [Theory]
+    [InlineData(" ca.example.com ", "ca.example.com")]
+    [InlineData("xn--bcher-kva.example", "xn--bcher-kva.example")]
+    [InlineData("ca-1.example.com", "ca-1.example.com")]
+    [InlineData("192.0.2.10", "192.0.2.10")]
+    [InlineData("localhost", "localhost")]
+    public async Task A_bare_host_name_is_saved_trimmed(string sent, string saved)
+    {
+        var config = new SystemConfig();
+
+        Assert.IsNotType<BadRequestObjectResult>(await Put(Controller(config), "UpdateHttps", new HttpsUpdateRequest { PublicDomain = sent }));
+
+        Assert.Equal(saved, config.Https.PublicDomain);
+    }
+
     [Fact]
     public async Task A_syslog_save_writes_only_what_it_carries()
     {
@@ -203,5 +248,33 @@ public sealed class ConfigPartialUpdateTests
         await Put(Controller(config), "UpdateSyslog", new SyslogUpdateRequest { Host = host });
 
         Assert.Equal(host, config.Logging.Syslog.Host);
+    }
+
+    /// <summary>
+    /// A backup body that leaves out <c>verifyOnSchedule</c> keeps the stored value; the endpoint
+    /// bound <see cref="BackupConfig"/>, whose default is true, and turned verification back on.
+    /// The console's body, the whole section as <c>GET /config</c> gave it, still saves every
+    /// field it edits.
+    /// </summary>
+    [Fact]
+    public async Task A_backup_body_without_verifyOnSchedule_keeps_the_stored_value()
+    {
+        var web = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+        var config = new SystemConfig();
+        config.Backup.VerifyOnSchedule = false;
+        config.Backup.RetentionCount = 10;
+
+        await Put(Controller(config), "UpdateBackup",
+            System.Text.Json.JsonSerializer.Deserialize<BackupUpdateRequest>("""{"retentionCount":5}""", web)!);
+
+        Assert.False(config.Backup.VerifyOnSchedule);
+        Assert.Equal(5, config.Backup.RetentionCount);
+
+        var console = """{"enabled":true,"outputPath":"archive","retentionCount":7,"schedule":"","maxBackupAgeDays":9,"verifyOnSchedule":true,"createOnSchedule":true,"verifyCount":2,"encryptionMode":"RandomKey","minimumRetentionDays":4}""";
+        await Put(Controller(config), "UpdateBackup", System.Text.Json.JsonSerializer.Deserialize<BackupUpdateRequest>(console, web)!);
+
+        Assert.True(config.Backup.VerifyOnSchedule);
+        Assert.Equal(("archive", 7, 9, 2, 4, "0 2 * * *"),
+            (config.Backup.OutputPath, config.Backup.RetentionCount, config.Backup.MaxBackupAgeDays, config.Backup.VerifyCount, config.Backup.MinimumRetentionDays, config.Backup.Schedule));
     }
 }

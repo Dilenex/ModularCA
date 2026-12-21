@@ -472,6 +472,40 @@ public class JournalRevocationMergeTests
     }
 
     [Fact]
+    public async Task A_restored_revocation_of_a_client_certificate_ends_its_holders_sessions()
+    {
+        await using var bench = new Bench();
+        var row = bench.Row(S(0xE2));
+        var (holder, bystander) = (Guid.NewGuid(), Guid.NewGuid());
+        using (var db = bench.Db())
+        {
+            foreach (var (id, name) in new[] { (holder, "holder"), (bystander, "bystander") })
+            {
+                db.Users.Add(new UserEntity { Id = id, Username = name, Email = $"{name}@example.test", SecurityStamp = "before" });
+                db.RefreshTokens.Add(new RefreshTokenEntity { UserId = id, Token = name, ExpiresAt = DateTime.UtcNow.AddDays(1) });
+            }
+            db.MtlsCredentials.Add(new MtlsCredentialEntity
+            {
+                UserId = holder, CertificateId = row.CertificateId, SigningCaId = bench.CaId, Thumbprint = "holder-thumbprint",
+                SerialNumber = row.SerialNumber, ExpiresAt = DateTime.UtcNow.AddDays(30),
+            });
+            db.SaveChanges();
+        }
+        await bench.RevokedFact(S(0xE2), CrlReason.KeyCompromise, T0);
+        await bench.RestartAsync();
+
+        Assert.Equal(1, (await bench.Merge.MergeAsync(bench.CaId)).Merged);
+
+        using var check = bench.Db();
+        Assert.True(check.RefreshTokens.AsNoTracking().Single(t => t.UserId == holder).IsRevoked);
+        Assert.NotEqual("before", check.Users.AsNoTracking().Single(u => u.Id == holder).SecurityStamp);
+        Assert.False(check.RefreshTokens.AsNoTracking().Single(t => t.UserId == bystander).IsRevoked);
+        var ended = Assert.Single(bench.Audits(AuditActionType.UserSessionsEnded));
+        Assert.Equal(holder.ToString(), ended.TargetId);
+        Assert.Equal("mtls_revocation_merged_from_journal", ended.Details.GetProperty("reason").GetString());
+    }
+
+    [Fact]
     public async Task With_no_journaled_crl_the_facts_alone_are_restored()
     {
         await using var bench = new Bench();

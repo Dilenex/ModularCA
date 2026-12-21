@@ -1466,6 +1466,10 @@ if (!isSetupMode && controlActive)
 // background after the start, never while the instance is in DR mode.
 if (!isSetupMode && controlActive)
     builder.Services.AddHostedService<ModularCA.Core.Services.CaRekeyReconcileService>();
+// Certificates saved before their key fingerprint was recorded get it in the background after the
+// start, a batch at a time; until a row has it, the compromised-key check parses that row.
+if (!isSetupMode && controlActive)
+    builder.Services.AddHostedService<ModularCA.Core.Services.KeyFingerprintBackfillService>();
 
 // The console's software update: stages a signed package in updates/ and asks the root host
 // helper to install it. Only the release key built into this binary verifies a package.
@@ -2093,6 +2097,8 @@ builder.Services.AddControllers(options =>
     options.Conventions.Add(new ModularCA.API.Startup.NodeRoleConvention(processRoles));
     // The instance's mode, asked once for every endpoint that declares a class: see ModeGateFilter.
     options.Filters.Add(new ModularCA.Auth.Authorization.ModeGateFilter());
+    // Search and filter text longer than a list takes is refused before the list is read.
+    options.Filters.Add(new ModularCA.API.Filters.ListSearchBoundFilter());
 }).AddJsonOptions(opts => ModularCA.API.Json.ApiJsonOptions.Apply(opts.JsonSerializerOptions));
 // Learn more about configuring Swagger/OpenAPI at https://aka.ms/aspnetcore/swashbuckle
 builder.Services.AddEndpointsApiExplorer();
@@ -2282,7 +2288,10 @@ var healthChecks = builder.Services.AddHealthChecks()
     .AddCheck<ModularCA.API.HealthChecks.CaLifecycleHealthCheck>("ca-lifecycle")
     // Whether the certificate policy is enforced at issuance. Always healthy: a setting, said on
     // System Health, not a reason to stop serving.
-    .AddCheck<ModularCA.API.HealthChecks.CertificatePolicyHealthCheck>("certificate-policy");
+    .AddCheck<ModularCA.API.HealthChecks.CertificatePolicyHealthCheck>("certificate-policy")
+    // Whether certificate sign-in is on without a public domain, which refuses it. Always
+    // healthy: a setting to finish, said on System Health.
+    .AddCheck<ModularCA.API.HealthChecks.CertificateSignInHealthCheck>("certificate-sign-in");
 // A node whose remote signer did not answer at start reads the wrapped secrets in the background
 // once it does, without a restart, and reports itself not ready until then.
 if (signerSecretsState.Pending)
@@ -3025,6 +3034,8 @@ else
                 else
                 {
                     Console.WriteLine($"[mTLS] Client-cert picker gated to SNI '{authSubdomainFqdn}'. Main HTTPS listener issues no CertificateRequest for any other hostname.");
+                    if (string.IsNullOrWhiteSpace(config.Https.PublicDomain))
+                        Log.Warning("[mTLS WARNING] Https.PublicDomain is not set: certificate sign-in is not offered, because the certificate host has no address to send the browser back to. Set the public domain under Settings to offer it");
                 }
             }
 

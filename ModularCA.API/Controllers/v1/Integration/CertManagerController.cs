@@ -100,6 +100,7 @@ public class CertManagerController : ControllerBase
     /// <returns>The signed certificate and CA certificate in base64 PEM format.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("sign")]
+    [ProducesResponseType(typeof(CertManagerSignResponse), 200)]
     public async Task<IActionResult> Sign([FromBody] CertManagerSignRequest request)
     {
         var sourceIp = HttpContext.Connection.RemoteIpAddress?.ToString();
@@ -300,6 +301,7 @@ public class CertManagerController : ControllerBase
     /// that cert-manager uses to verify the external issuer is operational.
     /// </summary>
     [HttpGet("health")]
+    [ProducesResponseType(typeof(CertManagerHealthAnswer), 200)]
     public IActionResult Health()
     {
         return Ok(new { ready = true });
@@ -462,3 +464,8 @@ public class CertManagerSignResponse
     /// <summary>Base64-encoded PEM of the issuing CA certificate chain.</summary>
     public string Ca { get; set; } = string.Empty;
 }
+
+/// <summary>The readiness answer of the cert-manager external issuer.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Ready">Always true when the endpoint answers.</param>
+public sealed record CertManagerHealthAnswer(bool Ready);

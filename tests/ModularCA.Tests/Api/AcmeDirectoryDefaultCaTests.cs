@@ -54,8 +54,32 @@ public sealed class AcmeDirectoryDefaultCaTests
         AddCa(db, "other", isDefault: false, acme: true);
         AddCa(db, "issuing", isDefault: true, acme: false);
 
-        Assert.IsType<NotFoundObjectResult>(await DirectoryAsync(db, null));
+        AssertAcmeNotFound(await DirectoryAsync(db, null));
         Assert.IsType<OkObjectResult>(await DirectoryAsync(db, "other"));
-        Assert.IsType<NotFoundObjectResult>(await DirectoryAsync(db, "default"));
+        AssertAcmeNotFound(await DirectoryAsync(db, "default"));
+    }
+
+    /// <summary>
+    /// The refusal is an ACME problem document sent as <c>application/problem+json</c>, as RFC 8555
+    /// section 6.7 asks and every other ACME refusal is; it went out as <c>application/json</c>.
+    /// </summary>
+    [Fact]
+    public async Task The_refusal_for_a_CA_that_does_not_serve_ACME_is_a_problem_document()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        AddCa(db, "issuing", isDefault: true, acme: true);
+        var type = ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Acme.AcmeDirectoryController");
+        var controller = type.GetConstructors().Single().Invoke([null, new SystemConfig(), db]);
+
+        AssertAcmeNotFound(await DirectoryAsync(db, "missing"));
+        AssertAcmeNotFound(await (Task<IActionResult>)type.GetMethod("NewNonce")!.Invoke(controller, ["missing"])!);
+    }
+
+    private static void AssertAcmeNotFound(IActionResult result)
+    {
+        var problem = Assert.IsType<ObjectResult>(result);
+        Assert.Equal(404, problem.StatusCode);
+        Assert.Equal(["application/problem+json"], problem.ContentTypes);
+        Assert.Equal("urn:ietf:params:acme:error:notFound", problem.Value!.GetType().GetProperty("type")!.GetValue(problem.Value));
     }
 }

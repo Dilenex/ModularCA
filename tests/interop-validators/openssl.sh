@@ -313,6 +313,66 @@ check_delivered_key() {
     result PASS "$c" delivered-key "openssl pkey reads the delivered key; its public key is held.pem's"
 }
 
+# A SCEP answer (RFC 8894): every certrep-*.der of the case is a CertRep whose signature must
+# verify under ca.pem, whose signed content is an EnvelopedData with one recipient of the kind
+# expected (ktri for an RSA requester, kari for an elliptic-curve one) and an AES-CBC content
+# encryption, which opens with the requester's key to a certs-only PKCS#7 that holds issued.pem.
+check_scep_certrep() {
+    c="$1" expect="$2"
+    d="$F/$c"
+    issued="$(sed '/^-----/d' "$d/issued.pem" | tr -d '\n')"
+    n=0
+    for f in "$d"/certrep-*.der; do
+        [ -f "$f" ] || continue
+        b="$(basename "$f" .der)"
+        if ! run "$T/out" openssl cms -verify -binary -inform DER -in "$f" -CAfile "$d/ca.pem" -purpose any -out "$T/$b.p7m"; then
+            result FAIL "$c" scep-certrep "openssl cms -verify does not accept the signature of $b.der under ca.pem"
+            show "$T/out"
+            return
+        fi
+        if ! run "$T/out" openssl cms -cmsout -print -inform DER -in "$T/$b.p7m"; then
+            result FAIL "$c" scep-certrep "the signed content of $b.der is not a CMS message"
+            show "$T/out"
+            return
+        fi
+        if ! grep -q "contentType: pkcs7-envelopedData" "$T/out"; then
+            result FAIL "$c" scep-certrep "the signed content of $b.der is not an EnvelopedData"
+            show "$T/out"
+            return
+        fi
+        if [ "$(grep -c "d\.[a-z]*ri:" "$T/out")" -ne 1 ] || ! grep -q "d\.$expect:" "$T/out"; then
+            result FAIL "$c" scep-certrep "the envelope of $b.der does not have exactly one recipient, of type $expect"
+            show "$T/out"
+            return
+        fi
+        if ! grep -Eq "algorithm: aes-(128|192|256)-cbc " "$T/out"; then
+            result FAIL "$c" scep-certrep "the envelope of $b.der is not encrypted with AES-CBC"
+            grep -i "algorithm:" "$T/out" | sed 's/^/#     /'
+            return
+        fi
+        if ! run "$T/out" openssl cms -decrypt -binary -inform DER -in "$T/$b.p7m" -inkey "$d/requester.key.pem" -recip "$d/requester.pem" -out "$T/$b.p7b"; then
+            result FAIL "$c" scep-certrep "openssl cms -decrypt does not open the envelope of $b.der with requester.key.pem"
+            show "$T/out"
+            return
+        fi
+        if ! run "$T/out" openssl pkcs7 -inform DER -in "$T/$b.p7b" -print_certs -out "$T/$b.certs.pem"; then
+            result FAIL "$c" scep-certrep "the envelope of $b.der does not open to a PKCS#7 openssl pkcs7 reads"
+            show "$T/out"
+            return
+        fi
+        if ! sed '/^-----/d; /^subject=/d; /^issuer=/d; /^$/d' "$T/$b.certs.pem" | tr -d '\n' | grep -qF "$issued"; then
+            result FAIL "$c" scep-certrep "the PKCS#7 in the envelope of $b.der does not hold issued.pem"
+            return
+        fi
+        n=$((n + 1))
+    done
+    if [ "$n" -eq 0 ]; then
+        result FAIL "$c" scep-certrep "no certrep-*.der in the case"
+        return
+    fi
+    result PASS "$c" scep-certrep "$n CertReps: openssl cms -verify under ca.pem (-purpose any), EnvelopedData with one $expect recipient and AES-CBC, cms -decrypt with requester.key.pem, certs-only PKCS#7 holding issued.pem"
+}
+
 while IFS="$TAB" read -r name family checks issuing_serial root_serial oids description; do
     case "$name" in '#'* | '') continue ;; esac
     echo "# case $name ($family): $description"
@@ -342,6 +402,7 @@ while IFS="$TAB" read -r name family checks issuing_serial root_serial oids desc
             kem-key) check_kem_key "$name" ;;
             cms-decrypt) check_cms_decrypt "$name" ;;
             delivered-key) check_delivered_key "$name" ;;
+            scep-certrep) check_scep_certrep "$name" "$(case "$name" in scep-certrep-rsa*) echo ktri ;; *) echo kari ;; esac)" ;;
             *) result SKIP "$name" "$check" "not a check this validator knows" ;;
         esac
     done

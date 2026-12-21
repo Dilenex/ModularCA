@@ -182,6 +182,7 @@ public class WebAuthnController : ControllerBase
     [Authorize]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("register")]
+    [ProducesResponseType(typeof(WebAuthnRegistered), 200)]
     public async Task<IActionResult> Register([FromQuery] string? deviceName = null, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
         if (_fido2 == null)
@@ -363,7 +364,8 @@ public class WebAuthnController : ControllerBase
     /// the challenge from <c>webauthn/assertion-options</c> (or from sign-in's
     /// <c>assertionOptions</c>) as <c>assertionResponse</c>. No access token is needed. The answer
     /// is the same as a sign-in without a second factor: <c>token</c>, <c>expiresAt</c>,
-    /// <c>refreshToken</c> and <c>idleTimeoutMinutes</c>. A session starts with the account's
+    /// <c>refreshToken</c>, <c>idleTimeoutMinutes</c> and <c>dpopBound</c>. A <c>DPoP</c> proof
+    /// header binds the session to its key, as at sign-in. A session starts with the account's
     /// default badge when it has one.
     /// </para>
     /// <para>
@@ -380,12 +382,14 @@ public class WebAuthnController : ControllerBase
     /// the security policy requires (sign in again); 401 when the <c>mfaToken</c> is unknown,
     /// expired or already used, the key is not the account's, the signature does not verify, or
     /// the challenge was already used; 403 when the account is disabled or locked, checked before
-    /// the signature and again before the session is issued.
+    /// the signature and again before the session is issued, and 403 when the first factor was a
+    /// client certificate that no longer counts (revoked, expired, or stopped by a CA above it).
     /// </para>
     /// </remarks>
     [AllowAnonymous]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("assertion")]
+    [ProducesResponseType(typeof(LoginResponse), 200)]
     public async Task<IActionResult> VerifyAssertion()
     {
         if (_fido2 == null)
@@ -579,6 +583,20 @@ public class WebAuthnController : ControllerBase
             return StatusCode(403, new { error = AccountStateGate.ClientMessage });
         }
 
+        // A client certificate that was the first factor must still count: it may have been
+        // revoked, or a CA above it stopped, while its owner was part-way through.
+        if (pending.Value.IsCertificateFirst
+            && !await ModularCA.Core.Helpers.MtlsCredentialStatus.FirstFactorStillUsableAsync(_db, user.Id, pending.Value.CredentialId, DateTime.UtcNow))
+        {
+            await _audit.LogAsync(
+                Shared.Enums.AuditActionType.UserLoginFailed,
+                user.Id, user.Username,
+                sourceIp: sourceIp,
+                details: new { Reason = "mtls_first_factor_unusable", Flow = "webauthn-verify", pending.Value.CredentialId },
+                success: false);
+            return StatusCode(403, new { error = ModularCA.Core.Helpers.MtlsCredentialMatch.UnusableMessage });
+        }
+
         var groups = await _db.CaGroupMembers
             .Where(gm => gm.UserId == user.Id)
             .Include(gm => gm.Group)
@@ -636,7 +654,8 @@ public class WebAuthnController : ControllerBase
             Token = Token,
             ExpiresAt = ExpiresAt,
             RefreshToken = refreshPlaintext,
-            IdleTimeoutMinutes = ModularCA.Shared.Utils.SessionIdle.Effective((await _securityPolicy.GetAsync()).SessionIdleTimeoutMinutes)
+            IdleTimeoutMinutes = ModularCA.Shared.Utils.SessionIdle.Effective((await _securityPolicy.GetAsync()).SessionIdleTimeoutMinutes),
+            DpopBound = LoginResponse.BoundTo(refreshToken.CnfJkt)
         });
     }
 
@@ -647,6 +666,7 @@ public class WebAuthnController : ControllerBase
     /// </summary>
     [Authorize]
     [HttpGet("credentials")]
+    [ProducesResponseType(typeof(List<WebAuthnOwnCredential>), 200)]
     public async Task<IActionResult> ListCredentials()
     {
         var userId = _currentUser.UserId;
@@ -681,6 +701,7 @@ public class WebAuthnController : ControllerBase
     [Authorize]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpDelete("credentials/{id:guid}")]
+    [ProducesResponseType(typeof(AuthMessage), 200)]
     public async Task<IActionResult> DeleteCredential(Guid id, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
         var userId = _currentUser.UserId;
@@ -761,3 +782,17 @@ public class WebAuthnAssertionRequest
     /// <summary>What the browser's WebAuthn call returned for the sign-in's challenge.</summary>
     public AuthenticatorAssertionRawResponse AssertionResponse { get; set; } = default!;
 }
+
+/// <summary>The answer to a security key or passkey registered on the caller's account.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="CredentialId">The id of the new key on the account, as the credential list and removal use it.</param>
+/// <param name="Message">A confirmation to show the user.</param>
+public sealed record WebAuthnRegistered(Guid CredentialId, string Message);
+
+/// <summary>One security key or passkey registered on the caller's account.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The key's id on the account.</param>
+/// <param name="DeviceName">The name given at registration; null when none was given.</param>
+/// <param name="RegisteredAt">When the key was registered (UTC).</param>
+/// <param name="LastUsedAt">When the key last signed a challenge (UTC); null when never.</param>
+public sealed record WebAuthnOwnCredential(Guid Id, string? DeviceName, DateTime RegisteredAt, DateTime? LastUsedAt);

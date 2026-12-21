@@ -527,6 +527,7 @@ public sealed class OperatorStopsManagingCaTests
         "AdminCertSignRequestController.UploadCsrRequest",
         "AdminCertSignRequestController.ValidateAgainstProfile",
         "AdminCertificateController.AddCertificateTag",
+        "AdminCertificateController.ClearRenewalFlag",
         "AdminCertificateController.DismissExpiryWarning",
         "AdminCertificateController.ExportCertificate",
         "AdminCertificateController.RemoveCertificateTag",

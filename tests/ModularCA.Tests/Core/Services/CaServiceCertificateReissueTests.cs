@@ -100,20 +100,26 @@ public sealed class CaServiceCertificateReissueTests
     }
 
     /// <summary>
-    /// A disabled CA keeps answering OCSP while its OCSP is on, but its OCSP responder is not
-    /// reissued: a disabled CA issues nothing. Enable the CA, reissue, then disable it again.
+    /// A disabled CA keeps answering OCSP while OCSP is on for the instance and for it, so its
+    /// OCSP responder is still reissued, the one certificate a CA that is not issuing signs; its
+    /// timestamp signer is not.
     /// </summary>
     [Fact]
-    public async Task A_disabled_cas_ocsp_responder_is_not_reissued()
+    public async Task A_disabled_cas_ocsp_responder_is_reissued_and_nothing_else()
     {
         var (w, ca) = await RootAsync();
+        CaServiceCascadeTests.InstanceOcsp(w.Db, true);
         var responderId = ca.OcspResponderCertificateId;
         await PointAsync(w, ca.Id, c => c.IsEnabled = false);
 
-        var refusal = await Assert.ThrowsAnyAsync<Exception>(() => w.Creation.ReissueInfrastructureCertsAsync(ca.Id, reissueOcsp: true, reissueTsa: false));
-
-        Assert.Contains("disabled", refusal.Message, StringComparison.OrdinalIgnoreCase);
+        var refusal = await Assert.ThrowsAnyAsync<Exception>(() => w.Creation.ReissueInfrastructureCertsAsync(ca.Id, reissueOcsp: true, reissueTsa: true));
+        Assert.Contains("not issuing", refusal.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(responderId, (await w.Db.CertificateAuthorities.AsNoTracking().SingleAsync(c => c.Id == ca.Id)).OcspResponderCertificateId);
+
+        var result = await w.Creation.ReissueInfrastructureCertsAsync(ca.Id, reissueOcsp: true, reissueTsa: false);
+
+        Assert.Contains(ModularCA.Core.Services.CaServiceRule.OwnOcspResponderException, result.OutOfServiceException);
+        Assert.NotEqual(responderId, (await w.Db.CertificateAuthorities.AsNoTracking().SingleAsync(c => c.Id == ca.Id)).OcspResponderCertificateId);
     }
 
     private static async Task<(NameConstraintIssuanceTests.IssuanceWorld World, CertificateAuthorityEntity Ca)> RootAsync()

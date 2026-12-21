@@ -481,8 +481,12 @@ public class AutoRenewalJob : SingletonCronJob, ISignerDependentJob
     /// alone): the CA is pointed at the new certificate, and the old one is not revoked, since it
     /// is about to expire and answers it signed may be cached. No renewal request row is made.
     /// The certificate is not replaced, and administrators are told once (<see cref="NoticeOnceAsync"/>),
-    /// when automatic approval is off or when only an older key of the CA names it, which cannot
-    /// have it replaced on its own. A failure raises the job's alert and is audited; the next
+    /// when automatic approval is off, when only an older key of the CA names it, which cannot
+    /// have it replaced on its own, or when it is a timestamp or CMP signer certificate of a CA
+    /// that is not issuing, or the OCSP responder of one with OCSP switched off for the instance or
+    /// for it. The OCSP responder of a CA that is not issuing is replaced while OCSP is on for both
+    /// (<see cref="CaServiceRule.OwnOcspResponderExceptionAsync"/>), and the audit entry says so. A
+    /// notice names no CA or space above the CA; the audit entry does. A failure raises the job's alert and is audited; the next
     /// run tries again. <see cref="CaCreationService"/> is taken from the job's scope when it is
     /// needed, so building the job does not build the CA services.
     /// </summary>
@@ -499,6 +503,21 @@ public class AutoRenewalJob : SingletonCronJob, ISignerDependentJob
                 + $"{cert.NotAfter:yyyy-MM-dd} UTC. That key no longer issues, so the certificate is not replaced on its own: it ends with that key. "
                 + $"See Keys & Renewal on the page of {use.CaName}.",
                 "An older key of the CA names it", cancellationToken);
+            return;
+        }
+        // A CA that is not issuing renews only its OCSP responder, while OCSP is on for the
+        // instance and for it (CaServiceRule.OwnOcspResponderExceptionAsync). The notice goes to
+        // instance-wide recipients and webhooks, so it names no CA or space above; the audit does.
+        if (await _db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(c => c.Id == use.CaId, cancellationToken) is { } owner
+            && await CaServiceRule.StatusAsync(_db, owner, cancellationToken) is { OutOfService: true } service
+            && (use.Role != InfrastructureCertProfiles.OcspResponder.Key
+                || !await CaServiceRule.InstanceOcspEnabledAsync(_db, cancellationToken)
+                || await CaServiceRule.OcspSwitchedOffAsync(_db, owner.Id, cancellationToken)))
+        {
+            await NoticeOnceAsync(cert, use,
+                $"The {role} certificate of the CA '{use.CaName}' (serial {cert.SerialNumber}) expires on {cert.NotAfter:yyyy-MM-dd} UTC "
+                + $"and is not replaced while the CA is not issuing. {service.Sentence(causeVisible: false)}",
+                $"The CA is not issuing. {service.Sentence()}", cancellationToken);
             return;
         }
         if (!_config.AutoRenewal.AutoApprove)
@@ -541,6 +560,7 @@ public class AutoRenewalJob : SingletonCronJob, ISignerDependentJob
                     use.Role,
                     DaysRemaining = (int)Math.Ceiling((cert.NotAfter - TimeProvider.GetUtcNow().UtcDateTime).TotalDays),
                     SupersededRevoked = false,
+                    result.OutOfServiceException,
                 });
             await _notifications.NotifyCertIssuedAsync(cert.SubjectDN, newSerial, "auto-renewal");
         }

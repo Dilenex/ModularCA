@@ -41,9 +41,10 @@ public class OcspController(IOcspService ocspService) : ControllerBase
     /// Refusals are OCSP responses with HTTP 200, not HTTP errors: <c>malformedRequest</c> for a
     /// request that cannot be read, <c>sigRequired</c> when the security policy requires signed
     /// requests and this one is not, <c>tryLater</c> when the CA is revoked or expired or its OCSP
-    /// is switched off, and while the instance is in DR mode. A disabled CA, or one in a disabled
-    /// space, answers as an enabled one does: normally while its OCSP is on, <c>tryLater</c> when it
-    /// is off. A good answer carries
+    /// is switched off, and while the instance is in DR mode. A CA that is disabled, in a disabled
+    /// space or beneath a disabled CA answers as an enabled one does: normally while its OCSP is
+    /// on, <c>tryLater</c> when it is off. Its responder certificate is still reissued and renewed
+    /// while its OCSP is on, the one certificate such a CA signs, so it keeps answering. A good answer carries
     /// <c>Cache-Control: public, max-age=…</c>, the seconds until the response's next update.
     /// With OCSP switched off the route answers 503. It is served over plain HTTP as well as HTTPS.
     /// </para>
@@ -53,6 +54,7 @@ public class OcspController(IOcspService ocspService) : ControllerBase
     [HttpPost]
     [Consumes(OcspRequestContentType)]
     [RequestSizeLimit(ModularCA.Core.Services.Ocsp.OcspRequestLimits.MaxPostBytes)]
+    [ProducesResponseType(typeof(FileResult), 200, "application/ocsp-response")]
     public async Task<IActionResult> Post(string? caLabel = null)
     {
         var ct = HttpContext.RequestAborted;
@@ -83,6 +85,7 @@ public class OcspController(IOcspService ocspService) : ControllerBase
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact, AnsweredByAction = true)]
     [HttpGet("{encodedRequest}")]
     [RequestSizeLimit(8 * 1024)]
+    [ProducesResponseType(typeof(FileResult), 200, "application/ocsp-response")]
     public async Task<IActionResult> Get(string encodedRequest, string? caLabel = null)
     {
         var ct = HttpContext.RequestAborted;

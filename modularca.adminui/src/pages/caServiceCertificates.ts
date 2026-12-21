@@ -64,6 +64,23 @@ export function reissueLabel(role: ServiceRole): string {
     return role.certificate ? 'Reissue' : 'Issue';
 }
 
+/**
+ * Why a row's Reissue is off while the CA is not issuing (disabled, in a disabled space or beneath
+ * a disabled CA), or null when it may be reissued. Such a CA keeps only its OCSP responder
+ * certificate reissuable, so it keeps answering OCSP, and only while OCSP is on for it: the server
+ * refuses the timestamp and CMP signer certificates, and the responder while OCSP is off.
+ */
+export function reissueRefusal(
+    role: Pick<ServiceRole, 'key'>,
+    ca: { isEnabled?: boolean | null; issuing?: boolean | null; protocolConfigs?: { protocol?: string; enabled?: boolean }[] | null },
+): string | null {
+    const notIssuing = ca.isEnabled === false || ca.issuing === false;
+    if (!notIssuing) return null;
+    if (role.key !== 'ocspResponder') return 'This CA is not issuing: only its OCSP responder certificate can be reissued';
+    const ocspOff = (ca.protocolConfigs ?? []).some((pc) => (pc.protocol ?? '').toUpperCase() === 'OCSP' && pc.enabled === false);
+    return ocspOff ? 'This CA is not issuing and OCSP is off for it, so its responder cannot be reissued' : null;
+}
+
 /** Whether CMP is enabled on the CA, from its protocol configurations. */
 export const cmpEnabledOn = (ca: { protocolConfigs?: { protocol?: string; enabled?: boolean }[] | null }): boolean =>
     (ca.protocolConfigs ?? []).some((pc) => (pc.protocol ?? '').toUpperCase() === 'CMP' && !!pc.enabled);

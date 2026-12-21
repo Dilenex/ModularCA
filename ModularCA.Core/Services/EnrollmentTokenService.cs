@@ -39,7 +39,8 @@ public interface IEnrollmentTokenService
         CertificateAuthorityEntity ca, IEnumerable<string>? sans = null);
     /// <summary>
     /// Retrieves a valid (non-revoked, non-expired, uses remaining) enrollment token by its token string.
-    /// Returns null if the token is invalid or exhausted.
+    /// Returns null if the token is invalid or exhausted. A token made before 0.4.7 that names no CA
+    /// (<see cref="CaLessEnrollmentTokens"/>) counts as expired.
     /// </summary>
     Task<EnrollmentTokenEntity?> GetByTokenAsync(string token);
     /// <summary>Revokes the token or credential <paramref name="id"/>, recording when; false when there is none.</summary>
@@ -197,7 +198,9 @@ public class EnrollmentTokenService : IEnrollmentTokenService
 
     /// <summary>
     /// Retrieves a valid enrollment token entity by its plaintext token string without consuming
-    /// a use. The lookup is by hash: the stored column holds no value a caller could present.
+    /// a use. The lookup is by hash: the stored column holds no value a caller could present. A
+    /// token made before 0.4.7 that names no CA (<see cref="CaLessEnrollmentTokens"/>) is expired
+    /// and is not returned.
     /// </summary>
     public async Task<EnrollmentTokenEntity?> GetByTokenAsync(string token)
     {
@@ -210,6 +213,7 @@ public class EnrollmentTokenService : IEnrollmentTokenService
         if (entity == null) return null;
         if (entity.ExpiresAt < DateTime.UtcNow) return null;
         if (entity.MaxUses > 0 && entity.UsesRemaining <= 0) return null;
+        if (CaLessEnrollmentTokens.Is(entity)) return null;
 
         return entity;
     }
@@ -217,7 +221,8 @@ public class EnrollmentTokenService : IEnrollmentTokenService
     /// <summary>
     /// Validates a presented plaintext enrollment token against the stored hash and, if every
     /// restriction holds, consumes one use of it. The token must be scoped to <paramref name="ca"/>,
-    /// the CA that will issue (<see cref="ScopeRefusal"/>).
+    /// the CA that will issue (<see cref="ScopeRefusal"/>). A token made before 0.4.7 that names no
+    /// CA (<see cref="CaLessEnrollmentTokens"/>) is refused with the words of an expired token.
     /// </summary>
     public async Task<(bool IsValid, string? Error)> ValidateAndConsumeAsync(string token, string? subject, string? protocol,
         CertificateAuthorityEntity ca, IEnumerable<string>? sans = null)
@@ -238,6 +243,13 @@ public class EnrollmentTokenService : IEnrollmentTokenService
 
         if (entity.MaxUses > 0 && entity.UsesRemaining <= 0)
             return (false, "Enrollment token has been used the maximum number of times");
+
+        // The same words as an expired token, which this is: the caller learns nothing more.
+        if (CaLessEnrollmentTokens.Is(entity))
+        {
+            Serilog.Log.Information("Enrollment token {TokenId} refused: {Reason}", entity.Id, CaLessEnrollmentTokens.Reason);
+            return (false, "Enrollment token has expired");
+        }
 
         if (ScopeRefusal(entity, ca.Id, ca.SpaceId) is string scopeRefusal)
             return (false, scopeRefusal);

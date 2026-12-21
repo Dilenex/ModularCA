@@ -160,6 +160,7 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
     /// <inheritdoc />
     /// <remarks>
     /// The key and the context are judged first (<see cref="JudgeSign"/>, <see cref="JudgePending"/>),
+    /// then whether the CA it would issue for is in service (<see cref="JudgeCaServiceAsync"/>),
     /// then PQC Only mode for a certificate (<see cref="JudgePqcOnlySignatureAsync"/>), then the
     /// bytes: <see cref="JudgeData"/> parses them as the structure the purpose and
     /// the key sign and refuses anything else, so the purpose label constrains what is signed.
@@ -187,7 +188,8 @@ public sealed partial class InProcessSigningService : ISigningService, IAsyncDis
                 $"The key {key} is an SSH CA key; SSH certificates are built and signed by the signer from their fields, never from bytes offered for a raw signature."));
         else
             resolved = await ResolveAsync(key, context, JudgeSign, JudgePending, cancellationToken);
-        var refusal = resolved.Refusal ?? await JudgePqcOnlySignatureAsync(resolved, key, data, context, cancellationToken)
+        var refusal = resolved.Refusal ?? await JudgeCaServiceAsync(resolved, data, context, cancellationToken)
+            ?? await JudgePqcOnlySignatureAsync(resolved, key, data, context, cancellationToken)
             ?? JudgeData(resolved, key, algorithm, data, context);
         refusal ??= JudgeCompositeAlgorithm(resolved.Handle, key, algorithm);
         if (refusal == null && context.Purpose == SigningPurpose.CaCertificateRenewal)

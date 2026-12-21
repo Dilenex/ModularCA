@@ -49,6 +49,15 @@ namespace ModularCA.API.Controllers.v1.Admin
         private readonly IFeatureFlagService _featureFlags = featureFlags;
         private readonly ModularCA.Core.Services.Ocsp.IOcspResponderReadiness _ocspReadiness = ocspReadiness;
 
+        /// <summary>Who may renew or re-certify a CA's certificate, as the API reference states it.</summary>
+        private const string RenewalRule = "A root needs a system administrator; an intermediate, a system administrator or a holder of ca.manage across its scope (space-wide, or at system scope for an instance CA). 403 otherwise.";
+
+        /// <summary>Who may re-key a CA and manage its key generations, as the API reference states it.</summary>
+        private const string RekeyRule = "A root or an instance CA needs a system administrator; an intermediate of a space, a system administrator or a holder of ca.manage space-wide in that space. 403 otherwise.";
+
+        /// <summary>Who may cross-certify and manage cross-certificates, as the API reference states it.</summary>
+        private const string CrossRule = "A system administrator, since a cross-certification joins two roots and may join two spaces. 403 otherwise.";
+
         /// <summary>
         /// Lists the X.509 CAs the caller can see, each with a summary of its certificate.
         /// </summary>
@@ -60,14 +69,23 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// </para>
         /// <para>
         /// Each entry carries <c>id</c>, <c>name</c>, <c>label</c>, <c>type</c>, <c>isRoot</c>,
-        /// <c>isDefault</c>, <c>isEnabled</c>, <c>parentCaId</c>, and its certificate's
-        /// <c>certificateId</c>, <c>certificateSerial</c>, <c>certificateSubjectDN</c> and
-        /// <c>certificateNotAfter</c>. A parent outside the caller's spaces is not identified:
-        /// <c>parentCaId</c> is null and <c>parentHidden</c> is true.
+        /// <c>isDefault</c>, <c>isEnabled</c>, <c>issuing</c>, <c>notIssuing</c>, <c>parentCaId</c>,
+        /// and its certificate's <c>certificateId</c>, <c>certificateSerial</c>,
+        /// <c>certificateSubjectDN</c> and <c>certificateNotAfter</c>. A parent outside the caller's
+        /// spaces is not identified: <c>parentCaId</c> is null and <c>parentHidden</c> is true.
+        /// </para>
+        /// <para>
+        /// "A disabled CA stops issuing, but continues responding and revoking through the
+        /// protocols it has enabled." Disabling cascades to the CAs it issued. <c>issuing</c> is
+        /// false for a CA that is disabled, in a disabled space, or beneath a CA that is either;
+        /// <c>notIssuing</c> then says why in a sentence such as "Not issuing: Example Root is
+        /// disabled." (null while it issues). A CA above it that the caller cannot see is not
+        /// named: "Not issuing: a CA above it is disabled."
         /// </para>
         /// </remarks>
         [HttpGet]
         [Authorize(Policy = "CaAuditor")]
+        [ProducesResponseType(typeof(List<AdminCaListItem>), 200)]
         public async Task<IActionResult> GetCertificateAuthorities()
         {
             var query = _db.CertificateAuthorities
@@ -81,6 +99,7 @@ namespace ModularCA.API.Controllers.v1.Admin
 
             var cas = await query.ToListAsync();
             var hiddenParents = await ParentsOutsideFenceAsync(cas, fence);
+            var service = await ModularCA.Core.Services.CaServiceMap.LoadAsync(_db, HttpContext.RequestAborted);
 
             var result = cas.Select(ca => new
             {
@@ -91,6 +110,8 @@ namespace ModularCA.API.Controllers.v1.Admin
                 IsRoot = ca.Type == "Root",
                 ca.IsDefault,
                 ca.IsEnabled,
+                Issuing = !service.OutOfService(ca.Id),
+                NotIssuing = service.SentenceFor(ca, fence.Allows),
                 ParentCaId = ca.ParentCaId is Guid parentId && hiddenParents.Contains(parentId) ? null : ca.ParentCaId,
                 ParentHidden = ca.ParentCaId is Guid hiddenId && hiddenParents.Contains(hiddenId),
                 // The CA's certificate id, not just its serial. CRL schedules and several other
@@ -140,6 +161,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// </summary>
         [HttpGet("include-system-ca")]
         [Authorize(Policy = "CaAuditor")]
+        [ProducesResponseType(typeof(List<CertificateInfoModel>), 200)]
         public async Task<IActionResult> GetAllCaCertificates()
         {
             await _currentUser.EnsureLoadedAsync();
@@ -169,6 +191,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// </summary>
         [HttpGet("system-ca")]
         [Authorize(Policy = "CaAuditor")]
+        [ProducesResponseType(typeof(List<CertificateInfoModel>), 200)]
         public async Task<IActionResult> GetSystemCaCertificates()
         {
             await _currentUser.EnsureLoadedAsync();
@@ -226,6 +249,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// <param name="serial">The certificate's serial number, in hexadecimal.</param>
         [HttpGet("{serial}/file")]
         [Authorize(Policy = "CaAuditor")]
+        [ProducesResponseType(typeof(FileResult), 200, "application/x-pem-file", "application/x-x509-ca-cert")]
         public async Task<IActionResult> GetCertificateFile(string serial)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -329,14 +353,23 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// <c>direct</c>, <c>none</c> or <c>off</c>), <c>problem</c>, the reason every OCSP request
         /// for it is refused (null when it is answered), and the responder certificate it points at
         /// (<c>responderSerial</c>, <c>responderSubject</c>, <c>responderNotAfter</c>, null when it
-        /// has none); null for a CA that is disabled or has no certificate.
+        /// has none); null for a CA that has no certificate. A disabled CA keeps answering OCSP, so
+        /// it is assessed like any other; <c>off</c> means OCSP is switched off for the instance or
+        /// on the CA, or the CA certificate is revoked or expired.
         /// <c>certificate.carriesDigitalSignature</c> says whether the CA certificate's key usage
         /// includes digitalSignature (null when the certificate cannot be read); a CA without it
         /// and without a CMP signer certificate signs CMP responses that OpenSSL-based clients
         /// refuse. <c>keyAlgorithm</c> is the key algorithm read from the CA's certificate.
-        /// <c>spaceEnabled</c> is false while the CA's space is disabled, true for an instance CA;
-        /// while it or <c>isEnabled</c> is false the anonymous downloads of the CA's certificate
-        /// answer 503.
+        /// <c>spaceEnabled</c> is false while the CA's space is disabled, true for an instance CA.
+        /// </para>
+        /// <para>
+        /// "A disabled CA stops issuing, but continues responding and revoking through the
+        /// protocols it has enabled." Disabling cascades to the CAs it issued. <c>issuing</c> is
+        /// false for a CA that is disabled, in a disabled space, or beneath a CA that is either;
+        /// <c>notIssuing</c> then says why ("Not issuing: Example Root is disabled."; null while it
+        /// issues), naming a CA above it only where the caller can see it. Such a CA's protocol
+        /// configurations carry the <c>CaDisabled</c> advisory. Its certificate is served to
+        /// anonymous callers as before.
         /// </para>
         /// <para>
         /// Each of <c>protocolConfigs</c>, for the protocols this instance serves, names its
@@ -367,7 +400,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// </remarks>
         [HttpGet("hierarchy")]
         [Authorize(Policy = "CaAuditor")]
-        [ProducesResponseType(200)]
+        [ProducesResponseType(typeof(List<AdminCaHierarchyNode>), 200)]
         [ProducesResponseType(401)]
         public async Task<IActionResult> GetHierarchy()
         {
@@ -404,6 +437,7 @@ namespace ModularCA.API.Controllers.v1.Admin
                 protocolConfigs.Where(pc => pc.CertProfile != null).Select(pc => pc.CertProfile!).DistinctBy(p => p.Id).ToList(),
                 HttpContext.RequestAborted);
             var notAllowed = await CertProfilesNotAllowedAsync(cas, protocolConfigs);
+            var service = await ModularCA.Core.Services.CaServiceMap.LoadAsync(_db, HttpContext.RequestAborted);
             var utcNow = DateTime.UtcNow;
             // Asked of the request's services, like the OCSP service on the public controller: the
             // feed still answers, without the lifetime facts, where the service is not registered.
@@ -431,6 +465,7 @@ namespace ModularCA.API.Controllers.v1.Admin
 
                 var keyAlgorithm = chainLinks[ca.Id].KeyAlgorithm;
                 var caValidity = ModularCA.Shared.Enrollment.ProtocolRunnability.ValidityOf(ca.Certificate);
+                var notIssuing = service.SentenceFor(ca, fence.Allows);
 
                 // Protocols disabled system-wide are left out here as they are on the protocol
                 // configuration page: the row stays in the table, but a protocol this deployment
@@ -457,7 +492,7 @@ namespace ModularCA.API.Controllers.v1.Admin
                         pc.ScepChallengeRequired,
                         Advisories = ModularCA.Shared.Enrollment.ProtocolRunnability.Blockers(
                             ModularCA.Shared.Enrollment.ProtocolRunFacts.Of(ca, pc, pc.SigningProfile?.IssuerId, servedInstanceWide: true, keyAlgorithm, caValidity,
-                                pc.Protocol == "OCSP" && ocspStates.TryGetValue(ca.Id, out var ocspState) ? ocspState.Problem : null),
+                                pc.Protocol == "OCSP" && ocspStates.TryGetValue(ca.Id, out var ocspState) ? ocspState.Problem : null, notIssuing),
                             utcNow),
                     })
                     .ToList();
@@ -476,6 +511,8 @@ namespace ModularCA.API.Controllers.v1.Admin
                     IsRoot = ca.Type == "Root",
                     ca.IsDefault,
                     ca.IsEnabled,
+                    Issuing = notIssuing == null,
+                    NotIssuing = notIssuing,
                     // A parent outside the caller's fence is not identified: no id here, no name below.
                     ParentCaId = ca.ParentCaId is Guid parentId && hiddenParents.Contains(parentId) ? null : ca.ParentCaId,
                     ParentHidden = ca.ParentCaId is Guid hiddenId && hiddenParents.Contains(hiddenId),
@@ -578,17 +615,21 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// new there, and still publishes CRLs and answers OCSP.
         /// </para>
         /// <para>
-        /// "A disabled CA stops issuing, but continues responding and revoking through the protocols it has enabled." While a CA is
-        /// disabled it issues nothing, on any protocol or API, and the anonymous downloads of its
-        /// certificates (the short and the long addresses, EST <c>cacerts</c>, SCEP <c>GetCACert</c>)
-        /// are refused. Through each protocol switched on for it, it still takes revocation requests
+        /// "A disabled CA stops issuing, but continues responding and revoking through the protocols it has enabled."
+        /// Disabling cascades to the CAs it issued: while a CA is disabled, it and every CA beneath it
+        /// (each reported with <c>issuing</c> false) issue nothing, on any protocol or API, and a new
+        /// CA cannot be created under them. Their certificates and chains are still served to
+        /// anonymous callers (the short and the long addresses, EST <c>cacerts</c>, SCEP
+        /// <c>GetCACert</c>). Through each protocol switched on for it, a CA out of service still takes revocation requests
         /// (ACME revoke-cert, CMP <c>rr</c>) and answers about what exists (ACME order, authorization and
         /// certificate reads, SCEP CertPoll, CMP <c>certConf</c>); a request that would issue is refused
         /// saying the CA is not issuing. Its CRLs are still signed and served, and it answers OCSP while
         /// its OCSP is on, with its delegated responder or, where the security policy allows, its own
         /// key. Disabling therefore does not stop revocation publishing: to stop OCSP answers, switch
-        /// OCSP off for the CA or revoke its certificate. Disabling changes no protocol setting, and
-        /// signed-in downloads and revocation in the console keep working.
+        /// OCSP off for the CA or revoke its certificate. Disabling changes no protocol setting and
+        /// no setting of the CAs beneath: enabling the CA again brings them back as they were, and a
+        /// CA beneath that was disabled on its own stays disabled. Signed-in downloads and revocation in
+        /// the console keep working.
         /// </para>
         /// <para>
         /// Needs <c>ca.manage</c> at system scope and a step-up token for <c>update-ca</c>, issued
@@ -598,8 +639,32 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// </para>
         /// <para>
         /// The answer gives a <c>message</c>, <c>changes</c> (the fields that changed),
-        /// <c>reissueRequired</c> (always false) and <c>advisories</c>. A change writes a
-        /// <c>CaUpdated</c> audit entry.
+        /// <c>reissueRequired</c> (always false), <c>advisories</c>, <c>casBeneathStopIssuing</c>
+        /// (when the CA is disabled, how many CAs beneath it issued until then and stop now) and
+        /// <c>casBeneathResumeIssuing</c> (when it is enabled, how many CAs beneath it issue again).
+        /// A change writes a <c>CaUpdated</c> audit entry that records both counts.
+        /// </para>
+        /// <para>
+        /// Client certificates signed by a CA that is not issuing do not sign in. A disable also
+        /// answers <c>mtlsSigningCasStopping</c> (the CAs groups name for mTLS, or that signed
+        /// enrolled client certificates, that stop now), <c>mtlsGroupsAffected</c> (the groups that
+        /// name one of them) and <c>mtlsCredentialsAffected</c> (the unrevoked, unexpired client
+        /// certificates they signed), all recorded in the audit entry. When mTLS is on,
+        /// <c>Mtls.RequiredPaths</c> lists a path, and the disable would leave no such CA in
+        /// service, every client certificate would be refused on those paths, the request that
+        /// enables the CA again included: the disable is refused with 409, with
+        /// <c>requiresAcknowledgement: "acknowledgeMtlsSignInStops"</c> and the three counts, and
+        /// nothing is changed, unless the body carries <c>acknowledgeMtlsSignInStops: true</c>.
+        /// </para>
+        /// <para>
+        /// A disable also ends every session of each account whose client certificate signed in
+        /// until now and stops with it, as revoking the certificate would; sessions do not record
+        /// which factor opened them. <c>mtlsUsersSignedOut</c> counts the accounts,
+        /// <c>mtlsSessionsEnded</c> their sessions, both recorded in the audit entry, and each
+        /// account gets a <c>UserSessionsEnded</c> entry. <c>callerSignedOut</c> is true when the
+        /// administrator making the change is one of them: this answer still arrives, and the next
+        /// request needs a new sign-in. Enabling the CA again lets the certificates sign in again
+        /// and restores no session.
         /// </para>
         /// </remarks>
         /// <param name="id">The CA's id.</param>
@@ -608,6 +673,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         [HttpPut("{id:guid}")]
         [Authorize(Policy = "SystemOperator")]
         [RequireStepUp(StepUpOps.UpdateCa, "id")]
+        [ProducesResponseType(typeof(AdminCaUpdateResult), 200)]
         public async Task<IActionResult> UpdateCa(Guid id, [FromBody] UpdateCaRequest request)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -684,8 +750,33 @@ namespace ModularCA.API.Controllers.v1.Admin
                 changes.Add("IsDefault");
             }
             var advisories = new List<string>();
+            // Disabling cascades: the CAs beneath that issue now, read before the change, stop.
+            var stopBeneath = 0;
+            var enabling = false;
+            var mtls = ModularCA.Core.Services.MtlsDisableImpact.None;
+            ModularCA.Core.Services.MtlsIssuerSignOut? signedOut = null;
             if (request.IsEnabled.HasValue && request.IsEnabled.Value != ca.IsEnabled)
             {
+                if (!request.IsEnabled.Value)
+                {
+                    // Client certificates signed beneath it stop signing in; where Mtls.RequiredPaths
+                    // requires one and none would be left, the disable must be acknowledged.
+                    mtls = await ModularCA.Core.Services.MtlsDisableImpact.OfDisablingAsync(_db, ca.Id, null, HttpContext.RequestAborted);
+                    var config = HttpContext.RequestServices.GetRequiredService<ModularCA.Shared.Models.Config.SystemConfig>();
+                    if (request.AcknowledgeMtlsSignInStops != true && mtls.NeedsAcknowledgement(config.Mtls.Enabled, config.Mtls.RequiredPaths))
+                        return Conflict(new
+                        {
+                            error = ModularCA.Core.Services.MtlsDisableImpact.AcknowledgementRefusal,
+                            requiresAcknowledgement = "acknowledgeMtlsSignInStops",
+                            mtlsSigningCasStopping = mtls.SigningCasStopping,
+                            mtlsGroupsAffected = mtls.GroupsAffected,
+                            mtlsCredentialsAffected = mtls.CredentialsAffected,
+                        });
+                    stopBeneath = (await ModularCA.Core.Services.CaServiceMap.LoadAsync(_db, HttpContext.RequestAborted)).InServiceBeneath(ca.Id);
+                    // The holders of those certificates are signed out, committed with the disable.
+                    signedOut = await ModularCA.Core.Services.MtlsIssuerSignOut.EndAsync(_db, ca.Id, null, DateTime.UtcNow, HttpContext.RequestAborted);
+                }
+                enabling = request.IsEnabled.Value;
                 ca.IsEnabled = request.IsEnabled.Value;
                 changes.Add("IsEnabled");
                 if (ca.IsEnabled && await PqcOnlyEnableAdvisoryAsync(ca) is string advisory)
@@ -694,7 +785,8 @@ namespace ModularCA.API.Controllers.v1.Admin
 
             try
             {
-                await _db.SaveChangesAsync();
+                // A sign-in by a holder at the same moment does not fail the disable.
+                await ModularCA.Core.Helpers.UserSessionTermination.SaveChangesAsync(_db, DateTime.UtcNow);
             }
             catch (DbUpdateException ex) when (CaLabelRules.IsNameRace(ex))
             {
@@ -702,21 +794,53 @@ namespace ModularCA.API.Controllers.v1.Admin
                 return Conflict(new { error = conflict.Message, code = conflict.Code });
             }
 
+            if (signedOut != null)
+                await signedOut.RecordAsync(_cache, _audit, _currentUser.User?.Id, _currentUser.User?.Username);
+
+            // Enabling brings back the CAs beneath that nothing else stops.
+            var resumeBeneath = enabling
+                ? (await ModularCA.Core.Services.CaServiceMap.LoadAsync(_db, HttpContext.RequestAborted)).InServiceBeneath(ca.Id)
+                : 0;
+
             if (changes.Count > 0)
             {
                 await _currentUser.EnsureLoadedAsync();
                 await _audit.LogAsync(AuditActionType.CaUpdated, _currentUser.User?.Id, _currentUser.User?.Username,
-                    "CertificateAuthority", id.ToString(), new { Changes = changes, ca.Name, ca.Label },
+                    "CertificateAuthority", id.ToString(),
+                    new
+                    {
+                        Changes = changes, ca.Name, ca.Label, CasBeneathStopIssuing = stopBeneath, CasBeneathResumeIssuing = resumeBeneath,
+                        MtlsSigningCasStopping = mtls.SigningCasStopping, MtlsGroupsAffected = mtls.GroupsAffected, MtlsCredentialsAffected = mtls.CredentialsAffected,
+                        MtlsSignInStopsAcknowledged = request.AcknowledgeMtlsSignInStops == true && mtls.LeavesNoMtlsSigningCa,
+                        MtlsSessionsEnded = signedOut?.SessionsEnded ?? 0, MtlsUsersSignedOut = signedOut?.UsersSignedOut ?? 0,
+                    },
                     HttpContext.Connection.RemoteIpAddress?.ToString(),
                     certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
             }
 
+            var message = changes.Count > 0 ? $"CA updated: {string.Join(", ", changes)}" : "No changes";
+            if (stopBeneath > 0)
+                message += stopBeneath == 1 ? ". 1 CA beneath it stops issuing." : $". {stopBeneath} CAs beneath it stop issuing.";
+            else if (resumeBeneath > 0)
+                message += resumeBeneath == 1 ? ". 1 CA beneath it issues again." : $". {resumeBeneath} CAs beneath it issue again.";
+            if (mtls.CredentialsAffected > 0)
+                message += mtls.CredentialsAffected == 1 ? " 1 client certificate no longer signs in." : $" {mtls.CredentialsAffected} client certificates no longer sign in.";
+            if (signedOut?.UsersSignedOut > 0)
+                message += signedOut.UsersSignedOut == 1 ? " 1 user who signed in with one was signed out." : $" {signedOut.UsersSignedOut} users who signed in with one were signed out.";
             return Ok(new
             {
-                message = changes.Count > 0 ? $"CA updated: {string.Join(", ", changes)}" : "No changes",
+                message,
                 changes,
                 reissueRequired = false,
                 advisories,
+                casBeneathStopIssuing = stopBeneath,
+                casBeneathResumeIssuing = resumeBeneath,
+                mtlsSigningCasStopping = mtls.SigningCasStopping,
+                mtlsGroupsAffected = mtls.GroupsAffected,
+                mtlsCredentialsAffected = mtls.CredentialsAffected,
+                mtlsSessionsEnded = signedOut?.SessionsEnded ?? 0,
+                mtlsUsersSignedOut = signedOut?.UsersSignedOut ?? 0,
+                callerSignedOut = signedOut?.Includes(_currentUser.User?.Id) == true,
             });
         }
 
@@ -768,6 +892,8 @@ namespace ModularCA.API.Controllers.v1.Admin
         [HttpGet("key-defaults")]
         [Authorize]
         [RefuseQueryKey("tenantId", "spaceId")]
+        [AccessRule("Signed in", "Any signed-in account, since a space administrator creates CAs without reading the instance's settings.")]
+        [ProducesResponseType(typeof(AdminCaKeyDefaults), 200)]
         public async Task<IActionResult> GetKeyDefaults([FromQuery] Guid? spaceId = null, [FromQuery] string? scope = null)
         {
             var family = ModularCA.API.Services.InstanceKeyDefault.Of(HttpContext);
@@ -789,8 +915,8 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// Open to a space administrator: <c>ca.manage</c> held space-wide for the target space,
         /// with a parent in that space or one the caller holds <c>ca.manage</c> on. The space
         /// and parent come from the body, so the check is made here rather than by a route policy.
-        /// A parent that is disabled, revoked or outside its validity is refused before any
-        /// ceremony is opened, as is a name constraint the name constraint rules refuse (400). The body names the new CA's scope
+        /// A parent that is disabled, in a disabled space or beneath a disabled CA, revoked or outside
+        /// its validity is refused before any ceremony is opened, as is a name constraint the name constraint rules refuse (400). The body names the new CA's scope
         /// explicitly, a space id or scope "instance"; neither is a 400. A body that names no key
         /// algorithm gets the instance's default key (as <c>GET key-defaults</c> gives it).
         /// </summary>
@@ -798,6 +924,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         [HttpPost("create-intermediate")]
         [Authorize]
         [RequireStepUp(StepUpOps.CreateCa)]
+        [AccessRule("ca.manage in the scope", "A system administrator, or a holder of ca.manage across the new CA's scope (space-wide, or at system scope for an instance CA) who also holds ca.manage on the parent when it belongs to another scope. 403 otherwise.")]
         public async Task<IActionResult> CreateIntermediate([FromBody] CreateIntermediateCaRequest request)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -819,6 +946,11 @@ namespace ModularCA.API.Controllers.v1.Admin
 
             if (parentCa == null)
                 return BadRequest(new { error = "Parent CA not found or disabled" });
+
+            // Signing a new CA is issuance: a parent out of service, in a disabled space or beneath
+            // a disabled CA, signs none (CaServiceRule).
+            if (await ModularCA.Core.Services.CaServiceRule.SentenceAsync(_db, parentCa, SpaceFence.From(HttpContext, Capabilities.CertView).Allows, HttpContext.RequestAborted) is string parentState)
+                return BadRequest(new { error = $"The parent CA cannot sign a new CA. {parentState}" });
 
             if (parentCa.Certificate == null)
                 return BadRequest(new { error = "Parent CA has no certificate" });
@@ -1000,11 +1132,13 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// when the approved ceremony is executed. The system signing CA is renewed like any root.
         /// A validity warning that has to be acknowledged answers 409 until its reason is sent in
         /// <c>acknowledge</c>; a notice travels in <c>advisories</c>. Refused with 400 for a
-        /// revoked CA certificate, an intermediate whose issuer is not a CA of this instance, a
+        /// revoked CA certificate, a CA that is not issuing (disabled, in a disabled space or
+        /// beneath a disabled CA; <c>MCA-CFG-015</c>) whoever would sign
+        /// its certificate, an intermediate whose issuer is not a CA of this instance, a
         /// parent that cannot sign, and a validity that would not end after the current
-        /// certificate's. A refusal names the parent CA only to a caller who may see it (a system
-        /// administrator, or one whose space fence admits the parent's space); to anyone else it
-        /// says "the parent CA". Requires step-up MFA bound to the CA.
+        /// certificate's. A refusal names the parent CA, or a space or CA above, only to a caller who may see it (a system
+        /// administrator, or one whose space fence admits that space); to anyone else it
+        /// says "the parent CA" or "a CA above it". Requires step-up MFA bound to the CA.
         /// </summary>
         /// <param name="caId">The CA whose certificate is renewed.</param>
         /// <param name="request">The validity asked for.</param>
@@ -1012,6 +1146,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         [HttpPost("{caId:guid}/renew-certificate")]
         [Authorize]
         [RequireStepUp(StepUpOps.RenewCaCertificate, "caId")]
+        [AccessRule("Depends on the CA", RenewalRule)]
         public async Task<IActionResult> RenewCertificate(Guid caId, [FromBody] RenewCaCertificateRequest request)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -1225,6 +1360,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         [HttpPost("{caId:guid}/rekey")]
         [Authorize]
         [RequireStepUp(StepUpOps.RekeyCa, "caId")]
+        [AccessRule("Depends on the CA", RekeyRule)]
         public async Task<IActionResult> Rekey(Guid caId, [FromBody] RekeyCaRequest request)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -1341,7 +1477,9 @@ namespace ModularCA.API.Controllers.v1.Admin
         {
             try
             {
-                var result = await rekey.ActivateAsync(ca.Id, _currentUser.User!.Username, HttpContext.RequestAborted);
+                var systemAdmin = await _groupAuth.IsSystemAdminAsync(_currentUser.User!.Id);
+                var fence = SpaceFence.From(HttpContext, Capabilities.CertView);
+                var result = await rekey.ActivateAsync(ca.Id, _currentUser.User.Username, HttpContext.RequestAborted, spaceId => systemAdmin || fence.Allows(spaceId));
                 await _audit.LogAsync(AuditActionType.CaRekeyActivated, _currentUser.User.Id, _currentUser.User.Username, "CertificateAuthority", ca.Id.ToString(),
                     new { ca.Name, ca.Label, Active = result.Active.Generation, Replaced = result.Replaced.Generation, NewCertificateId = result.Ca.CertificateId, result.Incomplete },
                     HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
@@ -1375,6 +1513,8 @@ namespace ModularCA.API.Controllers.v1.Admin
         [HttpPost("{caId:guid}/rekey/activate")]
         [Authorize]
         [RequireStepUp(StepUpOps.RekeyCa, "caId")]
+        [AccessRule("Depends on the CA", RekeyRule)]
+        [ProducesResponseType(typeof(AdminCaRekeyActivation), 200)]
         public async Task<IActionResult> ActivateRekey(Guid caId)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -1414,6 +1554,8 @@ namespace ModularCA.API.Controllers.v1.Admin
         [HttpPost("{caId:guid}/rekey/abort")]
         [Authorize]
         [RequireStepUp(StepUpOps.RekeyCa, "caId")]
+        [AccessRule("Depends on the CA", RekeyRule)]
+        [ProducesResponseType(typeof(AdminCaRekeyAbort), 200)]
         public async Task<IActionResult> AbortRekey(Guid caId)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -1459,6 +1601,8 @@ namespace ModularCA.API.Controllers.v1.Admin
         [HttpPost("{caId:guid}/rekey/reconcile")]
         [Authorize]
         [RequireStepUp(StepUpOps.RekeyCa, "caId")]
+        [AccessRule("Depends on the CA", RekeyRule)]
+        [ProducesResponseType(typeof(AdminCaRekeyReconcile), 200)]
         public async Task<IActionResult> ReconcileRekey(Guid caId)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -1496,6 +1640,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// <param name="caId">The CA.</param>
         [HttpGet("{caId:guid}/keys")]
         [Authorize(Policy = "CaAuditor")]
+        [ProducesResponseType(typeof(List<AdminCaKeyGenerationItem>), 200)]
         public async Task<IActionResult> GetKeyGenerations(Guid caId)
         {
             var ca = await _db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(c => c.Id == caId && !c.IsSshCa);
@@ -1555,6 +1700,8 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// <param name="generation">The key generation.</param>
         [HttpGet("{caId:guid}/keys/{generation:int}/retirement")]
         [Authorize]
+        [AccessRule("Depends on the CA", RekeyRule)]
+        [ProducesResponseType(typeof(AdminCaKeyRetirementPlan), 200)]
         public async Task<IActionResult> PlanKeyRetirement(Guid caId, int generation)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -1612,6 +1759,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         [HttpPost("{caId:guid}/keys/{generation:int}/retire")]
         [Authorize]
         [RequireStepUp(StepUpOps.RekeyCa, "caId")]
+        [AccessRule("Depends on the CA", RekeyRule)]
         public async Task<IActionResult> RetireKey(Guid caId, int generation,
             [FromBody(EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow)] RetireCaKeyRequest? request = null)
         {
@@ -1747,6 +1895,8 @@ namespace ModularCA.API.Controllers.v1.Admin
         [HttpPost("{caId:guid}/links/{certificateId:guid}/withdraw")]
         [Authorize]
         [RequireStepUp(StepUpOps.RekeyCa, "caId")]
+        [AccessRule("Depends on the CA", RekeyRule)]
+        [ProducesResponseType(typeof(AdminCaLinkWithdrawal), 200)]
         public async Task<IActionResult> WithdrawLink(Guid caId, Guid certificateId)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -1787,6 +1937,8 @@ namespace ModularCA.API.Controllers.v1.Admin
         [HttpPut("{caId:guid}/keys/{generation:int}/link-in-chains")]
         [Authorize]
         [RequireStepUp(StepUpOps.RekeyCa, "caId")]
+        [AccessRule("Depends on the CA", RekeyRule)]
+        [ProducesResponseType(typeof(AdminCaLinkInChains), 200)]
         public async Task<IActionResult> SetLinkInChains(Guid caId, int generation, [FromBody] LinkInChainsRequest request)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -1811,6 +1963,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// <param name="caId">The root CA.</param>
         [HttpGet("{caId:guid}/rollover-bundle")]
         [Authorize(Policy = "CaAuditor")]
+        [ProducesResponseType(typeof(FileResult), 200, "application/x-pem-file")]
         public async Task<IActionResult> GetRolloverBundle(Guid caId)
         {
             var ca = await _db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(c => c.Id == caId && !c.IsSshCa);
@@ -1930,6 +2083,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         [HttpPost("{caId:guid}/cross-certify")]
         [Authorize]
         [RequireStepUp(StepUpOps.RekeyCa, "caId")]
+        [AccessRule("System administrator", CrossRule)]
         public async Task<IActionResult> CrossCertify(Guid caId, [FromBody] CrossCertifyRequest request)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -2033,13 +2187,15 @@ namespace ModularCA.API.Controllers.v1.Admin
 
         /// <summary>
         /// The other roots of this instance this root may be cross-certified by, for the console's
-        /// form: enabled X.509 roots with a current certificate, other than this one and the system
+        /// form: enabled X.509 roots outside any disabled space, with a current certificate, other than this one and the system
         /// signing CA, each with its key algorithm and whether it is post-quantum. Whether a pair
         /// is eligible in full is decided by <c>POST .../cross-certify</c>. System administrators only.
         /// </summary>
         /// <param name="caId">The root.</param>
         [HttpGet("{caId:guid}/cross-certify/candidates")]
         [Authorize]
+        [AccessRule("System administrator", CrossRule)]
+        [ProducesResponseType(typeof(List<AdminCaCrossCandidate>), 200)]
         public async Task<IActionResult> GetCrossCertifyCandidates(Guid caId)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -2050,6 +2206,8 @@ namespace ModularCA.API.Controllers.v1.Admin
                             && c.Label != ModularCA.Core.Services.PostQuantumReadinessService.SystemSigningCaLabel)
                 .OrderBy(c => c.Name)
                 .ToListAsync(HttpContext.RequestAborted);
+            var service = await ModularCA.Core.Services.CaServiceMap.LoadAsync(_db, HttpContext.RequestAborted);
+            roots = roots.Where(r => !service.OutOfService(r.Id)).ToList();
             return Ok(roots.Select(r =>
             {
                 var certificate = CertificateUtil.ParseFromPem(r.Certificate!.Pem);
@@ -2076,6 +2234,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// <param name="caId">The root.</param>
         [HttpGet("{caId:guid}/cross-certificates")]
         [Authorize(Policy = "CaAuditor")]
+        [ProducesResponseType(typeof(List<AdminCaCrossCertificateItem>), 200)]
         public async Task<IActionResult> GetCrossCertificates(Guid caId)
         {
             var ca = await _db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(c => c.Id == caId && !c.IsSshCa);
@@ -2102,6 +2261,8 @@ namespace ModularCA.API.Controllers.v1.Admin
         [HttpPost("{caId:guid}/cross-certificates/{certificateId:guid}/withdraw")]
         [Authorize]
         [RequireStepUp(StepUpOps.RekeyCa, "caId")]
+        [AccessRule("System administrator", CrossRule)]
+        [ProducesResponseType(typeof(AdminCaCrossWithdrawal), 200)]
         public async Task<IActionResult> WithdrawCrossCertificate(Guid caId, Guid certificateId)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -2175,6 +2336,8 @@ namespace ModularCA.API.Controllers.v1.Admin
         [HttpPut("{caId:guid}/cross-certificates/{certificateId:guid}/in-chains")]
         [Authorize]
         [RequireStepUp(StepUpOps.RekeyCa, "caId")]
+        [AccessRule("System administrator", CrossRule)]
+        [ProducesResponseType(typeof(AdminCaCrossInChains), 200)]
         public async Task<IActionResult> SetCrossInChains(Guid caId, Guid certificateId, [FromBody] CrossInChainsRequest request)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -2213,7 +2376,8 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// extensions, ending when the current certificate ends (shortened to the parent's). The CA
         /// then chains to the parent's new certificate; the earlier certificate stays valid and is
         /// not revoked. Where the scope requires a key ceremony a <c>RenewCaCertificate</c> ceremony
-        /// marked <c>recertification</c> is opened instead. Refused with 400 for a root, and with
+        /// marked <c>recertification</c> is opened instead. Refused with 400 for a root and for a CA
+        /// that is not issuing (disabled, in a disabled space or beneath a disabled CA), and with
         /// <c>MCA-CFG-034</c> when the certificate is already signed by the parent's active key.
         /// Same rights and step-up as a renewal.
         /// </summary>
@@ -2223,6 +2387,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         [HttpPost("{caId:guid}/recertify")]
         [Authorize]
         [RequireStepUp(StepUpOps.RenewCaCertificate, "caId")]
+        [AccessRule("Depends on the CA", RenewalRule)]
         public async Task<IActionResult> Recertify(Guid caId, [FromBody] RecertifyCaRequest? request)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -2304,6 +2469,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// <param name="caId">The parent CA.</param>
         [HttpGet("{caId:guid}/children-to-recertify")]
         [Authorize(Policy = "CaAuditor")]
+        [ProducesResponseType(typeof(List<AdminCaChildToRecertify>), 200)]
         public async Task<IActionResult> GetChildrenToRecertify(Guid caId)
         {
             var ca = await _db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(c => c.Id == caId && !c.IsSshCa);
@@ -2328,6 +2494,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// <param name="caId">The CA.</param>
         [HttpGet("{caId:guid}/certificates")]
         [Authorize(Policy = "CaAuditor")]
+        [ProducesResponseType(typeof(List<AdminCaCertificateHistoryItem>), 200)]
         public async Task<IActionResult> GetCertificateHistory(Guid caId)
         {
             var ca = await _db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(c => c.Id == caId && !c.IsSshCa);
@@ -2631,6 +2798,14 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// mode.
         /// </para>
         /// <para>
+        /// A CA that is not issuing (disabled, in a disabled space or beneath a disabled CA) still
+        /// has its OCSP responder certificate reissued, so that it keeps answering OCSP, while OCSP
+        /// is on for the instance and for the CA: that is the one certificate such a CA signs. Its
+        /// timestamp and CMP signer certificates are refused (400), and so is the responder while
+        /// OCSP is switched off for the instance or the CA. The audit entry of a responder issued
+        /// this way says so.
+        /// </para>
+        /// <para>
         /// The answer gives a <c>message</c>, <c>caLabel</c>, the new serials
         /// (<c>newOcspResponderSerial</c>, <c>newTsaSerial</c>, <c>newCmpSignerSerial</c>, null
         /// for one not reissued) and <c>supersededRevoked</c>, the serials revoked. Success and
@@ -2643,6 +2818,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         [HttpPost("{caId:guid}/reissue-infrastructure")]
         [Authorize(Policy = "SystemOperator")]
         [RequireStepUp(StepUpOps.ReissueInfrastructureCerts, "caId")]
+        [ProducesResponseType(typeof(AdminCaInfrastructureReissue), 200)]
         public async Task<IActionResult> ReissueInfrastructure(Guid caId, [FromBody] ReissueInfrastructureRequest request)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -2679,6 +2855,7 @@ namespace ModularCA.API.Controllers.v1.Admin
                         result.NewTsaSerial,
                         result.NewCmpSignerSerial,
                         SupersededRevoked = result.SupersededSerialsRevoked,
+                        result.OutOfServiceException,
                     },
                     HttpContext.Connection.RemoteIpAddress?.ToString(),
                     certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
@@ -2741,6 +2918,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// <param name="caId">The CA.</param>
         [HttpGet("{caId:guid}/infrastructure-profiles")]
         [Authorize(Policy = "CaAuditor")]
+        [ProducesResponseType(typeof(AdminCaInfrastructureProfiles), 200)]
         public async Task<IActionResult> GetInfrastructureProfiles(Guid caId)
         {
             var ca = await _db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(c => c.Id == caId && !c.IsDeleted && !c.IsSshCa);
@@ -2852,6 +3030,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         [HttpPut("{caId:guid}/infrastructure-profiles")]
         [Authorize(Policy = "SystemOperator")]
         [RequireStepUp(StepUpOps.UpdateCa, "caId")]
+        [ProducesResponseType(typeof(AdminCaInfrastructureProfilesSaved), 200)]
         public async Task<IActionResult> SetInfrastructureProfiles(Guid caId, [FromBody] SetInfrastructureProfilesRequest request)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -2936,6 +3115,13 @@ namespace ModularCA.API.Controllers.v1.Admin
         public bool? IsDefault { get; set; }
         /// <summary>Enables or disables the CA; null leaves it unchanged.</summary>
         public bool? IsEnabled { get; set; }
+
+        /// <summary>
+        /// True to disable the CA even though no CA that signs client certificates for sign-in
+        /// would stay in service while <c>Mtls.RequiredPaths</c> requires a client certificate;
+        /// without it that disable is refused with 409. Ignored otherwise.
+        /// </summary>
+        public bool? AcknowledgeMtlsSignInStops { get; set; }
     }
 
     /// <summary>
@@ -3180,5 +3366,601 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// <summary>Profile of the CMP message-signing certificate.</summary>
         public Guid? CmpSignerCertProfileId { get; set; }
     }
+
+    /// <summary>One X.509 CA in the list of <c>GET /api/v1/admin/authorities</c>, with a summary of its certificate.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Id"/>
+    /// <param name="Name"/>
+    /// <param name="Label"/>
+    /// <param name="Type"/>
+    /// <param name="IsRoot"/>
+    /// <param name="IsDefault"/>
+    /// <param name="IsEnabled"/>
+    /// <param name="Issuing">False for a CA that is disabled, in a disabled space, or beneath a CA that is either.</param>
+    /// <param name="NotIssuing">Why the CA is not issuing, in a sentence; null while it issues.</param>
+    /// <param name="ParentCaId">The CA above it; null for a root and for a parent outside the caller's spaces.</param>
+    /// <param name="ParentHidden">True when the CA has a parent outside the caller's spaces, which is not identified.</param>
+    /// <param name="CertificateId">The id of the CA's current certificate, which CRL schedules and other resources key on.</param>
+    /// <param name="CertificateSerial"/>
+    /// <param name="CertificateSubjectDN"/>
+    /// <param name="CertificateNotAfter"/>
+    public sealed record AdminCaListItem(
+        Guid Id,
+        string Name,
+        string? Label,
+        string Type,
+        bool IsRoot,
+        bool IsDefault,
+        bool IsEnabled,
+        bool Issuing,
+        string? NotIssuing,
+        Guid? ParentCaId,
+        bool ParentHidden,
+        Guid? CertificateId,
+        string? CertificateSerial,
+        string? CertificateSubjectDN,
+        DateTime? CertificateNotAfter);
+
+    /// <summary>One CA in the tree of <c>GET /api/v1/admin/authorities/hierarchy</c>, with the CAs beneath it in <c>children</c>.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Id"/>
+    /// <param name="Name"/>
+    /// <param name="Label"/>
+    /// <param name="SpaceId"/>
+    /// <param name="SpaceName"/>
+    /// <param name="SpaceEnabled">False while the CA's space is disabled; true for an instance CA.</param>
+    /// <param name="Type"/>
+    /// <param name="IsRoot"/>
+    /// <param name="IsDefault"/>
+    /// <param name="IsEnabled"/>
+    /// <param name="Issuing">False for a CA that is disabled, in a disabled space, or beneath a CA that is either.</param>
+    /// <param name="NotIssuing">Why the CA is not issuing, in a sentence; null while it issues.</param>
+    /// <param name="ParentCaId">The CA above it; null for a root and for a parent the caller cannot see.</param>
+    /// <param name="ParentHidden">True when the CA's parent is outside the caller's spaces and is not identified.</param>
+    /// <param name="OcspResponderCertificateId"/>
+    /// <param name="OcspResponder">How the CA answers OCSP; null for a CA the OCSP readiness check leaves out, such as one without a certificate.</param>
+    /// <param name="CmpSigningCertificateId"/>
+    /// <param name="CertificateId"/>
+    /// <param name="Certificate">The CA's current certificate; null when it has none.</param>
+    /// <param name="KeyAlgorithm">The key algorithm read from the CA's certificate; null when it cannot be read.</param>
+    /// <param name="KeyAdvisories">What an operator should know about the CA's own key and certificate.</param>
+    /// <param name="Cryptoperiod">The facts behind the key advisories; null where they are not available.</param>
+    /// <param name="ProtocolConfigs">The CA's protocol configurations, for the protocols this instance serves.</param>
+    /// <param name="ServiceUrls">The CA's service address; null when none is set.</param>
+    /// <param name="Children">The CAs it issued that the caller can see.</param>
+    public sealed record AdminCaHierarchyNode(
+        Guid Id,
+        string Name,
+        string? Label,
+        Guid? SpaceId,
+        string? SpaceName,
+        bool SpaceEnabled,
+        string Type,
+        bool IsRoot,
+        bool IsDefault,
+        bool IsEnabled,
+        bool Issuing,
+        string? NotIssuing,
+        Guid? ParentCaId,
+        bool ParentHidden,
+        Guid? OcspResponderCertificateId,
+        AdminCaHierarchyOcspResponder? OcspResponder,
+        Guid? CmpSigningCertificateId,
+        Guid? CertificateId,
+        AdminCaHierarchyCertificate? Certificate,
+        string? KeyAlgorithm,
+        IReadOnlyList<CaKeyAdvisory> KeyAdvisories,
+        AdminCaHierarchyCryptoperiod? Cryptoperiod,
+        IReadOnlyList<AdminCaHierarchyProtocolConfig> ProtocolConfigs,
+        AdminCaHierarchyServiceUrls? ServiceUrls,
+        IReadOnlyList<AdminCaHierarchyNode> Children);
+
+    /// <summary>How a CA in the hierarchy answers OCSP.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Mode"><c>delegated</c>, <c>direct</c>, <c>none</c> or <c>off</c>.</param>
+    /// <param name="Problem">The reason every OCSP request for the CA is refused; null when it is answered.</param>
+    /// <param name="ResponderSerial">Serial of the responder certificate it points at; null when it has none.</param>
+    /// <param name="ResponderSubject">Subject of that responder certificate; null when it has none.</param>
+    /// <param name="ResponderNotAfter">End of validity of that responder certificate; null when it has none.</param>
+    public sealed record AdminCaHierarchyOcspResponder(
+        string Mode,
+        string? Problem,
+        string? ResponderSerial,
+        string? ResponderSubject,
+        DateTime? ResponderNotAfter);
+
+    /// <summary>The current certificate of a CA in the hierarchy.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="SerialNumber"/>
+    /// <param name="SubjectDN"/>
+    /// <param name="Issuer"/>
+    /// <param name="NotBefore"/>
+    /// <param name="NotAfter"/>
+    /// <param name="Thumbprints"/>
+    /// <param name="IsCA"/>
+    /// <param name="Revoked"/>
+    /// <param name="RevocationReason"/>
+    /// <param name="KeyUsagesJson">The key usages, as a JSON array in a string.</param>
+    /// <param name="ExtendedKeyUsagesJson">The extended key usages, as a JSON array in a string.</param>
+    /// <param name="Pem"/>
+    /// <param name="CarriesDigitalSignature">Whether the key usage includes digitalSignature; null when the certificate cannot be read.</param>
+    public sealed record AdminCaHierarchyCertificate(
+        string SerialNumber,
+        string SubjectDN,
+        string Issuer,
+        DateTime NotBefore,
+        DateTime NotAfter,
+        string? Thumbprints,
+        bool IsCA,
+        bool Revoked,
+        string? RevocationReason,
+        string KeyUsagesJson,
+        string ExtendedKeyUsagesJson,
+        string Pem,
+        bool? CarriesDigitalSignature);
+
+    /// <summary>The facts about a CA's key and certificate over time, behind its key advisories.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="IsRoot"/>
+    /// <param name="KeyInUseSince">Since when the CA's current key has signed; null when unknown.</param>
+    /// <param name="KeyInUseSinceSource">Where <c>keyInUseSince</c> comes from, in a sentence.</param>
+    /// <param name="KeyInUseDays">Whole days the key has signed; null when unknown.</param>
+    /// <param name="CertificateCount"/>
+    /// <param name="CertificateNotBefore"/>
+    /// <param name="CertificateNotAfter"/>
+    /// <param name="DaysRemaining">Whole days left on the CA's certificate; null when unknown.</param>
+    /// <param name="LatestIssuedNotAfter">The latest end of validity among the unexpired, unrevoked certificates the key issued.</param>
+    /// <param name="LatestIssuedIsServiceCertificate">True when that latest certificate is one of the CA's own service certificates.</param>
+    /// <param name="LongestProfileValidityDays">The longest validity, in days, an end-entity profile linked to the CA allows; null when none sets a maximum.</param>
+    /// <param name="LongestProfileName"/>
+    /// <param name="LongestProfileIsInfrastructure">True when the only profile with a maximum is one of the CA's own infrastructure profiles.</param>
+    /// <param name="ParentName">The name of the CA above; null for a root and for a parent the caller cannot see.</param>
+    /// <param name="ParentCertificateNotAfter">End of validity of the parent's certificate; null like <c>parentName</c>.</param>
+    public sealed record AdminCaHierarchyCryptoperiod(
+        bool IsRoot,
+        DateTime? KeyInUseSince,
+        string KeyInUseSinceSource,
+        int? KeyInUseDays,
+        int CertificateCount,
+        DateTime? CertificateNotBefore,
+        DateTime? CertificateNotAfter,
+        int? DaysRemaining,
+        DateTime? LatestIssuedNotAfter,
+        bool LatestIssuedIsServiceCertificate,
+        int? LongestProfileValidityDays,
+        string? LongestProfileName,
+        bool LongestProfileIsInfrastructure,
+        string? ParentName,
+        DateTime? ParentCertificateNotAfter);
+
+    /// <summary>One protocol configuration of a CA in the hierarchy.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Protocol"/>
+    /// <param name="Enabled"/>
+    /// <param name="SigningProfileId"/>
+    /// <param name="SigningProfileName"/>
+    /// <param name="CertProfileId"/>
+    /// <param name="CertProfileName"/>
+    /// <param name="CertProfileInfrastructure">True when its certificate profile is kept for the system's own certificates.</param>
+    /// <param name="RequestProfileId">The request profile that holds its requests; null for none.</param>
+    /// <param name="CertProfileNotAllowed">The advice (code <c>MCA-CFG-022</c>) given when the request profile does not allow the certificate profile; null otherwise.</param>
+    /// <param name="RequestProfileName"/>
+    /// <param name="ScepChallengeRequired"/>
+    /// <param name="Advisories">A code and sentence for each reason the protocol cannot serve a request on this CA; empty when none.</param>
+    public sealed record AdminCaHierarchyProtocolConfig(
+        string Protocol,
+        bool Enabled,
+        Guid? SigningProfileId,
+        string? SigningProfileName,
+        Guid? CertProfileId,
+        string? CertProfileName,
+        bool CertProfileInfrastructure,
+        Guid? RequestProfileId,
+        string? CertProfileNotAllowed,
+        string? RequestProfileName,
+        bool ScepChallengeRequired,
+        IReadOnlyList<ModularCA.Shared.Enrollment.ProtocolAdvisory> Advisories);
+
+    /// <summary>The service address of a CA in the hierarchy.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    public sealed record AdminCaHierarchyServiceUrls(string? PublicBaseUrl);
+
+    /// <summary>The answer to <c>PUT /api/v1/admin/authorities/{id}</c>: what changed, and what a disable or enable does beneath the CA.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Message"/>
+    /// <param name="Changes">The fields that changed.</param>
+    /// <param name="ReissueRequired">Always false.</param>
+    /// <param name="Advisories"/>
+    /// <param name="CasBeneathStopIssuing">When the CA is disabled, how many CAs beneath it issued until then and stop now.</param>
+    /// <param name="CasBeneathResumeIssuing">When the CA is enabled, how many CAs beneath it issue again.</param>
+    /// <param name="MtlsSigningCasStopping">On a disable, the CAs groups name for mTLS, or that signed enrolled client certificates, that stop now.</param>
+    /// <param name="MtlsGroupsAffected">On a disable, the groups that name one of them.</param>
+    /// <param name="MtlsCredentialsAffected">On a disable, the unrevoked, unexpired client certificates they signed.</param>
+    public sealed record AdminCaUpdateResult(
+        string Message,
+        IReadOnlyList<string> Changes,
+        bool ReissueRequired,
+        IReadOnlyList<string> Advisories,
+        int CasBeneathStopIssuing,
+        int CasBeneathResumeIssuing,
+        int MtlsSigningCasStopping,
+        int MtlsGroupsAffected,
+        int MtlsCredentialsAffected);
+
+    /// <summary>The key a new CA gets when its request names none.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="DefaultKeyFamily"><c>Classical</c> or <c>PostQuantum</c>.</param>
+    /// <param name="KeyAlgorithm"/>
+    /// <param name="KeySize">The key size; 0 for an algorithm that has none.</param>
+    /// <param name="PqcOnly">True when the scope asked about is in PQC Only mode.</param>
+    public sealed record AdminCaKeyDefaults(
+        string DefaultKeyFamily,
+        string KeyAlgorithm,
+        int KeySize,
+        bool PqcOnly);
+
+    /// <summary>The answer to activating a CA's staged key.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="CaId"/>
+    /// <param name="Generation">The key generation now active.</param>
+    /// <param name="CertificateId">The CA's certificate over the new key.</param>
+    /// <param name="ReplacedGeneration">The key generation it replaced, now revocation-only.</param>
+    /// <param name="Incomplete">What of the after-steps did not finish, each with its reason.</param>
+    /// <param name="Message"/>
+    public sealed record AdminCaRekeyActivation(
+        Guid CaId,
+        int Generation,
+        Guid? CertificateId,
+        int ReplacedGeneration,
+        IReadOnlyList<string> Incomplete,
+        string Message);
+
+    /// <summary>The answer to abandoning a CA's re-key.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="CaId"/>
+    /// <param name="Generation">The abandoned key generation.</param>
+    /// <param name="State">Its state.</param>
+    /// <param name="RevokedSerialNumber">The serial of the certificate the parent signed for it, now revoked; null when there was none to revoke.</param>
+    /// <param name="Message"/>
+    public sealed record AdminCaRekeyAbort(
+        Guid CaId,
+        int Generation,
+        string State,
+        string? RevokedSerialNumber,
+        string Message);
+
+    /// <summary>The answer to completing a CA re-key that stopped part way.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="CaId"/>
+    /// <param name="Changed">Whether anything was completed.</param>
+    /// <param name="Incomplete">What still did not finish, each with its reason.</param>
+    /// <param name="Message">What was found and done.</param>
+    public sealed record AdminCaRekeyReconcile(
+        Guid CaId,
+        bool Changed,
+        IReadOnlyList<string> Incomplete,
+        string Message);
+
+    /// <summary>One key a CA has had (a key generation).</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Generation"/>
+    /// <param name="State"><c>Pending</c>, <c>Staged</c>, <c>Active</c>, <c>RevocationOnly</c>, <c>Retired</c> or <c>Abandoned</c>.</param>
+    /// <param name="KeyId">SHA-256 of the public key.</param>
+    /// <param name="KeyAlgorithm"/>
+    /// <param name="HeadCertificateId"/>
+    /// <param name="HeadSerialNumber"/>
+    /// <param name="RekeyCeremonyId"/>
+    /// <param name="StagedAt"/>
+    /// <param name="ActivatedAt"/>
+    /// <param name="SupersededAt"/>
+    /// <param name="Actor"/>
+    /// <param name="LinkInChains">Whether enrollment chains carry the root's <c>NewWithOld</c> link once the key is active.</param>
+    /// <param name="RetireCeremonyId"/>
+    /// <param name="RetiredAt"/>
+    /// <param name="FinalCrlNumber"/>
+    /// <param name="FinalCrlNextUpdate"/>
+    /// <param name="IsRoot"/>
+    /// <param name="IsSystemKey">For the system signing CA, the key the keystores are pinned to.</param>
+    /// <param name="NextSystemKey">For the system signing CA, the key the keystores are moving to at the signer's next restart.</param>
+    /// <param name="Links">The link certificates to or from this key.</param>
+    public sealed record AdminCaKeyGenerationItem(
+        int Generation,
+        string State,
+        string KeyId,
+        string KeyAlgorithm,
+        Guid HeadCertificateId,
+        string? HeadSerialNumber,
+        Guid? RekeyCeremonyId,
+        DateTime? StagedAt,
+        DateTime? ActivatedAt,
+        DateTime? SupersededAt,
+        string? Actor,
+        bool LinkInChains,
+        Guid? RetireCeremonyId,
+        DateTime? RetiredAt,
+        long? FinalCrlNumber,
+        DateTime? FinalCrlNextUpdate,
+        bool IsRoot,
+        bool IsSystemKey,
+        bool NextSystemKey,
+        IReadOnlyList<AdminCaLinkCertificate> Links);
+
+    /// <summary>A link certificate of a re-keyed root.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Kind"><c>NewWithOld</c> or <c>OldWithNew</c>.</param>
+    /// <param name="CertificateId"/>
+    /// <param name="SerialNumber"/>
+    /// <param name="SubjectKeyId">The key id of the key it certifies.</param>
+    /// <param name="SignerKeyId">The key id of the key that signed it.</param>
+    /// <param name="NotBefore"/>
+    /// <param name="NotAfter"/>
+    /// <param name="Revoked"/>
+    /// <param name="WithdrawnAt">When it was withdrawn; null while it is in service.</param>
+    /// <param name="Expired"/>
+    /// <param name="Pem"/>
+    public sealed record AdminCaLinkCertificate(
+        string Kind,
+        Guid CertificateId,
+        string SerialNumber,
+        string SubjectKeyId,
+        string? SignerKeyId,
+        DateTime NotBefore,
+        DateTime NotAfter,
+        bool Revoked,
+        DateTime? WithdrawnAt,
+        bool Expired,
+        string Pem);
+
+    /// <summary>What retiring a CA's key generation would do, a dry run.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="CaId"/>
+    /// <param name="Generation"/>
+    /// <param name="State"/>
+    /// <param name="KeyId"/>
+    /// <param name="HeadCertificateId"/>
+    /// <param name="HeadSerialNumber"/>
+    /// <param name="StillValid">The certificates the key issued that the retirement revokes, each with its reason.</param>
+    /// <param name="OwnCertificates">An intermediate's own certificates over the key, revoked once the key is retired; empty for a root.</param>
+    /// <param name="Blocking">What stops the retirement now; empty when nothing does.</param>
+    /// <param name="ValidBelow">How many unexpired certificates sit below the child CA certificates it revokes, all together.</param>
+    /// <param name="FinalCrlNextUpdate">The nextUpdate the key's last CRL would carry; null when it lists nothing.</param>
+    /// <param name="OcspResponderNotAfter">When the key's OCSP responder certificate ends; null when it has none.</param>
+    /// <param name="RequiresCeremony">Whether the retirement opens a key ceremony.</param>
+    public sealed record AdminCaKeyRetirementPlan(
+        Guid CaId,
+        int Generation,
+        string State,
+        string KeyId,
+        Guid HeadCertificateId,
+        string? HeadSerialNumber,
+        IReadOnlyList<CaKeyRetirementCertificate> StillValid,
+        IReadOnlyList<CaKeyRetirementCertificate> OwnCertificates,
+        IReadOnlyList<string> Blocking,
+        int ValidBelow,
+        DateTime? FinalCrlNextUpdate,
+        DateTime? OcspResponderNotAfter,
+        bool RequiresCeremony);
+
+    /// <summary>The answer to withdrawing a re-keyed root's link certificate.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="CaId"/>
+    /// <param name="Link"/>
+    /// <param name="Incomplete">What of the after-steps did not finish, each with its reason.</param>
+    /// <param name="Message"/>
+    public sealed record AdminCaLinkWithdrawal(
+        Guid CaId,
+        AdminCaLinkCertificate Link,
+        IReadOnlyList<string> Incomplete,
+        string Message);
+
+    /// <summary>Whether enrollment chains carry a re-keyed root's link while a key generation is active.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    public sealed record AdminCaLinkInChains(Guid CaId, int Generation, bool LinkInChains);
+
+    /// <summary>A root this root may be cross-certified by.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="CaId"/>
+    /// <param name="Name"/>
+    /// <param name="SpaceId"/>
+    /// <param name="KeyAlgorithm"/>
+    /// <param name="PostQuantum">Whether its key is post-quantum.</param>
+    /// <param name="NotAfter">End of validity of its current certificate.</param>
+    public sealed record AdminCaCrossCandidate(
+        Guid CaId,
+        string Name,
+        Guid? SpaceId,
+        string KeyAlgorithm,
+        bool PostQuantum,
+        DateTime NotAfter);
+
+    /// <summary>A cross-certificate a root takes part in.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="CertificateId"/>
+    /// <param name="SerialNumber"/>
+    /// <param name="Role"><c>Subject</c> when it is over this root's key, <c>Issuer</c> when this root's key signed it.</param>
+    /// <param name="SubjectCaId"/>
+    /// <param name="SubjectCaName">The certified root's name; null for a root the caller may not see.</param>
+    /// <param name="IssuerCaId"/>
+    /// <param name="IssuerCaName">The signing root's name; null for a root the caller may not see.</param>
+    /// <param name="SubjectKeyId"/>
+    /// <param name="SignerKeyId"/>
+    /// <param name="NotBefore"/>
+    /// <param name="NotAfter"/>
+    /// <param name="Revoked"/>
+    /// <param name="WithdrawnAt">When it was withdrawn; null while it is in service.</param>
+    /// <param name="Expired"/>
+    /// <param name="InChains">Whether the chains served under the certified root carry it.</param>
+    /// <param name="CeremonyId"/>
+    /// <param name="Pem"/>
+    public sealed record AdminCaCrossCertificateItem(
+        Guid CertificateId,
+        string SerialNumber,
+        string Role,
+        Guid SubjectCaId,
+        string? SubjectCaName,
+        Guid IssuerCaId,
+        string? IssuerCaName,
+        string SubjectKeyId,
+        string? SignerKeyId,
+        DateTime NotBefore,
+        DateTime NotAfter,
+        bool Revoked,
+        DateTime? WithdrawnAt,
+        bool Expired,
+        bool InChains,
+        Guid? CeremonyId,
+        string Pem);
+
+    /// <summary>The answer to withdrawing a cross-certificate.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="CaId"/>
+    /// <param name="CrossCertificate"/>
+    /// <param name="Incomplete">What of the after-steps did not finish, each with its reason.</param>
+    /// <param name="Message"/>
+    public sealed record AdminCaCrossWithdrawal(
+        Guid CaId,
+        AdminCaCrossCertificateItem CrossCertificate,
+        IReadOnlyList<string> Incomplete,
+        string Message);
+
+    /// <summary>Whether a cross-certificate is served in the chains of the root it certifies.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    public sealed record AdminCaCrossInChains(Guid CaId, Guid CertificateId, bool InChains);
+
+    /// <summary>A CA under a re-keyed CA whose current certificate the parent's active key did not sign.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="CaId"/>
+    /// <param name="Name"/>
+    /// <param name="Label"/>
+    /// <param name="SerialNumber">Serial of its current certificate.</param>
+    /// <param name="NotAfter">End of validity of its current certificate.</param>
+    public sealed record AdminCaChildToRecertify(
+        Guid CaId,
+        string Name,
+        string? Label,
+        string SerialNumber,
+        DateTime NotAfter);
+
+    /// <summary>One certificate a CA has had, current or earlier.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="CertificateId"/>
+    /// <param name="SerialNumber"/>
+    /// <param name="SubjectDN"/>
+    /// <param name="Issuer"/>
+    /// <param name="NotBefore"/>
+    /// <param name="NotAfter"/>
+    /// <param name="Sha256">SHA-256 thumbprint of the certificate; null when it cannot be read.</param>
+    /// <param name="KeyId">SHA-256 of the public key; null when it is not recorded and cannot be read.</param>
+    /// <param name="IsCurrent"/>
+    /// <param name="Origin"><c>Initial</c> or <c>Renewal</c>, how it became the CA's.</param>
+    /// <param name="ActivatedAt">When it became the CA's certificate.</param>
+    /// <param name="SupersededAt">When a later certificate replaced it; null when it is current or not recorded.</param>
+    /// <param name="CeremonyId">The ceremony under which it was issued, when recorded.</param>
+    /// <param name="Actor">Who issued it, when recorded.</param>
+    /// <param name="Revoked"/>
+    /// <param name="Expired"/>
+    /// <param name="Pem"/>
+    public sealed record AdminCaCertificateHistoryItem(
+        Guid CertificateId,
+        string SerialNumber,
+        string SubjectDN,
+        string Issuer,
+        DateTime NotBefore,
+        DateTime NotAfter,
+        string? Sha256,
+        string? KeyId,
+        bool IsCurrent,
+        string Origin,
+        DateTime ActivatedAt,
+        DateTime? SupersededAt,
+        Guid? CeremonyId,
+        string? Actor,
+        bool Revoked,
+        bool Expired,
+        string Pem);
+
+    /// <summary>The answer to reissuing a CA's own service certificates.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Message"/>
+    /// <param name="CaLabel"/>
+    /// <param name="NewOcspResponderSerial">The new OCSP responder certificate's serial; null when it was not reissued.</param>
+    /// <param name="NewTsaSerial">The new timestamp signer certificate's serial; null when it was not reissued.</param>
+    /// <param name="NewCmpSignerSerial">The new CMP signer certificate's serial; null when it was not reissued.</param>
+    /// <param name="SupersededRevoked">The serials of the replaced certificates that were revoked.</param>
+    public sealed record AdminCaInfrastructureReissue(
+        string Message,
+        string CaLabel,
+        string? NewOcspResponderSerial,
+        string? NewTsaSerial,
+        string? NewCmpSignerSerial,
+        IReadOnlyList<string> SupersededRevoked);
+
+    /// <summary>The certificate profile each of a CA's own certificates is issued under, and the profiles it may choose.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Roles">The OCSP responder, timestamp signer and CMP signer.</param>
+    /// <param name="Candidates">The end-entity profiles the CA may issue under.</param>
+    /// <param name="SubjectKey">The key these certificates get, which follows the CA's; null when the CA certificate cannot be read.</param>
+    /// <param name="LifetimeYears">The years these certificates are valid for, unless the profile or the CA ends sooner.</param>
+    /// <param name="CaNotAfter">End of validity of the CA's certificate.</param>
+    public sealed record AdminCaInfrastructureProfiles(
+        IReadOnlyList<AdminCaInfrastructureRole> Roles,
+        IReadOnlyList<AdminCaInfrastructureCandidate> Candidates,
+        string? SubjectKey,
+        int LifetimeYears,
+        DateTime? CaNotAfter);
+
+    /// <summary>One of a CA's own certificates and the profile it is issued under.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Key"><c>ocspResponder</c>, <c>tsa</c> or <c>cmpSigner</c>.</param>
+    /// <param name="Name">What the certificate is called.</param>
+    /// <param name="DefaultProfileName"/>
+    /// <param name="DefaultProfileId"/>
+    /// <param name="ChosenProfileId">The profile the CA names; null for the seeded default.</param>
+    /// <param name="ProfileId">The profile in effect; null when the default does not exist yet.</param>
+    /// <param name="ProfileName"/>
+    /// <param name="Problem">Why the profile in effect cannot do the job; null when it can.</param>
+    /// <param name="Certificate">The certificate the CA points at for this role; null when it has none.</param>
+    public sealed record AdminCaInfrastructureRole(
+        string Key,
+        string Name,
+        string DefaultProfileName,
+        Guid? DefaultProfileId,
+        Guid? ChosenProfileId,
+        Guid? ProfileId,
+        string? ProfileName,
+        string? Problem,
+        AdminCaInfrastructureRoleCertificate? Certificate);
+
+    /// <summary>The certificate a CA points at for one of its own roles.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    public sealed record AdminCaInfrastructureRoleCertificate(
+        string SerialNumber,
+        DateTime NotAfter,
+        bool Revoked,
+        string? RevocationReason);
+
+    /// <summary>An end-entity profile a CA may issue its own certificates under.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Id"/>
+    /// <param name="Name"/>
+    /// <param name="Suits">The roles it suits: <c>ocspResponder</c>, <c>tsa</c>, <c>cmpSigner</c>.</param>
+    /// <param name="KeyUsages">The key usages it gives a certificate, inheritance resolved.</param>
+    /// <param name="ExtendedKeyUsages">The extended key usages it gives a certificate, each with its value and name.</param>
+    /// <param name="ValidityPeriodMin"/>
+    /// <param name="ValidityPeriodMax"/>
+    public sealed record AdminCaInfrastructureCandidate(
+        Guid Id,
+        string Name,
+        IReadOnlyList<string> Suits,
+        IReadOnlyList<string> KeyUsages,
+        IReadOnlyList<ModularCA.Shared.Models.Issuance.NamedUsage> ExtendedKeyUsages,
+        string? ValidityPeriodMin,
+        string? ValidityPeriodMax);
+
+    /// <summary>The answer to naming the profiles a CA's own certificates are issued under.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Message"/>
+    /// <param name="Changed">How many roles changed.</param>
+    public sealed record AdminCaInfrastructureProfilesSaved(string Message, int Changed);
 
 }

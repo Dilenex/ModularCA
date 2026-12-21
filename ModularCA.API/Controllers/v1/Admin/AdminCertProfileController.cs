@@ -55,6 +55,7 @@ public class AdminCertProfileController(
     [HttpGet]
     [Authorize(Policy = "CaAuditor")]
     [RefuseQueryKey("tenantId", "spaceId")]
+    [ProducesResponseType(typeof(List<CertProfileDto>), 200)]
     public async Task<IActionResult> GetAll([FromQuery] Guid? caId = null, [FromQuery] bool? isCaProfile = null, [FromQuery] Guid? spaceId = null)
     {
         await currentUser.EnsureLoadedAsync();
@@ -143,7 +144,7 @@ public class AdminCertProfileController(
     /// one of another space, or bound to another CA, is 400.
     /// </para>
     /// <para>
-    /// Answers 201 with the profile. The creation is written to the audit log. Refused with 503
+    /// Answers 201 with the profile, its <c>Location</c> the profile's own <c>GET</c>. The creation is written to the audit log. Refused with 503
     /// unless the instance is in full mode.
     /// </para>
     /// </remarks>
@@ -152,6 +153,7 @@ public class AdminCertProfileController(
     [Authorize]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.Ca, "request.CertificateAuthorityId")]
     [RequireStepUp(StepUpOps.CreateCertProfile)]
+    [ProducesResponseType(typeof(CertProfileDto), 201)]
     public async Task<IActionResult> Create([FromBody] CreateCertProfileRequest request)
     {
         Guid? resolvedSpaceId = null;
@@ -174,7 +176,7 @@ public class AdminCertProfileController(
             "CertProfile", null, new { request.Name, SpaceId = resolvedSpaceId, request.CertificateAuthorityId },
             HttpContext.Connection.RemoteIpAddress?.ToString(),
             certificateAuthorityId: request.CertificateAuthorityId, spaceId: resolvedSpaceId);
-        return CreatedAtAction(nameof(GetAll), new { }, result);
+        return CreatedAtAction(nameof(GetById), new { id = result.Id }, result);
     }
 
     /// <summary>
@@ -219,6 +221,7 @@ public class AdminCertProfileController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id}")]
     [Authorize(Policy = "CaAdmin")]
+    [ProducesResponseType(204)]
     public async Task<IActionResult> Update(Guid id, [FromBody] UpdateCertProfileRequest request, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
         await currentUser.EnsureLoadedAsync();
@@ -276,6 +279,7 @@ public class AdminCertProfileController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{id}")]
     [Authorize(Policy = "CaAdmin")]
+    [ProducesResponseType(204)]
     public async Task<IActionResult> Delete(Guid id, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
         await currentUser.EnsureLoadedAsync();
@@ -307,6 +311,7 @@ public class AdminCertProfileController(
     /// </summary>
     [HttpGet("{id}")]
     [Authorize(Policy = "CaAuditor")]
+    [ProducesResponseType(typeof(CertProfileDto), 200)]
     public async Task<IActionResult> GetById(Guid id)
     {
         var profile = await certProfileService.GetByIdAsync(id, ReadFence.IsSystemAdmin ? null : ReadFence.Allows);
@@ -341,6 +346,7 @@ public class AdminCertProfileController(
     /// <param name="id">The certificate profile.</param>
     [HttpGet("{id}/usage")]
     [Authorize(Policy = "CaAuditor")]
+    [ProducesResponseType(typeof(ModularCA.Shared.Models.ProfileUsage.ProfileUsageModel), 200)]
     public async Task<IActionResult> GetUsage(Guid id)
     {
         if (!await InFenceAsync(id))
@@ -358,6 +364,7 @@ public class AdminCertProfileController(
     /// <param name="id">The GUID of the certificate profile to resolve.</param>
     [HttpGet("{id}/resolved")]
     [Authorize(Policy = "CaAuditor")]
+    [ProducesResponseType(typeof(ModularCA.Core.Models.EffectiveCertProfile), 200)]
     public async Task<IActionResult> GetResolved(Guid id)
     {
         if (!await InFenceAsync(id))
@@ -374,6 +381,7 @@ public class AdminCertProfileController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("{id}/validate-inheritance")]
     [Authorize(Policy = "CaAuditor")]
+    [ProducesResponseType(typeof(ProfileInheritanceValidation), 200)]
     public async Task<IActionResult> ValidateInheritance(Guid id)
     {
         if (!await InFenceAsync(id))

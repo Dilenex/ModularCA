@@ -99,6 +99,7 @@ public class AdminConfigController(
     /// </remarks>
     /// <returns>The configuration, secrets masked.</returns>
     [HttpGet]
+    [ProducesResponseType(typeof(ConfigSettingsView), 200)]
     public async Task<IActionResult> GetConfig()
     {
         var securityPolicy = await _securityPolicyService.GetAsync();
@@ -154,16 +155,7 @@ public class AdminConfigController(
                 _config.Email.FromName,
                 _config.Email.AdminRecipients,
             },
-            Https = new
-            {
-                _config.Https.Mode,
-                _config.Https.ListenAddress,
-                _config.Https.Port,
-                _config.Https.PublicDomain,
-                _config.Https.PublicPort,
-                _config.Https.RenewalWindow,
-                CertificatePassword = RedactSecret("Https.CertificatePassword")
-            },
+            Https = HttpsView(),
             JWT = new
             {
                 _config.JWT.Issuer,
@@ -245,6 +237,7 @@ public class AdminConfigController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("logging")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(ConfigSaved<LoggingConfig>), 200)]
     public async Task<IActionResult> UpdateLogging([FromBody] LoggingUpdateRequest update)
     {
         await using var settingsChange = await BeginSettingsChangeAsync();
@@ -334,6 +327,7 @@ public class AdminConfigController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("http")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(ConfigSaved<HttpConfig>), 200)]
     public async Task<IActionResult> UpdateHttp([FromBody] HttpUpdateRequest update)
     {
         await using var settingsChange = await BeginSettingsChangeAsync();
@@ -391,6 +385,7 @@ public class AdminConfigController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("scheduler")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(ConfigSaved<SchedulerConfig>), 200)]
     public async Task<IActionResult> UpdateScheduler([FromBody] SchedulerConfig update)
     {
         await using var settingsChange = await BeginSettingsChangeAsync();
@@ -430,6 +425,7 @@ public class AdminConfigController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("tokens")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(ConfigSaved<TokenConfig>), 200)]
     public async Task<IActionResult> UpdateTokens([FromBody] TokenConfig update)
     {
         await using var settingsChange = await BeginSettingsChangeAsync();
@@ -478,6 +474,7 @@ public class AdminConfigController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("security")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(ConfigSaved<SecurityConfig>), 200)]
     public async Task<IActionResult> UpdateSecurity([FromBody] SecurityUpdateRequest update)
     {
         await using var settingsChange = await BeginSettingsChangeAsync();
@@ -567,6 +564,7 @@ public class AdminConfigController(
     // successful LDAP bind as proof of the local password. Pointing Host at an attacker-
     // controlled directory therefore yields any user's JWT.
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(ConfigEnabledSaved), 200)]
     public async Task<IActionResult> UpdateLdapAuth([FromBody] LdapAuthConfigUpdateRequest update, [FromServices] ILdapGroupSyncService ldapSync,
         [FromServices] IControlledUserCeremonyService controlledUsers)
     {
@@ -638,6 +636,7 @@ public class AdminConfigController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("email")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(ConfigEnabledSaved), 200)]
     public async Task<IActionResult> UpdateEmail([FromBody] EmailConfigUpdateRequest update)
     {
         await using var settingsChange = await BeginSettingsChangeAsync();
@@ -697,6 +696,7 @@ public class AdminConfigController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("metrics")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(ConfigSaved<MetricsConfig>), 200)]
     public async Task<IActionResult> UpdateMetrics([FromBody] MetricsConfig update)
     {
         await using var settingsChange = await BeginSettingsChangeAsync();
@@ -735,6 +735,7 @@ public class AdminConfigController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("syslog")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(ConfigSaved<SyslogConfig>), 200)]
     public async Task<IActionResult> UpdateSyslog([FromBody] SyslogUpdateRequest update)
     {
         await using var settingsChange = await BeginSettingsChangeAsync();
@@ -784,14 +785,39 @@ public class AdminConfigController(
     }
 
     /// <summary>
+    /// Why <paramref name="publicDomain"/>, trimmed, cannot be the public domain, or null when it
+    /// can: a bare host name (ASCII letters, digits, hyphens and dots, labels of 1 to 63
+    /// characters, at most 253 in all; an international name in its punycode form) or an IPv4
+    /// address, with no scheme, port, path, user name, spaces or control characters. Empty clears it.
+    /// </summary>
+    internal static string? PublicDomainError(string publicDomain)
+    {
+        var d = publicDomain.Trim();
+        if (d.Length == 0) return null;
+        const string Shape = "PublicDomain must be a bare host name such as ca.example.com, with no scheme, port, path or spaces.";
+        if (d.Length > 253 || d.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '-' or '.')))
+            return d.Any(c => c > '~') && !d.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c is '/' or ':' or '@')
+                ? "PublicDomain must be ASCII: write an international name in its punycode form (xn--...)."
+                : Shape;
+        if (d.Split('.').Any(label => label.Length is 0 or > 63 || label.StartsWith('-') || label.EndsWith('-')))
+            return Shape;
+        return Uri.CheckHostName(d) is UriHostNameType.Dns or UriHostNameType.IPv4 ? null : Shape;
+    }
+
+    /// <summary>
     /// Updates the HTTPS configuration including the public domain used for management-UI redirects
     /// and ACME URL binding. Only the fields the body carries are written (<see cref="HttpsUpdateRequest"/>):
     /// one left out keeps its stored value, and an empty public domain clears it. A port outside
-    /// 1 to 65535 is refused with 400. Requires step-up MFA verification via the X-MFA-Token header.
+    /// 1 to 65535 is refused with 400, and so is a public domain that is not a bare host name
+    /// (ASCII letters, digits, hyphens and dots, an international name in punycode) or an IPv4
+    /// address: no scheme, port, path, user name, spaces or control characters. Requires step-up
+    /// MFA verification via the X-MFA-Token header. Answers the section as <c>GET /config</c>
+    /// shows it, the certificate password masked.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("https")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(ConfigSaved<ConfigHttpsView>), 200)]
     public async Task<IActionResult> UpdateHttps([FromBody] HttpsUpdateRequest update)
     {
         await using var settingsChange = await BeginSettingsChangeAsync();
@@ -801,6 +827,8 @@ public class AdminConfigController(
             return BadRequest(new { error = "Port must be between 1 and 65535." });
         if (update.PublicPort is < 1 or > 65535)
             return BadRequest(new { error = "PublicPort must be between 1 and 65535." });
+        if (update.PublicDomain is { } publicDomain && PublicDomainError(publicDomain) is { } domainError)
+            return BadRequest(new { error = domainError });
 
         await _currentUser.EnsureLoadedAsync();
         if (_currentUser.User == null)
@@ -813,8 +841,23 @@ public class AdminConfigController(
         if (!string.IsNullOrEmpty(update.RenewalWindow)) _config.Https.RenewalWindow = update.RenewalWindow;
         if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("Https", new { update.PublicDomain, update.PublicPort, update.Port });
-        return Ok(new { message = "HTTPS config updated", config = _config.Https });
+        return Ok(new { message = "HTTPS config updated", config = HttpsView() });
     }
+
+    /// <summary>
+    /// The HTTPS section as the console reads it, from <c>GET /config</c> and from this section's
+    /// save: the certificate password always masked (<see cref="RedactSecret"/>).
+    /// </summary>
+    private object HttpsView() => new
+    {
+        _config.Https.Mode,
+        _config.Https.ListenAddress,
+        _config.Https.Port,
+        _config.Https.PublicDomain,
+        _config.Https.PublicPort,
+        _config.Https.RenewalWindow,
+        CertificatePassword = RedactSecret("Https.CertificatePassword")
+    };
 
     /// <summary>
     /// Turns IP access list enforcement on or off and sets the paths exempt from it.
@@ -845,6 +888,7 @@ public class AdminConfigController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("ip-whitelist")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(ConfigSaved<IpWhitelistConfig>), 200)]
     public async Task<IActionResult> UpdateIpWhitelist([FromBody] IpWhitelistUpdateRequest update)
     {
         await using var settingsChange = await BeginSettingsChangeAsync();
@@ -883,6 +927,7 @@ public class AdminConfigController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("restart")]
     [RequireStepUp(StepUpOps.Restart)]
+    [ProducesResponseType(typeof(ConfigRestarting), 200)]
     public async Task<IActionResult> Restart()
     {
         // Every settings change is saved when it is made, so there is nothing to save here.
@@ -902,12 +947,14 @@ public class AdminConfigController(
 
     /// <summary>
     /// Updates the backup configuration (schedule, retention, verification).
-    /// Requires step-up MFA verification.
+    /// Requires step-up MFA verification. Only the fields the body carries are written: one left
+    /// out, or an empty string or a number of 0 or less, keeps its stored value.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("backup")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
-    public async Task<IActionResult> UpdateBackup([FromBody] BackupConfig update)
+    [ProducesResponseType(typeof(ConfigSaved<BackupConfig>), 200)]
+    public async Task<IActionResult> UpdateBackup([FromBody] BackupUpdateRequest update)
     {
         await using var settingsChange = await BeginSettingsChangeAsync();
         if (settingsChange.Busy is { } busy) return busy;
@@ -916,11 +963,11 @@ public class AdminConfigController(
 
         if (!string.IsNullOrEmpty(update.Schedule)) _config.Backup.Schedule = update.Schedule;
         if (!string.IsNullOrEmpty(update.OutputPath)) _config.Backup.OutputPath = update.OutputPath;
-        if (update.RetentionCount > 0) _config.Backup.RetentionCount = update.RetentionCount;
-        if (update.MaxBackupAgeDays > 0) _config.Backup.MaxBackupAgeDays = update.MaxBackupAgeDays;
-        _config.Backup.VerifyOnSchedule = update.VerifyOnSchedule;
-        if (update.VerifyCount > 0) _config.Backup.VerifyCount = update.VerifyCount;
-        if (update.MinimumRetentionDays > 0) _config.Backup.MinimumRetentionDays = update.MinimumRetentionDays;
+        if (update.RetentionCount > 0) _config.Backup.RetentionCount = update.RetentionCount.Value;
+        if (update.MaxBackupAgeDays > 0) _config.Backup.MaxBackupAgeDays = update.MaxBackupAgeDays.Value;
+        if (update.VerifyOnSchedule is { } verify) _config.Backup.VerifyOnSchedule = verify;
+        if (update.VerifyCount > 0) _config.Backup.VerifyCount = update.VerifyCount.Value;
+        if (update.MinimumRetentionDays > 0) _config.Backup.MinimumRetentionDays = update.MinimumRetentionDays.Value;
         if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("Backup", new { update.Schedule, update.OutputPath, update.RetentionCount, update.MaxBackupAgeDays });
         return Ok(new { message = "Backup config updated", config = _config.Backup });
@@ -958,6 +1005,7 @@ public class AdminConfigController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("certificate-policy")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(ConfigSaved<CertPolicyConfig>), 200)]
     public async Task<IActionResult> UpdateCertPolicy([FromBody] CertPolicyConfig update)
     {
         await using var settingsChange = await BeginSettingsChangeAsync();
@@ -1006,6 +1054,7 @@ public class AdminConfigController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("default-key-family")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(ConfigDefaultKeyFamilySaved), 200)]
     public async Task<IActionResult> UpdateDefaultKeyFamily([FromBody] DefaultKeyFamilyUpdateRequest request)
     {
         await using var settingsChange = await BeginSettingsChangeAsync();
@@ -1045,6 +1094,7 @@ public class AdminConfigController(
     /// </remarks>
     /// <returns>The classical algorithm names and the presets.</returns>
     [HttpGet("certificate-policy/presets")]
+    [ProducesResponseType(typeof(ConfigAlgorithmPresets), 200)]
     public IActionResult GetCertPolicyPresets() => Ok(new
     {
         classicalAlgorithms = AlgorithmPolicyPresets.ClassicalAlgorithms,
@@ -1082,6 +1132,7 @@ public class AdminConfigController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("mtls")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(ConfigSaved<MtlsConfig>), 200)]
     public async Task<IActionResult> UpdateMtls([FromBody] MtlsUpdateRequest update)
     {
         await using var settingsChange = await BeginSettingsChangeAsync();
@@ -1177,6 +1228,7 @@ public class AdminConfigController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("ca-lifecycle")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(ConfigSaved<ConfigCaLifecycleView>), 200)]
     public async Task<IActionResult> UpdateCaLifecycle([FromBody] CaLifecycleUpdateRequest request)
     {
         await using var settingsChange = await BeginSettingsChangeAsync();
@@ -1200,6 +1252,7 @@ public class AdminConfigController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("auto-renewal")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(ConfigSaved<AutoRenewalConfig>), 200)]
     public async Task<IActionResult> UpdateAutoRenewal([FromBody] AutoRenewalUpdateRequest request)
     {
         await using var settingsChange = await BeginSettingsChangeAsync();
@@ -1236,6 +1289,7 @@ public class AdminConfigController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("compliance-scan")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(ConfigSaved<ComplianceScanConfig>), 200)]
     public async Task<IActionResult> UpdateComplianceScan([FromBody] ComplianceScanUpdateRequest request)
     {
         await using var settingsChange = await BeginSettingsChangeAsync();
@@ -1271,6 +1325,7 @@ public class AdminConfigController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("cert-expiry-notifications")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(ConfigSaved<CertExpiryNotificationConfig>), 200)]
     public async Task<IActionResult> UpdateCertExpiryNotifications([FromBody] CertExpiryNotificationUpdateRequest request)
     {
         await using var settingsChange = await BeginSettingsChangeAsync();
@@ -1294,6 +1349,7 @@ public class AdminConfigController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("acme-policies")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(ConfigSaved<AcmeConfig>), 200)]
     public async Task<IActionResult> UpdateAcmePolicies([FromBody] AcmePoliciesUpdateRequest request)
     {
         await using var settingsChange = await BeginSettingsChangeAsync();
@@ -1338,6 +1394,7 @@ public class AdminConfigController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("tsa")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(ConfigSaved<TsaConfig>), 200)]
     public async Task<IActionResult> UpdateTsa([FromBody] TsaUpdateRequest request)
     {
         await using var settingsChange = await BeginSettingsChangeAsync();
@@ -1360,6 +1417,7 @@ public class AdminConfigController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("alert")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(ConfigSaved<AlertConfig>), 200)]
     public async Task<IActionResult> UpdateAlert([FromBody] AlertUpdateRequest request)
     {
         await using var settingsChange = await BeginSettingsChangeAsync();
@@ -1413,6 +1471,7 @@ public class AdminConfigController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("webhook")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(ConfigSaved<ConfigWebhookView>), 200)]
     public async Task<IActionResult> UpdateWebhook([FromBody] WebhookUpdateRequest request)
     {
         await using var settingsChange = await BeginSettingsChangeAsync();
@@ -1461,6 +1520,7 @@ public class AdminConfigController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("network-audit")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(ConfigSaved<NetworkAuditConfig>), 200)]
     public async Task<IActionResult> UpdateNetworkAudit([FromBody] NetworkAuditUpdateRequest request)
     {
         await using var settingsChange = await BeginSettingsChangeAsync();
@@ -1494,6 +1554,7 @@ public class AdminConfigController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("policy-sync")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(ConfigSaved<PolicySyncConfig>), 200)]
     public async Task<IActionResult> UpdatePolicySync([FromBody] PolicySyncUpdateRequest request)
     {
         await using var settingsChange = await BeginSettingsChangeAsync();
@@ -1514,6 +1575,7 @@ public class AdminConfigController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("cert-manager")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(ConfigSaved<ConfigCertManagerView>), 200)]
     public async Task<IActionResult> UpdateCertManager([FromBody] CertManagerUpdateRequest request)
     {
         await using var settingsChange = await BeginSettingsChangeAsync();
@@ -1536,6 +1598,7 @@ public class AdminConfigController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("integration-api")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(ConfigSaved<ConfigIntegrationApiView>), 200)]
     public async Task<IActionResult> UpdateIntegrationApi([FromBody] IntegrationApiUpdateRequest request)
     {
         await using var settingsChange = await BeginSettingsChangeAsync();
@@ -1900,3 +1963,194 @@ public class EmailConfigUpdateRequest
     /// <summary>Comma-separated addresses that receive admin notifications, each a valid mail address (400 otherwise); null keeps the current list.</summary>
     public string? AdminRecipients { get; set; }
 }
+
+/// <summary>
+/// A settings section as it stands after a change, with what the change did. The type of
+/// <c>config</c> depends on the section.
+/// </summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <typeparam name="T">The section's settings.</typeparam>
+/// <param name="Message">What was updated, and what applies only at the next start.</param>
+/// <param name="Config">The section's settings now stored.</param>
+public sealed record ConfigSaved<T>(string Message, T Config);
+
+/// <summary>The answer to a settings change that reports only whether the section is now on.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message">What was updated.</param>
+/// <param name="Enabled">Whether the section is now on.</param>
+public sealed record ConfigEnabledSaved(string Message, bool Enabled);
+
+/// <summary>The answer to a restart request.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message">When to reconnect.</param>
+public sealed record ConfigRestarting(string Message);
+
+/// <summary>The answer to setting the default key family.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message">What was updated.</param>
+/// <param name="DefaultKeyFamily">The default key family now in force: <c>Classical</c> or <c>PostQuantum</c>.</param>
+public sealed record ConfigDefaultKeyFamilySaved(string Message, string DefaultKeyFamily);
+
+/// <summary>The post-quantum presets of the algorithm policy, for the certificate policy editor.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="ClassicalAlgorithms">Every classical algorithm name a rule can be compared with.</param>
+/// <param name="Presets">Each preset: its id, the forbidden-algorithm entries it adds, and the sunset algorithms it adds, each without its date.</param>
+public sealed record ConfigAlgorithmPresets(IReadOnlyList<string> ClassicalAlgorithms, IReadOnlyList<AlgorithmPolicyPreset> Presets);
+
+/// <summary>
+/// The instance's whole configuration, with every secret masked, as the console's Settings page
+/// reads it: one member per section.
+/// </summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="SecurityPolicy">The session, MFA and OCSP policy, as <c>GET /api/v1/admin/security-policy</c> returns it.</param>
+/// <param name="LdapPublisherPolicy">The LDAP publisher policy.</param>
+/// <param name="Logging">The application log settings.</param>
+/// <param name="Http">The HTTP settings.</param>
+/// <param name="Scheduler">The scheduler's tuning.</param>
+/// <param name="Tokens">The refresh-token lifetime.</param>
+/// <param name="Security">Token binding, per-username sign-in limits and the reverse proxy switch.</param>
+/// <param name="Metrics">The metrics endpoint's path.</param>
+/// <param name="LdapAuth">LDAP sign-in and group sync, the bind password masked.</param>
+/// <param name="Email">Outbound email, the secrets masked.</param>
+/// <param name="Https">The HTTPS settings, the certificate password masked.</param>
+/// <param name="JWT">The JWT issuer and audience, the secret masked.</param>
+/// <param name="IpWhitelist">The IP access list switch and exempt paths.</param>
+/// <param name="NetworkAudit">The network audit (request logging) settings.</param>
+/// <param name="Backup">The backup settings.</param>
+/// <param name="CertPolicy">The certificate policy.</param>
+/// <param name="CaLifecycle">When the CA expiry and key age notices appear.</param>
+/// <param name="Mtls">Client-certificate (mTLS) sign-in.</param>
+/// <param name="AutoRenewal">Automatic certificate renewal.</param>
+/// <param name="ComplianceScan">The certificate compliance scan.</param>
+/// <param name="CertExpiryNotification">The certificate expiry warning emails.</param>
+/// <param name="Acme">The ACME protocol settings.</param>
+/// <param name="Tsa">The time-stamp authority's policy.</param>
+/// <param name="Alert">Security alerts.</param>
+/// <param name="Webhook">Webhook notifications, each signing secret masked.</param>
+/// <param name="PolicySync">Policy sync from YAML files.</param>
+/// <param name="CertManager">The Kubernetes cert-manager integration, the API key masked.</param>
+/// <param name="IntegrationApi">The infrastructure integration API, the API key masked.</param>
+/// <param name="Hsm">The HSM settings in force, read-only, never with the PIN or a key id.</param>
+/// <param name="LogSinks">What this node's log sinks do since it started; null on a node that has not decided them.</param>
+public sealed record ConfigSettingsView(
+    ModularCA.Shared.Entities.SecurityPolicyEntity SecurityPolicy,
+    ModularCA.Shared.Entities.LdapPublisherPolicyEntity LdapPublisherPolicy,
+    LoggingConfig Logging,
+    HttpConfig Http,
+    SchedulerConfig Scheduler,
+    TokenConfig Tokens,
+    SecurityConfig Security,
+    MetricsConfig Metrics,
+    ConfigLdapAuthView LdapAuth,
+    ConfigEmailView Email,
+    ConfigHttpsView Https,
+    ConfigJwtView JWT,
+    IpWhitelistConfig IpWhitelist,
+    NetworkAuditConfig NetworkAudit,
+    BackupConfig Backup,
+    CertPolicyConfig CertPolicy,
+    ConfigCaLifecycleView CaLifecycle,
+    MtlsConfig Mtls,
+    AutoRenewalConfig AutoRenewal,
+    ComplianceScanConfig ComplianceScan,
+    CertExpiryNotificationConfig CertExpiryNotification,
+    AcmeConfig Acme,
+    TsaConfig Tsa,
+    AlertConfig Alert,
+    ConfigWebhookView Webhook,
+    PolicySyncConfig PolicySync,
+    ConfigCertManagerView CertManager,
+    ConfigIntegrationApiView IntegrationApi,
+    HsmSettingsSummary Hsm,
+    LogSinkState? LogSinks);
+
+/// <summary>
+/// LDAP sign-in and group sync as the Settings page reads them. The bind password reads
+/// <c>***</c> when set, <c>(env)</c> when the environment supplies it, and empty when not set.
+/// </summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record ConfigLdapAuthView(
+    bool Enabled,
+    string Host,
+    int Port,
+    bool UseSsl,
+    string SearchBaseDn,
+    string SearchFilter,
+    string? BindDn,
+    string BindPassword,
+    bool GroupSyncEnabled,
+    bool AutoProvisionUsers,
+    string GroupSearchBaseDn,
+    string GroupSearchFilter,
+    string GroupMemberAttribute,
+    string? GroupToRoleMappings);
+
+/// <summary>
+/// Outbound email as the Settings page reads it. <c>password</c>, <c>oAuth2AccessToken</c> and
+/// <c>oAuth2ClientSecret</c> read <c>***</c> when set, <c>(env)</c> when the environment supplies
+/// them, and empty when not set.
+/// </summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record ConfigEmailView(
+    bool Enabled,
+    string SmtpHost,
+    int SmtpPort,
+    bool UseTls,
+    string AuthMethod,
+    string Username,
+    string Password,
+    string OAuth2AccessToken,
+    string OAuth2ClientId,
+    string OAuth2ClientSecret,
+    string OAuth2TokenUrl,
+    string OAuth2Scopes,
+    string FromAddress,
+    string FromName,
+    string AdminRecipients);
+
+/// <summary>
+/// The HTTPS settings as the Settings page reads them. <c>certificatePassword</c> always reads
+/// masked: <c>***</c>, or <c>(env)</c> when the environment supplies it.
+/// </summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record ConfigHttpsView(
+    string Mode,
+    string ListenAddress,
+    int Port,
+    string PublicDomain,
+    int? PublicPort,
+    string RenewalWindow,
+    string CertificatePassword);
+
+/// <summary>
+/// The JWT settings as the Settings page reads them. <c>secret</c> always reads masked:
+/// <c>***</c>, or <c>(env)</c> when the environment supplies it.
+/// </summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record ConfigJwtView(string Issuer, string Audience, string Secret);
+
+/// <summary>When the console's CA expiry and key age notices appear, each in days (0 is off).</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record ConfigCaLifecycleView(int RootExpiryNoticeDays, int IntermediateExpiryNoticeDays, int KeyUsagePeriodDays);
+
+/// <summary>Webhook notifications as the Settings page reads them, each signing secret masked.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record ConfigWebhookView(bool Enabled, int MaxRetries, int RetryDelaySeconds, IReadOnlyList<ConfigWebhookEndpointView> Endpoints);
+
+/// <summary>One webhook endpoint: its URL, its events, and <c>secret</c> as <c>***</c> when one is stored and empty when none is.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record ConfigWebhookEndpointView(string Url, IReadOnlyList<string> Events, string Secret);
+
+/// <summary>
+/// The Kubernetes cert-manager integration as the Settings page reads it. <c>apiKey</c> reads
+/// <c>***</c> when set, <c>(env)</c> when the environment supplies it, and empty when not set.
+/// </summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record ConfigCertManagerView(bool Enabled, string ApiKey, Guid? DefaultCertProfileId, Guid? DefaultSigningProfileId);
+
+/// <summary>
+/// The infrastructure integration API as the Settings page reads it. <c>apiKey</c> reads
+/// <c>***</c> when set, <c>(env)</c> when the environment supplies it, and empty when not set.
+/// </summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record ConfigIntegrationApiView(bool Enabled, string ApiKey);

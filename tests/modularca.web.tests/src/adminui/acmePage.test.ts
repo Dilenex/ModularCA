@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-    ACME_TABS, KEY_STATUS_WORDS, accountsQuery, readAccountsPage, STATE_WORDS, UNBOUND_KEYS_NOTICE, accountStatusBadge, accountStatusWords, auditLink, canDeactivate,
+    ACME_TABS, KEY_STATUS_WORDS, accountsQuery, readAccountsPage, STATE_WORDS, stateWords, UNBOUND_KEYS_NOTICE, accountStatusBadge, accountStatusWords, auditLink, canDeactivate,
     certbotCommand, dateInputValue, deactivateMessage, eabRequiredCaNames, eabRequirementSummary, expiryFromInput, hasUnboundKeys,
     instanceEabSummary, keyScope, keyStatus, newKeyBody, newKeyProblem, offersCertbot, pickDirectory, readDirectories, readEabKey,
     servingDirectories, stateSentence, tabFromQuery,
@@ -19,7 +19,7 @@ const read = (rel: string): string => readFileSync(join(ROOT, rel), 'utf8').repl
 
 const directory = (over: Partial<AcmeDirectory> = {}): AcmeDirectory => ({
     caId: 'a', caName: 'Issuing A', caLabel: 'issuing-a', spaceName: null, clientAddress: 'https://pki.example/acme/issuing-a/directory',
-    state: 'answering', reasons: [], eabRequired: false, eabRequiredByCa: false, stockClientsRefused: null, ...over,
+    state: 'answering', reasons: [], notIssuing: false, eabRequired: false, eabRequiredByCa: false, stockClientsRefused: null, ...over,
 });
 
 const PQC_ONLY = 'PQC Only is on for the instance, so only a CSR for an ML-DSA, SLH-DSA or Composite ML-DSA key is issued. '
@@ -57,6 +57,11 @@ describe('the directories as the server reports them', () => {
         expect(stateSentence(directory({ state: 'offInstanceWide' }))).toMatch(/switched off instance-wide/);
         expect(stateSentence(directory({ state: 'offForCa', reasons: ["ACME is not enabled for CA 'issuing-a'."] }))).toBe("The directory does not answer. ACME is not enabled for CA 'issuing-a'.");
         expect(stateSentence(directory({ state: 'cannotRun', reasons: ['The CA is expired.'] }))).toBe('The directory answers, but every order is refused. The CA is expired.');
+        expect(stateWords(directory({ state: 'cannotRun' }))).toBe('Cannot run');
+        // A CA that is not issuing still revokes through ACME, so its directory is not said to be unable to run.
+        const notIssuing = directory({ state: 'cannotRun', notIssuing: true, reasons: ['The CA is disabled.'] });
+        expect(stateWords(notIssuing)).toBe('Not issuing');
+        expect(stateSentence(notIssuing)).toBe('The directory answers and revocation works, but every new order is refused. The CA is disabled.');
     });
 
     it('opens the CA the scope names, else keeps the one shown, else the first', () => {

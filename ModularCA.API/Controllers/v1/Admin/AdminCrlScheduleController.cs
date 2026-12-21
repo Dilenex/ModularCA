@@ -79,6 +79,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// </summary>
         [HttpGet]
         [Authorize(Policy = "CaAuditor")]
+        [ProducesResponseType(typeof(List<CrlConfigurationDto>), 200)]
         public async Task<IActionResult> GetAll()
         {
             var jobs = (await _crlConfigService.GetAllAsync()).ToList();
@@ -131,6 +132,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// </remarks>
         [HttpGet("current")]
         [Authorize(Policy = "CaAuditor")]
+        [ProducesResponseType(typeof(List<CaCrlStatusDto>), 200)]
         public async Task<IActionResult> GetCurrent()
         {
             var fence = SpaceFence.From(HttpContext, Capabilities.CertView);
@@ -188,6 +190,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         [Authorize]
         [RequireCaCapability(Capabilities.CaManage, CaTarget.CaCertificate, "request.CaCertificateId")]
         [RequireStepUp(StepUpOps.CreateCrlSchedule)]
+        [ProducesResponseType(typeof(CrlConfigurationDto), 201)]
         public async Task<IActionResult> Create([FromBody] CreateCrlConfigurationRequest request)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -244,6 +247,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// </summary>
         [HttpGet("{id:guid}")]
         [Authorize(Policy = "CaAuditor")]
+        [ProducesResponseType(typeof(CrlConfigurationDto), 200)]
         public async Task<IActionResult> GetById(Guid id)
         {
             if (await ResolveAndFenceScheduleAsync(id, Capabilities.CertView) == null)
@@ -267,6 +271,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         [HttpPut("{id:guid}")]
         [Authorize(Policy = "CaAdmin")]
         [RequireStepUp(StepUpOps.UpdateCrlSchedule, "id")]
+        [ProducesResponseType(204)]
         public async Task<IActionResult> Update(Guid id, [FromBody] UpdateCrlConfigurationRequest request)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -318,6 +323,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         [HttpPut("{id:guid}/status")]
         [Authorize(Policy = "CaAdmin")]
         [RequireStepUp(StepUpOps.ToggleCrlSchedule, "id")]
+        [ProducesResponseType(204)]
         public async Task<IActionResult> SetStatus(Guid id, [FromBody] CrlScheduleStatusRequest request)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -369,6 +375,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         [HttpDelete("{id:guid}")]
         [Authorize(Policy = "CaAdmin")]
         [RequireStepUp(StepUpOps.DeleteCrlSchedule, "id")]
+        [ProducesResponseType(204)]
         public async Task<IActionResult> Delete(Guid id)
         {
             await _currentUser.EnsureLoadedAsync();

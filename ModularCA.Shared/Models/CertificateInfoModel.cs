@@ -156,5 +156,12 @@ namespace ModularCA.Shared.Models
         /// <summary>When the expiry alert starts; equal to <see cref="NotAfter"/> when the profile never warns.</summary>
         public DateTime? ExpiryAlertAt { get; set; }
 
+        /// <summary>
+        /// The open review flag a revocation of a certificate it was renewed from raised, or null.
+        /// The list fills what the finding says; the detail read also names the revoked certificate.
+        /// Filled by the admin certificate list and detail reads only.
+        /// </summary>
+        public RenewalFlagInfo? RenewalFlag { get; set; }
+
     }
 }

@@ -87,6 +87,7 @@ public class UserCertificateController(
     /// <param name="mine">True to list only the caller's own certificates. Defaults to false.</param>
     /// <returns>A page of the certificates the caller may view.</returns>
     [HttpGet]
+    [ProducesResponseType(typeof(UserCertificatePage), 200)]
     public async Task<IActionResult> ListCertificates(
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 25,
@@ -250,6 +251,7 @@ public class UserCertificateController(
     /// </remarks>
     /// <param name="serial">Serial number of the certificate.</param>
     [HttpGet("{serial}/file")]
+    [ProducesResponseType(typeof(FileResult), 200, "application/x-pem-file", "application/pkix-cert")]
     public async Task<IActionResult> GetCertificate(string serial)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -309,6 +311,7 @@ public class UserCertificateController(
     /// <returns>The PKCS#12 file.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Fact)]
     [HttpPost("{serial}/export")]
+    [ProducesResponseType(typeof(FileResult), 200, "application/x-pkcs12")]
     public async Task<IActionResult> ExportCertificate(string serial, [FromBody] UserCertExportRequest request,
         [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
@@ -371,6 +374,7 @@ public class UserCertificateController(
     /// <param name="serial">The serial number of the certificate.</param>
     /// <returns>A PEM bundle holding the certificate and its issuers.</returns>
     [HttpGet("{serial}/chain")]
+    [ProducesResponseType(typeof(FileResult), 200, "application/x-pem-file")]
     public async Task<IActionResult> GetCertificateChain(string serial)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -433,6 +437,7 @@ public class UserCertificateController(
     /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("{serial}/renew")]
+    [ProducesResponseType(typeof(UserCertificateRenewAnswer), 200)]
     public async Task<IActionResult> RenewCertificate(string serial)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -554,6 +559,7 @@ public class UserCertificateController(
     /// <returns>The revocation's outcome.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpPost("{serial}/revoke")]
+    [ProducesResponseType(typeof(UserCertificateRevokeAnswer), 200)]
     public async Task<IActionResult> RevokeOwnCertificate(string serial, [FromBody] UserCertRevokeRequest request,
         [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
@@ -670,4 +676,35 @@ public class UserCertRevokeRequest
     /// </summary>
     public DateTime? InvalidityDate { get; set; }
 }
+
+/// <summary>A page of the end-entity certificates the caller may view.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Total">How many certificates the caller may view in all.</param>
+/// <param name="Page">The page number, from 1.</param>
+/// <param name="PageSize">Certificates per page.</param>
+/// <param name="TotalPages">How many pages there are.</param>
+/// <param name="Items">The certificates of this page.</param>
+public sealed record UserCertificatePage(int Total, int Page, int PageSize, int TotalPages, IReadOnlyList<CertificateInfoModel> Items);
+
+/// <summary>A renewal request submitted for a certificate.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="RequestId">The id of the new request.</param>
+/// <param name="Message"/>
+public sealed record UserCertificateRenewAnswer(Guid RequestId, string Message);
+
+/// <summary>The outcome of revoking one's own certificate.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="SerialNumber"/>
+/// <param name="Status">The certificate's status after the revocation.</param>
+/// <param name="Reason">The revocation reason.</param>
+/// <param name="PreviousReason"><c>CertificateHold</c> when the certificate was on hold; null otherwise.</param>
+/// <param name="RevocationDate">When the revocation took effect.</param>
+/// <param name="CrlNumber">The CRL signed for the change; null when none was.</param>
+public sealed record UserCertificateRevokeAnswer(
+    string SerialNumber,
+    string Status,
+    string? Reason,
+    string? PreviousReason,
+    DateTime RevocationDate,
+    long? CrlNumber);
 

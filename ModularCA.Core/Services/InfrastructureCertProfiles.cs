@@ -33,7 +33,7 @@ public static class InfrastructureCertProfiles
 
     /// <summary>The delegated OCSP responder.</summary>
     public static readonly InfrastructureCertRole OcspResponder = new(
-        "ocspResponder", "OCSP Responder", SystemCertProfiles.OcspResponder, "1.3.6.1.5.5.7.3.9", "OCSPSigning", "OCSP signing");
+        "ocspResponder", ModularCA.Shared.Utils.InfrastructureNames.OcspResponderCertType, SystemCertProfiles.OcspResponder, "1.3.6.1.5.5.7.3.9", "OCSPSigning", "OCSP signing");
 
     /// <summary>The CMP message signer.</summary>
     public static readonly InfrastructureCertRole CmpSigner = new(

@@ -32,8 +32,8 @@ public class EnrollmentTokenConsumeTests
     private static readonly CertificateAuthorityEntity InstanceCa = new() { Id = Guid.NewGuid(), Name = "instance" };
 
     /// <summary>
-    /// Builds a stored token row. <paramref name="token"/> is the PLAINTEXT; what lands in the
-    /// row is its hash, because that is all the column ever holds.
+    /// Builds a stored token row as the service makes one today (named target). <paramref name="token"/>
+    /// is the PLAINTEXT; what lands in the row is its hash, because that is all the column ever holds.
     /// </summary>
     private static EnrollmentTokenEntity Token(
         string token = DefaultPlaintext,
@@ -54,6 +54,7 @@ public class EnrollmentTokenConsumeTests
             IsRevoked = revoked,
             ExpiresAt = expiresAt ?? DateTime.UtcNow.AddHours(1),
             CreatedAt = DateTime.UtcNow,
+            NamedTarget = true,
         };
 
     /// <summary>

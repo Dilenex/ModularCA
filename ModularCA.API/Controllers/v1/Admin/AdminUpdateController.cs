@@ -40,6 +40,7 @@ public class AdminUpdateController(
     /// in the audit log is recorded first.
     /// </summary>
     [HttpGet]
+    [ProducesResponseType(typeof(SoftwareUpdateStatus), 200)]
     public async Task<IActionResult> GetStatus(CancellationToken cancellationToken)
     {
         await _updates.ReportResultOnceAsync(_audit, cancellationToken);
@@ -59,6 +60,7 @@ public class AdminUpdateController(
     [RequireStepUp(StepUpOps.StageUpdate)]
     [RequestSizeLimit(SoftwareUpdateService.MaxUploadRequestBytes)]
     [DisableFormValueModelBinding]
+    [ProducesResponseType(typeof(StagedUpdate), 200)]
     public async Task<IActionResult> Upload(CancellationToken cancellationToken)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -124,6 +126,7 @@ public class AdminUpdateController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpDelete("staged")]
     [RequireStepUp(StepUpOps.StageUpdate)]
+    [ProducesResponseType(204)]
     public async Task<IActionResult> DiscardStaged()
     {
         await _currentUser.EnsureLoadedAsync();
@@ -153,6 +156,7 @@ public class AdminUpdateController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("apply")]
     [RequireStepUp(StepUpOps.ApplyUpdate)]
+    [ProducesResponseType(typeof(UpdateApplyAccepted), 202)]
     public async Task<IActionResult> Apply()
     {
         await _currentUser.EnsureLoadedAsync();
@@ -207,3 +211,9 @@ public class AdminUpdateController(
     /// <summary>The response body of a refusal.</summary>
     private static object Body(UpdateRefusal refusal) => new { code = refusal.Code, error = refusal.Message };
 }
+
+/// <summary>The answer to asking the host helper to install the staged package.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="RequestId">The id of the request written for the host helper; its result shows in the status under this id.</param>
+/// <param name="Version">The version being installed.</param>
+public sealed record UpdateApplyAccepted(string RequestId, string Version);

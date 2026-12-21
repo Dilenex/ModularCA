@@ -13,7 +13,9 @@ public class CaResolverService(ModularCADbContext db) : ICaResolverService
 {
     /// <summary>
     /// Resolves the CA, protocol-specific signing/cert profile, and optional request profile
-    /// from the given label and protocol identifier. A configuration without both profiles, or whose
+    /// from the given label and protocol identifier, for a request that may issue. A CA out of
+    /// service (disabled, in a disabled space or beneath a disabled CA, <see cref="CaServiceRule"/>)
+    /// is refused with <see cref="CaServiceRule.NotIssuing"/>. A configuration without both profiles, or whose
     /// signing profile issues from another CA, is refused, by the rules of <see cref="ProtocolRunnability"/>.
     /// </summary>
     public Task<ResolvedCaContext> ResolveAsync(string? caLabel, string protocol)

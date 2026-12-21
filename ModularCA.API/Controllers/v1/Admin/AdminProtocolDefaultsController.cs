@@ -31,6 +31,7 @@ namespace ModularCA.API.Controllers.v1.Admin;
 [Route("api/v1/admin/protocol-defaults")]
 [Authorize]
 [NodeRole(ProcessRole.Control)]
+[AccessRule("Depends on the scope", "The instance's defaults need a system administrator; a space's, a system administrator or a holder of ca.manage space-wide in that space. 403 otherwise.")]
 public class AdminProtocolDefaultsController(
     ModularCADbContext db,
     IAuditService audit,
@@ -60,6 +61,7 @@ public class AdminProtocolDefaultsController(
     /// </summary>
     [HttpGet]
     [RefuseQueryKey("tenantId", "spaceId")]
+    [ProducesResponseType(typeof(ProtocolDefaultsScope), 200)]
     public async Task<IActionResult> Get([FromQuery] Guid? spaceId = null)
     {
         if (await RefuseAsync(spaceId) is { } refused) return refused;
@@ -111,6 +113,7 @@ public class AdminProtocolDefaultsController(
     /// <returns>The scope's defaults after the change.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{protocol}")]
+    [ProducesResponseType(typeof(ProtocolDefaultsScope), 200)]
     public async Task<IActionResult> Put(string protocol, [FromBody] ProtocolDefaultUpdateRequest request,
         [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
@@ -226,6 +229,7 @@ public class AdminProtocolDefaultsController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{protocol}")]
     [RefuseQueryKey("tenantId", "spaceId")]
+    [ProducesResponseType(typeof(ProtocolDefaultsScope), 200)]
     public async Task<IActionResult> Delete(string protocol, [FromQuery] Guid? spaceId = null,
         [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
@@ -329,3 +333,37 @@ public class ProtocolDefaultUpdateRequest
     /// </summary>
     public Guid? RequestProfileId { get; set; }
 }
+
+/// <summary>The protocol defaults of one scope, the instance or a space: what each protocol starts with on a new CA.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="SpaceId">The space; null for the instance's defaults.</param>
+/// <param name="Protocols">One entry per protocol.</param>
+public sealed record ProtocolDefaultsScope(Guid? SpaceId, IReadOnlyList<ProtocolDefaultsItem> Protocols);
+
+/// <summary>What one protocol starts with on a new CA of the scope, and where that comes from.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Protocol">The protocol, upper case.</param>
+/// <param name="Enabled">Whether the protocol is switched on for a new CA.</param>
+/// <param name="CertProfileId">The certificate profile a new CA would issue under; null for a protocol that takes no profile, or when no leaf profile exists.</param>
+/// <param name="CertProfileName">That profile's name; null with it.</param>
+/// <param name="StoredCertProfileId">The profile the deciding row itself names; null when it leaves the choice to the built-in rule.</param>
+/// <param name="SetAsideCertProfileName">The profile the row names when it can no longer be a default and the built-in one is used instead.</param>
+/// <param name="Source"><c>space</c>, <c>instance</c> or <c>builtIn</c>: the row that decided.</param>
+/// <param name="TakesProfile">Whether the protocol issues under a profile at all.</param>
+/// <param name="RequestProfileId">The request profile a new CA's protocol holds its requests to; null for none.</param>
+/// <param name="RequestProfileName">That request profile's name; null for none.</param>
+/// <param name="SetAsideRequestProfileName">The request profile the row names when it is bound to a CA now and so cannot be a default.</param>
+/// <param name="CertProfileFromRequestProfile">True when the profile a new CA would get is the one the request profile designates rather than the built-in rule's.</param>
+public sealed record ProtocolDefaultsItem(
+    string Protocol,
+    bool Enabled,
+    Guid? CertProfileId,
+    string? CertProfileName,
+    Guid? StoredCertProfileId,
+    string? SetAsideCertProfileName,
+    string Source,
+    bool TakesProfile,
+    Guid? RequestProfileId,
+    string? RequestProfileName,
+    string? SetAsideRequestProfileName,
+    bool CertProfileFromRequestProfile);

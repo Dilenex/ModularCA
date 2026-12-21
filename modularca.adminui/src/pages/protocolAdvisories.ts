@@ -199,14 +199,48 @@ export function advisoriesOf(config: any): ProtocolAdvisory[] {
 }
 
 /**
+ * The sentences a protocol configuration save answered in `advisories`: each a reason and a
+ * message, as the list's are; a plain sentence, as a server before 0.5.0 sent, is kept too.
+ */
+export function savedAdvisoryNotes(saved: any): string[] {
+    if (!Array.isArray(saved?.advisories)) return [];
+    return saved.advisories
+        .map((a: unknown) => typeof a === 'string' ? a : typeof (a as ProtocolAdvisory | null)?.message === 'string' ? (a as ProtocolAdvisory).message : null)
+        .filter((m: string | null): m is string => !!m);
+}
+
+/**
  * The reason the server gives for MSAE on a post-quantum CA in a PQC Only scope: Windows clients
  * that enroll with RSA or ECDSA keys are refused, but a template that asks for a post-quantum key
  * still enrolls. An advisory, not a reason the protocol cannot run.
  */
 export const PQC_ONLY_MSAE_ADVISORY = 'PqcOnlyMsaeClassicalKeys';
 
+/** The reason the server gives for a protocol on a CA that is not issuing: disabled, or beneath a disabled CA. */
+export const CA_NOT_ISSUING_ADVISORY = 'CaDisabled';
+
+/**
+ * The heading of a blocking advisory. A CA that is not issuing still answers revocation and status
+ * requests through the protocol, so it is not said to refuse every client. With a CA name the
+ * heading names the CA (System Health, the Dashboard); without, it is read on that CA's own page.
+ */
+export function protocolAdvisoryTitle(protocol: string, advisory: ProtocolAdvisory, caName?: string): string {
+    const notIssuing = advisory.reason === CA_NOT_ISSUING_ADVISORY;
+    if (caName) return notIssuing ? `${protocol} on ${caName} is not issuing` : `${protocol} on ${caName} refuses every client`;
+    return notIssuing ? `${protocol} is not issuing on this CA` : `${protocol} cannot run on this CA`;
+}
+
 /** Whether an advisory stops the protocol on its CA; the PQC Only MSAE advisory does not. */
 export const isBlockingAdvisory = (advisory: ProtocolAdvisory): boolean => advisory.reason !== PQC_ONLY_MSAE_ADVISORY;
+
+/**
+ * The words of the badge of an enabled protocol that advisories hold: "Not issuing" when all that
+ * holds it is a CA that is not issuing, since it still answers there; "Cannot run" otherwise.
+ */
+export function heldWords(advisories: ReadonlyArray<{ reason: string }> | null | undefined): 'Not issuing' | 'Cannot run' {
+    const blocking = (advisories ?? []).filter((a) => a.reason !== PQC_ONLY_MSAE_ADVISORY);
+    return blocking.length > 0 && blocking.every((a) => a.reason === CA_NOT_ISSUING_ADVISORY) ? 'Not issuing' : 'Cannot run';
+}
 
 /** The reason the server gives for an OCSP responder that cannot sign; the OCSP Responders card reports it. */
 export const OCSP_RESPONDER_UNUSABLE = 'OcspResponderUnusable';

@@ -133,4 +133,11 @@ public enum EnrollmentRefusalReason
     /// renewed from it, and its subject needs a new enrollment.
     /// </summary>
     CertificateRetired = 24,
+
+    /// <summary>
+    /// The request asks to certify a public key that a certificate of this instance was revoked
+    /// for as compromised (key, CA or AA compromise), under any CA. The client needs a new key
+    /// pair; it is not told which certificate the key was revoked under.
+    /// </summary>
+    KeyCompromised = 25,
 }

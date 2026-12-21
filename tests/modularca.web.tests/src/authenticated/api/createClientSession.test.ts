@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createAuthClient, RENEW_BEFORE_EXPIRY_MS, RENEW_JITTER_MS, SessionRefreshError } from '@shared-auth/api/createClient';
+import {
+    createAuthClient, RENEW_BEFORE_EXPIRY_MS, RENEW_JITTER_MS, SESSION_ENDED_MESSAGE, SessionRefreshError,
+    STEP_UP_FRESH_MS, STEP_UP_RECENT_RENEWAL_MS,
+} from '@shared-auth/api/createClient';
 import { LAST_ACTIVITY_KEY, IDLE_WARNING_ATTRIBUTE, SIGNED_OUT_KEY, readSignedOut } from '@shared-auth/api/activity';
 import { IDLE_TIMEOUT_KEY } from '@shared-auth/api/idleTimer';
 import { runWithOneStepUp } from '@shared-auth/api/stepUpBatch';
@@ -343,6 +346,77 @@ describe('step-up and renewal', () => {
         expect(calls('/auth/refresh')).toHaveLength(1);
     });
 
+    it('readying the step-up renews a token with less than STEP_UP_FRESH_MS left, and the verification then goes without another renewal', async () => {
+        fetchMock.mockImplementation(async (url: string) => {
+            if (url.endsWith('/auth/refresh')) return rotated();
+            return json(200, { mfaToken: 'step-up' });
+        });
+        seed(STEP_UP_FRESH_MS - 1_000);
+        const client = newClient();
+
+        await client.prepareStepUp();
+        expect(calls('/auth/refresh')).toHaveLength(1);
+        vi.setSystemTime(Date.now() + 40_000);
+        await client.apiPost('/auth/mfa/verify-stepup/webauthn', {});
+
+        expect(calls('/auth/refresh')).toHaveLength(1);
+        expect(bearerOf(calls('/verify-stepup/webauthn')[0])).toBe('Bearer at-2');
+    });
+
+    it('readying the step-up sends nothing while the token is fresh', async () => {
+        fetchMock.mockImplementation(async () => rotated());
+        seed(STEP_UP_FRESH_MS + 1_000);
+
+        await newClient().prepareStepUp();
+
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('a renewal that fails while readying the step-up is reported then, before any factor is asked for', async () => {
+        fetchMock.mockImplementation(async (url: string) => url.endsWith('/auth/refresh') ? json(503, {}) : json(200, {}));
+        seed(3 * MIN);
+
+        await expect(newClient().prepareStepUp()).rejects.toBeInstanceOf(SessionRefreshError);
+
+        expect(calls('/auth/refresh')).toHaveLength(1);
+        expect(storage.getItem('authToken')).toBe('at-1');
+    });
+
+    it('readying the step-up of a session that has ended says so', async () => {
+        fetchMock.mockImplementation(async () => json(401, { error: 'Invalid or expired refresh token' }));
+        seed(3 * MIN);
+
+        await expect(newClient().prepareStepUp()).rejects.toThrow(SESSION_ENDED_MESSAGE);
+        expect(storage.getItem('refreshToken')).toBeNull();
+    });
+
+    it('a verification long after the session was readied renews again first', async () => {
+        fetchMock.mockImplementation(async (url: string) => url.endsWith('/auth/refresh') ? rotated() : json(200, { mfaToken: 'step-up' }));
+        seed(3 * MIN);
+        const client = newClient();
+
+        await client.prepareStepUp();
+        vi.setSystemTime(Date.now() + 7 * MIN - STEP_UP_FRESH_MS + STEP_UP_RECENT_RENEWAL_MS + 1_000);
+        await client.apiPost('/auth/mfa/verify-stepup/totp', { code: '123456' });
+
+        expect(calls('/auth/refresh')).toHaveLength(2);
+        expect(bearerOf(calls('/verify-stepup/totp')[0])).toBe('Bearer at-3');
+    });
+
+    it('a short token stored a moment ago (a session near its maximum lifetime) is not renewed again for the verification', async () => {
+        fetchMock.mockImplementation(async (url: string) => url.endsWith('/auth/refresh')
+            ? json(200, { token: 'at-2', refreshToken: 'rt-2', expiresAt: new Date(Date.now() + 2 * MIN).toISOString() })
+            : json(200, { mfaToken: 'step-up' }));
+        seed(3 * MIN);
+        const client = newClient();
+
+        await client.prepareStepUp();
+        await client.apiPost('/auth/mfa/verify-stepup/totp', { code: '123456' });
+
+        expect(calls('/auth/refresh')).toHaveLength(1);
+        expect(bearerOf(calls('/verify-stepup/totp')[0])).toBe('Bearer at-2');
+    });
+
     it('the WebAuthn options request does not renew', async () => {
         fetchMock.mockImplementation(async (url: string) => url.endsWith('/auth/refresh') ? rotated() : json(200, {}));
         seed(5 * MIN);
@@ -367,7 +441,7 @@ describe('the idle timer', () => {
 
         await vi.advanceTimersByTimeAsync(MIN);
         expect(sessionEnds()).toHaveLength(1);
-        expect(JSON.parse(String((sessionEnds()[0][1] as RequestInit).body))).toEqual({ refreshToken: 'rt-1' });
+        expect(JSON.parse(String((sessionEnds()[0][1] as RequestInit).body))).toEqual({ refreshToken: 'rt-1', reason: 'idle' });
         expect(bearerOf(sessionEnds()[0])).toBe('Bearer at-1');
         expect(storage.getItem('refreshToken')).toBeNull();
         expect(storage.getItem(IDLE_TIMEOUT_KEY)).toBeNull();

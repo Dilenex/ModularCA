@@ -246,8 +246,11 @@ public class CertExpiryNotificationJob : SingletonCronJob
     public const string CaCertificateExpiredAlert = "CaCertificateExpired";
 
     /// <summary>
-    /// Raises a security alert for every enabled X.509 CA whose current certificate is in its
-    /// expiry warning (a warning), in its expiry alert or expired (critical): the instants are
+    /// Raises a security alert for every X.509 CA that is not deleted whose current certificate is
+    /// in its expiry warning (a warning), in its expiry alert or expired (critical). A CA that is not
+    /// issuing (<see cref="CaServiceRule"/>) counts too, since it still signs CRLs and OCSP answers
+    /// under that certificate; its alert says so, and that its certificate cannot be renewed while
+    /// it is not issuing (<see cref="CaServiceStatus.RenewalNote"/>). The instants are
     /// the ones stored on the certificate, which the console's notices use too. One alert for
     /// each such CA on each run of the job; the alert service's cooldown (each CA's own) and severity floor
     /// apply. This is what tells a monitoring system now that the health answer no longer turns
@@ -257,19 +260,25 @@ public class CertExpiryNotificationJob : SingletonCronJob
     {
         var now = TimeProvider.GetUtcNow().UtcDateTime;
         var cas = await _db.CertificateAuthorities.AsNoTracking()
-            .Where(ca => !ca.IsSshCa && ca.IsEnabled && ca.Certificate != null && !ca.Certificate.Revoked && ca.Certificate.ExpiryWarningAt <= now)
+            .Where(ca => !ca.IsSshCa && !ca.IsDeleted && ca.Certificate != null && !ca.Certificate.Revoked && ca.Certificate.ExpiryWarningAt <= now)
             .Select(ca => new { ca.Id, ca.Name, ca.Label, ca.Certificate!.SerialNumber, ca.Certificate.NotAfter, ca.Certificate.ExpiryAlertAt })
             .ToListAsync(cancellationToken);
+        var service = cas.Count == 0 ? null : await CaServiceMap.LoadAsync(_db, cancellationToken);
         foreach (var ca in cas)
         {
             var expired = ca.NotAfter <= now;
             var critical = expired || ca.ExpiryAlertAt <= now;
+            var state = service!.StatusOf(ca.Id);
             await _alerts.RaiseAlertAsync(
                 expired ? CaCertificateExpiredAlert : CaCertificateExpiringAlert,
                 critical ? AlertSeverity.Critical : AlertSeverity.Warning,
-                expired
-                    ? $"The certificate of CA '{ca.Name}' expired on {ca.NotAfter:yyyy-MM-dd}. It issues nothing until its certificate is renewed."
-                    : $"The certificate of CA '{ca.Name}' expires on {ca.NotAfter:yyyy-MM-dd}. Renew it from the CA's page.",
+                (expired, state.OutOfService) switch
+                {
+                    (true, false) => $"The certificate of CA '{ca.Name}' expired on {ca.NotAfter:yyyy-MM-dd}. It issues nothing until its certificate is renewed.",
+                    (false, false) => $"The certificate of CA '{ca.Name}' expires on {ca.NotAfter:yyyy-MM-dd}. Renew it from the CA's page.",
+                    (true, true) => $"The certificate of CA '{ca.Name}', which is not issuing, expired on {ca.NotAfter:yyyy-MM-dd}. Its CRLs and OCSP answers no longer validate. {state.RenewalNote}",
+                    (false, true) => $"The certificate of CA '{ca.Name}', which is not issuing, expires on {ca.NotAfter:yyyy-MM-dd}. It still signs CRLs and OCSP answers until then. {state.RenewalNote}",
+                },
                 new { CaId = ca.Id, ca.Label, ca.SerialNumber, ca.NotAfter },
                 ca.Id);
         }

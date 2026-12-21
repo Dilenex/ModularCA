@@ -47,9 +47,10 @@ services:
     # No ports: only the modularca service reaches the database.
 
   modularca:
-    # The release this file is written for, kept in step with VERSION by
-    # scripts/sync-package-versions.mjs; MODULARCA_IMAGE in .env overrides it.
-    image: ${MODULARCA_IMAGE:-ghcr.io/dilenex/modularca:0.5.0}
+    # The version this file is written for, kept equal to VERSION by
+    # scripts/sync-package-versions.mjs; MODULARCA_IMAGE in .env overrides it. A development
+    # build publishes no image: build it from ../container/Containerfile (README-DEPLOY.md).
+    image: ${MODULARCA_IMAGE:-ghcr.io/dilenex/modularca:0.5.0-dev.1.20}
     restart: unless-stopped
     depends_on:
       db:

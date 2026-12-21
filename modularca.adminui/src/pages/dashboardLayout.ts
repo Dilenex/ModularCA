@@ -48,7 +48,7 @@ export const TILE_IDS = ['tile-expiring', 'tile-expired', 'tile-pending', 'tile-
 export type TileId = typeof TILE_IDS[number];
 
 /** The static cards above the others, in the order they are listed. */
-export const DASHBOARD_TOP_IDS = ['offer', 'start', 'outgrown', 'administrators', 'health'] as const;
+export const DASHBOARD_TOP_IDS = ['offer', 'start', 'outgrown', 'tokens', 'administrators', 'health'] as const;
 export type DashboardTopId = typeof DASHBOARD_TOP_IDS[number];
 
 /** A Dashboard card: its spec for the engine, its height estimate, and for a list card the rows it holds. */
@@ -59,7 +59,7 @@ export interface DashboardCard extends CardSpec {
 
 /** What decides which cards the Dashboard shows. */
 export interface DashboardFacts {
-    /** The static cards shown (crash-course offer, Start here, the two administrator notices, the System Health strip). */
+    /** The static cards shown (crash-course offer, Start here, the two administrator notices, the warning about enrollment tokens made without a CA, the System Health strip). */
     tops: readonly DashboardTopId[];
     /** The count tiles the viewer may see. */
     tiles: readonly TileId[];
@@ -77,7 +77,7 @@ export function reservedBodyPx(card: keyof typeof RESERVED_ROWS): number {
 }
 
 /** The estimated height of a static card, for the plan before it is measured. */
-const TOP_PX: Record<DashboardTopId, number> = { offer: 56, start: 64, outgrown: 40, administrators: 56, health: 100 };
+const TOP_PX: Record<DashboardTopId, number> = { offer: 56, start: 64, outgrown: 40, tokens: 56, administrators: 56, health: 100 };
 
 /**
  * The Dashboard's cards, in listed order: the static cards, each count tile (small), then Needs
@@ -85,8 +85,11 @@ const TOP_PX: Record<DashboardTopId, number> = { offer: 56, start: 64, outgrown:
  * (medium), each with its reserved height.
  */
 export function dashboardCards(facts: DashboardFacts): DashboardCard[] {
-    const list = (id: keyof typeof RESERVED_ROWS): DashboardCard =>
-        ({ id, ask: DASHBOARD_ASKS[id], rows: RESERVED_ROWS[id], height: CARD_FRAME_PX + CARD_HEADER_PX + reservedBodyPx(id) });
+    const list = (id: keyof typeof RESERVED_ROWS): DashboardCard => {
+        const height = CARD_FRAME_PX + CARD_HEADER_PX + reservedBodyPx(id);
+        // Ordered by the height it reserves: an entry that wraps to a third line must not move the cards.
+        return { id, ask: DASHBOARD_ASKS[id], rows: RESERVED_ROWS[id], height, orderHeight: height };
+    };
     return [
         ...DASHBOARD_TOP_IDS.filter((id) => facts.tops.includes(id)).map((id): DashboardCard => ({ id, ask: 0, static: 'top', height: TOP_PX[id] })),
         ...TILE_IDS.filter((id) => facts.tiles.includes(id)).map((id): DashboardCard => ({ id, ask: DASHBOARD_ASKS.tile, height: TILE_PX })),

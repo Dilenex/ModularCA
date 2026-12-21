@@ -30,6 +30,7 @@ public class AdminPasswordPolicyController(
 {
     /// <summary>Returns the stored password policy, or 404 when none is configured.</summary>
     [HttpGet]
+    [ProducesResponseType(typeof(PasswordPolicyEntity), 200)]
     public async Task<IActionResult> Get()
     {
         var policy = await db.PasswordPolicies.FirstOrDefaultAsync();
@@ -56,6 +57,7 @@ public class AdminPasswordPolicyController(
     /// </remarks>
     /// <returns>The comparison and the blocklist's state.</returns>
     [HttpGet("guidance")]
+    [ProducesResponseType(typeof(PasswordPolicyGuidance), 200)]
     public async Task<IActionResult> Guidance()
     {
         var policy = await db.PasswordPolicies.AsNoTracking().FirstOrDefaultAsync();
@@ -104,6 +106,7 @@ public class AdminPasswordPolicyController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("presets/{preset}")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(PasswordPolicyEntity), 200)]
     public async Task<IActionResult> ApplyPreset(string preset)
     {
         if (!string.Equals(preset, PasswordPolicyPresets.Nist80063B, StringComparison.OrdinalIgnoreCase))
@@ -158,6 +161,7 @@ public class AdminPasswordPolicyController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(PasswordPolicyEntity), 200)]
     public async Task<IActionResult> Update([FromBody] PasswordPolicyUpdateRequest request)
     {
         var policy = await db.PasswordPolicies.FirstOrDefaultAsync();
@@ -321,3 +325,35 @@ public class PasswordPolicyUpdateRequest
     /// <summary>Whether the dictionary lists hex SHA-256 hashes (UTF-8, either case) of passwords rather than the passwords themselves.</summary>
     public bool? DictionaryIsHashed { get; set; }
 }
+
+/// <summary>How the password policy compares with NIST SP 800-63B, and the state of the bundled blocklist.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Nist80063B">The comparison with the NIST SP 800-63B preset.</param>
+/// <param name="BundledBlocklist">The blocklist shipped with the product.</param>
+public sealed record PasswordPolicyGuidance(
+    PasswordPolicyNistComparison Nist80063B,
+    PasswordPolicyBlocklistState BundledBlocklist);
+
+/// <summary>The password policy compared with a preset.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Preset">The preset's id, <c>nist-sp-800-63b</c>.</param>
+/// <param name="Name">The preset's name.</param>
+/// <param name="Meets">True when nothing differs.</param>
+/// <param name="Differences">One sentence for each way the policy differs.</param>
+public sealed record PasswordPolicyNistComparison(
+    string Preset,
+    string Name,
+    bool Meets,
+    IReadOnlyList<string> Differences);
+
+/// <summary>The state of the password blocklist shipped with the product.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Available">Whether the blocklist file was found and read.</param>
+/// <param name="Entries">How many entries it has.</param>
+/// <param name="FileName">Its file name beside the program files.</param>
+/// <param name="InUse">Whether the policy checks new passwords against it.</param>
+public sealed record PasswordPolicyBlocklistState(
+    bool Available,
+    int Entries,
+    string FileName,
+    bool InUse);

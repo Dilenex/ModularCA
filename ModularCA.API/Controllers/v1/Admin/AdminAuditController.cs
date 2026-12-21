@@ -58,6 +58,7 @@ public class AdminAuditController : ControllerBase
     /// carry, is not. The <c>actionType</c> filter of the audit list takes both.
     /// </remarks>
     [HttpGet("action-types")]
+    [ProducesResponseType(typeof(IReadOnlyList<string>), 200)]
     public IActionResult GetActionTypes() => Ok(AuditActionType.All);
 
     /// <summary>
@@ -73,6 +74,7 @@ public class AdminAuditController : ControllerBase
     /// recorded.
     /// </remarks>
     [HttpGet("routine")]
+    [ProducesResponseType(typeof(IReadOnlyList<AuditRoutineRule>), 200)]
     public IActionResult GetRoutineRules() => Ok(AuditRoutine.Rules);
 
     /// <summary>
@@ -174,6 +176,7 @@ public class AdminAuditController : ControllerBase
     /// records that was, and is null otherwise.</param>
     [HttpGet]
     [RefuseQueryKey("tenantId", "spaceId")]
+    [ProducesResponseType(typeof(AuditLogPage), 200)]
     public async Task<IActionResult> GetAuditLogs(
         [FromQuery] DateTime? from,
         [FromQuery] DateTime? to,
@@ -352,6 +355,7 @@ public class AdminAuditController : ControllerBase
     /// </remarks>
     /// <param name="id">The record's id.</param>
     [HttpGet("{id:guid}")]
+    [ProducesResponseType(typeof(AuditLogRecord), 200)]
     public async Task<IActionResult> GetAuditLogById(Guid id)
     {
         if (_auditDb == null)
@@ -446,31 +450,37 @@ public class AdminAuditController : ControllerBase
 
     /// <summary>Returns a single EST audit entry by ID, CA-scope filtered like the list endpoint.</summary>
     [HttpGet("est/{id:guid}")]
+    [ProducesResponseType(typeof(AuditEstRecord), 200)]
     public Task<IActionResult> GetEstAuditById(Guid id) =>
         GetProtocolAuditByIdAsync(_auditDb?.AuditEst, id, a => a.CertificateAuthorityId, a => a.CaLabel);
 
     /// <summary>Returns a single SCEP audit entry by ID, CA-scope filtered like the list endpoint.</summary>
     [HttpGet("scep/{id:guid}")]
+    [ProducesResponseType(typeof(AuditScepRecord), 200)]
     public Task<IActionResult> GetScepAuditById(Guid id) =>
         GetProtocolAuditByIdAsync(_auditDb?.AuditScep, id, a => a.CertificateAuthorityId, a => a.CaLabel);
 
     /// <summary>Returns a single CMP audit entry by ID, CA-scope filtered like the list endpoint.</summary>
     [HttpGet("cmp/{id:guid}")]
+    [ProducesResponseType(typeof(AuditCmpRecord), 200)]
     public Task<IActionResult> GetCmpAuditById(Guid id) =>
         GetProtocolAuditByIdAsync(_auditDb?.AuditCmp, id, a => a.CertificateAuthorityId, a => a.CaLabel);
 
     /// <summary>Returns a single ACME audit entry by ID, CA-scope filtered like the list endpoint.</summary>
     [HttpGet("acme/{id:guid}")]
+    [ProducesResponseType(typeof(AuditAcmeRecord), 200)]
     public Task<IActionResult> GetAcmeAuditById(Guid id) =>
         GetProtocolAuditByIdAsync(_auditDb?.AuditAcme, id, a => a.CertificateAuthorityId, a => a.CaLabel);
 
     /// <summary>Returns a single MSAE audit entry by ID, CA-scope filtered like the list endpoint.</summary>
     [HttpGet("msae/{id:guid}")]
+    [ProducesResponseType(typeof(AuditMsaeRecord), 200)]
     public Task<IActionResult> GetMsaeAuditById(Guid id) =>
         GetProtocolAuditByIdAsync(_auditDb?.AuditMsae, id, a => a.CertificateAuthorityId, a => a.CaLabel);
 
     /// <summary>Returns a single network audit entry by ID, CA-scope filtered like the list endpoint.</summary>
     [HttpGet("network/{id:guid}")]
+    [ProducesResponseType(typeof(AuditNetworkRecord), 200)]
     public Task<IActionResult> GetNetworkAuditById(Guid id) =>
         GetProtocolAuditByIdAsync(_auditDb?.AuditNetwork, id, a => a.CertificateAuthorityId, a => a.CaLabel);
 
@@ -505,6 +515,7 @@ public class AdminAuditController : ControllerBase
     /// of its CAs' labels.</param>
     [HttpGet("est")]
     [RefuseQueryKey("tenantId", "spaceId")]
+    [ProducesResponseType(typeof(AuditPage<AuditEstRecord>), 200)]
     public async Task<IActionResult> GetEstAudit(
         [FromQuery] DateTime? from, [FromQuery] DateTime? to,
         [FromQuery] Guid? caId,
@@ -565,6 +576,7 @@ public class AdminAuditController : ControllerBase
     /// of its CAs' labels.</param>
     [HttpGet("msae")]
     [RefuseQueryKey("tenantId", "spaceId")]
+    [ProducesResponseType(typeof(AuditPage<AuditMsaeRecord>), 200)]
     public async Task<IActionResult> GetMsaeAudit(
         [FromQuery] DateTime? from, [FromQuery] DateTime? to,
         [FromQuery] Guid? caId,
@@ -625,6 +637,7 @@ public class AdminAuditController : ControllerBase
     /// of its CAs' labels.</param>
     [HttpGet("scep")]
     [RefuseQueryKey("tenantId", "spaceId")]
+    [ProducesResponseType(typeof(AuditPage<AuditScepRecord>), 200)]
     public async Task<IActionResult> GetScepAudit(
         [FromQuery] DateTime? from, [FromQuery] DateTime? to,
         [FromQuery] Guid? caId,
@@ -685,6 +698,7 @@ public class AdminAuditController : ControllerBase
     /// of its CAs' labels.</param>
     [HttpGet("cmp")]
     [RefuseQueryKey("tenantId", "spaceId")]
+    [ProducesResponseType(typeof(AuditPage<AuditCmpRecord>), 200)]
     public async Task<IActionResult> GetCmpAudit(
         [FromQuery] DateTime? from, [FromQuery] DateTime? to,
         [FromQuery] Guid? caId,
@@ -745,6 +759,7 @@ public class AdminAuditController : ControllerBase
     /// of its CAs' labels.</param>
     [HttpGet("acme")]
     [RefuseQueryKey("tenantId", "spaceId")]
+    [ProducesResponseType(typeof(AuditPage<AuditAcmeRecord>), 200)]
     public async Task<IActionResult> GetAcmeAudit(
         [FromQuery] DateTime? from, [FromQuery] DateTime? to,
         [FromQuery] Guid? caId,
@@ -808,6 +823,7 @@ public class AdminAuditController : ControllerBase
     /// of its CAs' labels.</param>
     [HttpGet("network")]
     [RefuseQueryKey("tenantId", "spaceId")]
+    [ProducesResponseType(typeof(AuditPage<AuditNetworkRecord>), 200)]
     public async Task<IActionResult> GetNetworkAudit(
         [FromQuery] DateTime? from, [FromQuery] DateTime? to,
         [FromQuery] string? sourceIp,
@@ -867,6 +883,7 @@ public class AdminAuditController : ControllerBase
     /// <param name="spaceId">Optional: count only the records of this space, as the protocol lists' space filter reads it; none counts every space the caller may see.</param>
     [HttpGet("protocol-activity")]
     [RefuseQueryKey("tenantId", "spaceId")]
+    [ProducesResponseType(typeof(ProtocolActivityModel), 200)]
     public async Task<IActionResult> GetProtocolActivity([FromQuery] int hours = 24, [FromQuery] Guid? spaceId = null)
     {
         if (hours is < 1 or > 720)
@@ -1025,20 +1042,22 @@ public class AdminAuditController : ControllerBase
     /// 1 is refused (400). The walk stops when the request is aborted.
     /// A <c>tenantId</c> query key is refused (400) rather than read as the instance chain.
     /// A <paramref name="chainId"/> naming no chain that ever existed (no record of it, and no
-    /// succession record naming it) is 404, never an empty chain reported <c>Valid</c>.
+    /// succession record naming it) is 404, never an empty chain reported <c>Valid</c>. 503 when no
+    /// audit database is configured, as for the other audit reads.
     /// </summary>
     [HttpGet("verify")]
     [Authorize(Policy = "SystemAdmin")]
     [RefuseQueryKey("tenantId", "chainId")]
+    [ProducesResponseType(typeof(AuditChainVerification), 200)]
     public async Task<IActionResult> VerifyHashChain(
         [FromQuery] Guid? chainId,
         [FromQuery] int? limit,
         CancellationToken ct)
     {
         if (_auditDb == null)
-            return BadRequest(new { error = "Audit database is not configured." });
+            return StatusCode(503, new { error = "Audit database is not configured" });
         if (_hashChain == null)
-            return BadRequest(new { error = "Hash chain service is not available." });
+            return StatusCode(503, new { error = "Hash chain service is not available." });
         if (limit is < 1)
             return BadRequest(new { error = "limit must be at least 1; leave it out to verify the whole chain." });
         if (chainId is Guid retired && !(await _hashChain.ListRetiredChainsAsync(_auditDb, ct)).Contains(retired))
@@ -1052,16 +1071,18 @@ public class AdminAuditController : ControllerBase
     /// per-space chain (sealed in 0.4.0) with the state of its tail. The retired chains are those
     /// with records and those a succession record names, so one deleted outright still reports.
     /// Each chain is read whole unless <paramref name="limit"/> bounds the records read per chain
-    /// (at least 1, else 400). The work stops when the request is aborted.
+    /// (at least 1, else 400). The work stops when the request is aborted. 503 when no audit
+    /// database is configured, as for the other audit reads.
     /// </summary>
     [HttpGet("verify/chains")]
     [Authorize(Policy = "SystemAdmin")]
+    [ProducesResponseType(typeof(IReadOnlyList<AuditChainVerification>), 200)]
     public async Task<IActionResult> VerifyAllChains([FromQuery] int? limit, CancellationToken ct)
     {
         if (_auditDb == null)
-            return BadRequest(new { error = "Audit database is not configured." });
+            return StatusCode(503, new { error = "Audit database is not configured" });
         if (_hashChain == null)
-            return BadRequest(new { error = "Hash chain service is not available." });
+            return StatusCode(503, new { error = "Hash chain service is not available." });
         if (limit is < 1)
             return BadRequest(new { error = "limit must be at least 1; leave it out to verify every chain whole." });
 
@@ -1155,6 +1176,7 @@ public class AdminAuditController : ControllerBase
     [Authorize(Policy = "SystemAdmin")]
     [RefuseQueryKey("tenantId", "chainId")]
     [RequireStepUp(StepUpOps.RestartAuditChain)]
+    [ProducesResponseType(typeof(AuditChainRestartResult), 200)]
     public async Task<IActionResult> RestartHashChain(
         [FromQuery] Guid? chainId,
         [FromBody] RestartChainRequest? request)
@@ -1192,3 +1214,361 @@ public class AdminAuditController : ControllerBase
         public string? Reason { get; set; }
     }
 }
+
+/// <summary>One page of the audit log, as <c>GET /api/v1/admin/audit</c> returns it.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Total">The records that match, over every page.</param>
+/// <param name="TotalPages">The pages at this page size.</param>
+/// <param name="Page">The 1-based page returned.</param>
+/// <param name="PageSize">Records per page, as applied.</param>
+/// <param name="RoutineHidden">With <c>excludeRoutine</c>, how many matching routine records were left out; null otherwise.</param>
+/// <param name="Items">The records of the page.</param>
+public sealed record AuditLogPage(
+    int Total,
+    int TotalPages,
+    int Page,
+    int PageSize,
+    int? RoutineHidden,
+    IReadOnlyList<AuditLogListItem> Items);
+
+/// <summary>One audit record in the audit log list.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Timestamp"/>
+/// <param name="ActorUserId"/>
+/// <param name="ActorUsername"/>
+/// <param name="ActionType">The action name the record was written with.</param>
+/// <param name="TargetEntityType"/>
+/// <param name="TargetEntityId"/>
+/// <param name="Success"/>
+/// <param name="ErrorMessage"/>
+/// <param name="SourceIp"/>
+/// <param name="DetailsJson">The record's details, as a JSON text.</param>
+/// <param name="SpaceId">The space the event belongs to, or null for the instance or no space.</param>
+public sealed record AuditLogListItem(
+    Guid Id,
+    DateTime Timestamp,
+    Guid? ActorUserId,
+    string? ActorUsername,
+    string ActionType,
+    string? TargetEntityType,
+    string? TargetEntityId,
+    bool Success,
+    string? ErrorMessage,
+    string? SourceIp,
+    string? DetailsJson,
+    Guid? SpaceId);
+
+/// <summary>One audit record with every field the audit log keeps, as <c>GET /api/v1/admin/audit/{id}</c> returns it.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Timestamp"/>
+/// <param name="ActorUserId"/>
+/// <param name="ActorUsername"/>
+/// <param name="ActionType">The action name the record was written with.</param>
+/// <param name="TargetEntityType"/>
+/// <param name="TargetEntityId"/>
+/// <param name="DetailsJson">The record's details, as a JSON text.</param>
+/// <param name="SourceIp"/>
+/// <param name="Success"/>
+/// <param name="ErrorMessage"/>
+/// <param name="CertificateAuthorityId">The CA the event applies to; null for a system-wide event.</param>
+/// <param name="ChainId">The retired per-space audit chain an older record belongs to; null for the instance chain.</param>
+/// <param name="SpaceId">The space the event belongs to, or null for the instance or no space.</param>
+/// <param name="AccessBadgeId">The access badge the actor wore, if any.</param>
+/// <param name="AccessBadgeName">The worn badge's name at the time.</param>
+/// <param name="RecordHash">SHA-256 hex hash of the record's canonical form.</param>
+/// <param name="HashVersion">The canonical form the hash was computed with; null for a record written before the form was versioned.</param>
+/// <param name="PreviousRecordHash">The hash of the record before it in its chain; null for the first record.</param>
+public sealed record AuditLogRecord(
+    Guid Id,
+    DateTime Timestamp,
+    Guid? ActorUserId,
+    string? ActorUsername,
+    string ActionType,
+    string? TargetEntityType,
+    string? TargetEntityId,
+    string? DetailsJson,
+    string? SourceIp,
+    bool Success,
+    string? ErrorMessage,
+    Guid? CertificateAuthorityId,
+    Guid? ChainId,
+    Guid? SpaceId,
+    Guid? AccessBadgeId,
+    string? AccessBadgeName,
+    string? RecordHash,
+    int? HashVersion,
+    string? PreviousRecordHash);
+
+/// <summary>One page of a protocol or network audit list.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <typeparam name="T">The record type of the list.</typeparam>
+/// <param name="Total">The records that match, over every page.</param>
+/// <param name="TotalPages">The pages at this page size.</param>
+/// <param name="Page">The 1-based page returned.</param>
+/// <param name="PageSize">Records per page, as applied.</param>
+/// <param name="Items">The records of the page, newest first.</param>
+public sealed record AuditPage<T>(int Total, int TotalPages, int Page, int PageSize, IReadOnlyList<T> Items);
+
+/// <summary>One EST audit record.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Timestamp"/>
+/// <param name="Operation"/>
+/// <param name="SubjectDN"/>
+/// <param name="CertificateSerial"/>
+/// <param name="KeyAlgorithm"/>
+/// <param name="KeySize"/>
+/// <param name="CaLabel"/>
+/// <param name="SourceIp"/>
+/// <param name="Success"/>
+/// <param name="ErrorMessage"/>
+/// <param name="CertificateAuthorityId">The CA the record belongs to; null for an older record written without one, matched by <c>caLabel</c>.</param>
+/// <param name="SpaceId">The CA's space when the record was written.</param>
+/// <param name="CallerPrincipal">The authenticated caller: the client certificate serial (mTLS) or the HTTP Basic username.</param>
+public sealed record AuditEstRecord(
+    Guid Id,
+    DateTime Timestamp,
+    string Operation,
+    string? SubjectDN,
+    string? CertificateSerial,
+    string? KeyAlgorithm,
+    string? KeySize,
+    string? CaLabel,
+    string? SourceIp,
+    bool Success,
+    string? ErrorMessage,
+    Guid? CertificateAuthorityId,
+    Guid? SpaceId,
+    string? CallerPrincipal);
+
+/// <summary>One SCEP audit record.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Timestamp"/>
+/// <param name="Operation"/>
+/// <param name="SubjectDN"/>
+/// <param name="CertificateSerial"/>
+/// <param name="KeyAlgorithm"/>
+/// <param name="KeySize"/>
+/// <param name="CaLabel"/>
+/// <param name="TransactionId"/>
+/// <param name="SourceIp"/>
+/// <param name="Success"/>
+/// <param name="ErrorMessage"/>
+/// <param name="CertificateAuthorityId">The CA the record belongs to; null for an older record written without one, matched by <c>caLabel</c>.</param>
+/// <param name="SpaceId">The CA's space when the record was written.</param>
+/// <param name="CallerPrincipal">The authenticated caller: the challenge-password token id or the CMS signer certificate serial.</param>
+public sealed record AuditScepRecord(
+    Guid Id,
+    DateTime Timestamp,
+    string Operation,
+    string? SubjectDN,
+    string? CertificateSerial,
+    string? KeyAlgorithm,
+    string? KeySize,
+    string? CaLabel,
+    string? TransactionId,
+    string? SourceIp,
+    bool Success,
+    string? ErrorMessage,
+    Guid? CertificateAuthorityId,
+    Guid? SpaceId,
+    string? CallerPrincipal);
+
+/// <summary>One CMP audit record.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Timestamp"/>
+/// <param name="MessageType"/>
+/// <param name="SubjectDN"/>
+/// <param name="CertificateSerial"/>
+/// <param name="KeyAlgorithm"/>
+/// <param name="KeySize"/>
+/// <param name="CaLabel"/>
+/// <param name="TransactionId"/>
+/// <param name="RevocationReason"/>
+/// <param name="SourceIp"/>
+/// <param name="Success"/>
+/// <param name="ErrorMessage"/>
+/// <param name="CertificateAuthorityId">The CA the record belongs to; null for an older record written without one, matched by <c>caLabel</c>.</param>
+/// <param name="SpaceId">The CA's space when the record was written.</param>
+/// <param name="CallerPrincipal">The authenticated caller: the CMP <c>senderKID</c> (PBMAC) or the signing certificate serial.</param>
+public sealed record AuditCmpRecord(
+    Guid Id,
+    DateTime Timestamp,
+    string MessageType,
+    string? SubjectDN,
+    string? CertificateSerial,
+    string? KeyAlgorithm,
+    string? KeySize,
+    string? CaLabel,
+    string? TransactionId,
+    string? RevocationReason,
+    string? SourceIp,
+    bool Success,
+    string? ErrorMessage,
+    Guid? CertificateAuthorityId,
+    Guid? SpaceId,
+    string? CallerPrincipal);
+
+/// <summary>One ACME audit record.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Timestamp"/>
+/// <param name="Operation"/>
+/// <param name="AccountId"/>
+/// <param name="OrderId"/>
+/// <param name="SubjectDN"/>
+/// <param name="CertificateSerial"/>
+/// <param name="Identifiers"/>
+/// <param name="RevocationReason"/>
+/// <param name="CaLabel"/>
+/// <param name="SourceIp"/>
+/// <param name="Success"/>
+/// <param name="ErrorMessage"/>
+/// <param name="CertificateAuthorityId">The CA the record belongs to; null for an older record written without one, matched by <c>caLabel</c>.</param>
+/// <param name="SpaceId">The CA's space when the record was written.</param>
+/// <param name="SigningProfileId">The signing profile the issued certificate was signed under.</param>
+/// <param name="CertProfileId">The certificate profile applied to the issued certificate.</param>
+public sealed record AuditAcmeRecord(
+    Guid Id,
+    DateTime Timestamp,
+    string Operation,
+    Guid? AccountId,
+    Guid? OrderId,
+    string? SubjectDN,
+    string? CertificateSerial,
+    string? Identifiers,
+    string? RevocationReason,
+    string? CaLabel,
+    string? SourceIp,
+    bool Success,
+    string? ErrorMessage,
+    Guid? CertificateAuthorityId,
+    Guid? SpaceId,
+    Guid? SigningProfileId,
+    Guid? CertProfileId);
+
+/// <summary>One Windows autoenrollment (MSAE) audit record.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Timestamp"/>
+/// <param name="Operation"><c>Enroll</c> for an issued certificate, <c>EnrollRejected</c> for a refusal.</param>
+/// <param name="SubjectDN"/>
+/// <param name="CertificateSerial"/>
+/// <param name="KeyAlgorithm"/>
+/// <param name="KeySize"/>
+/// <param name="TemplateName">The certificate template the client named in its CSR, or null.</param>
+/// <param name="CaLabel"/>
+/// <param name="SourceIp"/>
+/// <param name="Success"/>
+/// <param name="ErrorMessage"/>
+/// <param name="CertificateAuthorityId">The CA the record belongs to; null for an older record written without one, matched by <c>caLabel</c>.</param>
+/// <param name="SpaceId">The CA's space when the record was written.</param>
+/// <param name="CallerPrincipal">The authenticated caller, as <c>user:{username}</c>.</param>
+/// <param name="Realm">The Kerberos realm of the caller's ticket; null for credential callers.</param>
+/// <param name="AuthMethod">How the caller authenticated: <c>UsernameToken</c>, <c>Basic</c> or <c>Kerberos</c>.</param>
+public sealed record AuditMsaeRecord(
+    Guid Id,
+    DateTime Timestamp,
+    string Operation,
+    string? SubjectDN,
+    string? CertificateSerial,
+    string? KeyAlgorithm,
+    string? KeySize,
+    string? TemplateName,
+    string? CaLabel,
+    string? SourceIp,
+    bool Success,
+    string? ErrorMessage,
+    Guid? CertificateAuthorityId,
+    Guid? SpaceId,
+    string? CallerPrincipal,
+    string? Realm,
+    string? AuthMethod);
+
+/// <summary>One network audit record: a request the IP access lists refused.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Timestamp"/>
+/// <param name="SourceIp"/>
+/// <param name="RequestPath"/>
+/// <param name="Protocol">The detected protocol (EST, SCEP, CMP, ACME, OCSP, TSA, CRL, CA, ADMIN), or null.</param>
+/// <param name="CaLabel">The CA label taken from the request path, if any.</param>
+/// <param name="Reason">Why the request was blocked; empty for an allowed request.</param>
+/// <param name="UserAgent"/>
+/// <param name="HttpMethod"/>
+/// <param name="StatusCode">The HTTP status the request was answered with.</param>
+/// <param name="ResponseTimeMs">The request's duration in milliseconds, or null when not measured.</param>
+/// <param name="Blocked">Whether the IP access lists blocked the request.</param>
+/// <param name="CertificateAuthorityId">The CA the record belongs to, if any.</param>
+/// <param name="SpaceId">The CA's space when the record was written.</param>
+public sealed record AuditNetworkRecord(
+    Guid Id,
+    DateTime Timestamp,
+    string SourceIp,
+    string RequestPath,
+    string? Protocol,
+    string? CaLabel,
+    string Reason,
+    string? UserAgent,
+    string HttpMethod,
+    int StatusCode,
+    long? ResponseTimeMs,
+    bool Blocked,
+    Guid? CertificateAuthorityId,
+    Guid? SpaceId);
+
+/// <summary>The verification report of one audit hash chain.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Chain"><c>instance</c> for the live instance chain, <c>retired</c> for a per-space chain sealed in 0.4.0.</param>
+/// <param name="SpaceName">The name of the space that had the retired chain's id; null for the instance chain or a space no longer known.</param>
+/// <param name="Sealed">Whether the walk met the chain's seal.</param>
+/// <param name="TailState">For a retired chain, the state of its sealed tail: <c>Unsealed</c>, <c>Sealed</c>, <c>TailMissing</c> or <c>TailAltered</c>; null for the instance chain.</param>
+/// <param name="TailIssue">A description of a tail finding, else null.</param>
+/// <param name="ChainId">The chain verified; null for the instance chain.</param>
+/// <param name="RecordsVerified">Records whose hash was recomputed.</param>
+/// <param name="UnverifiableRecords">Records written before the hash was versioned, whose hash cannot be reproduced; their links are still checked.</param>
+/// <param name="TotalRecords">The hashed records of the chain up to its last record when the run began.</param>
+/// <param name="Truncated">Whether the run stopped at <c>limit</c> before the end of the chain.</param>
+/// <param name="RecordsNotExamined">Records the run did not reach.</param>
+/// <param name="Epochs">How many times the chain was restarted or pruned.</param>
+/// <param name="Pruned">Whether the walk began at the oldest record left by audit retention.</param>
+/// <param name="VerifiableSince">The moment from which every record recomputes and links; null when nothing is verifiable yet.</param>
+/// <param name="BreakCount">Every break found.</param>
+/// <param name="Breaks">The first breaks found, oldest record first.</param>
+/// <param name="FirstRecord">The timestamp of the oldest record read.</param>
+/// <param name="LastRecord">The timestamp of the newest record read.</param>
+/// <param name="Integrity"><c>Valid</c>, <c>PartiallyVerifiable</c>, <c>PartiallyChecked</c> or <c>TAMPERED</c>.</param>
+/// <param name="UnverifiableReason">Why some records cannot be recomputed; null when every record can.</param>
+public sealed record AuditChainVerification(
+    string Chain,
+    string? SpaceName,
+    bool Sealed,
+    string? TailState,
+    string? TailIssue,
+    Guid? ChainId,
+    int RecordsVerified,
+    int UnverifiableRecords,
+    int TotalRecords,
+    bool Truncated,
+    int RecordsNotExamined,
+    int Epochs,
+    bool Pruned,
+    DateTime? VerifiableSince,
+    int BreakCount,
+    IReadOnlyList<HashChainBreak> Breaks,
+    DateTime? FirstRecord,
+    DateTime? LastRecord,
+    string Integrity,
+    string? UnverifiableReason);
+
+/// <summary>The marker record that begins a new epoch of the instance audit chain.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The marker record's id.</param>
+/// <param name="Timestamp">When the new epoch begins.</param>
+/// <param name="ChainId">The chain restarted; null for the instance chain.</param>
+/// <param name="Message"/>
+public sealed record AuditChainRestartResult(Guid Id, DateTime Timestamp, Guid? ChainId, string Message);

@@ -393,6 +393,16 @@ const Compliance: React.FC = () => {
                                             </p>
                                         </div>
                                     )}
+                                    {v.sourceCertificateId && (
+                                        <div>
+                                            <span className="text-xs font-semibold text-ink-muted">Revoked certificate</span>
+                                            <p className="text-sm mt-1">
+                                                <a href={`/admin/certificates?search=${encodeURIComponent(v.sourceCertificateSerial || v.sourceCertificateId)}`} className="text-accent-ink hover:underline underline font-mono">
+                                                    {displaySerial(v.sourceCertificateSerial ?? '') || v.sourceCertificateId}
+                                                </a>
+                                            </p>
+                                        </div>
+                                    )}
                                 </div>
                                 {acceptanceLines(v).length > 0 && (
                                     <div className="flex gap-6 flex-wrap">

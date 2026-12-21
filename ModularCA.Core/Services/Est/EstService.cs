@@ -104,11 +104,13 @@ public class EstService : IEstService, IEnrollmentProtocol
     /// or an issuer with no stored certificate, it is refused with an
     /// <see cref="InvalidOperationException"/> after an unsuccessful <c>EstCaCertsRejected</c>
     /// audit row: it used to fall back to every trusted authority, every CA of the instance and
-    /// every imported anchor, which told a client to trust CAs that are not its issuer's.
+    /// every imported anchor, which told a client to trust CAs that are not its issuer's. A CA out
+    /// of service (disabled, in a disabled space or beneath a disabled CA) answers as before:
+    /// providing its certificates counts as answering (<see cref="CaServiceRule"/>).
     /// </summary>
     public async Task<byte[]> GetCaCertsAsync(string? caLabel = null, string? sourceIp = null)
     {
-        var context = await _caResolver.ResolveAsync(caLabel, "EST");
+        var context = await _caResolver.ResolveInAnyStateAsync(caLabel, "EST");
         var signingProfile = await _db.SigningProfiles.FindAsync(context.SigningProfileId);
 
         var rows = signingProfile?.IssuerId is Guid issuerId
@@ -189,13 +191,14 @@ public class EstService : IEstService, IEnrollmentProtocol
     /// certificate satisfied <c>EstRequireClientCert</c>; a device certificate from one CA
     /// enrolled at another; a revoked certificate enrolled a replacement for itself.
     /// </param>
+    /// <param name="renewal">For a re-enrollment, the presented certificate's row, which the request renews; null otherwise.</param>
     private async Task<byte[]> SimpleEnrollCoreAsync(string base64Csr, string? caLabel, string? sourceIp,
         System.Security.Cryptography.X509Certificates.X509Certificate2? clientCert, bool isAuthenticated,
-        string? callerUsername, bool presentedCertVerified)
+        string? callerUsername, bool presentedCertVerified, EnrollmentRenewal? renewal = null)
     {
         try
         {
-            return await SimpleEnrollStepsAsync(base64Csr, caLabel, sourceIp, clientCert, isAuthenticated, callerUsername, presentedCertVerified);
+            return await SimpleEnrollStepsAsync(base64Csr, caLabel, sourceIp, clientCert, isAuthenticated, callerUsername, presentedCertVerified, renewal);
         }
         catch (Exception ex) when (!_auditRowWritten && ex is not OperationCanceledException)
         {
@@ -245,7 +248,7 @@ public class EstService : IEstService, IEnrollmentProtocol
     /// <summary>The steps of <see cref="SimpleEnrollCoreAsync"/>, which adds the audit row of a refusal that wrote none.</summary>
     private async Task<byte[]> SimpleEnrollStepsAsync(string base64Csr, string? caLabel, string? sourceIp,
         System.Security.Cryptography.X509Certificates.X509Certificate2? clientCert, bool isAuthenticated,
-        string? callerUsername, bool presentedCertVerified)
+        string? callerUsername, bool presentedCertVerified, EnrollmentRenewal? renewal)
     {
         var csrPem = DecodeCsrFromBase64(base64Csr);
 
@@ -276,6 +279,7 @@ public class EstService : IEstService, IEnrollmentProtocol
             Protocol = Protocol,
             CaLabel = caLabel,
             SourceIp = sourceIp,
+            Renewal = renewal,
             Caller = new EnrollmentCaller(
                 Principal: AuditPrincipal(clientCert, callerUsername),
                 AuthMethod: clientCert != null
@@ -323,7 +327,10 @@ public class EstService : IEstService, IEnrollmentProtocol
             case EnrollmentOutcome.Pending:
                 throw new EstPendingApprovalException("Certificate request requires approval");
 
-            // Already audited, by the writer above.
+            // Already audited, by the writer above. A compromised key is the one refusal the
+            // client is told about: it needs a new key, and is not told which certificate it was.
+            case EnrollmentOutcome.Refused { Reason: EnrollmentRefusalReason.KeyCompromised }:
+                throw CompromisedKeyGuard.Refusal();
             case EnrollmentOutcome.Refused refused:
                 throw new InvalidOperationException(refused.Message);
 
@@ -528,7 +535,7 @@ public class EstService : IEstService, IEnrollmentProtocol
     /// certificate must be currently valid, must cryptographically chain to the CA being
     /// re-enrolled against, must not be revoked, must be inside the renewal window (last 30% of
     /// validity), and its Subject must match the CSR Subject - only then is the request handed to
-    /// the normal enrollment pipeline.
+    /// the normal enrollment pipeline, as a renewal of the presented certificate.
     /// <para>
     /// The issuer check used to be a DN <em>string</em> comparison: it loaded the CA
     /// certificate row, normalized <c>caCert.SubjectDN</c> and <c>clientCert.Issuer</c>, and
@@ -577,7 +584,7 @@ public class EstService : IEstService, IEnrollmentProtocol
 
         // 2-3. Prove the target CA issued this certificate, and that it has not been revoked.
         //       Shared with direct enrollment; see VerifyPresentedCertificateAsync.
-        await VerifyPresentedCertificateAsync(clientCert, caLabel,
+        var presentedIssuer = await VerifyPresentedCertificateAsync(clientCert, caLabel,
             reason => ThrowReenrollRejectedAsync(reason, caLabel, sourceIp, clientCert));
 
         // 4. Only allow re-enrollment within the last 30% of the validity period
@@ -605,8 +612,10 @@ public class EstService : IEstService, IEnrollmentProtocol
             await ThrowReenrollRejectedAsync(
                 "CSR subject must match the original certificate subject for re-enrollment.", caLabel, sourceIp, clientCert);
 
+        // The new certificate is recorded as a renewal of the presented one, so a revocation of
+        // either can be followed to the other.
         return await SimpleEnrollCoreAsync(base64Csr, caLabel, sourceIp, clientCert, isAuthenticated, callerUsername,
-            presentedCertVerified: true);
+            presentedCertVerified: true, renewal: await PresentedRenewalAsync(clientCert, presentedIssuer));
     }
 
     /// <summary>
@@ -831,6 +840,24 @@ public class EstService : IEstService, IEnrollmentProtocol
             await reject("Client certificate is not on record with the CA being enrolled against and cannot be used for enrollment.");
 
         return verifiedIssuerCertificateId;
+    }
+
+    /// <summary>
+    /// The renewal a re-enrollment makes: the row of <paramref name="clientCert"/> under
+    /// <paramref name="verifiedIssuerCertificateId"/>'s key, which
+    /// <see cref="VerifyPresentedCertificateAsync"/> has found on record. Null in the unlikely case
+    /// the row is not found again, which only leaves the new certificate unlinked.
+    /// </summary>
+    private async Task<EnrollmentRenewal?> PresentedRenewalAsync(
+        System.Security.Cryptography.X509Certificates.X509Certificate2 clientCert, Guid verifiedIssuerCertificateId)
+    {
+        var serial = CertificateUtil.NormalizeSerialForLookup(clientCert.SerialNumber);
+        var issuerScope = await ModularCA.Core.Helpers.IssuerChainResolver.SameKeyScopeAsync(_db, verifiedIssuerCertificateId);
+        var rowId = await _db.Certificates.AsNoTracking()
+            .Where(c => c.SerialNumber == serial && c.IssuerCertificateId != null && issuerScope.Contains(c.IssuerCertificateId.Value))
+            .Select(c => (Guid?)c.CertificateId)
+            .FirstOrDefaultAsync();
+        return rowId is Guid id ? new EnrollmentRenewal(id, serial) : null;
     }
 
     /// <summary>

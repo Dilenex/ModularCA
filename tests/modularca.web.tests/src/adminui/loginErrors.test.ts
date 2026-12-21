@@ -7,7 +7,7 @@ import { CERTIFICATE_PICKER_HINT, GENERIC_LOGIN_ERROR, LOGIN_ERROR_MESSAGES, log
  * message here falls back to the generic text, which this list exists to prevent.
  */
 const KNOWN_CODES = [
-    'no_certificate', 'auth_failed', 'cert_not_matched', 'cert_revoked', 'cert_chain_invalid',
+    'no_certificate', 'auth_failed', 'cert_not_matched', 'cert_revoked', 'cert_unusable', 'cert_chain_invalid',
     'account_locked', 'user_not_found', 'mfa_token_missing', 'mfa_expired', 'mfa_method_not_allowed',
     'mfa_failed', 'exchange_failed', 'certificate_needs_second_factor', 'certificate_not_accepted',
     'browser_mismatch',
@@ -30,6 +30,11 @@ describe('loginErrorMessage', () => {
 
     it('explains a revoked certificate plainly', () => {
         expect(loginErrorMessage('cert_revoked')).toMatch(/revoked/i);
+    });
+
+    it('says only that a certificate refused for its issuer can no longer be used, never that it was revoked', () => {
+        expect(loginErrorMessage('cert_unusable')).toMatch(/can no longer be used to sign in/i);
+        expect(loginErrorMessage('cert_unusable')).not.toMatch(/revoked|disabled|space/i);
     });
 
     it('returns null when there is no code', () => {

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { describeStepUpOperation } from './stepUpOpText';
+import { readyAndUseSecurityKey, stepUpTarget } from './stepUpSecurityKey';
 
 /**
  * Step-up MFA prompt, shared by adminui and userui.
@@ -20,18 +21,21 @@ export interface MfaFactors {
     webauthn: boolean;
 }
 
-/** The request field for what a prompt authorises: one target, or a list. */
-const stepUpTarget = (target?: string | string[]) => (Array.isArray(target) ? { targetIds: target } : { targetId: target });
-
 export interface StepUpMfaModalProps {
     isOpen: boolean;
     operation: string;
-    /** One target, or the list one prompt authorises. */
+    /** One target, or the list one prompt authorizes. */
     targetId?: string | string[];
     onSuccess: (mfaToken: string) => void;
     onCancel: () => void;
     /** The host app's authenticated POST. */
     apiPost: <T = any>(path: string, body?: object) => Promise<T>;
+    /**
+     * Readies the session when the prompt opens, before any factor is asked for (the client's
+     * `prepareStepUp`): the browser asks for the security key only once this has succeeded, so a
+     * failed renewal is reported before the key is touched. Omit and the key is asked for at once.
+     */
+    prepare?: () => Promise<void>;
     /**
      * Enrolled factors. When omitted the modal offers TOTP only — the safe default, since
      * attempting a WebAuthn ceremony for a user with no credential produces a browser error
@@ -40,28 +44,22 @@ export interface StepUpMfaModalProps {
     factors?: MfaFactors;
 }
 
-function base64urlToBuffer(base64url: string): ArrayBuffer {
-    const base64 = base64url.replace(/-/g, '+').replace(/_/g, '/');
-    const pad = base64.length % 4 === 0 ? '' : '='.repeat(4 - (base64.length % 4));
-    const binary = atob(base64 + pad);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    return bytes.buffer;
-}
-
-function bufferToBase64url(buffer: ArrayBuffer): string {
-    const bytes = new Uint8Array(buffer);
-    let binary = '';
-    for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
-    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
+/**
+ * The step-up prompt. When it opens, `prepare` readies the session first; only then does the
+ * browser ask for the security key ({@link readyAndUseSecurityKey}), so a failed renewal is shown
+ * before the key is touched, with a button to try the key again. An authenticator app code can be
+ * typed meanwhile: its verification renews (or retries renewing) before the code is sent, so a
+ * renewal failure never spends a code.
+ */
 export const StepUpMfaModal: React.FC<StepUpMfaModalProps> = ({
-    isOpen, operation, targetId, onSuccess, onCancel, apiPost, factors,
+    isOpen, operation, targetId, onSuccess, onCancel, apiPost, factors, prepare,
 }) => {
     const [code, setCode] = useState('');
     const [loading, setLoading] = useState(false);
     const [webauthnLoading, setWebauthnLoading] = useState(false);
+    const [preparing, setPreparing] = useState(false);
+    const [keyFailed, setKeyFailed] = useState(false);
+    const [keyAttempt, setKeyAttempt] = useState(0);
     const [error, setError] = useState<string | null>(null);
     const abortRef = useRef<AbortController | null>(null);
     const settledRef = useRef(false);
@@ -75,7 +73,7 @@ export const StepUpMfaModal: React.FC<StepUpMfaModalProps> = ({
             settledRef.current = false;
             return;
         }
-        if (!hasWebauthn) return;
+        if (!hasWebauthn && !prepare) return;
 
         settledRef.current = false;
         const controller = new AbortController();
@@ -83,58 +81,32 @@ export const StepUpMfaModal: React.FC<StepUpMfaModalProps> = ({
 
         (async () => {
             try {
-                setWebauthnLoading(true);
-                const options = await apiPost<any>('/auth/mfa/verify-stepup/webauthn-options', {});
-                if (controller.signal.aborted || settledRef.current) return;
-
-                options.challenge = base64urlToBuffer(options.challenge);
-                if (options.allowCredentials) {
-                    options.allowCredentials = options.allowCredentials.map((c: any) => ({
-                        ...c,
-                        id: base64urlToBuffer(c.id),
-                    }));
-                }
-
-                const credential = await navigator.credentials.get({
-                    publicKey: options,
+                setKeyFailed(false);
+                setPreparing(!!prepare);
+                if (hasWebauthn) setWebauthnLoading(true);
+                const token = await readyAndUseSecurityKey({
+                    prepare,
+                    useKey: hasWebauthn,
+                    apiPost,
+                    getCredential: (options) => navigator.credentials.get(options),
+                    operation,
+                    targetId,
                     signal: controller.signal,
-                }) as PublicKeyCredential | null;
-
-                if (!credential || controller.signal.aborted || settledRef.current) return;
-
-                const assertionResponse = credential.response as AuthenticatorAssertionResponse;
-                const data = await apiPost<{ mfaToken?: string; token?: string }>(
-                    '/auth/mfa/verify-stepup/webauthn',
-                    {
-                        assertionResponse: {
-                            id: credential.id,
-                            rawId: bufferToBase64url(credential.rawId),
-                            type: credential.type,
-                            response: {
-                                authenticatorData: bufferToBase64url(assertionResponse.authenticatorData),
-                                clientDataJSON: bufferToBase64url(assertionResponse.clientDataJSON),
-                                signature: bufferToBase64url(assertionResponse.signature),
-                                userHandle: assertionResponse.userHandle
-                                    ? bufferToBase64url(assertionResponse.userHandle)
-                                    : null,
-                            },
-                            clientExtensionResults: credential.getClientExtensionResults(),
-                        },
-                        operation,
-                        ...stepUpTarget(targetId),
-                    },
-                );
-
-                if (settledRef.current) return;
+                    settled: () => settledRef.current,
+                    onReady: () => setPreparing(false),
+                });
+                if (token === null || settledRef.current) return;
                 settledRef.current = true;
                 setCode('');
-                onSuccess(data.mfaToken || data.token || '');
+                onSuccess(token);
             } catch (err: any) {
                 if (controller.signal.aborted || settledRef.current) return;
+                setKeyFailed(true);
                 if (err.name !== 'AbortError' && err.name !== 'NotAllowedError') {
                     setError(err.message || 'Security key verification failed');
                 }
             } finally {
+                setPreparing(false);
                 setWebauthnLoading(false);
             }
         })();
@@ -143,7 +115,7 @@ export const StepUpMfaModal: React.FC<StepUpMfaModalProps> = ({
             controller.abort();
             abortRef.current = null;
         };
-    }, [isOpen, hasWebauthn, operation, targetId, onSuccess]);
+    }, [isOpen, hasWebauthn, operation, targetId, onSuccess, prepare, keyAttempt]);
 
     if (!isOpen) return null;
 
@@ -217,9 +189,17 @@ export const StepUpMfaModal: React.FC<StepUpMfaModalProps> = ({
                                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
                                     </svg>
                                     <span className="text-sm font-medium text-accent-ink">
-                                        Waiting for security key...
+                                        {preparing ? 'Getting your session ready...' : 'Waiting for security key...'}
                                     </span>
                                 </>
+                            ) : keyFailed ? (
+                                <button
+                                    type="button"
+                                    onClick={() => { setError(null); setKeyAttempt((n) => n + 1); }}
+                                    className="py-1.5 px-4 text-sm font-medium bg-sunken text-ink rounded hover:bg-hover transition-colors"
+                                >
+                                    Use security key again
+                                </button>
                             ) : (
                                 <span className="text-sm text-accent-ink">
                                     Security key ready

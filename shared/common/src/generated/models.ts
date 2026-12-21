@@ -272,6 +272,17 @@ export interface BackupConfig {
     databaseTimeoutMinutes: number;
 }
 
+/** From `ModularCA.Shared/Models/Config/BackupUpdateRequest.cs`. */
+export interface BackupUpdateRequest {
+    schedule?: string | null;
+    outputPath?: string | null;
+    retentionCount?: number | null;
+    maxBackupAgeDays?: number | null;
+    verifyOnSchedule?: boolean | null;
+    verifyCount?: number | null;
+    minimumRetentionDays?: number | null;
+}
+
 /** From `ModularCA.Shared/Models/CertificateExtensionsModel.cs`. */
 export interface BasicConstraintsInfo {
     isCA: boolean;
@@ -567,6 +578,7 @@ export interface CertificateInfoModel {
     expiryWarningDismissedBy?: string | null;
     expiryWarningAt?: string | null;
     expiryAlertAt?: string | null;
+    renewalFlag?: RenewalFlagInfo | null;
 }
 
 /** From `ModularCA.Shared/Models/CertificateInventorySummaryModel.cs`. */
@@ -1838,6 +1850,20 @@ export interface RenewalAdvisory {
     severity: string;
     title?: string | null;
     message: string;
+}
+
+/** From `ModularCA.Shared/Models/RenewalFlagInfo.cs`. */
+export interface RenewalFlagInfo {
+    findingId: string;
+    type: string;
+    severity: string;
+    description: string;
+    detectedAt: string;
+    revokedCertificateId?: string | null;
+    revokedSerialNumber?: string | null;
+    revocationReason?: string | null;
+    revokedAt?: string | null;
+    sameKey?: boolean | null;
 }
 
 /** From `ModularCA.Shared/Models/RenewCaCertificateCeremonyParameters.cs`. */

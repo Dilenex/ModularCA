@@ -146,6 +146,8 @@ public sealed partial class UnboundPathParameterFilter : IOperationFilter
 /// (<see cref="RequireCaCapabilityAttribute"/>, checked after binding). Every one of them must be
 /// met: a class-level policy stacks with an action-level one. <c>stepUp</c> names the
 /// <see cref="RequireStepUpAttribute"/> operation when the action requires a step-up token.
+/// <c>rule</c> (<c>badge</c> and <c>text</c>) is the <see cref="AccessRuleAttribute"/> of the
+/// action, or else of its controller: who may call an action that checks rights in its own code.
 /// </summary>
 public sealed class AccessRecordFilter : IOperationFilter
 {
@@ -163,7 +165,8 @@ public sealed class AccessRecordFilter : IOperationFilter
 
     /// <summary>
     /// The access record of <paramref name="action"/> on <paramref name="controller"/>: the
-    /// controller's attributes first, then the action's, each policy, role and capability once.
+    /// controller's attributes first, then the action's, each policy, role and capability once,
+    /// and the declared rule, the action's over the controller's.
     /// </summary>
     internal static JsonObject Describe(Type? controller, MethodInfo action)
     {
@@ -205,6 +208,8 @@ public sealed class AccessRecordFilter : IOperationFilter
         if (capabilities.Count > 0) record["capabilities"] = capabilities;
         if (attributes.OfType<RequireStepUpAttribute>().FirstOrDefault() is { } stepUp)
             record["stepUp"] = stepUp.Operation;
+        if (attributes.OfType<AccessRuleAttribute>().LastOrDefault() is { } rule)
+            record["rule"] = new JsonObject { ["badge"] = rule.Badge, ["text"] = rule.Rule };
         return record;
     }
 

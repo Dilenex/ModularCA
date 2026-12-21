@@ -39,11 +39,13 @@ public class PublicCrlController(ICrlService crlService, ICertificateStore certS
     /// so a leaf serial cannot be told from an unknown one), when the certificate is withdrawn (a
     /// link certificate of a root re-key, or a certificate of an abandoned root re-key), or when the
     /// CA has not published one. With CRLs switched off for the instance the route answers 503. A
-    /// disabled CA, or one in a disabled space, keeps publishing: its CRLs are served as before.
+    /// CA that is disabled, in a disabled space or beneath a disabled CA keeps publishing: its CRLs
+    /// are served as before.
     /// </para>
     /// </remarks>
     /// <param name="serial">The serial number of the CA's certificate, in hex.</param>
     [HttpGet("{serial}")]
+    [ProducesResponseType(typeof(FileResult), 200, "application/pkix-crl")]
     public async Task<IActionResult> GetCrl(string serial)
     {
         var ct = HttpContext.RequestAborted;
@@ -74,6 +76,7 @@ public class PublicCrlController(ICrlService crlService, ICertificateStore certS
     /// </remarks>
     /// <param name="serial">The serial number of the CA's certificate, in hex.</param>
     [HttpGet("{serial}/delta")]
+    [ProducesResponseType(typeof(FileResult), 200, "application/pkix-crl")]
     public async Task<IActionResult> GetDeltaCrl(string serial)
     {
         var ct = HttpContext.RequestAborted;

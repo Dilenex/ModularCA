@@ -41,6 +41,7 @@ public class CspReportController : ControllerBase
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost]
     [Consumes("application/csp-report", "application/json", "application/reports+json")]
+    [ProducesResponseType(204)]
     public async Task<IActionResult> ReportAsync()
     {
         try

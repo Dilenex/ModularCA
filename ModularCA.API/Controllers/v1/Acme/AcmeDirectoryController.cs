@@ -35,7 +35,7 @@ public class AcmeDirectoryController(IAcmeNonceService nonceService, SystemConfi
     /// <summary>
     /// Resolves a CA label, or the default CA when there is none, into a live, ACME-enabled CA
     /// entity (<see cref="CaResolverService.FindAddressedCaInAnyStateAsync"/>): a CA out of service,
-    /// disabled or in a disabled space, keeps its directory and nonces, so its subscribers can still
+    /// disabled, in a disabled space or beneath a disabled CA, keeps its directory and nonces, so its subscribers can still
     /// revoke (<see cref="CaServiceRule"/>).
     /// Returns <c>null</c> when the CA doesn't exist or does not serve ACME
     /// (<see cref="AcmeCaPolicy.ServiceRefusalAsync"/>: deleted, SSH, a reserved <c>system-</c> label,
@@ -50,12 +50,16 @@ public class AcmeDirectoryController(IAcmeNonceService nonceService, SystemConfi
         return ca;
     }
 
-    /// <summary>The refusal for a CA that does not exist or does not serve ACME.</summary>
-    private NotFoundObjectResult CaNotFound(string? label) => NotFound(new
+    /// <summary>
+    /// The refusal for a CA that does not exist or does not serve ACME: 404 with an ACME problem
+    /// document, sent as <c>application/problem+json</c> (RFC 8555 section 6.7).
+    /// </summary>
+    private static ObjectResult CaNotFound(string? label) => new(new
     {
         type = "urn:ietf:params:acme:error:notFound",
         detail = string.IsNullOrWhiteSpace(label) ? "No default CA serves ACME." : $"CA '{label}' not found or disabled.",
-    });
+    })
+    { StatusCode = StatusCodes.Status404NotFound, ContentTypes = { "application/problem+json" } };
 
     /// <summary>
     /// Returns a CA's ACME directory, the URLs of its ACME endpoints (RFC 8555 section 7.1.1).
@@ -81,7 +85,7 @@ public class AcmeDirectoryController(IAcmeNonceService nonceService, SystemConfi
     /// serve ACME: it is an SSH CA, one of the system's own CAs (a label starting
     /// <c>system-</c>), or ACME is not switched on in its protocol configuration. 503 while ACME is
     /// switched off for the instance (its feature flag), and while the signer is locked or
-    /// unreachable. A disabled CA, or one in a disabled space, keeps its directory: "A disabled CA
+    /// unreachable. A CA that is disabled, in a disabled space or beneath a disabled CA keeps its directory: "A disabled CA
     /// stops issuing, but continues responding and revoking through the protocols it has enabled."
     /// Its accounts can still revoke and read what they hold; new accounts, orders, finalization
     /// and challenges are refused there with 403.
@@ -90,6 +94,7 @@ public class AcmeDirectoryController(IAcmeNonceService nonceService, SystemConfi
     /// <param name="caLabel">The label of the CA whose directory is read; absent on <c>/api/v1/acme/directory</c>, which serves the default CA.</param>
     /// <returns>The directory.</returns>
     [HttpGet("directory")]
+    [ProducesResponseType(typeof(AcmeDirectoryResponse), 200)]
     public async Task<IActionResult> GetDirectory(string? caLabel = null)
     {
         var ca = await ResolveAcmeCaAsync(caLabel);

@@ -41,20 +41,23 @@ public class PublicEnrollmentController(
     /// No sign-in: the token is the authorization. The answer is <c>caName</c>,
     /// <c>certProfileName</c>, <c>certProfileDescription</c>, <c>signingProfileName</c>,
     /// <c>subjectRestriction</c>, <c>sanRestriction</c>, <c>expiresAt</c> and
-    /// <c>usesRemaining</c> (null for a token with no use limit). The CA is the token's own, or the
-    /// issuer of its signing profile; for an older token that names neither, the default CA.
-    /// Reading the token does not use it up.
+    /// <c>usesRemaining</c> (null for a token with no use limit). The CA is the token's own, or for
+    /// an older token that names none, the issuer of its signing profile. Reading the token does
+    /// not use it up.
     /// </para>
     /// <para>
     /// 404 when the token is unknown, revoked, expired or used up, with one message for all four.
+    /// A token made before 0.5.0 without a CA (it names neither a CA nor both a signing and a
+    /// certificate profile) is expired from 0.5.0 on, and gets that answer too.
     /// </para>
     /// </remarks>
     /// <param name="token">The enrollment token from the link or QR code.</param>
     [HttpGet("{token}")]
+    [ProducesResponseType(typeof(PublicEnrollmentTokenInfo), 200)]
     public async Task<IActionResult> GetEnrollmentInfo(string token)
     {
         var entity = await tokenService.GetByTokenAsync(token);
-        if (entity == null)
+        if (entity == null || CaLessEnrollmentTokens.Is(entity))
             return NotFound(new { error = "Invalid, expired, or exhausted enrollment token." });
 
         // Resolve profile names for display
@@ -71,7 +74,7 @@ public class PublicEnrollmentController(
             certProfileDescription = cp?.Description;
         }
 
-        if (entity.NamedTarget && entity.CertificateAuthorityId != null)
+        if (entity.CertificateAuthorityId != null)
             caName = await TokenCaNameAsync(entity);
 
         if (entity.SigningProfileId != null)
@@ -92,14 +95,6 @@ public class PublicEnrollmentController(
                     caName = caEntity?.Name;
                 }
             }
-        }
-
-        // Fall back to default CA name
-        if (caName == null)
-        {
-            var defaultCa = await CaResolverService.DefaultCandidates(db.CertificateAuthorities.AsNoTracking())
-                .FirstOrDefaultAsync();
-            caName = defaultCa?.Name ?? "ModularCA";
         }
 
         return Ok(new
@@ -126,8 +121,9 @@ public class PublicEnrollmentController(
     /// through the CA that issues for its signing profile; the request must stay within the
     /// token's subject and SAN restrictions and its request profile's rules. An older token that
     /// does not name all three profiles uses its own profiles when it names both the signing and
-    /// certificate profile, and otherwise an enabled protocol configuration of its CA (EST first),
-    /// or of the default CA when it names none.
+    /// certificate profile, and otherwise an enabled protocol configuration of the CA it names
+    /// (EST first). An older token that names neither a CA nor both profiles is expired from 0.5.0
+    /// on: it is refused as an expired token is, and the audit records why.
     /// </para>
     /// <para>
     /// One use of the token is spent only after every check passes, and only when the token is
@@ -140,14 +136,19 @@ public class PublicEnrollmentController(
     /// <para>
     /// 400 when the token is unknown, revoked, expired or used up; when no CSR is sent or it
     /// cannot be read; when its key is one the system key policy refuses (code
-    /// <c>MCA-POL-000</c>, checked before the token is spent); when a name is outside the token's
+    /// <c>MCA-POL-000</c>, checked before the token is spent); when its key is the key of a
+    /// certificate revoked as compromised, under any CA (code <c>MCA-REQ-009</c>, naming no
+    /// certificate; checked only once the CSR is shown to be signed by its own key, and before the
+    /// token is spent, except that a second such refusal on one token spends a use, and when that
+    /// use cannot be spent the answer is the token's own error); when the CSR
+    /// is not signed by its own key (its code, before the token is spent); when a name is outside the token's
     /// restrictions; when the token is restricted to another protocol or is not scoped to the CA
     /// that would issue; when the request profile
     /// refuses the request; and when the certificate policy refuses it at issuance (with its
     /// code). 503 when what the token issues under is missing or no longer usable: no profiles
     /// named, a signing profile that is gone or issues from no CA, a certificate profile that is
-    /// gone or kept for the system's own certificates, a disabled CA or one whose certificate is
-    /// missing, revoked or out of date, or a request profile that is gone, bound to another CA or
+    /// gone or kept for the system's own certificates, a CA out of service (disabled, in a
+    /// disabled space or beneath a disabled CA) or one whose certificate is missing, revoked or out of date, or a request profile that is gone, bound to another CA or
     /// does not allow the certificate profile. Nothing is spent or stored on any of these. 400 (409
     /// for a conflict such as a used-up quota) with a fixed <c>error</c> and the refusal's
     /// <c>code</c> when issuance refuses on its own rules, such as the certificate profile's
@@ -164,13 +165,17 @@ public class PublicEnrollmentController(
     /// <param name="request">The certificate signing request, in PEM.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("{token}")]
+    [ProducesResponseType(typeof(PublicEnrollmentIssued), 200)]
+    [ProducesResponseType(typeof(PublicEnrollmentPending), 202)]
     public async Task<IActionResult> SubmitEnrollment(string token, [FromBody] QrEnrollmentRequest request)
     {
-        // Validate the token exists and is still usable
+        // Validate the token exists and is still usable. A token made before 0.4.7 that names no
+        // CA is expired: the caller gets an expired token's answer, the audit the real reason.
         var entity = await tokenService.GetByTokenAsync(token);
-        if (entity == null)
+        if (entity == null || CaLessEnrollmentTokens.Is(entity))
         {
-            await AuditRejectionAsync(null, null, "Invalid, expired, or exhausted enrollment token.");
+            var ended = entity ?? await CaLessEnrollmentTokens.FindEndedByRuleAsync(db, token, HttpContext.RequestAborted);
+            await AuditRejectionAsync(ended, null, ended != null ? CaLessEnrollmentTokens.Reason : "Invalid, expired, or exhausted enrollment token.");
             return BadRequest(new { error = "Invalid, expired, or exhausted enrollment token." });
         }
 
@@ -295,7 +300,9 @@ public class PublicEnrollmentController(
             ? await NamedTargetRefusalAsync(issuingCa.Id, certProfile.Id, requestProfileId!.Value)
             : requestProfileId is Guid legacyRequestProfile && !await db.RequestProfiles.AsNoTracking().AnyAsync(p => p.Id == legacyRequestProfile)
                 ? "The request profile the token names no longer exists."
-                : null;
+                : await CaServiceRule.StatusAsync(db, issuingCa) is { OutOfService: true } legacyCaState
+                    ? $"The CA that would issue is not issuing. {legacyCaState.Sentence()}"
+                    : null;
         // A token made before 0.4.7, or one whose profile became one the system keeps for its own
         // certificates since, is refused before it is spent or any row is written.
         unusable ??= await InfrastructureCertProfiles.WhyInfrastructureAsync(db, certProfile);
@@ -339,7 +346,50 @@ public class PublicEnrollmentController(
         // Passing entity.Protocol here compared the restriction to itself, so it never applied:
         // a CMP shared secret or a SCEP challenge (same table, same column) redeemed here and,
         // carrying no profile of its own, fell back to the default CA's configuration.
-        var (consumed, consumeError) = await tokenService.ValidateAndConsumeAsync(token, subject, EnrollmentTokenService.QrProtocol, issuingCa);
+        Task<(bool IsValid, string? Error)> ConsumeTokenAsync()
+            => tokenService.ValidateAndConsumeAsync(token, subject, EnrollmentTokenService.QrProtocol, issuingCa);
+
+        // Possession first: the key is looked up only once the CSR is shown to be signed by it.
+        try
+        {
+            CertificateUtil.ParseSignedCsr(request.CsrPem!);
+        }
+        catch (InvalidRequestException ex)
+        {
+            await AuditRejectionAsync(entity, subject, $"The CSR is not signed by its own key ({ex.Code}).", issuingCa);
+            return BadRequest(new { error = ex.Message, code = ex.Code });
+        }
+
+        // A key revoked as compromised under any CA is refused before the token is spent, so the
+        // holder can try again with a new key; a second such refusal on one token spends a use,
+        // and is answered as such only when the use could be spent, so a token cannot ask about
+        // many keys for free. Issuance checks again.
+        try
+        {
+            if (parsedCsr.PublicKeyDer != null)
+                await new CompromisedKeyGuard(db, audit).EnsureNotCompromisedAsync(
+                    parsedCsr.PublicKeyDer, "PublicEnrollment", HttpContext.RequestAborted, issuingCa.Id, issuingCa.SpaceId, null, "QR-Enrollment");
+        }
+        catch (InvalidRequestException ex) when (ex.Code == ErrorCodes.KeyRevokedForCompromise)
+        {
+            if (!CompromisedKeyProbes.RecordRefusal(entity.Id, entity.ExpiresAt, DateTime.UtcNow))
+            {
+                await AuditRejectionAsync(entity, subject, "The CSR's key was revoked as compromised.", issuingCa);
+                return BadRequest(new { error = CompromisedKeyGuard.RefusalMessage, code = ex.Code });
+            }
+            // A repeat answers about the key only once it has spent a use of the token: a token
+            // that cannot be spent gets the token's own error, and no verdict on the key.
+            var (spent, spendError) = await ConsumeTokenAsync();
+            if (!spent)
+            {
+                await AuditRejectionAsync(entity, subject, spendError ?? "Token validation failed.", issuingCa);
+                return BadRequest(new { error = spendError ?? "Token validation failed." });
+            }
+            await AuditRejectionAsync(entity, subject, "The CSR's key was revoked as compromised; a repeated refusal on this token spent a use.", issuingCa);
+            return BadRequest(new { error = CompromisedKeyGuard.RefusalMessage, code = ex.Code });
+        }
+
+        var (consumed, consumeError) = await ConsumeTokenAsync();
         if (!consumed)
         {
             await AuditRejectionAsync(entity, subject, consumeError ?? "Token validation failed.", issuingCa);
@@ -403,6 +453,11 @@ public class PublicEnrollmentController(
             await AuditRejectionAsync(entity, subject, ex.Message, issuingCa);
             return BadRequest(new { error = "Enrollment rejected: the request is not permitted by the certificate policy.", code = ex.Code });
         }
+        catch (InvalidRequestException ex) when (ex.Code == ErrorCodes.KeyRevokedForCompromise)
+        {
+            await AuditRejectionAsync(entity, subject, "The CSR's key was revoked as compromised.", issuingCa);
+            return BadRequest(new { error = CompromisedKeyGuard.RefusalMessage, code = ex.Code });
+        }
         catch (RequestValidationException ex)
         {
             // A refusal issuance made on its own rules (the profile's validity, the issuing CA, the
@@ -451,11 +506,13 @@ public class PublicEnrollmentController(
 
     /// <summary>
     /// The resolution a token made before 0.4.7 (<see cref="EnrollmentTokenEntity.NamedTarget"/>
-    /// false) keeps until it expires, is used up or is revoked, unchanged: the token's own signing
-    /// and certificate profiles when it names both; otherwise an enabled protocol configuration
-    /// with both profiles, EST first, of the token's own CA, or of the default CA when the token
-    /// names no CA, with the token's own profile taking the place of either one it names. A token
-    /// made since never reaches this.
+    /// false) keeps until it expires, is used up or is revoked: the token's own signing and
+    /// certificate profiles when it names both; otherwise an enabled protocol configuration with
+    /// both profiles, EST first, of the CA the token names, with the token's own profile taking the
+    /// place of either one it names. That CA must be in service (<see cref="CaServiceRule"/>). A
+    /// token that names neither a CA nor both profiles is expired
+    /// (<see cref="CaLessEnrollmentTokens"/>) and is refused before this; no other CA is ever
+    /// chosen for it. A token made since never reaches this.
     /// </summary>
     /// <param name="entity">The token.</param>
     /// <param name="subject">The requested subject, for the audit of a refusal.</param>
@@ -464,27 +521,31 @@ public class PublicEnrollmentController(
         if (entity.SigningProfileId != null && entity.CertProfileId != null)
             return new LegacyProfiles(entity.SigningProfileId.Value, entity.CertProfileId.Value, null);
 
-        var defaultCa = entity.CertificateAuthorityId != null
-            ? await db.CertificateAuthorities.AsNoTracking()
-                .FirstOrDefaultAsync(ca => ca.Id == entity.CertificateAuthorityId && ca.IsEnabled)
-            : await CaResolverService.DefaultCandidates(db.CertificateAuthorities.AsNoTracking()).FirstOrDefaultAsync();
-
-        if (defaultCa == null)
+        if (entity.CertificateAuthorityId is not Guid caId)
         {
-            await AuditRejectionAsync(entity, subject, "No enabled Certificate Authority is configured.");
+            await AuditRejectionAsync(entity, subject, CaLessEnrollmentTokens.Reason);
+            return new LegacyProfiles(default, default, BadRequest(new { error = "Invalid, expired, or exhausted enrollment token." }));
+        }
+
+        var tokenCa = await db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(ca => ca.Id == caId);
+        var tokenCaState = tokenCa == null ? null : await CaServiceRule.StatusAsync(db, tokenCa);
+        if (tokenCa == null || tokenCaState!.OutOfService)
+        {
+            await AuditRejectionAsync(entity, subject,
+                tokenCa == null ? "The CA the token names no longer exists." : $"The CA the token names is not issuing. {tokenCaState!.Sentence()}", tokenCa);
             return new LegacyProfiles(default, default,
                 StatusCode(503, new { error = "No enabled Certificate Authority is configured. The system is not ready to accept enrollments." }));
         }
 
         var protocolConfig = await db.CaProtocolConfigs.AsNoTracking()
-            .Where(c => c.CaId == defaultCa.Id && c.IsEnabled &&
+            .Where(c => c.CaId == tokenCa.Id && c.IsEnabled &&
                         c.SigningProfileId != null && c.CertProfileId != null)
             .OrderByDescending(c => c.Protocol == "EST")
             .FirstOrDefaultAsync();
 
         if (protocolConfig?.SigningProfileId == null || protocolConfig?.CertProfileId == null)
         {
-            await AuditRejectionAsync(entity, subject, "No signing or certificate profile is configured for enrollment.", defaultCa);
+            await AuditRejectionAsync(entity, subject, "No signing or certificate profile is configured for enrollment.", tokenCa);
             return new LegacyProfiles(default, default,
                 StatusCode(503, new { error = "No signing or certificate profile is configured for enrollment. The system is not ready to accept enrollments." }));
         }
@@ -495,7 +556,8 @@ public class PublicEnrollmentController(
 
     /// <summary>
     /// Why a token made from 0.4.7 on can no longer issue under what it names, or null when it
-    /// can: its CA is disabled, or its certificate is missing, revoked or outside its validity;
+    /// can: its CA is out of service (disabled, in a disabled space or beneath a disabled CA,
+    /// <see cref="CaServiceRule"/>), or its certificate is missing, revoked or outside its validity;
     /// the certificate profile is no longer a leaf profile of the CA's scope that is not kept for
     /// the system's own certificates; the request profile is gone or bound to another CA; or the
     /// request profile does not allow the certificate profile
@@ -508,8 +570,10 @@ public class PublicEnrollmentController(
     private async Task<string?> NamedTargetRefusalAsync(Guid caId, Guid certProfileId, Guid requestProfileId)
     {
         var ca = await db.CertificateAuthorities.AsNoTracking().Include(c => c.Certificate).FirstOrDefaultAsync(c => c.Id == caId);
-        if (ca == null || !ca.IsEnabled)
-            return "The CA the token names is disabled or gone.";
+        if (ca == null)
+            return "The CA the token names is gone.";
+        if (await CaServiceRule.StatusAsync(db, ca) is { OutOfService: true } caState)
+            return $"The CA the token names is not issuing. {caState.Sentence()}";
         if (ca.Certificate == null || ca.Certificate.Revoked)
             return "The CA's certificate is missing or revoked.";
         var now = DateTime.UtcNow;
@@ -595,10 +659,11 @@ public class PublicEnrollmentController(
     /// <param name="token">The enrollment token from the link or QR code.</param>
     [HttpGet("{token}/page")]
     [Produces("text/html")]
+    [ProducesResponseType(typeof(string), 200, "text/html")]
     public async Task<IActionResult> GetEnrollmentPage(string token)
     {
         var entity = await tokenService.GetByTokenAsync(token);
-        if (entity == null)
+        if (entity == null || CaLessEnrollmentTokens.Is(entity))
             return Content(BuildErrorPage("Invalid, expired, or exhausted enrollment token."), "text/html");
 
         // Resolve CA name for display
@@ -612,7 +677,7 @@ public class PublicEnrollmentController(
             certType = cp?.Name ?? "Certificate";
         }
 
-        if (entity.NamedTarget && await TokenCaNameAsync(entity) is string tokenCaName)
+        if (await TokenCaNameAsync(entity) is string tokenCaName)
             caName = tokenCaName;
         else if (entity.SigningProfileId != null)
         {
@@ -629,13 +694,6 @@ public class PublicEnrollmentController(
                     if (caEntity != null) caName = caEntity.Name;
                 }
             }
-        }
-
-        if (caName == "ModularCA")
-        {
-            var defaultCa = await CaResolverService.DefaultCandidates(db.CertificateAuthorities.AsNoTracking())
-                .FirstOrDefaultAsync();
-            if (defaultCa != null) caName = defaultCa.Name;
         }
 
         // This page carries its own script, and the global CSP is script-src 'self' with no
@@ -875,3 +933,49 @@ public class QrEnrollmentRequest
     /// <summary>The certificate signing request: PKCS#10, PEM-encoded.</summary>
     public string CsrPem { get; set; } = string.Empty;
 }
+
+/// <summary>What a client needs to show an enrollment form for an enrollment token.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="CaName">The CA that issues for the token; null when it cannot be found.</param>
+/// <param name="CertProfileName">The certificate profile the token issues under; null when it names none.</param>
+/// <param name="CertProfileDescription">That certificate profile's description; null when it names none.</param>
+/// <param name="SigningProfileName">The signing profile the token issues with; null when it names none.</param>
+/// <param name="SubjectRestriction">The patterns the CSR subject must match; null when unrestricted.</param>
+/// <param name="SanRestriction">The DNS-name patterns every SAN must fall under; null when unrestricted.</param>
+/// <param name="ExpiresAt"/>
+/// <param name="UsesRemaining">How many uses are left; null for a token with no use limit.</param>
+public sealed record PublicEnrollmentTokenInfo(
+    string? CaName,
+    string? CertProfileName,
+    string? CertProfileDescription,
+    string? SigningProfileName,
+    string? SubjectRestriction,
+    string? SanRestriction,
+    DateTime ExpiresAt,
+    int? UsesRemaining);
+
+/// <summary>A certificate issued at once through the public enrollment page.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Status">Always <c>issued</c>.</param>
+/// <param name="CertificatePem">The issued certificate, in PEM.</param>
+/// <param name="SerialNumber">The certificate's serial number, in hex.</param>
+/// <param name="Subject">The certificate's subject DN.</param>
+/// <param name="NotBefore"/>
+/// <param name="NotAfter"/>
+public sealed record PublicEnrollmentIssued(
+    string Status,
+    string CertificatePem,
+    string? SerialNumber,
+    string? Subject,
+    DateTime NotBefore,
+    DateTime? NotAfter);
+
+/// <summary>A certificate request made through the public enrollment page that waits for an administrator's approval.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Status">Always <c>pending_approval</c>.</param>
+/// <param name="Message">A sentence for the person enrolling.</param>
+/// <param name="CsrId">The id of the stored certificate request.</param>
+public sealed record PublicEnrollmentPending(
+    string Status,
+    string Message,
+    Guid CsrId);

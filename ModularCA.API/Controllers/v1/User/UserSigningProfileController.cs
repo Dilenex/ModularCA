@@ -36,18 +36,20 @@ public class UserSigningProfileController(
     /// requester sees the profiles of their CA and no other CA's. A <c>profile.*</c> capability
     /// neither adds a profile nor is needed for one. A profile with no issuing CA is listed only
     /// for a caller who holds <c>cert.request</c> at system scope, and one whose issuing CA is
-    /// gone for nobody: a submission naming either is refused for everyone else.
+    /// gone, or not issuing (disabled, in a disabled space or beneath a disabled CA), for nobody:
+    /// a submission naming either is refused for everyone else, and nothing issues from the last.
     /// </para>
     /// <para>
     /// Each item has <c>id</c>, <c>name</c>, <c>description</c>, <c>isDefault</c>,
     /// <c>createdAt</c>, and the CA the profile issues from, as submission reads it:
     /// <c>caId</c>, <c>caName</c> and <c>caSpaceId</c> (the CA's space, null for an instance CA),
     /// all three null for a profile with no issuing CA, and <c>caIsDefault</c>, true when that CA
-    /// is the default CA for new certificates and enabled. The request form builds its CA picker
+    /// is the default CA for new certificates. The request form builds its CA picker
     /// from them, starts on the default CA, and offers the signing profiles of the chosen CA.
     /// </para>
     /// </remarks>
     [HttpGet]
+    [ProducesResponseType(typeof(List<SigningProfileForRequest>), 200)]
     public async Task<IActionResult> GetSigningProfiles()
     {
         await currentUser.EnsureLoadedAsync();
@@ -85,3 +87,25 @@ public class UserSigningProfileController(
         }));
     }
 }
+
+/// <summary>A signing profile the caller could submit a certificate request against, with the CA it issues from.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The signing profile's id.</param>
+/// <param name="Name">The signing profile's name.</param>
+/// <param name="Description">The signing profile's description; empty for none.</param>
+/// <param name="IsDefault">Whether the signing profile is flagged as a default.</param>
+/// <param name="CreatedAt">When the signing profile was created.</param>
+/// <param name="CaId">The CA the profile issues from, as submission reads it; null for a profile with no issuing CA.</param>
+/// <param name="CaName">That CA's name; null for a profile with no issuing CA.</param>
+/// <param name="CaSpaceId">That CA's space; null for an instance CA or a profile with no issuing CA.</param>
+/// <param name="CaIsDefault">True when that CA is the default CA for new certificates.</param>
+public sealed record SigningProfileForRequest(
+    Guid Id,
+    string Name,
+    string Description,
+    bool IsDefault,
+    DateTime CreatedAt,
+    Guid? CaId,
+    string? CaName,
+    Guid? CaSpaceId,
+    bool CaIsDefault);

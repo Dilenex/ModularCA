@@ -78,7 +78,11 @@ public sealed class AccountLockedNotificationTests
         private readonly FixedPolicy _policy;
         public Guid UserId { get; } = Guid.NewGuid();
         public X509Certificate2 Leaf { get; }
-        public SystemConfig Config { get; } = new() { JWT = new JwtConfig { Secret = new string('k', 64) } };
+        public SystemConfig Config { get; } = new()
+        {
+            JWT = new JwtConfig { Secret = new string('k', 64) },
+            Https = new HttpsConfig { PublicDomain = "ca.example.test" },
+        };
         public IDistributedCache Cache { get; } = new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions()));
         public RecordingNotifications Notifications { get; } = new();
 

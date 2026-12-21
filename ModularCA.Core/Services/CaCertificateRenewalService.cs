@@ -86,7 +86,8 @@ public sealed class CaCertificateRenewalService(
     ICrlService crlService,
     ILogger<CaCertificateRenewalService> logger,
     ModularCA.Shared.Modes.IInstanceModeGate? modeGate = null,
-    ICaCertificateChangeListener? caCertificateChanges = null)
+    ICaCertificateChangeListener? caCertificateChanges = null,
+    IAuditService? audit = null)
 {
     private const string SignerCaller = nameof(CaCertificateRenewalService);
 
@@ -103,8 +104,9 @@ public sealed class CaCertificateRenewalService(
     /// <exception cref="ResourceNotFoundException">No such X.509 CA.</exception>
     /// <exception cref="ConfigurationValidationException">
     /// The validity is not from 1 to <see cref="MaxValidityYears"/> years; the CA is the system
-    /// signing CA, has no certificate or a revoked one; it is an intermediate whose issuer is
-    /// not a CA of this instance, or whose parent is disabled, revoked or outside its validity;
+    /// signing CA, has no certificate or a revoked one; it is out of service (disabled, in a
+    /// disabled space or beneath a disabled CA, <see cref="CaServiceRule"/>); it is an intermediate
+    /// whose issuer is not a CA of this instance, or whose parent is disabled, revoked or outside its validity;
     /// or the new certificate would not end after the current one (for an intermediate, because
     /// its parent's certificate ends first: renew the parent before it).
     /// </exception>
@@ -233,13 +235,15 @@ public sealed class CaCertificateRenewalService(
     /// <paramref name="recertification"/> a re-certification. Where the current certificate was
     /// signed by another key than the one signing now (the parent was re-keyed), the authority key
     /// identifier names the signing key and the history row records it. PQC Only is asked first,
-    /// as it is for a renewal (decision D5). Once stored, the node's CA certificates and its mTLS
+    /// as it is for a renewal (decision D5). A CA key that a certificate of the instance was revoked
+    /// for as compromised is not certified again (<see cref="CompromisedKeyGuard"/>; audited when the service has an audit service). Once stored, the node's CA certificates and its mTLS
     /// trust anchors (<see cref="ICaCertificateChangeListener"/>) learn the new certificate.
     /// </summary>
     private async Task<CaRenewalResult> IssueAsync(CaRenewalPlan plan, Guid? ceremonyId, string? actor, bool recertification, DateTime now, CancellationToken ct,
         Func<Guid?, bool>? mayNameParentIn)
     {
         await pqcOnly.EnsureCaRenewalAsync(plan.Ca, plan.CurrentRow, plan.Parent, plan.ParentRow, ct);
+        await new CompromisedKeyGuard(db, audit, logger).EnsureNotCompromisedAsync(KeyCodec.PublicKeyOf(plan.Current), "CaRenewal", ct, plan.Ca.Id, plan.Ca.SpaceId, null, actor);
         var ca = plan.Ca;
         var signingCa = plan.Parent ?? ca;
         var signingRow = plan.ParentRow ?? plan.CurrentRow;
@@ -407,8 +411,12 @@ public sealed class CaCertificateRenewalService(
     /// <summary>
     /// Loads the CA, its certificate and its parent, refuses what cannot be renewed, and bounds
     /// <paramref name="requested"/> by the parent's certificate; with <paramref name="extend"/>
-    /// (a renewal) a validity that does not end after the current certificate is refused. A refusal names the parent only
-    /// where <paramref name="mayNameParentIn"/> admits its space.
+    /// (a renewal) a validity that does not end after the current certificate is refused. A CA
+    /// out of service (<see cref="CaServiceRule"/>: disabled, in a disabled space or beneath a
+    /// disabled CA) is refused, whoever would sign; a parent out of service puts its child out of
+    /// service, so that is refused by the same check. A refusal
+    /// names the parent, a space or a CA above only where <paramref name="mayNameParentIn"/>
+    /// admits that space.
     /// </summary>
     private async Task<CaRenewalPlan> LoadAsync(Guid caId, DateTime requested, DateTime now, Func<Guid?, bool>? mayNameParentIn, CancellationToken ct, bool extend = true)
     {
@@ -423,6 +431,9 @@ public sealed class CaCertificateRenewalService(
             throw new ConfigurationValidationException($"The certificate of CA '{ca.Name}' is revoked. A revoked CA certificate is not renewed: its key is no longer trusted.");
         var current = Parse(currentRow);
         var selfIssued = current.IssuerDN.Equivalent(current.SubjectDN, true);
+        // A CA out of service has no CA certificate renewed or re-certified, by itself or by its parent.
+        if (await CaServiceRule.OwnRefusalAsync(db, ca, "its certificate is renewed", mayNameParentIn, ct) is string refusal)
+            throw new ConfigurationValidationException(refusal, ErrorCodes.IssuingCaDisabled);
 
         if (ca.ParentCaId == null)
         {
@@ -436,8 +447,6 @@ public sealed class CaCertificateRenewalService(
         var parent = await db.CertificateAuthorities.AsNoTracking().Include(c => c.Certificate).FirstOrDefaultAsync(c => c.Id == ca.ParentCaId, ct);
         if (parent?.Certificate == null)
             throw new ConfigurationValidationException($"The parent CA of '{ca.Name}' no longer exists, so nothing can sign its renewed certificate.");
-        if (!parent.IsEnabled)
-            throw new ConfigurationValidationException($"The {ParentPhrase(parent, mayNameParentIn)} is disabled and cannot sign a renewed certificate.", ErrorCodes.IssuingCaDisabled);
         var parentCertificate = Parse(parent.Certificate);
         // The guard names the parent by its subject DN, which the child's own certificate carries as its issuer.
         await IssuingCaGuard.EnsureUsableAsync(db, parent.Certificate, parentCertificate, requireAuthority: true, now, ct);

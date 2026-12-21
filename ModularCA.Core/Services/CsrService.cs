@@ -30,15 +30,28 @@ public class CsrService : ICsrService
     private readonly ModularCADbContext _dbContext;
     private readonly IHeldKeyService _heldKeys;
     private readonly PqcOnlyGuard _pqcOnly;
+    private readonly CompromisedKeyGuard _compromisedKeys;
 
     /// <summary>
-    /// Initializes a new instance of <see cref="CsrService"/>.
+    /// Initializes a new instance of <see cref="CsrService"/>. With <paramref name="audit"/>, a
+    /// request refused for a compromised key is audited.
     /// </summary>
-    public CsrService(ModularCADbContext dbContext, IHeldKeyService heldKeys)
+    public CsrService(ModularCADbContext dbContext, IHeldKeyService heldKeys, IAuditService? audit = null)
     {
         _dbContext = dbContext;
         _heldKeys = heldKeys;
         _pqcOnly = new PqcOnlyGuard(dbContext);
+        _compromisedKeys = new CompromisedKeyGuard(dbContext, audit);
+    }
+
+    /// <summary>The CA that issues under <paramref name="signingProfileId"/>, with its space; nulls when none does.</summary>
+    private async Task<(Guid? CaId, Guid? SpaceId)> IssuingScopeAsync(Guid signingProfileId)
+    {
+        var ca = await (from p in _dbContext.SigningProfiles.AsNoTracking()
+                        join c in _dbContext.CertificateAuthorities.AsNoTracking() on p.IssuerId equals c.CertificateId
+                        where p.Id == signingProfileId
+                        select new { c.Id, c.SpaceId }).FirstOrDefaultAsync();
+        return (ca?.Id, ca?.SpaceId);
     }
 
     /// <summary>The status a request made under <paramref name="requestProfileId"/> starts in (<see cref="RequestProfileEnforcement.InitialStatusAsync"/>).</summary>
@@ -235,6 +248,8 @@ public class CsrService : ICsrService
     /// <see cref="GenerateKeyEstablishmentRequestAsync"/> runs, in the same order and with the same
     /// refusals. <paramref name="spendProof"/> is called last, after every check and before the
     /// save, so a request the profiles refuse leaves the challenge unspent for a corrected retry.
+    /// A key revoked as compromised under any certificate of the instance is refused before the
+    /// challenge is spent (<see cref="CompromisedKeyGuard"/>).
     /// </remarks>
     public async Task<Guid> SubmitKeyEstablishmentRequestAsync(KeyEstablishmentRequest request, byte[] subjectPublicKeyInfoDer, Guid userId, Func<Task<bool>> spendProof)
     {
@@ -247,6 +262,9 @@ public class CsrService : ICsrService
         request.KeyAlgorithm = MlKem.NameOf(mlKem);
 
         var (entity, _) = await PrepareKeyEstablishmentRowAsync(request, userId);
+        var (kemCaId, kemSpaceId) = await IssuingScopeAsync(request.SigningProfileId);
+        var requester = await _dbContext.Users.AsNoTracking().Where(u => u.Id == userId).Select(u => u.Username).FirstOrDefaultAsync();
+        await _compromisedKeys.EnsureNotCompromisedAsync(mlKem, "KeyEstablishmentRequest", default, kemCaId, kemSpaceId, userId, requester);
         entity.SubjectPublicKeyInfo = KeyCodec.SubjectPublicKeyInfoOf(mlKem).GetDerEncoded();
         entity.ProofOfPossession = RequestKeyProof.KemChallenge;
 
@@ -519,6 +537,9 @@ public class CsrService : ICsrService
     /// against it (<see cref="RequestProfileEnforcement"/>), and issuance checks again. A CA in a
     /// PQC Only scope refuses a CSR whose key is not post-quantum, and a CA whose chain is not
     /// refuses every CSR, before the row is written (<see cref="PqcOnlyGuard.EnsureRequestAsync"/>).
+    /// A CSR for a key that a certificate of the instance was revoked for as compromised, under any
+    /// CA, is refused before the row is written (<see cref="CompromisedKeyGuard"/>,
+    /// <see cref="ErrorCodes.KeyRevokedForCompromise"/>); issuance checks again.
     /// </summary>
     public async Task<string> UploadCsrAsync(string pem, Guid certProfileId, Guid signingProfileId, Guid userId,
         Dictionary<string, string>? subjectOverrides, List<Shared.Models.Csr.SanOverride>? sanOverrides,
@@ -554,6 +575,11 @@ public class CsrService : ICsrService
             throw new InvalidOperationException(
                 $"The CSR's key algorithm ({parsedCsr.KeyAlgorithm} {parsedCsr.KeySize}-bit) is not permitted by the system key policy.");
         await _pqcOnly.EnsureRequestAsync(signingProfile.IssuerId, parsedCsr.KeyAlgorithm);
+        if (parsedCsr.PublicKeyDer != null)
+        {
+            var (caId, spaceId) = await IssuingScopeAsync(signingProfile.Id);
+            await _compromisedKeys.EnsureNotCompromisedAsync(parsedCsr.PublicKeyDer, "CsrUpload", default, caId, spaceId, user.Id, user.Username);
+        }
 
         var sanList = JsonSerializer.Serialize(parsedCsr.SubjectAlternativeNames);
 

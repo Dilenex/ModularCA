@@ -20,9 +20,9 @@ namespace ModularCA.Tests.Api;
 /// CA writes into the certificates it issues. The long CA address served a withdrawn certificate
 /// the short one refused, and the short OCSP address had an eighth of the long one's request limit
 /// and ignored an operator's OCSP row. A stale per-CA "CRL" row, which nothing can set, is read by
-/// neither family. A disabled CA, or a CA in a disabled space, answers 503 at both families' CA
-/// certificate addresses and keeps serving its CRLs at both, since a CA taken out of service must
-/// keep publishing revocations.
+/// neither family. A CA that is disabled, in a disabled space or beneath a disabled CA still serves
+/// its certificate and its CRLs at both families: providing certificate information counts as
+/// answering, and a CA taken out of service must keep publishing revocations.
 /// </summary>
 public sealed class PublicAddressFamilyTests
 {
@@ -205,27 +205,9 @@ public sealed class PublicAddressFamilyTests
             Assert.True(result is FileContentResult, $"{address} answered {Describe(result)}");
     }
 
-    /// <summary>Asserts that every answer is the 503 of an endpoint switched off for the instance, body and media type included.</summary>
-    private static void AllUnavailable(IEnumerable<(string Address, IActionResult Result)> answers)
-    {
-        var gate = ApiAssembly.TypeNamed("ModularCA.API.Middleware.ProtocolFeatureGateMiddleware");
-        var body = (string)gate.GetField("UnavailableBody", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
-        Assert.Equal("{\"error\":\"This protocol is currently disabled by the system administrator.\"}", body);
-        foreach (var (address, result) in answers)
-        {
-            var content = Assert.IsType<ContentResult>(result);
-            Assert.True(content.StatusCode == 503, $"{address} answered {content.StatusCode}");
-            Assert.Equal("application/json", content.ContentType);
-            Assert.Equal(body, content.Content);
-        }
-    }
-
-    /// <summary>Asserts what a CA that is disabled, or in a disabled space, answers: 503 for its certificate, its CRLs as before.</summary>
-    private static async Task HeldBackAsync(ModularCADbContext db, CertificateEntity cert, string? label)
-    {
-        AllUnavailable(await EveryCaAddressAsync(db, cert, label));
-        AllServed(await EveryCrlAddressAsync(db, cert, label));
-    }
+    /// <summary>Asserts what a CA out of service answers: its certificate and its CRLs, as an enabled CA does.</summary>
+    private static async Task StillServedAsync(ModularCADbContext db, CertificateEntity cert, string? label)
+        => AllServed(await EveryAddressAsync(db, cert, label));
 
     private static string Describe(IActionResult result) => result is ContentResult c ? $"{c.StatusCode}" : result.GetType().Name;
 
@@ -249,7 +231,7 @@ public sealed class PublicAddressFamilyTests
     }
 
     [Fact]
-    public async Task A_disabled_ca_answers_503_for_its_certificate_keeps_its_crls_and_is_served_again_once_enabled()
+    public async Task A_disabled_ca_still_serves_its_certificate_and_its_crls()
     {
         using var db = InMemoryDbContextFactory.Create();
         var (ca, cert) = SeedCa(db, "issuing");
@@ -257,7 +239,7 @@ public sealed class PublicAddressFamilyTests
 
         db.CertificateAuthorities.Single(c => c.Id == ca.Id).IsEnabled = false;
         db.SaveChanges();
-        await HeldBackAsync(db, cert, "issuing");
+        await StillServedAsync(db, cert, "issuing");
 
         db.CertificateAuthorities.Single(c => c.Id == ca.Id).IsEnabled = true;
         db.SaveChanges();
@@ -265,7 +247,7 @@ public sealed class PublicAddressFamilyTests
     }
 
     [Fact]
-    public async Task A_ca_in_a_disabled_space_answers_503_for_its_certificate_keeps_its_crls_and_is_served_again_once_enabled()
+    public async Task A_ca_in_a_disabled_space_still_serves_its_certificate_and_its_crls()
     {
         using var db = InMemoryDbContextFactory.Create();
         var space = new SpaceEntity { Id = Guid.NewGuid(), Name = "Branch", Slug = "branch", IsEnabled = false };
@@ -274,7 +256,7 @@ public sealed class PublicAddressFamilyTests
         var (_, cert) = SeedCa(db, "branch-ca", space: space.Id);
         var (_, instanceCa) = SeedCa(db, "instance-ca");
 
-        await HeldBackAsync(db, cert, "branch-ca");
+        await StillServedAsync(db, cert, "branch-ca");
         AllServed(await EveryAddressAsync(db, instanceCa, "instance-ca"));
 
         db.Spaces.Single(s => s.Id == space.Id).IsEnabled = true;
@@ -283,7 +265,7 @@ public sealed class PublicAddressFamilyTests
     }
 
     [Fact]
-    public async Task Every_key_generation_of_a_disabled_ca_answers_503_for_its_certificate()
+    public async Task Every_key_generation_of_a_disabled_ca_still_serves_its_certificate()
     {
         using var db = InMemoryDbContextFactory.Create();
         var (ca, _) = SeedCa(db, "rekeyed", enabled: false);
@@ -297,8 +279,8 @@ public sealed class PublicAddressFamilyTests
         });
         db.SaveChanges();
 
-        await HeldBackAsync(db, recorded, label: null);
-        await HeldBackAsync(db, headOnly, label: null);
+        await StillServedAsync(db, recorded, label: null);
+        await StillServedAsync(db, headOnly, label: null);
     }
 
     [Fact]
@@ -342,7 +324,7 @@ public sealed class PublicAddressFamilyTests
     }
 
     [Fact]
-    public async Task Each_certificate_is_judged_by_its_own_ca_not_by_its_issuer()
+    public async Task A_disabled_root_and_the_ca_beneath_it_both_serve_their_certificates()
     {
         using var db = InMemoryDbContextFactory.Create();
         var (rootCa, root) = SeedCa(db, "root", enabled: false);
@@ -353,12 +335,12 @@ public sealed class PublicAddressFamilyTests
         db.Certificates.Single(c => c.CertificateId == child.CertificateId).IssuerCertificateId = root.CertificateId;
         db.SaveChanges();
 
-        await HeldBackAsync(db, root, "root");
+        await StillServedAsync(db, root, "root");
         AllServed(await EveryAddressAsync(db, child, "child"));
     }
 
     [Fact]
-    public async Task A_disabled_cas_certificate_superseded_before_its_history_was_kept_answers_503()
+    public async Task A_disabled_cas_certificate_superseded_before_its_history_was_kept_is_served()
     {
         using var db = InMemoryDbContextFactory.Create();
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -372,11 +354,11 @@ public sealed class PublicAddressFamilyTests
         db.Certificates.Add(earlier);
         db.SaveChanges();
 
-        AllUnavailable(await EveryCaAddressAsync(db, earlier, label: null));
+        AllServed(await EveryCaAddressAsync(db, earlier, label: null));
     }
 
     [Fact]
-    public async Task A_disabled_cas_generation_label_answers_503()
+    public async Task A_disabled_cas_generation_label_is_served()
     {
         using var db = InMemoryDbContextFactory.Create();
         var (ca, _) = SeedCa(db, "rolled", enabled: false);
@@ -389,12 +371,12 @@ public sealed class PublicAddressFamilyTests
         });
         db.SaveChanges();
 
-        AllUnavailable([("/ca/rolled.g2", await CallAsync("PublicShortUrlController", "GetCaCert", db, "rolled.g2"))]);
+        AllServed([("/ca/rolled.g2", await CallAsync("PublicShortUrlController", "GetCaCert", db, "rolled.g2"))]);
         AllServed([("/crl/rolled.g2", await CallAsync("PublicShortUrlController", "GetCrl", db, "rolled.g2"))]);
     }
 
     [Fact]
-    public async Task A_cross_certificate_of_a_disabled_ca_answers_503_though_its_issuer_is_enabled()
+    public async Task A_cross_certificate_of_a_disabled_ca_is_served()
     {
         using var db = InMemoryDbContextFactory.Create();
         var (subject, _) = SeedCa(db, "subject", enabled: false);
@@ -403,11 +385,11 @@ public sealed class PublicAddressFamilyTests
         db.CaCertificates.Single(h => h.CertificateId == cross.CertificateId).IssuerCertificateAuthorityId = issuer.Id;
         db.SaveChanges();
 
-        AllUnavailable(await EveryCaAddressAsync(db, cross, label: null));
+        AllServed(await EveryCaAddressAsync(db, cross, label: null));
     }
 
     [Fact]
-    public async Task A_certificate_two_ca_rows_name_answers_503_when_either_is_disabled()
+    public async Task A_certificate_two_ca_rows_name_is_served_when_either_is_disabled()
     {
         using var db = InMemoryDbContextFactory.Create();
         var (_, cert) = SeedCa(db, "first");
@@ -417,7 +399,7 @@ public sealed class PublicAddressFamilyTests
         });
         db.SaveChanges();
 
-        AllUnavailable(await EveryCaAddressAsync(db, cert, label: null));
+        AllServed(await EveryCaAddressAsync(db, cert, label: null));
     }
 
     /// <summary>
@@ -434,23 +416,6 @@ public sealed class PublicAddressFamilyTests
         db.SaveChanges();
 
         AllServed(await EveryCaAddressAsync(db, orphan, label: null));
-    }
-
-    [Fact]
-    public async Task If_none_match_does_not_turn_a_disabled_cas_certificate_into_304()
-    {
-        using var db = InMemoryDbContextFactory.Create();
-        var (_, cert) = SeedCa(db, "cached", enabled: false);
-        (string, string)[] conditional = [("If-None-Match", "\"crl-7\""), ("If-None-Match", "*")];
-
-        foreach (var header in conditional)
-            AllUnavailable(
-            [
-                ("/api/v1/public/ca", await CallWithHeadersAsync([header], "PublicCaCertController", "GetCaCert", db, cert.SerialNumber)),
-                ("/ca", await CallWithHeadersAsync([header], "PublicShortUrlController", "GetCaCert", db, cert.SerialNumber)),
-            ]);
-        // The CRL keeps its caching: the current ETag still answers 304.
-        Assert.IsType<EmptyResult>(await CallWithHeadersAsync([("If-None-Match", "\"crl-7\"")], "PublicShortUrlController", "GetCrl", db, cert.SerialNumber));
     }
 
     /// <summary>

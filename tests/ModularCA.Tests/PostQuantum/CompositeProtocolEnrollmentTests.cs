@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 using ModularCA.Core.Services;
@@ -285,6 +286,12 @@ public sealed class CompositeProtocolEnrollmentTests(ITestOutputHelper output)
         lane.AssertIssued(renewed, newKeys, newKeyAlgorithm);
         Assert.Equal(held.SubjectDN, renewed.SubjectDN);
         Assert.NotEqual(held.SerialNumber, renewed.SerialNumber);
+
+        // Recorded as a renewal of the certificate presented, so revoking that one flags this one.
+        var heldSerial = ModularCA.Shared.Utils.CertificateUtil.FormatSerialNumber(held.SerialNumber);
+        var renewedSerial = ModularCA.Shared.Utils.CertificateUtil.FormatSerialNumber(renewed.SerialNumber);
+        var heldId = lane.W.Db.Certificates.AsNoTracking().Single(c => c.SerialNumber == heldSerial).CertificateId;
+        Assert.Equal(heldId, lane.W.Db.CertificateRequests.AsNoTracking().Single(r => r.IssuedCertificate!.SerialNumber == renewedSerial).RenewalOfCertificateId);
     }
 
     // ── SCEP ────────────────────────────────────────────────────────────────────────────────

@@ -45,7 +45,7 @@ public class AdminRoleAssignmentController(
     /// group's base role.
     /// </summary>
     [HttpGet]
-    [ProducesResponseType(200)]
+    [ProducesResponseType(typeof(IReadOnlyList<RoleAssignmentListItem>), 200)]
     [ProducesResponseType(401)]
     public async Task<IActionResult> GetAll(
         [FromQuery] Guid? userId,
@@ -123,7 +123,8 @@ public class AdminRoleAssignmentController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
     [RequireStepUp(StepUpOps.AssignRole)]
-    [ProducesResponseType(201)]
+    [ProducesResponseType(typeof(RoleAssignmentCreated), 201)]
+    [ProducesResponseType(typeof(RoleAssignmentCeremonyOpened), 202)]
     [ProducesResponseType(400)]
     [ProducesResponseType(404)]
     [ProducesResponseType(409)]
@@ -333,7 +334,8 @@ public class AdminRoleAssignmentController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{id:guid}")]
     [RequireStepUp(StepUpOps.UnassignRole, "id")]
-    [ProducesResponseType(200)]
+    [ProducesResponseType(typeof(RoleAssignmentMessage), 200)]
+    [ProducesResponseType(typeof(RoleAssignmentCeremonyOpened), 202)]
     [ProducesResponseType(404)]
     [ProducesResponseType(409)]
     public async Task<IActionResult> Delete(Guid id)
@@ -441,3 +443,62 @@ public class CreateRoleAssignmentRequest
     /// <summary>Optional: the CA where the role applies.</summary>
     public Guid? CertificateAuthorityId { get; set; }
 }
+
+/// <summary>A role assignment, with the role's name and the user's or group's name.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="RoleId"/>
+/// <param name="RoleName"/>
+/// <param name="UserId">The user holding the role; null for a group's assignment.</param>
+/// <param name="UserName">That user's username; null for a group's assignment.</param>
+/// <param name="GroupId">The group holding the role; null for a user's assignment.</param>
+/// <param name="GroupName">That group's display name; null for a user's assignment.</param>
+/// <param name="GroupIsBuiltIn">Whether the instance made the group.</param>
+/// <param name="IsBaseRole">Whether the role is the group's template, which the console shows as the group's base role.</param>
+/// <param name="SpaceId">The space where the role applies; null with no CA for system scope.</param>
+/// <param name="CertificateAuthorityId">The CA where the role applies; null when it is not limited to one CA.</param>
+/// <param name="AssignedAt"/>
+public sealed record RoleAssignmentListItem(
+    Guid Id,
+    Guid RoleId,
+    string? RoleName,
+    Guid? UserId,
+    string? UserName,
+    Guid? GroupId,
+    string? GroupName,
+    bool GroupIsBuiltIn,
+    bool IsBaseRole,
+    Guid? SpaceId,
+    Guid? CertificateAuthorityId,
+    DateTime AssignedAt);
+
+/// <summary>A role assignment just made.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="RoleId"/>
+/// <param name="RoleName"/>
+/// <param name="UserId">The user holding the role; null for a group's assignment.</param>
+/// <param name="GroupId">The group holding the role; null for a user's assignment.</param>
+/// <param name="SpaceId">The space where the role applies; null with no CA for system scope.</param>
+/// <param name="CertificateAuthorityId">The CA where the role applies; null when it is not limited to one CA.</param>
+/// <param name="AssignedAt"/>
+public sealed record RoleAssignmentCreated(
+    Guid Id,
+    Guid RoleId,
+    string RoleName,
+    Guid? UserId,
+    Guid? GroupId,
+    Guid? SpaceId,
+    Guid? CertificateAuthorityId,
+    DateTime AssignedAt);
+
+/// <summary>The change was not applied: a controlled-user ceremony was opened for it.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="CeremonyId">The ceremony to approve.</param>
+/// <param name="RequiresCeremony">Always true.</param>
+/// <param name="Message"/>
+public sealed record RoleAssignmentCeremonyOpened(Guid CeremonyId, bool RequiresCeremony, string Message);
+
+/// <summary>A confirmation message.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record RoleAssignmentMessage(string Message);

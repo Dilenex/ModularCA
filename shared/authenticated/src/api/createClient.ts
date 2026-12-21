@@ -20,7 +20,7 @@
  * client instance. That is the correct scope: one client per app, one refresh in flight per
  * client.
  */
-import { createDpopProof } from './dpop';
+import { createDpopProof, createRequiredDpopProof } from './dpop';
 import { rateLimitMessage } from './rateLimit';
 import { problemNotice } from './notices';
 import { ApiError, parseProblem, type ApiProblem } from './problem';
@@ -90,10 +90,21 @@ export interface LoginResponse {
   availableMethods?: string[];
   /** The idle timeout in force, in minutes (0 = none), sent with every sign-in and refresh. */
   idleTimeoutMinutes?: number;
+  /** True when the session's refresh token is bound to this browser's DPoP key, so every renewal must carry a proof. */
+  dpopBound?: boolean;
 }
 
 /** The code of the refresh refusal that says a rotated token was presented again and every session of the account ended. */
 export const REFRESH_TOKEN_REUSE_CODE = 'REFRESH_TOKEN_REUSE';
+
+/** The code of the refresh refusal for a missing or invalid proof of possession; the refresh token stays usable. */
+export const REFRESH_POP_INVALID_CODE = 'REFRESH_POP_INVALID';
+
+/** Where the client keeps whether the stored session is bound to this browser's DPoP key ('true' or 'false'). */
+export const DPOP_BOUND_KEY = 'dpopBound';
+
+/** The message of a renewal that could not be signed with this browser's key; nothing was sent and the session is kept. */
+export const PROOF_UNAVAILABLE_MESSAGE = 'Your session could not be renewed just now. Try again in a moment.';
 
 /** Web Locks name shared by every SPA on the origin that rotates the refresh token. */
 export const REFRESH_LOCK_NAME = 'modularca-token-refresh';
@@ -113,13 +124,46 @@ export const RENEW_RETRY_DELAYS_MS: readonly number[] = [2_000, 15_000];
 /** Without Web Locks, each tab's renewal timer is moved by up to this much, so tabs do not renew at the same moment. */
 export const RENEW_JITTER_MS = 10_000;
 
-/** A refresh that failed transiently (network, timeout, 429, 5xx); the stored session is left intact. */
+/**
+ * A step-up token is bound to the access token it was verified with, so it must not be verified
+ * with one about to be renewed. An access token with at least this long left (6 of its 7 minutes)
+ * carries a step-up verification as it is: the step-up token then has 4 minutes before the
+ * renewal window opens. One with less is renewed first.
+ */
+export const STEP_UP_FRESH_MS = 360_000;
+
+/** A token this client stored within this long counts as fresh for step-up whatever it has left (a session near its maximum lifetime gets shorter tokens). */
+export const STEP_UP_RECENT_RENEWAL_MS = 60_000;
+
+/**
+ * After the factor is given, renewing is tried for at most this long in all before the
+ * verification goes with the current access token: well inside the shortest security key
+ * challenge lifetime (30 seconds) and the 15-second tolerance of an authenticator app code.
+ */
+export const STEP_UP_RENEW_PATIENCE_MS = 10_000;
+
+/** The pauses between renewal attempts within {@link STEP_UP_RENEW_PATIENCE_MS}. */
+export const STEP_UP_RENEW_RETRY_DELAYS_MS: readonly number[] = [1_000, 2_000];
+
+/** The current access token carries a verification after failed renewals only while it has at least this long left. */
+export const STEP_UP_MIN_LEFT_MS = 15_000;
+
+/** The message when the session ended while a step-up was being prepared or verified. */
+export const SESSION_ENDED_MESSAGE = 'Your session has ended. Sign in again.';
+
+/**
+ * A refresh that failed transiently (network, timeout, 429, 5xx, or a bound session whose proof
+ * could not be made); the stored session is left intact.
+ */
 export class SessionRefreshError extends Error {
     readonly status?: number;
-    constructor(status?: number) {
-        super('Could not refresh your session. Check your connection and try again.');
+    /** True when nothing was sent because a bound session's proof could not be made. */
+    readonly proofUnavailable: boolean;
+    constructor(status?: number, message = 'Could not refresh your session. Check your connection and try again.', proofUnavailable = false) {
+        super(message);
         this.name = 'SessionRefreshError';
         this.status = status;
+        this.proofUnavailable = proofUnavailable;
         Object.setPrototypeOf(this, SessionRefreshError.prototype);
     }
 }
@@ -233,16 +277,51 @@ export function createAuthClient(config: AuthClientConfig) {
     }
 
     /**
+     * Whether the stored session is bound to this browser's DPoP key, as the server last said:
+     * true, false, or null when no answer said (a session stored by an earlier version).
+     */
+    function readDpopBound(): boolean | null {
+      const v = localStorage.getItem(DPOP_BOUND_KEY);
+      return v === 'true' ? true : v === 'false' ? false : null;
+    }
+
+    /** Records whether the stored session is bound to this browser's key; null forgets it. */
+    function writeDpopBound(bound: boolean | null) {
+      if (bound === null) localStorage.removeItem(DPOP_BOUND_KEY);
+      else localStorage.setItem(DPOP_BOUND_KEY, bound ? 'true' : 'false');
+    }
+
+    /**
+     * Whether a renewal of the stored session must carry a proof: only when the server said the
+     * session is bound. Otherwise (unbound, or no answer said) a proof is sent when one can be
+     * made and the renewal goes without one when not; the server enforces the binding either way,
+     * and its refusal for the proof marks the session bound.
+     */
+    function mustProve(): boolean {
+      return readDpopBound() === true;
+    }
+
+    /** The binding an answer reports: its `dpopBound` when it is a boolean, otherwise `fallback`. */
+    function boundIn(data: { dpopBound?: unknown } | null | undefined, fallback: boolean | null | undefined): boolean | null | undefined {
+      return typeof data?.dpopBound === 'boolean' ? data.dpopBound : fallback;
+    }
+
+    /** When this client last stored an access token (sign-in, renewal, badge switch); 0 for none. */
+    let storedAt = 0;
+
+    /**
      * Stores a session's tokens, from a sign-in or a refresh, clears the idle sign-out marker and
-     * re-arms the renewal and idle timers. `idleTimeoutMinutes` is stored when given (null removes
-     * it); `signIn` counts the sign-in as the user's last input, so an earlier session's input
-     * does not count against this one.
+     * re-arms the renewal and idle timers. `idleTimeoutMinutes` and `dpopBound` are stored when
+     * given (null removes them); `signIn` counts the sign-in as the user's last input, so an
+     * earlier session's input does not count against this one.
      */
     function setTokens(token: string, expiresAt: string, refreshToken: string,
-        extra: { idleTimeoutMinutes?: number | null; signIn?: boolean } = {}) {
+        extra: { idleTimeoutMinutes?: number | null; signIn?: boolean; dpopBound?: boolean | null } = {}) {
+      storedAt = Date.now();
       localStorage.setItem('authToken', token);
       localStorage.setItem('expiresAt', expiresAt);
       localStorage.setItem('refreshToken', refreshToken);
+      if (extra.dpopBound !== undefined) writeDpopBound(extra.dpopBound);
       if (extra.idleTimeoutMinutes !== undefined) writeIdleTimeoutMinutes(browserStorage(), extra.idleTimeoutMinutes);
       if (extra.signIn) activity.reset();
       clearSignedOut(browserStorage());
@@ -252,10 +331,14 @@ export function createAuthClient(config: AuthClientConfig) {
 
     /**
      * Stores the tokens of a sign-in that finished outside {@link apiLogin} (MFA, a certificate
-     * redirect), with the idle timeout the server sent.
+     * redirect), with the idle timeout and the key binding (`dpopBound`) the server sent.
      */
-    function storeSession(token: string, expiresAt: string, refreshToken: string, idleTimeoutMinutes?: number | null) {
-      setTokens(token, expiresAt, refreshToken, { idleTimeoutMinutes: typeof idleTimeoutMinutes === 'number' ? idleTimeoutMinutes : null, signIn: true });
+    function storeSession(token: string, expiresAt: string, refreshToken: string, idleTimeoutMinutes?: number | null, dpopBound?: boolean | null) {
+      setTokens(token, expiresAt, refreshToken, {
+        idleTimeoutMinutes: typeof idleTimeoutMinutes === 'number' ? idleTimeoutMinutes : null,
+        dpopBound: typeof dpopBound === 'boolean' ? dpopBound : null,
+        signIn: true,
+      });
     }
 
     /**
@@ -263,10 +346,12 @@ export function createAuthClient(config: AuthClientConfig) {
      * cookie-mode logout can share the same teardown path.
      */
     function clearTokens() {
+      storedAt = 0;
       localStorage.removeItem('authToken');
       localStorage.removeItem('expiresAt');
       localStorage.removeItem('refreshToken');
       localStorage.removeItem('mfaSetupRequired');
+      writeDpopBound(null);
       writeIdleTimeoutMinutes(browserStorage(), null);
       armRenewal();
       if (idleEnabled) idle.recompute();
@@ -345,7 +430,10 @@ export function createAuthClient(config: AuthClientConfig) {
     /**
      * Rotates `intended` unless another tab already did (stored token changed or the access
      * token is fresh again; `force` skips the freshness check), reporting how long ago the user's
-     * last input was as `idleMs`. Only 400/401/403 end the session; a 401 `SESSION_IDLE` first leaves the
+     * last input was as `idleMs`. A session bound to this browser's key never renews without a
+     * proof: when none can be made, nothing is sent and {@link SessionRefreshError} is thrown. A
+     * 401 `REFRESH_POP_INVALID`, which leaves the refresh token usable, is tried once more with a
+     * fresh proof. Only 400/401/403 end the session; a 401 `SESSION_IDLE` first leaves the
      * idle sign-out marker for the sign-in page and the other tabs, and a 401 `REFRESH_TOKEN_REUSE`
      * (every session of the account ended) the reuse marker. Anything else throws
      * {@link SessionRefreshError} and leaves the shared tokens alone.
@@ -363,41 +451,55 @@ export function createAuthClient(config: AuthClientConfig) {
       const timer = setTimeout(() => { abort.abort(); timedOut(); }, REFRESH_TIMEOUT_MS);
       const bounded = <T>(p: Promise<T>) => Promise.race([p, deadline]);
 
-      try {
-        let resp: Response;
+      /** Sends one renewal of `stored`, with a proof when one can be made and always when `prove`. */
+      const post = async (prove: boolean): Promise<Response> => {
         try {
+          const url = `${API_BASE}/auth/refresh`;
           const refreshHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
-          const proof = await bounded(createDpopProof('POST', `${API_BASE}/auth/refresh`));
+          const proof = await bounded(prove ? createRequiredDpopProof('POST', url) : createDpopProof('POST', url));
           if (proof) refreshHeaders['DPoP'] = proof;
-          resp = await bounded(fetch(`${API_BASE}/auth/refresh`, {
+          else if (prove) throw new SessionRefreshError(undefined, PROOF_UNAVAILABLE_MESSAGE, true);
+          return await bounded(fetch(url, {
             method: 'POST',
             headers: refreshHeaders,
             credentials: 'same-origin',
             body: JSON.stringify({ refreshToken: stored, idleMs: activity.idleMs() }),
             signal: abort.signal,
           }));
-        } catch {
-          throw new SessionRefreshError();
+        } catch (e) {
+          throw e instanceof SessionRefreshError ? e : new SessionRefreshError();
+        }
+      };
+      const refusalOf = (r: Response) => (r.status === 401 ? bounded(r.json()).catch(() => null) : Promise.resolve(null));
+
+      try {
+        let resp = await post(mustProve());
+        let refusal = await refusalOf(resp);
+        if (refusal?.code === REFRESH_POP_INVALID_CODE) {
+          // The server says the session is bound; the token was not spent, so one retry with a fresh proof.
+          if (getRefreshToken() !== stored) return getToken();
+          writeDpopBound(true);
+          resp = await post(true);
+          refusal = await refusalOf(resp);
         }
 
         if (resp.ok) {
           const data = await bounded(resp.json()).catch(() => null);
           if (!data?.token || !data.expiresAt || !data.refreshToken) throw new SessionRefreshError(resp.status);
-          setTokens(data.token, data.expiresAt, data.refreshToken,
-            { idleTimeoutMinutes: typeof data.idleTimeoutMinutes === 'number' ? data.idleTimeoutMinutes : undefined });
+          setTokens(data.token, data.expiresAt, data.refreshToken, {
+            idleTimeoutMinutes: typeof data.idleTimeoutMinutes === 'number' ? data.idleTimeoutMinutes : undefined,
+            dpopBound: boundIn(data, undefined),
+          });
           return data.token as string;
         }
 
         if (resp.status === 400 || resp.status === 401 || resp.status === 403) {
           let reuse = false;
-          if (resp.status === 401) {
-            const refusal = await bounded(resp.json()).catch(() => null);
-            if (refusal?.code === 'SESSION_IDLE') {
-              markSignedOutIdle(browserStorage(), typeof refusal.idleMinutes === 'number' ? refusal.idleMinutes : null);
-            } else if (refusal?.code === REFRESH_TOKEN_REUSE_CODE) {
-              markSignedOutReuse(browserStorage());
-              reuse = true;
-            }
+          if (refusal?.code === 'SESSION_IDLE') {
+            markSignedOutIdle(browserStorage(), typeof refusal.idleMinutes === 'number' ? refusal.idleMinutes : null);
+          } else if (refusal?.code === REFRESH_TOKEN_REUSE_CODE) {
+            markSignedOutReuse(browserStorage());
+            reuse = true;
           }
           clearTokens();
           goToSignIn(!reuse);
@@ -540,15 +642,80 @@ export function createAuthClient(config: AuthClientConfig) {
     }
 
     /**
-     * The access token to send. Before a step-up verification the access token is renewed first,
-     * so the step-up token (at most 5 minutes) cannot outlive it: a renewal in the middle of a
-     * batch would make the rest of the batch fail.
+     * Whether the stored access token may carry a step-up verification as it is: it has at least
+     * {@link STEP_UP_FRESH_MS} left, or this client stored it within
+     * {@link STEP_UP_RECENT_RENEWAL_MS} and it has more than {@link STEP_UP_MIN_LEFT_MS} left.
+     */
+    function freshForStepUp(): boolean {
+      if (!getToken()) return false;
+      const now = Date.now();
+      const left = getExpiry() - now;
+      return left >= STEP_UP_FRESH_MS || (left > STEP_UP_MIN_LEFT_MS && now - storedAt < STEP_UP_RECENT_RENEWAL_MS);
+    }
+
+    /**
+     * Readies the session for a step-up before the user is asked for a factor: renews the access
+     * token now unless it is already fresh for step-up ({@link freshForStepUp}), so the security
+     * key is not asked for, and touched, only to have the renewal fail afterwards. Throws
+     * {@link SessionRefreshError} on a transient failure (the tokens kept) and an Error with
+     * {@link SESSION_ENDED_MESSAGE} when the session has ended.
+     */
+    async function prepareStepUp(): Promise<void> {
+      if (freshForStepUp()) return;
+      if (!await forceRefresh()) throw new Error(SESSION_ENDED_MESSAGE);
+    }
+
+    /**
+     * The access token for a step-up verification, which is sent after the user gave the factor:
+     * the stored one when it is fresh for step-up ({@link prepareStepUp} usually made it so),
+     * otherwise a renewed one. A renewal that fails transiently is tried again after
+     * {@link STEP_UP_RENEW_RETRY_DELAYS_MS}, all within {@link STEP_UP_RENEW_PATIENCE_MS}, so a
+     * signed security key challenge or a typed code is not thrown away. When every failure was a
+     * network one, the current access token then carries the verification while it has more than
+     * {@link STEP_UP_MIN_LEFT_MS} left (the step-up token lapses if that token is renewed before
+     * the step-up token is used). Otherwise, and always when a bound session's proof could not be
+     * made, the last failure is thrown, before anything is sent. An ended session throws at once.
+     * Nothing here sends a renewal without the proof a bound session needs ({@link rotate}).
+     */
+    async function tokenForStepUp(): Promise<string> {
+      const stored = getToken();
+      if (stored && freshForStepUp()) return stored;
+      const giveUpAt = Date.now() + STEP_UP_RENEW_PATIENCE_MS;
+      let failure: unknown = new SessionRefreshError();
+      let proofFailed = false;
+      for (let attempt = 0; ; attempt++) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const outOfTime = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new SessionRefreshError()), Math.max(0, giveUpAt - Date.now()));
+        });
+        try {
+          const token = await Promise.race([forceRefresh(), outOfTime]);
+          if (!token) throw new Error(SESSION_ENDED_MESSAGE);
+          return token;
+        } catch (e) {
+          if (!(e instanceof SessionRefreshError)) throw e;
+          failure = e;
+          if (e.proofUnavailable) proofFailed = true;
+        } finally {
+          clearTimeout(timer);
+        }
+        const pause = STEP_UP_RENEW_RETRY_DELAYS_MS[attempt];
+        if (pause === undefined || Date.now() + pause >= giveUpAt) break;
+        await new Promise((resolve) => setTimeout(resolve, pause));
+      }
+      const current = getToken();
+      if (!proofFailed && current && getExpiry() - Date.now() > STEP_UP_MIN_LEFT_MS) return current;
+      throw failure;
+    }
+
+    /**
+     * The access token to send: for a step-up verification, {@link tokenForStepUp}, so the
+     * step-up token is bound to an access token that will not be renewed while the step-up token
+     * is in use (a renewal in the middle of a batch would make the rest of it fail); otherwise the
+     * stored token, renewed first when due.
      */
     async function tokenFor(path: string): Promise<string | null> {
-      if (!isStepUpVerification(path)) return refreshIfNeeded();
-      const token = await forceRefresh();
-      if (!token) throw new Error('No session refresh token; sign in again.');
-      return token;
+      return isStepUpVerification(path) ? tokenForStepUp() : refreshIfNeeded();
     }
 
     /**
@@ -829,8 +996,11 @@ export function createAuthClient(config: AuthClientConfig) {
 
       // Only store tokens when a JWT is present
       if (data.token && data.expiresAt && data.refreshToken) {
-        setTokens(data.token, data.expiresAt, data.refreshToken,
-          { idleTimeoutMinutes: typeof data.idleTimeoutMinutes === 'number' ? data.idleTimeoutMinutes : null, signIn: true });
+        setTokens(data.token, data.expiresAt, data.refreshToken, {
+          idleTimeoutMinutes: typeof data.idleTimeoutMinutes === 'number' ? data.idleTimeoutMinutes : null,
+          dpopBound: boundIn(data, null),
+          signIn: true,
+        });
       }
 
       // Sync the MFA setup flag with the backend response
@@ -915,52 +1085,71 @@ export function createAuthClient(config: AuthClientConfig) {
     }
 
     /**
-     * Server-side logout. Best-effort: if the POST fails (network
-     * down, token already revoked), we still clear client state and route to login.
-     * Intentionally fire-and-forget on failure — the user has clicked Logout and
-     * deserves to see the login screen regardless of the network outcome.
+     * Signs out: `POST /auth/logout`, which ends every session of the account, with the access
+     * token while it is valid. When that cannot be sent or is refused (the access token has
+     * expired or was revoked), this browser's session is ended through `POST /auth/session/end`
+     * with the refresh token instead, so a sign-out always ends at least this session on the
+     * server. Both run under the refresh lock, so no tab rotates the token meanwhile, and each is
+     * bounded by {@link REFRESH_TIMEOUT_MS}. Whatever the network does, the tokens are cleared and
+     * the browser goes to sign-in.
      */
     async function apiLogout() {
       try {
-        const headers = buildAuthHeaders();
-        await fetch(`${API_BASE}/auth/logout`, {
-          method: 'POST',
-          headers,
-          credentials: 'same-origin',
+        await withRefreshLock(async () => {
+          let ended = false;
+          if (getToken() && getExpiry() > Date.now()) {
+            const abort = new AbortController();
+            const timer = setTimeout(() => abort.abort(), REFRESH_TIMEOUT_MS);
+            try {
+              const resp = await fetch(`${API_BASE}/auth/logout`, {
+                method: 'POST',
+                headers: buildAuthHeaders(),
+                credentials: 'same-origin',
+                signal: abort.signal,
+              });
+              ended = resp.ok;
+            } catch {
+              // Offline or timed out: the session end below is tried.
+            } finally {
+              clearTimeout(timer);
+            }
+          }
+          const refreshToken = getRefreshToken();
+          if (!ended && refreshToken) await postSessionEnd(refreshToken, 'user');
         });
       } catch {
-        // Ignore — we're logging out client-side either way.
+        // Signed out client-side either way.
       }
       clearTokens();
       goToSignIn(false);
     }
 
     /**
-     * Ends this browser's session on the server (`POST /auth/session/end`, with a DPoP proof as
-     * the refresh sends): that refresh token only, and the access token while it is valid.
-     * Bounded by {@link REFRESH_TIMEOUT_MS}; a
-     * failure is ignored, since the session is cleared here either way and the server's own idle
-     * check ends it.
+     * Ends this browser's session on the server (`POST /auth/session/end`): every refresh token of
+     * that session, and the access token sent with it while it is valid (any other access token of
+     * the session runs until it expires, at most 7 minutes), with `reason` for the audit row. A
+     * DPoP proof goes with it when one can be made, for the audit row only: the server ends the
+     * session without one too. Bounded by {@link REFRESH_TIMEOUT_MS}; a failure (offline) is
+     * ignored, since the session is cleared here either way and the server's own idle check ends it.
      */
-    async function postSessionEnd(refreshToken: string): Promise<void> {
+    async function postSessionEnd(refreshToken: string, reason: 'idle' | 'user'): Promise<void> {
       const abort = new AbortController();
       const timer = setTimeout(() => abort.abort(), REFRESH_TIMEOUT_MS);
       try {
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         const token = getToken();
         if (token && getExpiry() > Date.now()) headers['Authorization'] = `Bearer ${token}`;
-        // A session bound to this browser's key is ended only with a proof from it.
         const proof = await createDpopProof('POST', `${API_BASE}/auth/session/end`);
         if (proof) headers['DPoP'] = proof;
         await fetch(`${API_BASE}/auth/session/end`, {
           method: 'POST',
           headers,
           credentials: 'same-origin',
-          body: JSON.stringify({ refreshToken }),
+          body: JSON.stringify({ refreshToken, reason }),
           signal: abort.signal,
         });
       } catch {
-        // Offline or refused: the tokens are cleared below regardless.
+        // Offline: the tokens are cleared below regardless.
       } finally {
         clearTimeout(timer);
       }
@@ -973,7 +1162,8 @@ export function createAuthClient(config: AuthClientConfig) {
      * token meanwhile, and (for `idle`) only if the deadline has still passed when the lock is
      * held, since input in another tab may have moved it. Then the server is told, the idle
      * marker is left for the sign-in page and the other tabs (`idle` only), the tokens are cleared
-     * and the browser goes to sign-in. Never the account's other sessions, and not audited.
+     * and the browser goes to sign-in. Never the account's other sessions; the server audits the
+     * end with `reason`.
      */
     function endSession(reason: 'idle' | 'user'): Promise<void> {
       ending ??= (async () => {
@@ -984,7 +1174,7 @@ export function createAuthClient(config: AuthClientConfig) {
             const refreshToken = getRefreshToken();
             if (!refreshToken) return reason === 'user';
             const minutes = readIdleTimeoutMinutes(browserStorage());
-            await postSessionEnd(refreshToken);
+            await postSessionEnd(refreshToken, reason);
             if (reason === 'idle') markSignedOutIdle(browserStorage(), minutes);
             clearTokens();
             return true;
@@ -1146,6 +1336,7 @@ export function createAuthClient(config: AuthClientConfig) {
         getToken,
         clearTokens,
         forceRefresh,
+        prepareStepUp,
         withSessionRefreshToken,
         storeAccessToken,
         storeSession,

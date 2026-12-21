@@ -468,7 +468,8 @@ public class WebTlsProvisioningService(
     /// <summary>
     /// The signing profile the instance's Web TLS certificate is issued under: one linked to
     /// <paramref name="webTlsCertProfileId"/> whose issuer is the current certificate of an
-    /// enabled, undeleted X.509 CA other than the system signing CA, and that CA is an instance CA
+    /// enabled, undeleted X.509 CA in service (not beneath a disabled CA, <see cref="CaServiceRule"/>)
+    /// other than the system signing CA, and that CA is an instance CA
     /// or a CA of the instance's primary space (the undeletable space bootstrap creates, which
     /// holds the bootstrap root). A CA of any other space is never chosen: space signing profiles
     /// are linked to instance-wide cert profiles, the Web TLS one included, and a delegated space
@@ -488,10 +489,14 @@ public class WebTlsProvisioningService(
                 && (ca.Label == null || ca.Label.ToLower() != "system-signing-ca")
                 && (ca.SpaceId == null
                     || db.Spaces.Any(s => s.Id == ca.SpaceId && !s.CanBeDeleted && !s.IsDeleted && s.IsEnabled))
-            select new { Profile = profile, Instance = ca.SpaceId == null })
+            select new { Profile = profile, Instance = ca.SpaceId == null, CaId = ca.Id })
             .ToListAsync(cancellationToken);
+        if (candidates.Count == 0)
+            return null;
+        var service = await CaServiceMap.LoadAsync(db, cancellationToken);
 
         return candidates
+            .Where(c => !service.OutOfService(c.CaId))
             .OrderByDescending(c => c.Instance)
             .ThenBy(c => c.Profile.CreatedAt)
             .ThenBy(c => c.Profile.Id)

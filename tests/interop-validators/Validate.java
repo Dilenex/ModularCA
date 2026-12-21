@@ -76,6 +76,10 @@ public class Validate {
 
     static void runCase(Path dir, String name, String family, String[] checks, String issuingSerial, String rootSerial, String[] oids, String description) throws Exception {
         System.out.println("# case " + name + " (" + family + "): " + description);
+        if (family.equals("scep")) {
+            for (String check : checks) result("SKIP", name, check, "a SCEP answer is CMS, which this validator does not read; the OpenSSL validators check it");
+            return;
+        }
         if (provider != null && !family.equals("composite") && !family.equals("classical")) {
             for (String check : checks) result("SKIP", name, check, "the BouncyCastle run checks Composite ML-DSA and the controls; this case is the JDK run's");
             return;

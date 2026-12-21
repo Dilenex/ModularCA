@@ -66,6 +66,7 @@ public class AdminWhitelistController(
     /// <returns>200 OK with the visible <see cref="WhitelistResponse"/> rows.</returns>
     [HttpGet]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(List<WhitelistResponse>), 200)]
     public async Task<IActionResult> GetAll(CancellationToken ct)
     {
         var all = await _whitelistService.GetAllAsync(ct);
@@ -101,6 +102,7 @@ public class AdminWhitelistController(
     /// <returns>200 OK with the <see cref="WhitelistResponse"/>, or 404 Not Found.</returns>
     [HttpGet("{id:guid}")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(WhitelistResponse), 200)]
     public async Task<IActionResult> GetById(Guid id, CancellationToken ct)
     {
         var entity = await _whitelistService.GetByIdAsync(id, ct);
@@ -132,6 +134,7 @@ public class AdminWhitelistController(
     /// <returns>The caller's address and how it is treated.</returns>
     [HttpGet("caller")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(WhitelistCallerResponse), 200)]
     public async Task<IActionResult> Caller(CancellationToken ct)
     {
         var address = IpWhitelistMiddleware.ClientAddress(HttpContext);
@@ -185,6 +188,7 @@ public class AdminWhitelistController(
     /// <returns>The decision and how it was reached.</returns>
     [HttpGet("evaluate")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(WhitelistEvaluationResponse), 200)]
     public async Task<IActionResult> EvaluateAddress([FromQuery] string? address, [FromQuery] string? path, CancellationToken ct)
     {
         if (!WhitelistLockout.TryParseAddress(address, out var ip))
@@ -244,6 +248,7 @@ public class AdminWhitelistController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("lockout-check")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(WhitelistLockoutResponse), 200)]
     public async Task<IActionResult> LockoutCheck([FromBody] WhitelistLockoutCheckRequest request, CancellationToken ct)
     {
         if (request == null)
@@ -370,6 +375,7 @@ public class AdminWhitelistController(
     [HttpPost]
     [Authorize]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.Ca, "request.CertificateAuthorityId")]
+    [ProducesResponseType(typeof(WhitelistResponse), 201)]
     public async Task<IActionResult> Create(
         [FromBody] CreateWhitelistRequest request,
         [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null,
@@ -467,6 +473,7 @@ public class AdminWhitelistController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id:guid}")]
     [Authorize(Policy = "CaAdmin")]
+    [ProducesResponseType(typeof(WhitelistResponse), 200)]
     public async Task<IActionResult> Update(
         Guid id,
         [FromBody] UpdateWhitelistRequest request,
@@ -555,6 +562,7 @@ public class AdminWhitelistController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{id:guid}")]
     [Authorize(Policy = "CaAdmin")]
+    [ProducesResponseType(204)]
     public async Task<IActionResult> Delete(
         Guid id,
         [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null,
@@ -617,6 +625,7 @@ public class AdminWhitelistController(
     [HttpPost("bulk-delete")]
     [Authorize]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.Whitelists, "request.Ids")]
+    [ProducesResponseType(typeof(WhitelistBulkDeleteResult), 200)]
     public async Task<IActionResult> BulkDelete(
         [FromBody] BulkDeleteWhitelistRequest request,
         [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null,
@@ -675,6 +684,7 @@ public class AdminWhitelistController(
     [HttpPost("bulk-set-enabled")]
     [Authorize]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.Whitelists, "request.Ids")]
+    [ProducesResponseType(typeof(WhitelistBulkSetEnabledResult), 200)]
     public async Task<IActionResult> BulkSetEnabled(
         [FromBody] BulkSetEnabledWhitelistRequest request,
         [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null,
@@ -1130,3 +1140,17 @@ public class WhitelistEvaluationResponse
     /// <summary>Every step probed, most specific first; the walk stops at the deciding one.</summary>
     public List<WhitelistStepResponse> Steps { get; set; } = new();
 }
+
+/// <summary>The outcome of deleting several IP access list rules.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Deleted">Rules deleted.</param>
+/// <param name="Skipped">Built-in rules, which are never deleted, and rules the service refused to delete.</param>
+/// <param name="NotFound">Ids that named no rule.</param>
+public sealed record WhitelistBulkDeleteResult(int Deleted, int Skipped, int NotFound);
+
+/// <summary>The outcome of enabling or disabling several IP access list rules.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Updated">Rules changed.</param>
+/// <param name="Unchanged">Rules already in the requested state.</param>
+/// <param name="NotFound">Ids that named no rule.</param>
+public sealed record WhitelistBulkSetEnabledResult(int Updated, int Unchanged, int NotFound);

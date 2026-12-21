@@ -153,6 +153,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// <param name="notBefore">Optional proposed start; defaults to what issuance would use.</param>
         [HttpGet("validity-ceiling")]
         [Authorize(Policy = "CaOperator")]
+        [ProducesResponseType(typeof(ValidityCeilingPreflight), 200)]
         public async Task<IActionResult> GetValidityCeiling(
             [FromQuery] Guid signingProfileId,
             [FromQuery] Guid certProfileId,
@@ -207,6 +208,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// <param name="keyOptions">Supplied by the server; not part of the request.</param>
         [HttpGet("key-options")]
         [Authorize(Policy = "CaOperator")]
+        [ProducesResponseType(typeof(ServerKeyOptions), 200)]
         public async Task<IActionResult> GetKeyOptions(
             [FromQuery] Guid signingProfileId,
             [FromQuery] Guid certProfileId,
@@ -231,6 +233,18 @@ namespace ModularCA.API.Controllers.v1.Admin
 
             return Ok(options);
         }
+
+        /// <summary>
+        /// The content type a DER certificate answer carries: the one the <c>Accept</c> header asked
+        /// for, <c>application/pkix-cert</c> or <c>application/octet-stream</c>, otherwise
+        /// <c>application/x-x509-cert</c> (asked for by name, or by <c>.der</c> or <c>.cer</c>).
+        /// </summary>
+        /// <param name="accept">The request's <c>Accept</c> header, lower case.</param>
+        internal static string DerContentType(string accept)
+            => accept.Contains("application/pkix-cert") ? "application/pkix-cert"
+                : accept.Contains("application/x-x509-cert") ? "application/x-x509-cert"
+                : accept.Contains("application/octet-stream") ? "application/octet-stream"
+                : "application/x-x509-cert";
 
         /// <summary>
         /// Issues the certificate of a pending or approved certificate request.
@@ -260,7 +274,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// <para>
         /// The answer follows the <c>Accept</c> header: <c>application/pkix-cert</c>,
         /// <c>application/x-x509-cert</c> or <c>application/octet-stream</c> return the DER
-        /// certificate as a <c>.cer</c> file; <c>application/x-pem-file</c> returns a <c>.pem</c>
+        /// certificate as a <c>.cer</c> file, labeled with the type asked for; <c>application/x-pem-file</c> returns a <c>.pem</c>
         /// file with the chain; anything else returns JSON with <c>pem</c>, <c>serialNumber</c>,
         /// <c>certificateId</c>, <c>warnings</c> and <c>diagnostics</c>. The caller is given access
         /// to the new certificate, and a <c>CertificateIssued</c> audit entry is written.
@@ -334,7 +348,7 @@ namespace ModularCA.API.Controllers.v1.Admin
             if (accept.Contains("application/x-x509-cert") || accept.Contains("application/pkix-cert") || accept.Contains("application/octet-stream") || accept.Contains(".der") || accept.Contains(".cer"))
             {
                 var fileName = $"{certName}.cer";
-                return File(certDer.GetEncoded(), "application/x-x509-cert", fileName);
+                return File(certDer.GetEncoded(), DerContentType(accept), fileName);
             }
             else if (accept.Contains("application/x-pem-file"))
             {
@@ -401,6 +415,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         [HttpPost("issue-with-key")]
         [Authorize]
         [RequireCaCapability(Capabilities.CertRevoke, CaTarget.SigningProfile, "req.SigningProfileId")]
+        [ProducesResponseType(typeof(ModularCA.API.Controllers.v1.User.CsrServerKeyAnswer), 200)]
         public async Task<IActionResult> IssueWithServerKey([FromBody] IssueWithKeyRequest req)
         {
             await _currentUser.EnsureLoadedAsync();
@@ -807,7 +822,7 @@ namespace ModularCA.API.Controllers.v1.Admin
             if (accept.Contains("application/x-x509-cert") || accept.Contains("application/pkix-cert") || accept.Contains("application/octet-stream") || accept.Contains(".der") || accept.Contains(".cer"))
             {
                 var fileName = $"{certName}.cer";
-                return File(certDer.GetEncoded(), "application/x-x509-cert", fileName);
+                return File(certDer.GetEncoded(), DerContentType(accept), fileName);
             }
             else if (accept.Contains("application/x-pem-file"))
             {
@@ -921,7 +936,7 @@ namespace ModularCA.API.Controllers.v1.Admin
             if (accept.Contains("application/x-x509-cert") || accept.Contains("application/pkix-cert") || accept.Contains("application/octet-stream") || accept.Contains(".der") || accept.Contains(".cer"))
             {
                 var fileName = $"{certName}.cer";
-                return File(certDer.GetEncoded(), "application/x-x509-cert", fileName);
+                return File(certDer.GetEncoded(), DerContentType(accept), fileName);
             }
             else if (accept.Contains("application/x-pem-file"))
             {
@@ -1029,7 +1044,7 @@ namespace ModularCA.API.Controllers.v1.Admin
             if (accept.Contains("application/x-x509-cert") || accept.Contains("application/pkix-cert") || accept.Contains("application/octet-stream") || accept.Contains(".der") || accept.Contains(".cer"))
             {
                 var fileName = $"{certName}.cer";
-                return File(certDer.GetEncoded(), "application/x-x509-cert", fileName);
+                return File(certDer.GetEncoded(), DerContentType(accept), fileName);
             }
             else if (accept.Contains("application/x-pem-file"))
             {

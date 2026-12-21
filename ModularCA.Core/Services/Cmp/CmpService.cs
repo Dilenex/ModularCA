@@ -290,7 +290,7 @@ public class CmpService : ICmpService, IEnrollmentProtocol
 
     /// <summary>
     /// Answers one DER CMP message for the CA <paramref name="caLabel"/> names. A CA out of service
-    /// (disabled, or in a disabled space) still answers a revocation request (rr) and a confirmation
+    /// (disabled, in a disabled space or beneath a disabled CA) still answers a revocation request (rr) and a confirmation
     /// (certConf) of a transaction already complete; every other request is refused there with a
     /// signed error saying the CA is not issuing (<see cref="CaServiceRule"/>). Its answers carry in
     /// <c>extraCerts</c> only the certificate that signs them, and its issuer for a dedicated CMP
@@ -1241,6 +1241,18 @@ public class CmpService : ICmpService, IEnrollmentProtocol
                     FailureInfo(FailBadCertTemplate));
                 responses.Add(new CertResponse(certReqId, failStatus));
             }
+            catch (ModularCA.Shared.Errors.RequestValidationException ex)
+                when (ex.Code == ModularCA.Shared.Errors.ErrorCodes.KeyRevokedForCompromise)
+            {
+                // Already audited by the pipeline; the client is told to use a new key and nothing
+                // about which certificate the key was revoked under.
+                _logger.LogWarning("CMP cert request refused: its key was revoked as compromised.");
+                var failStatus = new PkiStatusInfo(
+                    StatusRejection,
+                    new PkiFreeText(new DerUtf8String(CompromisedKeyGuard.RefusalMessage)),
+                    FailureInfo(FailBadCertTemplate));
+                responses.Add(new CertResponse(certReqId, failStatus));
+            }
             catch (Exception ex)
             {
                 // Scrub exception text from per-entry errors too.
@@ -1377,6 +1389,8 @@ public class CmpService : ICmpService, IEnrollmentProtocol
             // client: the caller scrubs it into a system-failure status with a correlation
             // reference, which is what every refusal on this path has always looked like on the
             // wire.
+            case EnrollmentOutcome.Refused { Reason: EnrollmentRefusalReason.KeyCompromised }:
+                throw CompromisedKeyGuard.Refusal();
             case EnrollmentOutcome.Refused refused:
                 throw new InvalidOperationException(refused.Message);
 

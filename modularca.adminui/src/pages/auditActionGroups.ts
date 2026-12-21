@@ -20,6 +20,7 @@ export const ACTION_GROUPS: readonly ActionGroup[] = [
             'CertificateIssued', 'CertificateRevoked', 'CertificateHeld', 'CertificateUnheld', 'CertificateReissued', 'CertificateExported',
             'CertificateAdopted', 'CertificateRenewalInitiated', 'CertificateRetired', 'CertificateRetirementUndone',
             'CertificateExpiryWarningDismissed', 'CertificateExpiryWarningRestored',
+            'CompromisedKeyRefused', 'CertificateRenewalsFlagged',
             'BulkReissuePlanned', 'BulkReissueStarted', 'BulkReissueCancelRequested', 'BulkReissueFinished',
             'RevokedSerialRecorded', 'RevokedSerialsRecordedBatch', 'AllMissingSerialsRevoked',
             'RevocationMergedFromJournal', 'RevocationsMergedFromJournalBatch', 'JournalRevocationMergeCompleted',

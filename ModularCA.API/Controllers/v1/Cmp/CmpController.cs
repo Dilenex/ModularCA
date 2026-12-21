@@ -44,6 +44,7 @@ public class CmpController(ICmpService cmpService) : ControllerBase
     [HttpPost]
     [Consumes(CmpContentType)]
     [RequestSizeLimit(MaxCmpBodySize)]
+    [ProducesResponseType(typeof(FileResult), 200, CmpContentType)]
     public async Task<IActionResult> Post(string? caLabel = null)
     {
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();

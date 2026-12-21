@@ -672,6 +672,25 @@ public sealed class SpaceIsolationMatrixTests(ITestOutputHelper output)
     /// </summary>
     internal static async Task<(int Status, string Body)> SendAsync(World w, Guid userId, Call call, bool skipPolicy = false)
     {
+        var result = await InvokeAsync(w, userId, call, skipPolicy);
+        return result switch
+        {
+            null => (403, string.Empty),
+            ObjectResult o => (o.StatusCode ?? 200, Serialize(o.Value)),
+            StatusCodeResult s => (s.StatusCode, string.Empty),
+            FileContentResult f => (200, System.Text.Encoding.UTF8.GetString(f.FileContents)),
+            ContentResult c => (c.StatusCode ?? 200, c.Content ?? string.Empty),
+            IActionResult other => throw new InvalidOperationException($"{call.Controller}.{call.Action} returned {other.GetType().Name}"),
+            var value => (200, Serialize(value)),
+        };
+    }
+
+    /// <summary>
+    /// Sends <paramref name="call"/> as <see cref="SendAsync"/> does and returns what the action
+    /// returned, unserialized, or null when the policy refused the caller.
+    /// </summary>
+    internal static async Task<object?> InvokeAsync(World w, Guid userId, Call call, bool skipPolicy = false)
+    {
         var claims = new List<Claim> { new("sub", userId.ToString()), new(ClaimTypes.NameIdentifier, userId.ToString()) };
         var http = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity(claims, "test")) };
         http.Request.Method = call.Method;
@@ -698,7 +717,7 @@ public sealed class SpaceIsolationMatrixTests(ITestOutputHelper output)
             .Single(m => m.Name == call.Action && m.GetCustomAttributes(true).OfType<Microsoft.AspNetCore.Mvc.Routing.HttpMethodAttribute>()
                 .Any(a => a.HttpMethods.Contains(call.Method, StringComparer.OrdinalIgnoreCase)));
         if (!skipPolicy && !await PolicyAllows(type, method, http, groupAuth, accessor, w.Db))
-            return (403, string.Empty);
+            return null;
 
         var controller = ActivatorUtilities.CreateInstance(services, type);
         type.GetProperty("ControllerContext")!.SetValue(controller, new ControllerContext { HttpContext = http });
@@ -714,16 +733,7 @@ public sealed class SpaceIsolationMatrixTests(ITestOutputHelper output)
         {
             throw new InvalidOperationException($"{call.Controller}.{call.Action} threw: {ex.InnerException}");
         }
-        var result = await Unwrap(returned);
-        return result switch
-        {
-            ObjectResult o => (o.StatusCode ?? 200, Serialize(o.Value)),
-            StatusCodeResult s => (s.StatusCode, string.Empty),
-            FileContentResult f => (200, System.Text.Encoding.UTF8.GetString(f.FileContents)),
-            ContentResult c => (c.StatusCode ?? 200, c.Content ?? string.Empty),
-            IActionResult other => throw new InvalidOperationException($"{call.Controller}.{call.Action} returned {other.GetType().Name}"),
-            var value => (200, Serialize(value)),
-        };
+        return await Unwrap(returned);
     }
 
     private static async Task<object?> Unwrap(object? returned)

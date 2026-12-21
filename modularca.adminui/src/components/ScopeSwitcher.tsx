@@ -1,6 +1,6 @@
 import React from 'react';
 import { useScope } from '../context/ScopeContext';
-import { ALL_SCOPE, caDisplayName, caScope, scopeLabel, soleScopeCa, type Scope } from '../scope';
+import { ALL_SCOPE, caScope, scopeCaOptionLabel, scopeCaState, scopeLabel, soleScopeCa, type Scope } from '../scope';
 import { PORTAL } from '../portal';
 
 /**
@@ -12,7 +12,8 @@ import { PORTAL } from '../portal';
  * administers only one space the group heading still names it, so the value reads as "where
  * am I" at a glance. A CA is shown by its display name, never its internal label. Someone who can
  * see exactly one CA has nothing to choose: the control is then that CA's name as plain text,
- * and the scope itself is whatever it was. Only the console has a scope; the self-service portal
+ * and the scope itself is whatever it was. A CA that is disabled, or not issuing, says so after
+ * its name ("· Disabled", "· Not issuing"), muted, and stays selectable. Only the console has a scope; the self-service portal
  * is its own view, reached through the portal switch beside this control.
  */
 const ALL_VALUE = 'all';
@@ -47,11 +48,12 @@ const ScopeSwitcher: React.FC = () => {
     };
 
     if (sole) {
-        const name = `${caDisplayName(sole)}${sole.isSshCa ? ' (SSH)' : ''}`;
+        const name = scopeCaOptionLabel(null, sole);
+        const muted = scopeCaState(sole) !== null;
         return (
             <span className="flex items-center gap-1.5 text-xs text-ink-muted min-w-0 max-lg:flex-1" title={`Scope: ${name}`}>
                 <span className="hidden md:inline label-caps">Scope</span>
-                <span data-scope-sole className="min-w-0 truncate font-medium text-ink">{name}</span>
+                <span data-scope-sole className={`min-w-0 truncate font-medium ${muted ? 'text-ink-muted' : 'text-ink'}`}>{name}</span>
             </span>
         );
     }
@@ -71,14 +73,14 @@ const ScopeSwitcher: React.FC = () => {
                     <optgroup key={t.id} label={t.name}>
                         <option value={spaceValue(t.id)}>{t.name} · all CAs</option>
                         {cas.filter(c => c.spaceId === t.id).map(ca => (
-                            <option key={ca.id} value={caValue(ca.id)}>{t.name} / {caDisplayName(ca)}{ca.isSshCa ? ' (SSH)' : ''}</option>
+                            <option key={ca.id} value={caValue(ca.id)} className={scopeCaState(ca) ? 'text-ink-muted' : undefined}>{scopeCaOptionLabel(t.name, ca)}</option>
                         ))}
                     </optgroup>
                 ))}
                 {instance.length > 0 && (
                     <optgroup label="Instance">
                         {instance.map(ca => (
-                            <option key={ca.id} value={caValue(ca.id)}>Instance / {caDisplayName(ca)}{ca.isSshCa ? ' (SSH)' : ''}</option>
+                            <option key={ca.id} value={caValue(ca.id)} className={scopeCaState(ca) ? 'text-ink-muted' : undefined}>{scopeCaOptionLabel('Instance', ca)}</option>
                         ))}
                     </optgroup>
                 )}

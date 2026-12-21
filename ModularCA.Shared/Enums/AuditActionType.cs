@@ -9,6 +9,20 @@ public static class AuditActionType
     public const string CertificateUnheld = "CertificateUnheld";
     public const string CertificateReissued = "CertificateReissued";
     /// <summary>
+    /// A request was refused because its public key is the key of a certificate revoked as
+    /// compromised (key, CA or AA compromise), under any CA of the instance. Details name the path
+    /// that refused it, the compromised certificate and its revocation reason, and the key's
+    /// SHA-256 fingerprint; the requester is told none of them.
+    /// </summary>
+    public const string CompromisedKeyRefused = "CompromisedKeyRefused";
+    /// <summary>
+    /// A revocation flagged the live certificates renewed from the revoked one, directly or
+    /// through other renewals, for review. Details name the revoked certificate, the reason, and
+    /// the serials flagged. Nothing is revoked by it; each flag is a compliance finding of type
+    /// <c>RenewedFromRevoked</c> on the renewed certificate.
+    /// </summary>
+    public const string CertificateRenewalsFlagged = "CertificateRenewalsFlagged";
+    /// <summary>
     /// A bulk reissue was planned for a CA: a dry run that issued nothing. Details name the plan,
     /// the source and target CA, the filters and the options.
     /// </summary>
@@ -108,6 +122,16 @@ public static class AuditActionType
     /// <summary>A session was refreshed from a changed address or client, or without proof of its key, and was allowed.</summary>
     public const string SessionRefreshNotice = "SessionRefreshNotice";
     public const string UserCertLogin = "UserCertLogin";
+    /// <summary>
+    /// A sign-out. From <c>logout</c>, every session of the account ended (details:
+    /// <c>allSessions</c> true and the refresh tokens revoked). From <c>session/end</c>, one
+    /// browser's session ended (details: <c>allSessions</c> false, the <c>reason</c> the client
+    /// gave, <c>presentedToken</c> as <c>live</c> or <c>rotated</c>, whether the session was bound
+    /// to a key and what <c>proof</c> came, <c>boundSessionEndedWithoutItsProof</c>,
+    /// <c>presentedAccessTokenRevoked</c> (true only when the access token sent with the request
+    /// was stopped; others of the session run until they expire, at most 7 minutes), the refresh
+    /// tokens revoked and the session family).
+    /// </summary>
     public const string UserLogout = "UserLogout";
     /// <summary>
     /// Every session of an account was ended (security stamp rotated, refresh tokens revoked)
@@ -121,7 +145,8 @@ public static class AuditActionType
     /// of a concurrent rotation that got no second chance): its family was revoked and every
     /// session of the account ended. Written as a failure, with the session family in the error
     /// message; also raised as the security alert <c>RefreshTokenReuse</c>. A token revoked by a
-    /// logout or a credential change and presented again is not this: it stays <see cref="UserLoginFailed"/>.
+    /// logout or a credential change and presented again is not this: it stays <see cref="UserLoginFailed"/>,
+    /// saying the session had already ended.
     /// </summary>
     public const string RefreshTokenReuse = "RefreshTokenReuse";
 

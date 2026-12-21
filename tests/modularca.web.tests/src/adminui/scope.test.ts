@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { Capabilities } from '@shared/generated';
 import type { EffectiveCapabilities } from '@adminui/authz';
 import {
-    ALL_SCOPE, MINE_SCOPE, canScopeToAll, caScope, defaultScope, parseScope, readStoredScope, rewriteLegacyScope, sameScope, scopeCaId, scopeLabel, scopeSpaceId, withScope,
+    ALL_SCOPE, MINE_SCOPE, canScopeToAll, caScope, defaultScope, parseScope, readStoredScope, rewriteLegacyScope, sameScope, scopeCaId, scopeCaOptionLabel, scopeCaState, scopeLabel, scopeSpaceId, withScope,
     type ScopeStorage,
 } from '@adminui/scope';
 
@@ -188,5 +190,31 @@ describe('the pre-0.4.0 ?tenant= scope', () => {
         expect(writes).toEqual(['space=one']);
         expect(parseScope(readStoredScope(storage, 'modca:scope:alice')!, twoSpaces)).toEqual(spaceOne);
         expect(readStoredScope(storage, 'modca:scope:nobody')).toBeNull();
+    });
+});
+
+describe('the scope switcher marks a CA that is not issuing', () => {
+    it('in the CA list\'s words, and not at all while it issues or the server did not say', () => {
+        expect(scopeCaState({ isEnabled: false, issuing: false })).toBe('Disabled');
+        expect(scopeCaState({ isEnabled: true, issuing: false })).toBe('Not issuing');
+        expect(scopeCaState({ isEnabled: true, issuing: true })).toBeNull();
+        expect(scopeCaState({})).toBeNull();
+    });
+
+    it('after the name, keeping the group and the SSH mark', () => {
+        expect(scopeCaOptionLabel('Space One', { ...caA, isEnabled: false, issuing: false })).toBe('Space One / A · Disabled');
+        expect(scopeCaOptionLabel('Space One', { ...caA, isEnabled: true, issuing: false })).toBe('Space One / A · Not issuing');
+        expect(scopeCaOptionLabel('Instance', { ...caA, isSshCa: true })).toBe('Instance / A (SSH)');
+        expect(scopeCaOptionLabel(null, { ...caA, issuing: false })).toBe('A · Not issuing');
+    });
+
+    it('stays selectable, muted, and the state comes from /api/v1/me', () => {
+        const read = (path: string) => readFileSync(resolve(__dirname, '../../../..', path), 'utf8').replace(/\r\n/g, '\n');
+        const switcher = read('modularca.adminui/src/components/ScopeSwitcher.tsx');
+        expect(switcher).toContain("className={scopeCaState(ca) ? 'text-ink-muted' : undefined}>{scopeCaOptionLabel(t.name, ca)}</option>");
+        expect(switcher).not.toMatch(/<option[^>]*disabled/);
+        const me = read('ModularCA.API/Controllers/v1/Account/MeController.cs');
+        expect(me).toContain('isEnabled = service.StatusOf(c.Id).Cause != ModularCA.Core.Services.CaServiceCause.Disabled,');
+        expect(me).toContain('issuing = !service.OutOfService(c.Id),');
     });
 });

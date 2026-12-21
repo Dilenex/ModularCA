@@ -6009,6 +6009,15 @@ public class PostgresUpgradeHarnessTests
             modelBuilder.Entity<CertificateEntity>().Ignore(c => c.JournalRestoreNote);
             modelBuilder.Entity<CertificateAuthorityEntity>().Ignore(c => c.JournalCertificatesThroughSeq);
             modelBuilder.Entity<CertificateAuthorityEntity>().Ignore(c => c.JournalCertificatesThroughHash);
+            IgnoreKeyFingerprints(modelBuilder);
+        }
+
+        /// <summary>Leaves out the columns and the table <c>CertificateKeyFingerprints</c> adds.</summary>
+        public static void IgnoreKeyFingerprints(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<CertificateEntity>().Ignore(c => c.SubjectPublicKeySha256);
+            modelBuilder.Entity<CertComplianceFindingEntity>().Ignore(f => f.SourceCertificateId);
+            modelBuilder.Ignore<CertificateKeyComponentEntity>();
         }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)

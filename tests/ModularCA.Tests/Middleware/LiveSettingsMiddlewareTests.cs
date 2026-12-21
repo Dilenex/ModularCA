@@ -87,6 +87,33 @@ public class LiveSettingsMiddlewareTests
         Assert.Equal(4, pipeline.Reached);
     }
 
+    /// <summary>
+    /// The address in the token and the request's address are compared as addresses: an IPv4
+    /// client matches a token bound to its IPv4-mapped IPv6 form and the reverse, in both modes.
+    /// </summary>
+    [Theory]
+    [InlineData(JwtIpBindingMode.Exact, "::ffff:10.0.0.1", "10.0.0.1", true)]
+    [InlineData(JwtIpBindingMode.Exact, "10.0.0.1", "::ffff:10.0.0.1", true)]
+    [InlineData(JwtIpBindingMode.Exact, "::ffff:10.0.0.1", "::ffff:10.0.0.2", false)]
+    [InlineData(JwtIpBindingMode.Subnet24, "::ffff:10.0.0.1", "10.0.0.200", true)]
+    [InlineData(JwtIpBindingMode.Subnet24, "10.0.0.1", "::ffff:10.0.0.200", true)]
+    [InlineData(JwtIpBindingMode.Subnet24, "::ffff:10.0.0.1", "10.0.1.1", false)]
+    [InlineData(JwtIpBindingMode.Subnet24, "2001:db8:1:2::1", "2001:db8:1:2::ffff", true)]
+    [InlineData(JwtIpBindingMode.Subnet24, "2001:db8:1:2::1", "2001:db8:1:3::1", false)]
+    [InlineData(JwtIpBindingMode.Subnet24, "10.0.0.1", "2001:db8::1", false)]
+    [InlineData(JwtIpBindingMode.Exact, "not-an-address", "10.0.0.1", false)]
+    public async Task Jwt_ip_binding_compares_addresses_in_either_form(JwtIpBindingMode mode, string tokenIp, string remoteIp, bool passes)
+    {
+        var config = new SystemConfig();
+        config.Security.BindJwtToIp = mode;
+        var pipeline = Build("JwtIpBindingMiddleware", config, new ServiceCollection().BuildServiceProvider());
+
+        var context = await pipeline.Send(BoundTo(tokenIp, remoteIp));
+
+        Assert.Equal(passes ? 1 : 0, pipeline.Reached);
+        if (!passes) Assert.Equal(401, context.Response.StatusCode);
+    }
+
     // ---- IpWhitelist.Enabled -------------------------------------------------------------------
 
     private sealed class DenyEverything : IWhitelistService

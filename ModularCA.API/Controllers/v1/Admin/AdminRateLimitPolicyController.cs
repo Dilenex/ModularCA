@@ -48,6 +48,7 @@ public class AdminRateLimitPolicyController(
     /// </remarks>
     /// <returns>The limits in effect.</returns>
     [HttpGet]
+    [ProducesResponseType(typeof(List<ProtocolRateLimitEntity>), 200)]
     public async Task<IActionResult> List()
     {
         var rows = await db.ProtocolRateLimits
@@ -95,6 +96,7 @@ public class AdminRateLimitPolicyController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(RateLimitPolicyUpdateResult), 200)]
     public async Task<IActionResult> Update([FromBody] Dictionary<string, RateLimitUpdateRequest> request)
     {
         if (request == null || request.Count == 0)
@@ -169,6 +171,7 @@ public class AdminRateLimitPolicyController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{protocol}")]
     [RequireStepUp(StepUpOps.UpdateConfig)]
+    [ProducesResponseType(typeof(RateLimitPolicyRemoved), 200)]
     public async Task<IActionResult> Delete(string protocol)
     {
         var row = await db.ProtocolRateLimits
@@ -201,3 +204,14 @@ public class RateLimitUpdateRequest
     /// <summary>Length of the sliding window in minutes; at least 1. Null keeps the stored value.</summary>
     public int? WindowMinutes { get; set; }
 }
+
+/// <summary>The answer to setting per-protocol rate limits.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message">What happened.</param>
+/// <param name="Protocols">The protocols whose limits were set, in the limiter's spelling.</param>
+public sealed record RateLimitPolicyUpdateResult(string Message, IReadOnlyList<string> Protocols);
+
+/// <summary>The answer to removing a protocol's stored rate limit.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message">What the protocol follows now.</param>
+public sealed record RateLimitPolicyRemoved(string Message);

@@ -44,6 +44,7 @@ namespace ModularCA.API.Controllers.v1.User
         /// <param name="pageSize">Certificates per page, 1 to 100. Defaults to 25.</param>
         /// <returns>A page of CA certificates.</returns>
         [HttpGet]
+        [ProducesResponseType(typeof(UserCaCertificatePage), 200)]
         public async Task<IActionResult> GetValidCaCertificates(
             [FromQuery] int page = 1,
             [FromQuery] int pageSize = 25)
@@ -197,6 +198,7 @@ namespace ModularCA.API.Controllers.v1.User
         /// </remarks>
         /// <param name="serial">Serial number of the certificate.</param>
         [HttpGet("{serial}/file")]
+        [ProducesResponseType(typeof(FileResult), 200, "application/x-pem-file", "application/x-x509-ca-cert")]
         public async Task<IActionResult> GetCertificate(string serial)
         {
             var raw = await _certService.GetCertificateInfoAsync(serial);
@@ -238,6 +240,7 @@ namespace ModularCA.API.Controllers.v1.User
         /// </para>
         /// </remarks>
         [HttpGet("{serial}/chain")]
+        [ProducesResponseType(typeof(FileResult), 200, "application/x-pem-file")]
         public async Task<IActionResult> GetCaChain(string serial)
         {
             var caCert = await _certService.GetCertificateInfoAsync(serial);
@@ -321,5 +324,19 @@ namespace ModularCA.API.Controllers.v1.User
             return Redirect($"/crl/{serial}");
         }
     }
+
+    /// <summary>A page of the CA certificates the caller can see, from <c>GET /api/v1/user/authorities</c>.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Total">How many CA certificates the caller can see in all.</param>
+    /// <param name="Page">The page returned, from 1.</param>
+    /// <param name="PageSize">Certificates per page.</param>
+    /// <param name="TotalPages">How many pages there are.</param>
+    /// <param name="Items">The certificates on this page, sorted by subject; each carries <c>selfSigned</c>.</param>
+    public sealed record UserCaCertificatePage(
+        int Total,
+        int Page,
+        int PageSize,
+        int TotalPages,
+        IReadOnlyList<CertificateInfoModel> Items);
 
 }

@@ -279,6 +279,44 @@ public sealed class AutoRenewalServiceCertificateTests
         Assert.Empty(await CaServiceCertificates.UsesOfAsync(w.Db, []));
     }
 
+    /// <summary>
+    /// A CA beneath a disabled CA renews its OCSP responder while OCSP is on for the instance, and
+    /// not its timestamp signer: that one gets a notice, which names no CA above, while the audit
+    /// entry does. With OCSP off for the instance the responder is not renewed either.
+    /// </summary>
+    [Fact]
+    public async Task A_ca_stopped_from_above_renews_only_its_ocsp_responder_and_only_while_ocsp_is_on()
+    {
+        var w = new NameConstraintIssuanceTests.IssuanceWorld();
+        var root = await w.CreateRootAsync("Withheld Root", null, null);
+        var issuing = await w.CreateIntermediateAsync(root, "Held Issuing", null, null);
+        var responderId = issuing.OcspResponderCertificateId!.Value;
+        var tsaId = issuing.TsaCertificateId!.Value;
+        await ExpireSoonAsync(w, responderId, tsaId);
+        w.Db.CertificateAuthorities.Single(c => c.Id == root.Id).IsEnabled = false;
+        w.Db.SaveChanges();
+
+        CaServiceCascadeTests.InstanceOcsp(w.Db, false);
+        var off = NewJob(w);
+        await off.Job.RunAsync(CancellationToken.None);
+        Assert.Equal(responderId, (await CaAsync(w, issuing.Id)).OcspResponderCertificateId);
+        Assert.Equal(tsaId, (await CaAsync(w, issuing.Id)).TsaCertificateId);
+        Assert.All(off.Notifications.Notices, n => Assert.DoesNotContain("Withheld Root", n.Message));
+        Assert.Contains(off.Notifications.Notices, n => n.Message.Contains("OCSP responder") && n.Message.Contains("not issuing"));
+
+        CaServiceCascadeTests.InstanceOcsp(w.Db, true);
+        var on = NewJob(w);
+        await on.Job.RunAsync(CancellationToken.None);
+
+        var after = await CaAsync(w, issuing.Id);
+        Assert.NotEqual(responderId, after.OcspResponderCertificateId);
+        Assert.Equal(tsaId, after.TsaCertificateId);
+        var tsaNotice = Assert.Single(off.Notifications.Notices, n => n.Message.Contains("timestamp (TSA) signer"));
+        Assert.Contains("a CA above it is disabled", tsaNotice.Message);
+        var audited = Assert.Single(off.Audit.Entries, e => e.Action == AutoRenewalJob.ServiceCertificateNotReplacedAction && e.TargetId == w.Db.Certificates.AsNoTracking().Single(c => c.CertificateId == tsaId).SerialNumber);
+        Assert.Contains("Withheld Root", System.Text.Json.JsonSerializer.Serialize(audited.Details));
+    }
+
     private sealed class RecordingNotifications : NoopNotificationService
     {
         public List<(string EventType, string Message)> Notices { get; } = [];

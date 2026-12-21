@@ -283,6 +283,14 @@ export function groupRequestProfiles<T extends Pick<RequestProfileChoice, 'id'>>
 }
 
 /**
+ * The hint under a CA's Request Profile picker when it lists a profile under "Designated for":
+ * what that group is, in the words the docs use (Profiles and Protocol Config in the admin guide).
+ */
+export function designatedRequestProfileHint(protocol: string): string {
+    return `Designated for ${protocol} is the request profile Defaults for New CAs sets for ${protocol} in this CA's space, else the instance's. Any listed profile may be chosen.`;
+}
+
+/**
  * The request profile designated for each protocol, by protocol in upper case, from the answer
  * of GET /api/v1/admin/protocol-defaults: the default a new CA of the scope would get. A
  * protocol with none is left out.

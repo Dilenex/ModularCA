@@ -28,11 +28,14 @@ public class CertificateTagEntity
     [MaxLength(255)]
     public string Key { get; set; } = string.Empty;
 
+    /// <summary>The longest <see cref="Value"/> a tag holds.</summary>
+    public const int ValueMaxLength = 500;
+
     /// <summary>
     /// Tag value (e.g., "nginx", "production", "devops").
     /// </summary>
     [Required]
-    [MaxLength(500)]
+    [MaxLength(ValueMaxLength)]
     public string Value { get; set; } = string.Empty;
 
     /// <summary>

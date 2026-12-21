@@ -115,6 +115,12 @@ public class ScepService : IScepService, IEnrollmentProtocol
     /// </summary>
     private readonly ISigningService _signer;
 
+    /// <summary>
+    /// Encrypts an answer: <see cref="ScepResponseEnvelope.Seal"/>. Replaceable so a test can make
+    /// it fail after issuance, which a requester key that passed the checks cannot.
+    /// </summary>
+    internal Func<byte[], X509Certificate, string, byte[]> SealAnswer { get; set; } = ScepResponseEnvelope.Seal;
+
     /// <summary>The caller identity SCEP signs under; the signer audits it with every decision.</summary>
     private const string SignerCaller = nameof(ScepService);
 
@@ -161,7 +167,10 @@ public class ScepService : IScepService, IEnrollmentProtocol
     /// Answers GetCACert with the addressed CA's certificate and its issuers, each by its own
     /// issuer link (<see cref="ModularCA.Core.Helpers.IssuerChainResolver.ServedChainAsync"/>, so
     /// a CA not yet re-certified after its parent's re-key answers with the parent's earlier
-    /// certificate). Refused, after an
+    /// certificate). Answered for a CA out of service (disabled, or in a disabled space) as long as
+    /// SCEP is on for it: by <see cref="CaServiceRule"/> such a CA keeps responding through the
+    /// protocols it has enabled, and a client needs the CA certificate to poll for a request it
+    /// already made and to read the answer. Refused, after an
     /// unsuccessful audit row, when SCEP cannot run on that CA; see <see cref="EnsureScepCanRunAsync"/>.
     /// Refused too, with an <see cref="InvalidOperationException"/> after an unsuccessful audit row,
     /// when the CA has no stored certificate to answer with: it used to fall back to every trusted
@@ -170,7 +179,7 @@ public class ScepService : IScepService, IEnrollmentProtocol
     /// </summary>
     public async Task<(byte[] data, bool isPkcs7)> GetCaCertAsync(string? caLabel = null, string? sourceIp = null)
     {
-        var context = await ResolveForScepAsync(caLabel, GetCaCertOperation, sourceIp);
+        var context = await ResolveForScepAsync(caLabel, GetCaCertOperation, sourceIp, anyState: true, quietOutOfService: true);
 
         // If a CA entity is resolved, return its certificate chain
         if (context.Ca.CertificateId is Guid caCertificateId)
@@ -210,15 +219,21 @@ public class ScepService : IScepService, IEnrollmentProtocol
     /// runs on, but they are a statement about one CA: it used to be answered without looking at
     /// the CA at all, so a client was told "POSTPKIOperation, SHA-256, ..." by a CA whose key is
     /// not RSA, by one with SCEP switched off, and under a label that names no CA. It is now
-    /// refused as GetCACert is; see <see cref="ResolveForScepAsync"/>.
+    /// refused as GetCACert is; see <see cref="ResolveForScepAsync"/>. Like GetCACert it is answered
+    /// for a CA out of service while SCEP is on for it (<see cref="CaServiceRule"/>).
     /// <para>
     /// <c>Renewal</c> is listed: a RenewalReq (messageType 17) is taken, and runs through the same
     /// checks as a PKCSReq signed by the certificate it replaces (<see cref="HandlePkcsReqAsync"/>).
+    /// The list is the same for a CA out of service: it says which messages and algorithms this
+    /// responder understands, not whether the CA is issuing, and a PKCSReq is refused there just as
+    /// a RenewalReq is, with badRequest. <c>AES</c> is the content encryption of every answer that
+    /// carries a certificate (<see cref="ScepResponseEnvelope"/>); DES and triple DES are neither
+    /// listed nor used.
     /// </para>
     /// </summary>
     public async Task<string> GetCaCapsAsync(string? caLabel = null, string? sourceIp = null)
     {
-        await ResolveForScepAsync(caLabel, GetCaCapsOperation, sourceIp);
+        await ResolveForScepAsync(caLabel, GetCaCapsOperation, sourceIp, anyState: true, quietOutOfService: true);
 
         // Return capabilities one per line (RFC 8894 §3.5.2)
         return string.Join("\n",
@@ -238,7 +253,13 @@ public class ScepService : IScepService, IEnrollmentProtocol
     /// CMS response with appropriate SCEP failInfo codes on error. Refused, after an unsuccessful
     /// audit row, when SCEP cannot run on the addressed CA; see <see cref="EnsureScepCanRunAsync"/>.
     /// A CA out of service (disabled, or in a disabled space) still answers a CertPoll for a request
-    /// it already holds; a PKCSReq there gets failInfo badRequest (<see cref="CaServiceRule"/>).
+    /// it already holds; a PKCSReq or RenewalReq there gets failInfo badRequest (<see cref="CaServiceRule"/>).
+    /// A PKCSReq, RenewalReq or CertPoll signed with a key that cannot receive an encrypted answer
+    /// (anything but RSA of at least 2048 bits and P-256, P-384 or P-521; see
+    /// <see cref="ScepResponseEnvelope"/>) gets failInfo badAlg before anything is stored or issued.
+    /// So does a first enrollment that would await approval for a key that cannot receive one,
+    /// since only a poll signed with that key could collect it. Every SUCCESS answer carries the
+    /// certificates encrypted to the certificate the request was signed with.
     /// </summary>
     public async Task<byte[]> PkiOperationAsync(byte[] cmsRequest, string? caLabel = null, string? sourceIp = null)
     {
@@ -325,15 +346,31 @@ public class ScepService : IScepService, IEnrollmentProtocol
                 return await BuildFailureResponse(caCert, caKey, transactionId, senderNonce, FailInfoBadRequest);
             }
 
+            // Every message that can be answered with a certificate is answered encrypted to the
+            // key that signed it (RFC 8894 §3.3.2). A key that cannot receive an encrypted answer
+            // is refused here, before anything is stored, issued or looked up, rather than answered
+            // in the clear.
+            if (issues || messageType == MessageTypeGetCertInitial)
+            {
+                if (!ScepResponseEnvelope.CanReceive(cmsSignerCert!))
+                {
+                    await LogPkiOperationRejectedAsync(context, transactionId, sourceIp,
+                        $"The request is signed with {ScepResponseEnvelope.DescribeKey(cmsSignerCert!)}, which cannot receive "
+                        + $"the encrypted answer SCEP requires; sign SCEP messages with {ScepResponseEnvelope.WhatCanReceive} (badAlg).");
+                    return await BuildFailureResponse(caCert, caKey, transactionId, senderNonce, FailInfoBadAlg);
+                }
+            }
+
             if (issues)
             {
                 return await HandlePkcsReqAsync(signedData, caCert, caKey, transactionId, senderNonce, context, sourceIp, cmsSignerCert,
-                    renewalRequest: messageType == MessageTypeRenewalReq);
+                    new ScepRequester(cmsSignerCert!, signedData), renewalRequest: messageType == MessageTypeRenewalReq);
             }
 
             if (messageType == MessageTypeGetCertInitial)
             {
-                return await HandleGetCertInitialAsync(caCert, caKey, transactionId, senderNonce, context, cmsSignerCert);
+                return await HandleGetCertInitialAsync(caCert, caKey, transactionId, senderNonce, context, cmsSignerCert,
+                    new ScepRequester(cmsSignerCert!, signedData), sourceIp);
             }
 
             // Unsupported message type — return failure
@@ -364,6 +401,7 @@ public class ScepService : IScepService, IEnrollmentProtocol
     /// either form by the CMS signature check before this runs (<c>badMessageCheck</c>); the
     /// RenewalReq check here is the backstop.
     /// </summary>
+    /// <param name="requester">The certificate the request was signed with, which the SUCCESS answer is encrypted to, and the request.</param>
     /// <param name="renewalRequest">True for a RenewalReq (messageType 17), which must be a renewal.</param>
     private async Task<byte[]> HandlePkcsReqAsync(
         CmsSignedData signedData,
@@ -374,6 +412,7 @@ public class ScepService : IScepService, IEnrollmentProtocol
         ResolvedCaContext context,
         string? sourceIp,
         X509Certificate? cmsSignerCert,
+        ScepRequester requester,
         bool renewalRequest = false)
     {
         var operation = renewalRequest ? RenewalReqOperation : PkcsReqOperation;
@@ -675,10 +714,14 @@ public class ScepService : IScepService, IEnrollmentProtocol
             {
                 txRow = null;
                 return PersistTransactionAsync(
-                    authorized, parsedCsr, context, transactionId, sourceIp, row => txRow = row, operation);
+                    authorized, parsedCsr, context, transactionId, sourceIp, row => txRow = row, operation, cmsSignerCert);
             },
-            AfterProfileValidation = policy => EnforceKeyAlgorithmAsync(
-                parsedCsr, policy, context, transactionId, sourceIp, operation),
+            AfterProfileValidation = async policy =>
+            {
+                await EnforceKeyAlgorithmAsync(parsedCsr, policy, context, transactionId, sourceIp, operation);
+                if (!isRenewal)
+                    await RefuseUncollectablePendingAsync(parsedCsr, policy, context, transactionId, sourceIp, operation);
+            },
             Audit = record => WriteScepAuditAsync(record, sourceIp, callerPrincipal, renewalRequest),
         };
 
@@ -720,7 +763,8 @@ public class ScepService : IScepService, IEnrollmentProtocol
                     certChain.Add(CertificateUtil.ParseFromPem(issuerPem));
 
                 return await BuildSuccessResponse(
-                    caCert, caKey, transactionId, senderNonce, BuildCertsOnlyPkcs7(certChain));
+                    caCert, caKey, transactionId, senderNonce, BuildCertsOnlyPkcs7(certChain), requester,
+                    issuedCert, context, sourceIp, operation);
             }
 
             // The request profile requires an approver. SCEP is the one protocol whose wire format
@@ -845,6 +889,11 @@ public class ScepService : IScepService, IEnrollmentProtocol
     /// <param name="sourceIp">Caller address, for the audit row a replay writes.</param>
     /// <param name="captured">Receives the row, so the caller can complete it once the middle answers.</param>
     /// <param name="operation">The message type the audit row of a replay is recorded under.</param>
+    /// <param name="requestSigner">
+    /// The certificate the PKCSReq or RenewalReq was signed with, whose key the row records: the
+    /// key every SUCCESS answer to this transaction is encrypted to, and the one a client signs its
+    /// polls with. Without one, the requested key is recorded.
+    /// </param>
     private async Task<EnrollmentAuthorizedRequest> PersistTransactionAsync(
         EnrollmentAuthorizedRequest authorized,
         CertificateUtil.ParsedCsrInfo parsedCsr,
@@ -852,15 +901,17 @@ public class ScepService : IScepService, IEnrollmentProtocol
         string? transactionId,
         string? sourceIp,
         Action<ScepTransactionEntity> captured,
-        string operation = PkcsReqOperation)
+        string operation = PkcsReqOperation,
+        X509Certificate? requestSigner = null)
     {
         if (string.IsNullOrEmpty(transactionId))
             return authorized;
 
-        // SHA-256 the requester public key so GetCertInitial can
-        // verify the polling client matches the original PKCSReq.
-        var pubKeyHash = Convert.ToHexString(
-            SHA256.HashData(parsedCsr.PublicKeyDer ?? Array.Empty<byte>()));
+        // The key that signed the request, which a poll must prove it holds. The requested key,
+        // when it differs, proves it too (HandleGetCertInitialAsync).
+        var pubKeyHash = Convert.ToHexString(SHA256.HashData(
+            requestSigner?.CertificateStructure.SubjectPublicKeyInfo?.GetDerEncoded()
+            ?? parsedCsr.PublicKeyDer ?? Array.Empty<byte>()));
         var txRow = new ScepTransactionEntity
         {
             CaId = context.Ca?.Id,
@@ -931,6 +982,51 @@ public class ScepService : IScepService, IEnrollmentProtocol
             return;
 
         var message = $"CSR key algorithm '{parsedCsr.KeyAlgorithm}' not permitted by certificate profile.";
+        await LogPkcsReqRejectedAsync(parsedCsr.SubjectName, context, transactionId, sourceIp, message, operation);
+        throw new ScepRefusalException(FailInfoBadAlg, message);
+    }
+
+    /// <summary>
+    /// Refuses, with <c>badAlg</c>, a first enrollment that would await approval when the key it
+    /// asks a certificate for cannot receive an encrypted answer (<see cref="ScepResponseEnvelope.CanReceive(SubjectPublicKeyInfo)"/>).
+    /// </summary>
+    /// <remarks>
+    /// A client may sign its PKCSReq with an RSA key and ask for a certificate for an Ed25519 or
+    /// ML-DSA key. Issued at once, the answer goes to the RSA certificate. Awaiting approval, it can
+    /// be collected only by a poll signed with the requested key, which the transaction records and
+    /// which cannot receive the answer: the poll would be refused for ever and the approved
+    /// certificate never delivered. Such a request is refused here, before the request row exists
+    /// and before an approver is asked. Whether it will await approval is what the shared middle
+    /// settled from the effective request profile (<see cref="EnrollmentPolicyContext.RequireApproval"/>).
+    /// A renewal is not refused here: its poll may be
+    /// signed with the certificate it renews, which signed the request and passed the same check.
+    /// </remarks>
+    /// <param name="parsedCsr">The parsed request, for its key and subject.</param>
+    /// <param name="policy">What the middle settled, for whether the request will await approval.</param>
+    /// <param name="context">The CA this exchange addresses, for the audit row.</param>
+    /// <param name="transactionId">The client's transaction id, for the audit row.</param>
+    /// <param name="sourceIp">Caller address, for the audit row.</param>
+    /// <param name="operation">The message type the audit row of a refusal is recorded under.</param>
+    private async Task RefuseUncollectablePendingAsync(
+        CertificateUtil.ParsedCsrInfo parsedCsr,
+        EnrollmentPolicyContext policy,
+        ResolvedCaContext context,
+        string? transactionId,
+        string? sourceIp,
+        string operation)
+    {
+        if (!policy.RequireApproval)
+            return;
+        var requestedKey = parsedCsr.PublicKeyDer is { Length: > 0 } der ? SubjectPublicKeyInfo.GetInstance(der) : null;
+        if (ScepResponseEnvelope.CanReceive(requestedKey))
+            return;
+
+        var described = requestedKey != null
+            ? ScepResponseEnvelope.DescribeKey(requestedKey, parsedCsr.KeyAlgorithm)
+            : "a key that cannot be read";
+        var message = $"The request would await approval, and its certificate could then be collected only by a poll signed with "
+            + $"the requested key, {described}, which cannot receive the encrypted answer SCEP requires; request a certificate for "
+            + $"{ScepResponseEnvelope.WhatCanReceive}, or enroll this key over EST (badAlg).";
         await LogPkcsReqRejectedAsync(parsedCsr.SubjectName, context, transactionId, sourceIp, message, operation);
         throw new ScepRefusalException(FailInfoBadAlg, message);
     }
@@ -1039,9 +1135,15 @@ public class ScepService : IScepService, IEnrollmentProtocol
     /// <param name="operation">The SCEP operation, as the audit row records it.</param>
     /// <param name="sourceIp">Caller address, for the audit row.</param>
     /// <exception cref="ProtocolIncompatibleException">SCEP cannot run on this CA.</exception>
-    /// <param name="anyState">Whether a CA out of service still resolves, for PKIOperation, which answers CertPoll there.</param>
+    /// <param name="anyState">Whether a CA out of service still resolves: for GetCACert and GetCACaps, and for PKIOperation, which answers CertPoll there and refuses what would issue.</param>
+    /// <param name="quietOutOfService">
+    /// For GetCACert and GetCACaps: a CA out of service that SCEP is off on, or cannot run on, is
+    /// refused as an unknown label is, with no reason, so these anonymous reads say no more about
+    /// such a CA than they did before they answered for it.
+    /// </param>
     /// <exception cref="InvalidOperationException">The CA is unknown, or SCEP is off or not configured on it.</exception>
-    private async Task<ResolvedCaContext> ResolveForScepAsync(string? caLabel, string operation, string? sourceIp, bool anyState = false)
+    private async Task<ResolvedCaContext> ResolveForScepAsync(string? caLabel, string operation, string? sourceIp,
+        bool anyState = false, bool quietOutOfService = false)
     {
         ResolvedCaContext context;
         try
@@ -1053,13 +1155,39 @@ public class ScepService : IScepService, IEnrollmentProtocol
         catch (InvalidOperationException)
         {
             var addressed = anyState ? await _caResolver.ResolveCaEntityInAnyStateAsync(caLabel) : await _caResolver.ResolveCaEntityAsync(caLabel);
-            if (addressed != null && !addressed.IsSshCa)
+            if (addressed != null && !addressed.IsSshCa
+                && !(quietOutOfService && await _caResolver.IsOutOfServiceAsync(addressed)))
                 await EnsureScepCanRunAsync(addressed, operation, sourceIp, audit: false);
             throw;
         }
 
+        if (quietOutOfService && context.Ca != null && await _caResolver.IsOutOfServiceAsync(context.Ca))
+        {
+            if (await ScepRefusalAdvisoryAsync(context.Ca) is { } advisory)
+            {
+                _logger.LogWarning("SCEP {Operation} at CA {CaLabel}, which is out of service, refused: {Reason}",
+                    operation, context.Ca.Label, advisory.Message);
+                throw new InvalidOperationException($"SCEP cannot run on CA '{context.Ca.Name}'.");
+            }
+            return context;
+        }
+
         await EnsureScepCanRunAsync(context.Ca, operation, sourceIp, audit: true);
         return context;
+    }
+
+    /// <summary>
+    /// Why SCEP cannot run on <paramref name="ca"/>, as <see cref="ProtocolCompatibility"/> judges
+    /// it from the CA's certificate, or null when it can (or the CA has no certificate yet).
+    /// </summary>
+    /// <param name="ca">The CA the exchange addresses.</param>
+    private async Task<ProtocolAdvisory?> ScepRefusalAdvisoryAsync(CertificateAuthorityEntity? ca)
+    {
+        if (ca?.CertificateId == null)
+            return null;
+        var certificate = await _db.Certificates.AsNoTracking()
+            .FirstOrDefaultAsync(c => c.CertificateId == ca.CertificateId);
+        return ProtocolCompatibility.Advisories(Protocol, ProtocolCompatibility.KeyAlgorithmOf(certificate)).FirstOrDefault();
     }
 
     /// <summary>
@@ -1076,13 +1204,7 @@ public class ScepService : IScepService, IEnrollmentProtocol
     /// <exception cref="ProtocolIncompatibleException">SCEP cannot run on this CA.</exception>
     private async Task EnsureScepCanRunAsync(CertificateAuthorityEntity? ca, string operation, string? sourceIp, bool audit)
     {
-        if (ca?.CertificateId == null)
-            return;
-
-        var certificate = await _db.Certificates.AsNoTracking()
-            .FirstOrDefaultAsync(c => c.CertificateId == ca.CertificateId);
-        var advisory = ProtocolCompatibility.Advisories(Protocol, ProtocolCompatibility.KeyAlgorithmOf(certificate)).FirstOrDefault();
-        if (advisory == null)
+        if (await ScepRefusalAdvisoryAsync(ca) is not { } advisory || ca == null)
             return;
 
         _logger.LogWarning("SCEP {Operation} at CA {CaLabel} refused: {Reason}", operation, ca.Label, advisory.Message);
@@ -1105,6 +1227,9 @@ public class ScepService : IScepService, IEnrollmentProtocol
     /// cannot run on the CA.
     /// </summary>
     private const string PkiOperationOperation = "PKIOperation";
+
+    /// <summary>Audit message type recorded for a poll whose answer could not be delivered.</summary>
+    private const string GetCertInitialOperation = "GetCertInitial";
 
     /// <summary>Audit message type recorded for a PKCSReq that was issued or refused.</summary>
     private const string PkcsReqOperation = "PKCSReq";
@@ -1145,6 +1270,11 @@ public class ScepService : IScepService, IEnrollmentProtocol
     /// stored SCEP transaction row, verifying the polling client's CMS signer public key
     /// hash matches the original requester's hash, and returning the associated cert.
     /// No match → <c>FailInfoBadCertId</c> (no more "most recent cert" leak across spaces).
+    /// Collection is repeatable: until the transaction expires, every poll from the client that made
+    /// the request is answered with the same certificate, encrypted to the certificate that signed
+    /// that poll, so a client whose SUCCESS answer was lost asks again and gets it; nothing is issued
+    /// again. The client is the holder of the key that signed the request (recorded on the
+    /// transaction), of the requested key, or, after a renewal, of the certificate renewed.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -1167,10 +1297,11 @@ public class ScepService : IScepService, IEnrollmentProtocol
     /// </para>
     /// <para>
     /// After a renewal (a RenewalReq, or a PKCSReq signed by the certificate it replaces) the poll
-    /// is signed with the key of the certificate renewed, as the renewal was, while the
-    /// transaction records the new request's key: either key proves the poller is the client
-    /// (<see cref="SignedByRenewedCertificateKeyAsync"/>). Once the certificate renewed is revoked
-    /// or on hold, nothing is handed out for the renewal (<c>badRequest</c>).
+    /// is signed with the key of the certificate renewed, as the renewal was, or with the new
+    /// request's key: either proves the poller is the client (<see cref="SignedByRequestedKeyAsync"/>,
+    /// <see cref="SignedByRenewedCertificateKeyAsync"/>, which also covers a transaction recorded
+    /// with the requested key). Once the certificate renewed is revoked or on hold, nothing is handed
+    /// out for the renewal (<c>badRequest</c>).
     /// </para>
     /// </remarks>
     /// <param name="caCert">The CA certificate the response is signed under.</param>
@@ -1179,13 +1310,17 @@ public class ScepService : IScepService, IEnrollmentProtocol
     /// <param name="senderNonce">The client's nonce, echoed as the recipient nonce.</param>
     /// <param name="context">The CA and profiles this exchange addresses.</param>
     /// <param name="cmsSignerCert">The certificate that signed the poll, when the CMS carried one.</param>
+    /// <param name="requester">The certificate that signed the poll, which the SUCCESS answer is encrypted to, and the poll.</param>
+    /// <param name="sourceIp">Caller address, for the audit row of an answer that could not be delivered.</param>
     private async Task<byte[]> HandleGetCertInitialAsync(
         X509Certificate caCert,
         ScepSignerKey caKey,
         string? transactionId,
         byte[]? senderNonce,
         ResolvedCaContext context,
-        X509Certificate? cmsSignerCert)
+        X509Certificate? cmsSignerCert,
+        ScepRequester requester,
+        string? sourceIp)
     {
         if (string.IsNullOrEmpty(transactionId))
             return await BuildFailureResponse(caCert, caKey, transactionId, senderNonce, FailInfoBadCertId);
@@ -1220,6 +1355,7 @@ public class ScepService : IScepService, IEnrollmentProtocol
             {
                 var signerHash = Convert.ToHexString(SHA256.HashData(signerPubKeyDer));
                 if (!string.Equals(signerHash, tx.RequesterPublicKeyHash, StringComparison.OrdinalIgnoreCase)
+                    && !await SignedByRequestedKeyAsync(tx, signerHash)
                     && !await SignedByRenewedCertificateKeyAsync(tx, signerHash))
                 {
                     _logger.LogWarning(
@@ -1299,7 +1435,36 @@ public class ScepService : IScepService, IEnrollmentProtocol
         }
 
         var pkcs7Bytes = BuildCertsOnlyPkcs7(certChain);
-        return await BuildSuccessResponse(caCert, caKey, transactionId, senderNonce, pkcs7Bytes);
+        return await BuildSuccessResponse(caCert, caKey, transactionId, senderNonce, pkcs7Bytes, requester,
+            issuedCert, context, sourceIp, GetCertInitialOperation);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="signerHash"/> is the key the transaction's request asked to have
+    /// certified: the key of the certification request on the request row the transaction names
+    /// (an approver owned it) or that issued its certificate. The transaction records the key that signed the
+    /// request; when the request was signed with another key (a transport key, or the certificate a
+    /// renewal replaces), a poll signed with the requested key proves the poller is the client too.
+    /// </summary>
+    /// <param name="tx">The transaction being polled.</param>
+    /// <param name="signerHash">The SHA-256 of the poll signer's SubjectPublicKeyInfo, hex.</param>
+    private async Task<bool> SignedByRequestedKeyAsync(ScepTransactionEntity tx, string signerHash)
+    {
+        string? csr = null;
+        if (tx.CertRequestId is Guid requestId)
+            csr = await _db.CertificateRequests.AsNoTracking()
+                .Where(r => r.Id == requestId).Select(r => r.CSR).FirstOrDefaultAsync();
+        else if (tx.IssuedCertificateId is Guid issuedId)
+            csr = await _db.CertificateRequests.AsNoTracking()
+                .Where(r => r.IssuedCertificateId == issuedId).Select(r => r.CSR).FirstOrDefaultAsync();
+        if (string.IsNullOrEmpty(csr))
+            return false;
+
+        byte[]? requestedKey;
+        try { requestedKey = CertificateUtil.ParseCsr(csr).PublicKeyDer; }
+        catch (Exception) { return false; }
+        return requestedKey != null
+            && string.Equals(Convert.ToHexString(SHA256.HashData(requestedKey)), signerHash, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -1490,16 +1655,83 @@ public class ScepService : IScepService, IEnrollmentProtocol
         }
     }
 
-    /// <summary>Builds a signed CertRep carrying SUCCESS and the certs-only PKCS#7.</summary>
-    private Task<byte[]> BuildSuccessResponse(
+    /// <summary>
+    /// Builds a signed CertRep carrying SUCCESS and the certs-only PKCS#7 as its pkcsPKIEnvelope:
+    /// an EnvelopedData encrypted to the certificate the request was signed with (RFC 8894 §3.3.2),
+    /// as <see cref="ScepResponseEnvelope.Seal"/> makes it, with the content encryption chosen from
+    /// the request (<see cref="ScepResponseEnvelope.ContentEncryptionFor"/>). Never in the clear.
+    /// The certificate exists by now, so an envelope that cannot be made is not a refusal: it is
+    /// audited as issued and not delivered, and answered with failInfo badAlg under the client's own
+    /// transaction id and nonce.
+    /// </summary>
+    /// <param name="caCert">The CA certificate the response is signed under.</param>
+    /// <param name="caKey">The key the signer holds for it.</param>
+    /// <param name="transactionId">The client's transaction id, echoed back.</param>
+    /// <param name="senderNonce">The client's nonce, echoed as the recipient nonce.</param>
+    /// <param name="certsPkcs7Content">The certs-only PKCS#7: the certificate and its issuers.</param>
+    /// <param name="requester">Who the envelope is encrypted to, and the request it answers.</param>
+    /// <param name="issuedCert">The certificate the answer carries, for the audit row.</param>
+    /// <param name="context">The CA this exchange addresses, for the audit row.</param>
+    /// <param name="sourceIp">Caller address, for the audit row.</param>
+    /// <param name="operation">The message type the audit row is recorded under.</param>
+    private async Task<byte[]> BuildSuccessResponse(
         X509Certificate caCert,
         ScepSignerKey caKey,
         string? transactionId,
         byte[]? senderNonce,
-        byte[] certsPkcs7Content)
+        byte[] certsPkcs7Content,
+        ScepRequester requester,
+        X509Certificate issuedCert,
+        ResolvedCaContext context,
+        string? sourceIp,
+        string operation)
     {
-        return BuildScepResponse(caCert, caKey, transactionId, senderNonce,
-            PkiStatusSuccess, null, certsPkcs7Content);
+        byte[] envelope;
+        try
+        {
+            envelope = SealAnswer(certsPkcs7Content, requester.Certificate,
+                ScepResponseEnvelope.ContentEncryptionFor(SignedContentOf(requester.Request)));
+        }
+        catch (Exception ex)
+        {
+            var serial = CertificateUtil.FormatSerialNumber(issuedCert.SerialNumber);
+            _logger.LogError(ex, "SCEP {Operation} at CA {CaLabel}: certificate {Serial} is issued but the answer could not be encrypted (txId={TxId}).",
+                operation, context.Ca?.Label, serial, transactionId);
+            try
+            {
+                await _protocolAudit.LogScepAsync(operation, issuedCert.SubjectDN.ToString(), serial,
+                    keyAlgorithm: null, keySize: null, caLabel: context.Ca?.Label,
+                    transactionId: transactionId, sourceIp: sourceIp,
+                    success: false,
+                    errorMessage: $"Certificate {serial} is issued but was not delivered: the answer could not be encrypted to "
+                        + $"{ScepResponseEnvelope.DescribeKey(requester.Certificate)} that signed the request (badAlg).",
+                    certificateAuthorityId: context.Ca?.Id, spaceId: context.Ca?.SpaceId);
+            }
+            catch (Exception auditEx)
+            {
+                _logger.LogWarning(auditEx, "SCEP delivery-failure audit failed for CA {CaLabel}", context.Ca?.Label);
+            }
+            return await BuildFailureResponse(caCert, caKey, transactionId, senderNonce, FailInfoBadAlg);
+        }
+        return await BuildScepResponse(caCert, caKey, transactionId, senderNonce,
+            PkiStatusSuccess, null, envelope);
+    }
+
+    /// <summary>
+    /// The requester an answer is encrypted to: the certificate its request was signed with (the
+    /// self-signed one of a first enrollment, the existing certificate of a renewal or a poll), and
+    /// the request, whose own envelope chooses the content encryption once an answer is built.
+    /// </summary>
+    private sealed record ScepRequester(X509Certificate Certificate, CmsSignedData Request);
+
+    /// <summary>The encapsulated content of a request, or null when it carries none.</summary>
+    private static byte[]? SignedContentOf(CmsSignedData signedData)
+    {
+        if (signedData.SignedContent is not CmsProcessableByteArray content)
+            return null;
+        using var ms = new MemoryStream();
+        content.GetInputStream().CopyTo(ms);
+        return ms.ToArray();
     }
 
     /// <summary>
@@ -1586,7 +1818,7 @@ public class ScepService : IScepService, IEnrollmentProtocol
         }
 
         // Build a CMS SignedData with the SCEP attributes.
-        // The encapsulated content is the certs-only PKCS#7 (on success) or empty (on failure).
+        // The encapsulated content is the pkcsPKIEnvelope (on success) or empty (otherwise).
         var content = encapsulatedContent ?? [];
         var cmsContentInfo = new Org.BouncyCastle.Asn1.Cms.ContentInfo(PkcsOids.Data, new DerOctetString(content));
 
@@ -1666,6 +1898,26 @@ public class ScepService : IScepService, IEnrollmentProtocol
 
         // Default to SHA-256 for non-hash-then-sign algorithms (EdDSA, ML-DSA, SLH-DSA).
         return "2.16.840.1.101.3.4.2.1";
+    }
+
+    /// <summary>
+    /// Whether a PKIOperation message is a <c>CertPoll</c> (<c>GetCertInitial</c>, messageType 20),
+    /// read exactly as <see cref="PkiOperationAsync"/> reads it to dispatch: the messageType of the
+    /// first signer. False for any other type and for a message that cannot be read. The controller
+    /// asks this to decide the message's instance-mode class before the service runs.
+    /// </summary>
+    /// <param name="cmsRequest">The PKIOperation message, a CMS SignedData.</param>
+    public static bool IsCertPoll(byte[] cmsRequest)
+    {
+        try
+        {
+            var signer = new CmsSignedData(cmsRequest).GetSignerInfos().GetSigners().Cast<SignerInformation>().FirstOrDefault();
+            return signer != null && GetAttributeString(signer.SignedAttributes, IdMessageType) == MessageTypeGetCertInitial;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     /// <summary>

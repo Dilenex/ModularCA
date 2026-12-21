@@ -104,6 +104,7 @@ public class TotpController : ControllerBase
     [Authorize]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("setup")]
+    [ProducesResponseType(typeof(TotpSetupStarted), 200)]
     public async Task<IActionResult> Setup([FromBody] TotpSetupRequest? request = null, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
         var userId = _currentUser.UserId;
@@ -184,6 +185,7 @@ public class TotpController : ControllerBase
     [Authorize]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("verify-setup")]
+    [ProducesResponseType(typeof(TotpSetupConfirmed), 200)]
     public async Task<IActionResult> VerifySetup([FromBody] TotpCodeRequest request, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
         var userId = _currentUser.UserId;
@@ -285,6 +287,7 @@ public class TotpController : ControllerBase
     [AllowAnonymous]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("recovery")]
+    [ProducesResponseType(typeof(TotpRecoveryResult), 200)]
     public async Task<IActionResult> TotpRecovery([FromBody] TotpRecoveryRequest request)
     {
         var sw = Stopwatch.StartNew();
@@ -428,9 +431,10 @@ public class TotpController : ControllerBase
     /// The second step of a sign-in that answered <c>requiresMfa</c>: send the <c>mfaToken</c>
     /// that sign-in returned (by password or by client certificate) with the current code. No
     /// access token is needed. The answer is the same as a sign-in without a second factor:
-    /// <c>token</c> (the access token), <c>expiresAt</c>, <c>refreshToken</c> and
-    /// <c>idleTimeoutMinutes</c>. A session starts with the account's default badge when it has
-    /// one.
+    /// <c>token</c> (the access token), <c>expiresAt</c>, <c>refreshToken</c>,
+    /// <c>idleTimeoutMinutes</c> and <c>dpopBound</c>. A <c>DPoP</c> proof header binds the
+    /// session to its key, as at sign-in. A session starts with the account's default badge when
+    /// it has one.
     /// </para>
     /// <para>
     /// A mistyped code can be retried with the same <c>mfaToken</c> until it runs out (the
@@ -444,13 +448,15 @@ public class TotpController : ControllerBase
     /// 400 when the token or code is missing or the account has no authenticator app; 401 when
     /// the <c>mfaToken</c> is unknown, expired or already used, or the code is wrong or reused;
     /// 403 when the account is disabled or locked, checked before the code and again before the
-    /// session is issued.
+    /// session is issued, and 403 when the first factor was a client certificate that no longer
+    /// counts (revoked, expired, or stopped by a CA above it).
     /// </para>
     /// </remarks>
     /// <param name="request">The <c>mfaToken</c> from sign-in and the authenticator app code.</param>
     [AllowAnonymous]
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("verify")]
+    [ProducesResponseType(typeof(LoginResponse), 200)]
     public async Task<IActionResult> Verify([FromBody] TotpMfaVerifyRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.MfaToken))
@@ -580,6 +586,20 @@ public class TotpController : ControllerBase
             return StatusCode(403, new { error = AccountStateGate.ClientMessage });
         }
 
+        // A client certificate that was the first factor must still count: it may have been
+        // revoked, or a CA above it stopped, while its owner was part-way through.
+        if (pending.Value.IsCertificateFirst
+            && !await ModularCA.Core.Helpers.MtlsCredentialStatus.FirstFactorStillUsableAsync(_db, user.Id, pending.Value.CredentialId, DateTime.UtcNow))
+        {
+            await _audit.LogAsync(
+                Shared.Enums.AuditActionType.UserLoginFailed,
+                user.Id, user.Username,
+                sourceIp: sourceIp,
+                details: new { Reason = "mtls_first_factor_unusable", Flow = "totp-verify", pending.Value.CredentialId },
+                success: false);
+            return StatusCode(403, new { error = ModularCA.Core.Helpers.MtlsCredentialMatch.UnusableMessage });
+        }
+
         var groups = await _db.CaGroupMembers
             .Where(gm => gm.UserId == user.Id)
             .Include(gm => gm.Group)
@@ -638,7 +658,8 @@ public class TotpController : ControllerBase
             Token = Token,
             ExpiresAt = ExpiresAt,
             RefreshToken = refreshPlaintext,
-            IdleTimeoutMinutes = ModularCA.Shared.Utils.SessionIdle.Effective((await _securityPolicy.GetAsync()).SessionIdleTimeoutMinutes)
+            IdleTimeoutMinutes = ModularCA.Shared.Utils.SessionIdle.Effective((await _securityPolicy.GetAsync()).SessionIdleTimeoutMinutes),
+            DpopBound = LoginResponse.BoundTo(refreshToken.CnfJkt)
         });
     }
 
@@ -662,6 +683,7 @@ public class TotpController : ControllerBase
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpDelete]
     [RequireStepUp(StepUpOps.TotpRemove)]
+    [ProducesResponseType(typeof(AuthMessage), 200)]
     public async Task<IActionResult> Remove()
     {
         var userId = _currentUser.UserId;
@@ -909,3 +931,23 @@ public class TotpRecoveryRequest
     /// <summary>One of the recovery codes given when the authenticator app was set up. Case and dashes do not matter.</summary>
     public string RecoveryCode { get; set; } = string.Empty;
 }
+
+/// <summary>A new authenticator app secret, waiting for a code from the app to confirm it.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Secret">The secret in base32, for typing into the app by hand.</param>
+/// <param name="ProvisioningUri">An <c>otpauth://totp/</c> address (issuer ModularCA, SHA-1, 6 digits, 30-second steps) to show as a QR code.</param>
+/// <param name="Message">What to do next, in words to show the user.</param>
+public sealed record TotpSetupStarted(string Secret, string ProvisioningUri, string Message);
+
+/// <summary>A confirmed authenticator app and the account's new recovery codes.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message">A confirmation to show the user.</param>
+/// <param name="RecoveryCodes">Ten one-time recovery codes such as <c>ABCDE-FGHIJ</c>; shown only here.</param>
+/// <param name="RecoveryNotice">A reminder to store the codes safely, to show with them.</param>
+public sealed record TotpSetupConfirmed(string Message, IReadOnlyList<string> RecoveryCodes, string RecoveryNotice);
+
+/// <summary>The answer to an accepted recovery code: the authenticator app is removed.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message">What happened and what to do next, in words to show the user.</param>
+/// <param name="RequiresReenrollment">Always true: sign in again and set up the authenticator app again.</param>
+public sealed record TotpRecoveryResult(string Message, bool RequiresReenrollment);

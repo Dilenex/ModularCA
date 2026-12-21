@@ -21,6 +21,10 @@ export interface CaCapabilities {
     spaceName: string;
     /** What a space scope in a console URL names; empty for an instance CA. */
     spaceSlug: string;
+    /** False when the CA itself is disabled. */
+    isEnabled?: boolean;
+    /** False when the CA is disabled, in a disabled space, or beneath a CA that is either. */
+    issuing?: boolean;
     capabilities: Capability[];
 }
 

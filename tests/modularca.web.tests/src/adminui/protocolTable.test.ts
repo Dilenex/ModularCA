@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-    CELL_WORDS, PROTOCOLS, cellLabel, cellState, defaultsSpace, flattenCas, hiddenProtocols, lacksRequestProfile, linkedProtocol,
+    CELL_WORDS, PROTOCOLS, cellLabel, cellState, cellWords, defaultsSpace, flattenCas, hiddenProtocols, lacksRequestProfile, linkedProtocol,
     rowOf, takesProfiles, toTableCa, visibleProtocols, type TableCa,
 } from '@adminui/pages/protocolTable';
 
@@ -67,6 +67,12 @@ describe('a cell', () => {
         expect(cellState(a, 'SCEP')).toBe('cannotRun');
         expect(cellState(a, 'CMP')).toBe('off');
         expect(CELL_WORDS).toEqual({ on: 'On', off: 'Off', cannotRun: 'Cannot run' });
+        expect(cellWords(a, 'SCEP')).toBe('Cannot run');
+        // Held only because its CA is not issuing: it still answers there.
+        const disabled = ca([{ protocol: 'ACME', enabled: true, blockers: [{ reason: 'CaDisabled', message: 'The CA is disabled.' }] }]);
+        expect(cellWords(disabled, 'ACME')).toBe('Not issuing');
+        expect(cellLabel(disabled, 'ACME')).toContain('ACME on');
+        expect(cellLabel(disabled, 'ACME')).toContain(': Not issuing. The CA is disabled.');
     });
 
     it('marks an enabled issuing protocol with no request profile, and only when the feed says so', () => {

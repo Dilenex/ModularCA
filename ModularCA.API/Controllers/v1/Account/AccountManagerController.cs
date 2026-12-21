@@ -54,6 +54,7 @@ namespace ModularCA.API.Controllers.v1.Account
         /// </para>
         /// </remarks>
         [HttpGet]
+        [ProducesResponseType(typeof(UserEntityDto), 200)]
         public async Task<IActionResult> GetUserInfo()
         {
             await _currentUser.EnsureLoadedAsync();
@@ -166,6 +167,7 @@ namespace ModularCA.API.Controllers.v1.Account
         /// </summary>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
         [HttpPut("password")]
+        [ProducesResponseType(typeof(AuthMessage), 200)]
         public async Task<IActionResult> ChangePassword([FromBody] UpdatePasswordRequest request,
             [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
         {
@@ -187,7 +189,7 @@ namespace ModularCA.API.Controllers.v1.Account
                     errorMessage: "Password change refused: the account's password is checked by the directory.");
                 return Conflict(new
                 {
-                    error = "Your password is managed by your organisation's directory (LDAP). Change it there; "
+                    error = "Your password is managed by your organization's directory (LDAP). Change it there; "
                             + "ModularCA does not keep a password for this account.",
                     passwordSource = nameof(PasswordSource.Directory),
                 });
@@ -270,6 +272,7 @@ namespace ModularCA.API.Controllers.v1.Account
         /// </para>
         /// </remarks>
         [HttpGet("mfa")]
+        [ProducesResponseType(typeof(AccountMfaStatus), 200)]
         public async Task<IActionResult> GetMfaStatus()
         {
             await _currentUser.EnsureLoadedAsync();
@@ -321,4 +324,42 @@ namespace ModularCA.API.Controllers.v1.Account
         /// <summary>New email address; must be valid and not used by another account, and needs step-up MFA. Empty leaves it unchanged.</summary>
         public string? Email { get; set; }
     }
+
+    /// <summary>The second factors the caller has set up.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Totp">The authenticator app.</param>
+    /// <param name="Webauthn">The security keys and passkeys.</param>
+    /// <param name="Mtls">The client certificates that would sign in.</param>
+    /// <param name="HasStepUpCapability">True when the account has an authenticator app or a security key, the factors step-up accepts.</param>
+    public sealed record AccountMfaStatus(AccountMfaTotp Totp, AccountMfaWebauthn Webauthn, AccountMfaMtls Mtls, bool HasStepUpCapability);
+
+    /// <summary>The caller's authenticator app, when one is set up.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Enrolled">Whether a confirmed authenticator app is set up; the other fields are null when not.</param>
+    /// <param name="DeviceName">The name given at setup; null when none was given.</param>
+    /// <param name="RegisteredAt">When the app was set up (UTC).</param>
+    /// <param name="LastUsedAt">When a code from the app was last accepted (UTC); null when never.</param>
+    public sealed record AccountMfaTotp(bool Enrolled, string? DeviceName, DateTime? RegisteredAt, DateTime? LastUsedAt);
+
+    /// <summary>The caller's security keys and passkeys.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Enrolled">Whether at least one is registered.</param>
+    /// <param name="Credentials">The registered keys, newest first.</param>
+    public sealed record AccountMfaWebauthn(bool Enrolled, IReadOnlyList<WebAuthnOwnCredential> Credentials);
+
+    /// <summary>The caller's client certificates that would sign in.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Enrolled">Whether at least one usable client certificate is listed.</param>
+    /// <param name="Credentials">The usable client certificates, newest first.</param>
+    public sealed record AccountMfaMtls(bool Enrolled, IReadOnlyList<AccountOwnMtlsCredential> Credentials);
+
+    /// <summary>One client certificate of the caller's that would sign in.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Id">The credential's id.</param>
+    /// <param name="DeviceName">The name given at enrollment; null when none was given.</param>
+    /// <param name="SerialNumber">The certificate's serial number.</param>
+    /// <param name="IssuedAt">When the certificate was issued (UTC).</param>
+    /// <param name="ExpiresAt">When the certificate expires (UTC).</param>
+    /// <param name="SigningCaId">The id of the CA that signed the certificate.</param>
+    public sealed record AccountOwnMtlsCredential(Guid Id, string? DeviceName, string SerialNumber, DateTime IssuedAt, DateTime ExpiresAt, Guid SigningCaId);
 }

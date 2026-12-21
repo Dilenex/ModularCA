@@ -170,11 +170,35 @@ while read -r name family; do
     done
 done < "$families"
 
+# The SCEP answers are CMS, which only the OpenSSL validators read here: each OpenSSL validator in
+# the run must have passed each of the four SCEP cases and failed none. The cases are named here,
+# not taken from the manifest, so a manifest without them fails rather than passing with nothing
+# checked, and a skipped check is not a pass.
+scep_cases=(scep-certrep-rsa-2048 scep-certrep-p-256 scep-certrep-p-384 scep-certrep-p-521)
+openssl_in_run=0
+for v in "${validators[@]}"; do if [[ "$v" == openssl* ]]; then openssl_in_run=1; fi; done
+(( openssl_in_run )) || scep_cases=()
+for name in "${scep_cases[@]}"; do
+    if ! awk -v c="$name" '$1 == c && $2 == "scep" { found = 1 } END { exit !found }' "$families"; then
+        echo "== SCEP case $name is not in the manifest" >&2
+        failed=1
+    fi
+    for v in "${validators[@]}"; do
+        [[ "$v" == openssl* ]] || continue
+        passes="$(awk -v c="$name" '$1 == "PASS" && $2 == c' "$work/$v.out" | wc -l)"
+        fails="$(awk -v c="$name" '$1 == "FAIL" && $2 == c' "$work/$v.out" | wc -l)"
+        if (( passes == 0 || fails > 0 )); then
+            echo "== SCEP case $name did not pass in $v ($passes passed, $fails failed)" >&2
+            failed=1
+        fi
+    done
+done
+
 # At least one post-quantum signature was verified by something other than BouncyCastle. A parse
-# checks structure only and does not count.
+# checks structure only and does not count, and neither does a SCEP case, which is classical.
 pq_passes=0
 while read -r name family; do
-    [[ "$family" == classical ]] && continue
+    [[ "$family" == classical || "$family" == scep ]] && continue
     for v in "${validators[@]}"; do
         n="$(awk -v c="$name" '$1 == "PASS" && $2 == c && $3 != "parse"' "$work/$v.out" | wc -l)"
         pq_passes=$((pq_passes + n))

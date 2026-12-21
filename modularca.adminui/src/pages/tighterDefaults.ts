@@ -69,11 +69,6 @@ export function sessionMaximumAdvice(hours: unknown): string | null {
         : `NIST SP 800-63B asks for a new sign-in at least every ${RECOMMENDED_SESSION_HOURS} hours, which is what a new install starts with. This instance allows ${hoursPhrase(h)}.`;
 }
 
-/**
- * Which of the refresh-token lifetime and the maximum session lifetime decides, in words. The
- * rule the server applies: a refresh token expires `refreshTokenDays` after it is issued, or when
- * the session reaches its maximum, whichever comes first.
- */
 /** The shortest idle timeout other than 0, as the client's idle timer applies it. */
 export { MINIMUM_IDLE_MINUTES };
 
@@ -87,6 +82,32 @@ export function idleMinimumNote(storedMinutes: unknown): string | null {
     return `The stored idle timeout of ${minutes} ${minutes === 1 ? 'minute' : 'minutes'} is below the ${MINIMUM_IDLE_MINUTES}-minute minimum, so ${MINIMUM_IDLE_MINUTES} minutes is in force. Save ${MINIMUM_IDLE_MINUTES} or more, or 0, to clear this.`;
 }
 
+/** The stored security-policy fields the Sessions summary reads. */
+export interface SessionLimits {
+    sessionIdleTimeoutMinutes?: unknown;
+    maxSessionLifetimeHours?: unknown;
+}
+
+/**
+ * The Sessions card's collapsed line, from the stored values (what is in force, not what is being
+ * typed): "Idle sign-out 30m, session maximum 12h, refresh 7d, JWT IP binding Off". The idle
+ * timeout comes first, as the server applies it (a stored value under the minimum runs as the
+ * minimum); a maximum of whole days is said in days. "Loading..." until the security policy is read.
+ */
+export function sessionsSummary(limits: SessionLimits | null | undefined, refreshTokenDays: unknown, jwtIpBinding: string): string {
+    if (!limits) return 'Loading...';
+    const idle = Math.round(number(limits.sessionIdleTimeoutMinutes));
+    const hours = number(limits.maxSessionLifetimeHours);
+    const idlePart = idle > 0 ? `Idle sign-out ${Math.max(idle, MINIMUM_IDLE_MINUTES)}m` : 'No idle sign-out';
+    const maxPart = hours > 0 ? `session maximum ${hours % 24 === 0 ? `${hours / 24}d` : `${hours}h`}` : 'no session maximum';
+    return `${idlePart}, ${maxPart}, refresh ${number(refreshTokenDays) || 7}d, JWT IP binding ${jwtIpBinding}`;
+}
+
+/**
+ * Which of the refresh-token lifetime and the maximum session lifetime decides, in words. The
+ * rule the server applies: a refresh token expires `refreshTokenDays` after it is issued, or when
+ * the session reaches its maximum, whichever comes first.
+ */
 export function refreshTokenRule(refreshTokenDays: unknown, maxSessionLifetimeHours: unknown): string {
     const days = number(refreshTokenDays) || 7;
     const max = number(maxSessionLifetimeHours);

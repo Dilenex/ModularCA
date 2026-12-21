@@ -18,6 +18,7 @@ using ModularCA.Shared.Models.Config;
 using Serilog;
 using System.Text.RegularExpressions;
 using ModularCA.API.Startup;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace ModularCA.API.Controllers.v1.Admin;
 
@@ -53,6 +54,7 @@ public partial class AdminSpaceController(
     /// while it is off), and <c>pqcOnlySource</c> (<c>instance</c>, <c>space</c> or <c>both</c>).
     /// </summary>
     [HttpGet]
+    [ProducesResponseType(typeof(List<SpaceListItem>), 200)]
     public async Task<IActionResult> GetAll()
     {
         var spaces = await _db.Spaces
@@ -111,6 +113,7 @@ public partial class AdminSpaceController(
     /// </remarks>
     /// <param name="id">The space's id.</param>
     [HttpGet("{id:guid}")]
+    [ProducesResponseType(typeof(SpaceDetail), 200)]
     public async Task<IActionResult> GetById(Guid id)
     {
         var space = await _db.Spaces
@@ -185,6 +188,7 @@ public partial class AdminSpaceController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
     [RequireStepUp(StepUpOps.CreateSpace)]
+    [ProducesResponseType(typeof(SpaceCreateResult), 201)]
     public async Task<IActionResult> Create([FromBody] CreateSpaceRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -292,7 +296,14 @@ public partial class AdminSpaceController(
     /// <c>isEnabled</c> needs a step-up for <c>enable-space</c> or <c>disable-space</c> in the
     /// <c>X-MFA-Token</c> header: 403 with <c>requiresStepUp</c> otherwise. A space that does not
     /// exist is 404. While a space is disabled its CAs follow the rule for a disabled CA: "A disabled CA stops issuing, but continues responding and revoking through the protocols it has enabled."
-    /// They issue nothing and the anonymous downloads of their certificates are refused.
+    /// They issue nothing, and neither does a CA of another space, or an instance CA, issued
+    /// beneath one of them; their certificates are still served to anonymous callers. A disable
+    /// that would leave no CA in service to vouch for a client certificate while
+    /// <c>Mtls.RequiredPaths</c> requires one is refused with 409 unless <c>acknowledgeMtlsSignInStops</c>
+    /// is true, as for <c>DELETE</c>. A disable also signs out the holders of the client certificates
+    /// it stops, as for <c>DELETE</c>: the answer adds <c>mtlsUsersSignedOut</c>,
+    /// <c>mtlsSessionsEnded</c> and <c>callerSignedOut</c> (each 0 or false otherwise), and the
+    /// audit entry records both counts.
     /// </para>
     /// <para>
     /// A change to <c>requireKeyCeremony</c> or <c>ceremonyRequiredApprovals</c> (stored as at
@@ -306,7 +317,7 @@ public partial class AdminSpaceController(
     /// </para>
     /// <para>
     /// Audited as <c>SpaceUpdated</c>. The answer is the space's fields as the list gives them,
-    /// without the counts and PQC Only state.
+    /// without the counts and PQC Only state, and the three sign-out fields.
     /// </para>
     /// </remarks>
     /// <param name="id">The space's id.</param>
@@ -314,6 +325,8 @@ public partial class AdminSpaceController(
     /// <param name="mfaToken">The step-up token, when the change needs one.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id:guid}")]
+    [ProducesResponseType(typeof(SpaceSummary), 200)]
+    [ProducesResponseType(typeof(SpacePolicyChangePending), 202)]
     public async Task<IActionResult> Update(
         Guid id,
         [FromBody] UpdateSpaceRequest request,
@@ -324,6 +337,12 @@ public partial class AdminSpaceController(
         var space = await _db.Spaces.FindAsync(id);
         if (space == null)
             return NotFound(new { error = $"Space with ID {id} not found" });
+
+        // A disable here is held to the same mTLS acknowledgement as DELETE, asked before the step-up.
+        var disabling = request.IsEnabled == false && space.IsEnabled;
+        if (disabling
+            && MtlsAcknowledgementRefusal(await MtlsDisableImpact.OfDisablingAsync(_db, null, space.Id, HttpContext.RequestAborted), request.AcknowledgeMtlsSignInStops == true) is { } mtlsRefusal)
+            return mtlsRefusal;
 
         // Toggling a space's enabled state (e.g. re-enabling a disabled space) is a
         // high-impact action — require step-up MFA. Other edits (no IsEnabled in the
@@ -431,21 +450,33 @@ public partial class AdminSpaceController(
                 space.CeremonyRequiredApprovals = Math.Max(1, request.CeremonyRequiredApprovals.Value);
         }
 
-        await _db.SaveChangesAsync();
+        // Holders of client certificates the disable stops are signed out, committed with it.
+        var signedOut = disabling
+            ? await MtlsIssuerSignOut.EndAsync(_db, null, space.Id, DateTime.UtcNow, HttpContext.RequestAborted)
+            : null;
+
+        // A sign-in by a holder at the same moment does not fail the disable.
+        await ModularCA.Core.Helpers.UserSessionTermination.SaveChangesAsync(_db, DateTime.UtcNow);
+
+        if (signedOut != null)
+            await signedOut.RecordAsync(_cache, _audit, _currentUser.User?.Id, _currentUser.User?.Username);
+        var sessionsEnded = signedOut?.SessionsEnded ?? 0;
+        var usersSignedOut = signedOut?.UsersSignedOut ?? 0;
+        var callerSignedOut = signedOut?.Includes(_currentUser.User?.Id) == true;
 
         // Audit specifically when ceremony requirement is disabled inline
         if (ceremonyWasRequired && !space.RequireKeyCeremony)
         {
             await _audit.LogAsync(AuditActionType.SpaceUpdated, _currentUser.User?.Id, _currentUser.User?.Username,
                 "Space", space.Id.ToString(),
-                new { space.Name, space.Slug, CeremonyRequirementDisabled = true, DisabledBy = _currentUser.User?.Username },
+                new { space.Name, space.Slug, CeremonyRequirementDisabled = true, DisabledBy = _currentUser.User?.Username, MtlsSessionsEnded = sessionsEnded, MtlsUsersSignedOut = usersSignedOut },
                 HttpContext.Connection.RemoteIpAddress?.ToString());
         }
         else
         {
             await _audit.LogAsync(AuditActionType.SpaceUpdated, _currentUser.User?.Id, _currentUser.User?.Username,
                 "Space", space.Id.ToString(),
-                new { space.Name, space.Slug },
+                new { space.Name, space.Slug, MtlsSessionsEnded = sessionsEnded, MtlsUsersSignedOut = usersSignedOut },
                 HttpContext.Connection.RemoteIpAddress?.ToString());
         }
 
@@ -496,7 +527,10 @@ public partial class AdminSpaceController(
                     space.ValidityCeilingBehavior,
                     space.RequireKeyCeremony,
                     space.CeremonyRequiredApprovals
-                }
+                },
+                mtlsSessionsEnded = sessionsEnded,
+                mtlsUsersSignedOut = usersSignedOut,
+                callerSignedOut,
             });
         }
 
@@ -511,7 +545,10 @@ public partial class AdminSpaceController(
             space.MaxValidityDays,
             space.ValidityCeilingBehavior,
             space.RequireKeyCeremony,
-            space.CeremonyRequiredApprovals
+            space.CeremonyRequiredApprovals,
+            mtlsSessionsEnded = sessionsEnded,
+            mtlsUsersSignedOut = usersSignedOut,
+            callerSignedOut,
         });
     }
 
@@ -529,7 +566,10 @@ public partial class AdminSpaceController(
     /// </para>
     /// <para>
     /// A quorum below 1, or a CA quorum above the space's new effective value, is 400; entries of
-    /// <c>caQuorums</c> for CAs outside the space are ignored. Each <c>caQuotas</c> entry names a
+    /// <c>caQuorums</c> for CAs outside the space are ignored. So is a new user quorum above its
+    /// scope's <c>limit</c> (<c>GET /api/v1/admin/user-quorum</c>), the number of accounts that could
+    /// approve a change to one of its administrators today; a stored value above it is kept, and
+    /// sending it again is accepted. Each <c>caQuotas</c> entry names a
     /// CA's Administrator group (404 when it does not exist, 400 for another kind of group), and its
     /// limits must be 0 (unlimited) or more (400). A negative <c>maxValidityDays</c> is 400. A space
     /// that does not exist is 404.
@@ -552,6 +592,8 @@ public partial class AdminSpaceController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id:guid}/settings")]
     [RequireStepUp(StepUpOps.UpdateSpaceSettings, "id")]
+    [ProducesResponseType(typeof(SpaceSettings), 200)]
+    [ProducesResponseType(typeof(SpaceSettingsPending), 202)]
     public async Task<IActionResult> UpdateSettings(Guid id, [FromBody] UpdateSpaceSettingsRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -619,6 +661,20 @@ public partial class AdminSpaceController(
         var cas = request.ApplyUserQuorums
             ? await _db.CertificateAuthorities.Where(c => c.SpaceId == id && caIds.Contains(c.Id)).ToListAsync()
             : new List<CertificateAuthorityEntity>();
+
+        // ── a user quorum no ceremony could meet is refused before anything is saved ──
+        if (request.ApplyUserQuorums)
+        {
+            var guard = HttpContext.RequestServices?.GetService<ICeremonyQuorumGuard>() ?? new CeremonyQuorumGuard(_db);
+            if (await QuorumBound.UserQuorumRefusalAsync(_db, guard, UserQuorumScope.Space, space.Id, request.UserQuorum, space.UserCeremonyRequiredApprovals) is string spaceTooHigh)
+                return BadRequest(new { error = spaceTooHigh });
+            foreach (var ca in cas)
+            {
+                var proposedQ = request.CaQuorums.First(c => c.CaId == ca.Id).Quorum;
+                if (await QuorumBound.UserQuorumRefusalAsync(_db, guard, UserQuorumScope.Ca, ca.Id, proposedQ, ca.UserCeremonyRequiredApprovals) is string caTooHigh)
+                    return BadRequest(new { error = $"{ca.Label ?? ca.Name}: {caTooHigh}" });
+            }
+        }
 
         // ── compute which ceremony/quorum thresholds actually change (these are ceremony-gated) ──
         bool userQuorumChanged = request.ApplyUserQuorums && request.UserQuorum != space.UserCeremonyRequiredApprovals;
@@ -756,24 +812,52 @@ public partial class AdminSpaceController(
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Its CAs follow the rule for a disabled CA: "A disabled CA stops issuing, but continues responding and revoking through the protocols it has enabled." While the
-    /// space is disabled its CAs issue nothing and the anonymous downloads of their certificates
-    /// are refused; they still take revocation requests and answer about what exists through the
-    /// protocols switched on for them, their CRLs are still signed and served, and they answer OCSP
-    /// while their OCSP is on. To stop OCSP answers, switch OCSP off for the CA or revoke its
-    /// certificate. All of it serves again once the space is enabled (<c>PUT</c> with
-    /// <c>isEnabled: true</c>). Needs a step-up for <c>disable-space</c> in the <c>X-MFA-Token</c> header (403 with
-    /// <c>requiresStepUp</c> otherwise); 404 for an unknown space, 400 for one already disabled.
-    /// Audited as <c>SpaceDisabled</c>.
+    /// Its CAs follow the rule for a disabled CA: "A disabled CA stops issuing, but continues responding and revoking through the protocols it has enabled."
+    /// Disabling cascades to the CAs they issued. While the space is disabled its CAs issue
+    /// nothing, and neither does a CA of another space, or an instance CA, issued beneath one of
+    /// them. They still serve their certificates and chains to anonymous callers, take revocation
+    /// requests and answer about what exists through the protocols switched on for them; their
+    /// CRLs are still signed and served, and they answer OCSP while their OCSP is on. To stop OCSP
+    /// answers, switch OCSP off for the CA or revoke its certificate. All of it issues again once
+    /// the space is enabled (<c>PUT</c> with <c>isEnabled: true</c>). Needs a step-up for
+    /// <c>disable-space</c> in the <c>X-MFA-Token</c> header (403 with <c>requiresStepUp</c>
+    /// otherwise); 404 for an unknown space, 400 for one already disabled. The answer gives a
+    /// <c>message</c> and <c>casElsewhereStopIssuing</c>, how many CAs outside the space, beneath
+    /// one of its CAs, issued until then and stop now. Audited as <c>SpaceDisabled</c>, with that count.
+    /// </para>
+    /// <para>
+    /// Client certificates signed by a CA that is not issuing do not sign in. The answer also gives
+    /// <c>mtlsSigningCasStopping</c> (the CAs groups name for mTLS, or that signed enrolled client
+    /// certificates, that stop now), <c>mtlsGroupsAffected</c> (the groups that name one of them)
+    /// and <c>mtlsCredentialsAffected</c> (the unrevoked, unexpired client certificates they
+    /// signed), all recorded in the audit entry. When mTLS is on, <c>Mtls.RequiredPaths</c> lists a
+    /// path, and the disable would leave no such CA in service, every client certificate would be
+    /// refused on those paths, the request that enables the space again included: the disable is
+    /// refused with 409, with <c>requiresAcknowledgement: "acknowledgeMtlsSignInStops"</c> and the
+    /// three counts, before the step-up is asked for and with nothing changed, unless the query
+    /// carries <c>acknowledgeMtlsSignInStops=true</c>.
+    /// </para>
+    /// <para>
+    /// The disable also ends every session of each account whose client certificate signed in
+    /// until now and stops with it, as revoking the certificate would; sessions do not record
+    /// which factor opened them. <c>mtlsUsersSignedOut</c> counts the accounts,
+    /// <c>mtlsSessionsEnded</c> their sessions, both recorded in the audit entry, and each account
+    /// gets a <c>UserSessionsEnded</c> entry. <c>callerSignedOut</c> is true when the administrator
+    /// making the change is one of them: this answer still arrives, and the next request needs a
+    /// new sign-in. Enabling the space again lets the certificates sign in again and restores no
+    /// session.
     /// </para>
     /// </remarks>
     /// <param name="id">The space's id.</param>
     /// <param name="mfaToken">The step-up token for <c>disable-space</c>.</param>
+    /// <param name="acknowledgeMtlsSignInStops">True to disable the space even though no CA that signs client certificates for sign-in would stay in service while <c>Mtls.RequiredPaths</c> requires a client certificate.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpDelete("{id:guid}")]
+    [ProducesResponseType(typeof(SpaceDisableResult), 200)]
     public async Task<IActionResult> Disable(
         Guid id,
-        [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
+        [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null,
+        [FromQuery] bool acknowledgeMtlsSignInStops = false)
     {
         await _currentUser.EnsureLoadedAsync();
 
@@ -784,6 +868,11 @@ public partial class AdminSpaceController(
         if (!space.IsEnabled)
             return BadRequest(new { error = "Space is already disabled" });
 
+        // Asked before the step-up, so the step-up is not spent on a disable that is then refused.
+        var mtls = await MtlsDisableImpact.OfDisablingAsync(_db, null, space.Id, HttpContext.RequestAborted);
+        if (MtlsAcknowledgementRefusal(mtls, acknowledgeMtlsSignInStops) is { } refusal)
+            return refusal;
+
         // Disabling a space is a high-impact action — require step-up MFA re-verification.
         if (!await MfaStepUpController.ValidateStepUpTokenAsync(
                 _cache, HttpContext, mfaToken, StepUpOps.DisableSpace))
@@ -793,15 +882,56 @@ public partial class AdminSpaceController(
                 requiresStepUp = true
             });
 
+        // Disabling cascades: the CAs elsewhere beneath this space's CAs that issue now stop.
+        var elsewhere = (await ModularCA.Core.Services.CaServiceMap.LoadAsync(_db, HttpContext.RequestAborted)).InServiceElsewhereBeneath(space.Id);
+        // Holders of client certificates the disable stops are signed out, committed with it.
+        var signedOut = await MtlsIssuerSignOut.EndAsync(_db, null, space.Id, DateTime.UtcNow, HttpContext.RequestAborted);
         space.IsEnabled = false;
-        await _db.SaveChangesAsync();
+        await ModularCA.Core.Helpers.UserSessionTermination.SaveChangesAsync(_db, DateTime.UtcNow);
+        await signedOut.RecordAsync(_cache, _audit, _currentUser.User?.Id, _currentUser.User?.Username);
 
         await _audit.LogAsync(AuditActionType.SpaceDisabled, _currentUser.User?.Id, _currentUser.User?.Username,
             "Space", space.Id.ToString(),
-            new { space.Name, space.Slug },
+            new
+            {
+                space.Name, space.Slug, CasElsewhereStopIssuing = elsewhere,
+                MtlsSigningCasStopping = mtls.SigningCasStopping, MtlsGroupsAffected = mtls.GroupsAffected, MtlsCredentialsAffected = mtls.CredentialsAffected,
+                MtlsSignInStopsAcknowledged = acknowledgeMtlsSignInStops && mtls.LeavesNoMtlsSigningCa,
+                MtlsSessionsEnded = signedOut.SessionsEnded, MtlsUsersSignedOut = signedOut.UsersSignedOut,
+            },
             HttpContext.Connection.RemoteIpAddress?.ToString());
 
-        return Ok(new { message = $"Space '{space.Name}' has been disabled" });
+        return Ok(new
+        {
+            message = $"Space '{space.Name}' has been disabled",
+            casElsewhereStopIssuing = elsewhere,
+            mtlsSigningCasStopping = mtls.SigningCasStopping,
+            mtlsGroupsAffected = mtls.GroupsAffected,
+            mtlsCredentialsAffected = mtls.CredentialsAffected,
+            mtlsSessionsEnded = signedOut.SessionsEnded,
+            mtlsUsersSignedOut = signedOut.UsersSignedOut,
+            callerSignedOut = signedOut.Includes(_currentUser.User?.Id),
+        });
+    }
+
+    /// <summary>
+    /// The 409 for a disable that would leave no CA in service to vouch for a client certificate
+    /// where <c>Mtls.RequiredPaths</c> requires one (<see cref="MtlsDisableImpact.NeedsAcknowledgement"/>),
+    /// unless <paramref name="acknowledged"/>; null when the disable may go ahead.
+    /// </summary>
+    private ConflictObjectResult? MtlsAcknowledgementRefusal(MtlsDisableImpact mtls, bool acknowledged)
+    {
+        var config = HttpContext.RequestServices.GetRequiredService<SystemConfig>();
+        if (acknowledged || !mtls.NeedsAcknowledgement(config.Mtls.Enabled, config.Mtls.RequiredPaths))
+            return null;
+        return Conflict(new
+        {
+            error = MtlsDisableImpact.AcknowledgementRefusal.Replace("disable it anyway", "disable the space anyway"),
+            requiresAcknowledgement = "acknowledgeMtlsSignInStops",
+            mtlsSigningCasStopping = mtls.SigningCasStopping,
+            mtlsGroupsAffected = mtls.GroupsAffected,
+            mtlsCredentialsAffected = mtls.CredentialsAffected,
+        });
     }
 
     /// <summary>
@@ -898,6 +1028,13 @@ public class UpdateSpaceRequest
     /// <summary>Enable or disable the space. Used to re-enable a previously disabled space.</summary>
     public bool? IsEnabled { get; set; }
 
+    /// <summary>
+    /// True to disable the space even though no CA that signs client certificates for sign-in
+    /// would stay in service while <c>Mtls.RequiredPaths</c> requires a client certificate;
+    /// without it that disable is refused with 409, as <c>DELETE</c> refuses it. Ignored otherwise.
+    /// </summary>
+    public bool? AcknowledgeMtlsSignInStops { get; set; }
+
     /// <summary>Whether creating a CA in this space requires a key ceremony.</summary>
     public bool? RequireKeyCeremony { get; set; }
 
@@ -976,6 +1113,166 @@ public class CaQuotaItem
     /// <summary>Maximum active certificates. 0 = unlimited.</summary>
     public int MaxCertificates { get; set; }
 
-    /// <summary>A limit on pending certificate requests, stored and shown but not enforced: nothing refuses a request over it. 0 = none.</summary>
+    /// <summary>A soft cap on pending certificate requests: a guide value that ModularCA records but does not enforce. 0 = none.</summary>
     public int MaxPendingRequests { get; set; }
 }
+
+/// <summary>One space in the list of <c>GET /api/v1/admin/spaces</c>, with its counts and PQC Only state.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Name"/>
+/// <param name="Slug"/>
+/// <param name="Description"/>
+/// <param name="IsEnabled"/>
+/// <param name="CreatedAt"/>
+/// <param name="MaxValidityDays">The validity ceiling in days; 0 for none.</param>
+/// <param name="ValidityCeilingBehavior"/>
+/// <param name="RequireKeyCeremony"/>
+/// <param name="CeremonyRequiredApprovals"/>
+/// <param name="CaCount"/>
+/// <param name="UserCount">The distinct members of the space's groups.</param>
+/// <param name="PqcOnlySince">When PQC Only mode started for the space, the instance's taken into account; null while it is off.</param>
+/// <param name="PqcOnlySource">Where the mode comes from: <c>instance</c>, <c>space</c> or <c>both</c>; null while it is off.</param>
+public sealed record SpaceListItem(
+    Guid Id,
+    string Name,
+    string Slug,
+    string? Description,
+    bool IsEnabled,
+    DateTime CreatedAt,
+    int MaxValidityDays,
+    ValidityCeilingBehavior ValidityCeilingBehavior,
+    bool RequireKeyCeremony,
+    int CeremonyRequiredApprovals,
+    int CaCount,
+    int UserCount,
+    DateTime? PqcOnlySince,
+    string? PqcOnlySource);
+
+/// <summary>One space with its settings and counts, from <c>GET /api/v1/admin/spaces/{id}</c>.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Name"/>
+/// <param name="Slug"/>
+/// <param name="Description"/>
+/// <param name="IsEnabled"/>
+/// <param name="CreatedAt"/>
+/// <param name="MaxValidityDays">The validity ceiling in days; 0 for none.</param>
+/// <param name="ValidityCeilingBehavior"/>
+/// <param name="RequireKeyCeremony"/>
+/// <param name="CeremonyRequiredApprovals"/>
+/// <param name="CaCount"/>
+/// <param name="UserCount">The distinct members of the space's groups.</param>
+/// <param name="CertificateCount">The CA certificates of its CAs, the current ones and those a renewal superseded.</param>
+/// <param name="PqcOnlySince">When PQC Only mode started for the space, the instance's taken into account; null while it is off.</param>
+/// <param name="PqcOnlySource">Where the mode comes from: <c>instance</c>, <c>space</c> or <c>both</c>; null while it is off.</param>
+public sealed record SpaceDetail(
+    Guid Id,
+    string Name,
+    string Slug,
+    string? Description,
+    bool IsEnabled,
+    DateTime CreatedAt,
+    int MaxValidityDays,
+    ValidityCeilingBehavior ValidityCeilingBehavior,
+    bool RequireKeyCeremony,
+    int CeremonyRequiredApprovals,
+    int CaCount,
+    int UserCount,
+    int CertificateCount,
+    DateTime? PqcOnlySince,
+    string? PqcOnlySource);
+
+/// <summary>The space <c>POST /api/v1/admin/spaces</c> created.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Name"/>
+/// <param name="Slug"/>
+/// <param name="Description"/>
+/// <param name="IsEnabled"/>
+/// <param name="CreatedAt"/>
+/// <param name="MaxValidityDays">The validity ceiling in days; 0 for none.</param>
+/// <param name="ValidityCeilingBehavior"/>
+/// <param name="RequireKeyCeremony"/>
+/// <param name="CeremonyRequiredApprovals"/>
+/// <param name="PqcOnlySince">When the space's own PQC Only mode started; null while it is off.</param>
+public sealed record SpaceCreateResult(
+    Guid Id,
+    string Name,
+    string Slug,
+    string? Description,
+    bool IsEnabled,
+    DateTime CreatedAt,
+    int MaxValidityDays,
+    ValidityCeilingBehavior ValidityCeilingBehavior,
+    bool RequireKeyCeremony,
+    int CeremonyRequiredApprovals,
+    DateTime? PqcOnlySince);
+
+/// <summary>A space's fields, without its counts and PQC Only state.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Name"/>
+/// <param name="Slug"/>
+/// <param name="Description"/>
+/// <param name="IsEnabled"/>
+/// <param name="CreatedAt"/>
+/// <param name="MaxValidityDays">The validity ceiling in days; 0 for none.</param>
+/// <param name="ValidityCeilingBehavior"/>
+/// <param name="RequireKeyCeremony"/>
+/// <param name="CeremonyRequiredApprovals"/>
+public sealed record SpaceSummary(
+    Guid Id,
+    string Name,
+    string Slug,
+    string? Description,
+    bool IsEnabled,
+    DateTime CreatedAt,
+    int MaxValidityDays,
+    ValidityCeilingBehavior ValidityCeilingBehavior,
+    bool RequireKeyCeremony,
+    int CeremonyRequiredApprovals);
+
+/// <summary>The 202 answer when a change to a space's key-ceremony policy opened a policy-change ceremony.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="CeremonyId">The policy-change ceremony that was opened.</param>
+/// <param name="Message"/>
+/// <param name="Space">The space as saved, still showing the current ceremony policy.</param>
+public sealed record SpacePolicyChangePending(Guid CeremonyId, string Message, SpaceSummary Space);
+
+/// <summary>A space's settings, as the settings sub-resource returns them.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Name"/>
+/// <param name="Description"/>
+/// <param name="RequireKeyCeremony"/>
+/// <param name="CeremonyRequiredApprovals"/>
+/// <param name="UserQuorum">The space's user-approval quorum; null to inherit.</param>
+public sealed record SpaceSettings(
+    Guid Id,
+    string Name,
+    string? Description,
+    bool RequireKeyCeremony,
+    int CeremonyRequiredApprovals,
+    int? UserQuorum);
+
+/// <summary>The 202 answer when a settings save opened a policy-change ceremony for its threshold changes.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="CeremonyId">The policy-change ceremony that was opened.</param>
+/// <param name="Message"/>
+/// <param name="Settings">The settings as saved, still showing the current thresholds.</param>
+public sealed record SpaceSettingsPending(Guid CeremonyId, string Message, SpaceSettings Settings);
+
+/// <summary>The answer to disabling a space.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message"/>
+/// <param name="CasElsewhereStopIssuing">How many CAs outside the space, beneath one of its CAs, issued until then and stop now.</param>
+/// <param name="MtlsSigningCasStopping">The CAs groups name for mTLS, or that signed enrolled client certificates, that stop now.</param>
+/// <param name="MtlsGroupsAffected">The groups that name one of them.</param>
+/// <param name="MtlsCredentialsAffected">The unrevoked, unexpired client certificates they signed.</param>
+public sealed record SpaceDisableResult(
+    string Message,
+    int CasElsewhereStopIssuing,
+    int MtlsSigningCasStopping,
+    int MtlsGroupsAffected,
+    int MtlsCredentialsAffected);

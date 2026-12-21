@@ -792,3 +792,85 @@ describe('medium cards in listed order', () => {
         expect(planCardLayout(cards, 1648, { mediumOrder: 'listed' }).inputs).not.toBe(planCardLayout(cards, 1648).inputs);
     });
 });
+
+describe('cards that do not stretch (noStretch)', () => {
+    const listed = (cards: readonly CardSpec[], C: number) => planCardLayout(cards, C, { narrow: false, mediumOrder: 'listed' });
+    const place = (cards: readonly CardSpec[], C: number) => placeCardLayout(listed(cards, C), heightsOf(cards));
+    const box = (p: CardPlacement, id: string) => p.cards.find((c) => c.id === id)!;
+    // At 1296 px: a in the left column, b over c in the right one, which ends 34 px short.
+    const columns: CardSpec[] = [{ id: 'a', ask: 600, height: 300 }, { id: 'b', ask: 600, height: 150 }, { id: 'c', ask: 600, height: 100 }];
+    const none = (cards: readonly CardSpec[]) => cards.map((c) => ({ ...c, noStretch: true }));
+
+    it('squares off a short column by stretching its cards when no card says otherwise', () => {
+        const p = place(columns, 1296);
+        expect(p.sections.map((s) => s.kind)).toEqual(['columns']);
+        near(box(p, 'b').height!, 167);
+        near(box(p, 'c').y, 183);
+        near(box(p, 'c').height!, 117);
+    });
+
+    it('keeps every card as tall as its content and stacks the column tight, the room left under its last card', () => {
+        const p = place(none(columns), 1296);
+        expect(p.cards.every((c) => c.height === undefined)).toBe(true);
+        near(box(p, 'b').y, 0);
+        near(box(p, 'c').y, 150 + g);
+        expect(p.height).toBe(place(columns, 1296).height);
+    });
+
+    it('gives a short column\'s room to the lines that may stretch, never to a line of only noStretch cards', () => {
+        const p = place(columns.map((c) => (c.id === 'b' ? { ...c, noStretch: true } : c)), 1296);
+        expect(box(p, 'b').height).toBeUndefined();
+        near(box(p, 'c').y, 150 + g);
+        near(box(p, 'c').height!, 134);
+    });
+
+    it('leaves a block\'s side column short instead of stretching its noStretch cards, and still squares the others', () => {
+        const block: CardSpec[] = [{ id: 'w', ask: 900, height: 300 }, { id: 'm1', ask: 400, height: 130 }, { id: 'm2', ask: 400, height: 130 }];
+        const plain = place(block, 1380);
+        expect(plain.sections.map((s) => s.kind)).toEqual(['block']);
+        near(box(plain, 'm1').height!, 142);
+        near(box(plain, 'm2').height!, 142);
+        const one = place(block.map((c) => (c.id === 'm1' ? { ...c, noStretch: true } : c)), 1380);
+        expect(box(one, 'm1').height).toBeUndefined();
+        near(box(one, 'm2').y, 130 + g);
+        near(box(one, 'm2').height!, 154);
+        const both = place(block.map((c) => (c.id === 'w' ? c : { ...c, noStretch: true })), 1380);
+        expect(both.cards.every((c) => c.height === undefined)).toBe(true);
+    });
+
+    it('keeps its own height beside a taller card on the same line', () => {
+        const row: CardSpec[] = [small('s1', { height: 92 }), small('s2', { height: 80 }), small('s3'), small('s4')];
+        near(box(place(row, 1380), 's2').height!, 92);
+        expect(box(place(row.map((c) => (c.id === 's2' ? { ...c, noStretch: true } : c)), 1380), 's2').height).toBeUndefined();
+    });
+
+    it('changes the placement only: the plan is the same, but a plan made without it is not reused', () => {
+        for (const C of [752, 1296, 1648, 2288]) {
+            expect(listed(none(columns), C).signature).toBe(listed(columns, C).signature);
+            expect(listed(none(columns), C).inputs).not.toBe(listed(columns, C).inputs);
+        }
+        expect(listed(none(columns), 1296).cards.every((c) => c.noStretch)).toBe(true);
+        expect(listed(columns, 1296).cards.some((c) => 'noStretch' in c)).toBe(false);
+    });
+
+    it('is passed through by CardLayout, in the inputs it settles on', () => {
+        const source = readFileSync(fileURLToPath(new URL('../../../../shared/common/src/components/CardLayout.tsx', import.meta.url)), 'utf8');
+        expect(source).toContain('noStretch?: boolean;');
+        expect(source).toContain("!!c.lead, !!c.trailing, !!c.noStretch, c.orderHeight ?? null]));");
+        expect(source).toContain('table, lead, trailing, noStretch, orderHeight: orderHeight ?? undefined }))');
+    });
+});
+
+describe('card layout: a card ordered by the height it reserves', () => {
+    it('keeps two medium cards in place when the shorter one is measured taller', () => {
+        const cards = (attention: number) => [
+            { id: 'attention', ask: 560, height: attention, orderHeight: 308 },
+            { id: 'activity', ask: 560, height: 399, orderHeight: 399 },
+        ];
+        const order = (attention: number) => planCardLayout(cards(attention), 1400).cards.map((c) => c.id);
+        expect(order(308)).toEqual(order(450));
+        // Without it, the measured height decides, and the two change places.
+        const measured = (attention: number) => planCardLayout(cards(attention).map(({ orderHeight: _, ...c }) => c), 1400).cards.map((c) => c.id);
+        expect(measured(308)).not.toEqual(measured(450));
+    });
+});

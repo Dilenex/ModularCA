@@ -87,12 +87,10 @@ describe('a disabled CA on the OCSP card', () => {
         expect(ocspRows(hierarchy).map((r) => [r.id, r.caEnabled])).toEqual([['off-ca', false]]);
     });
 
-    it('says its responder cannot be reissued while it is disabled, within the notice rule', () => {
+    it("says what an enabled CA's line says: its responder is reissued and renewed like any other", () => {
         const text = ocspRefusingText(ocspRows(hierarchy)[0]);
-        expect(text).toContain('cannot be reissued while the CA is disabled');
-        const words = text.split(/\s+/).length;
-        expect(words).toBeGreaterThanOrEqual(20);
-        expect(words).toBeLessThanOrEqual(40);
-        expect(ocspRefusingText({ name: 'Root', caEnabled: true })).toBe('OCSP for Root refuses every request');
+        expect(text).toBe('OCSP for Retired refuses every request');
+        expect(text).not.toContain('cannot be reissued');
+        expect(ocspRefusingText({ name: 'Root' })).toBe('OCSP for Root refuses every request');
     });
 });

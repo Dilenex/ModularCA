@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Caching.Distributed;
 using ModularCA.API.Controllers.v1.Auth;
+using ModularCA.API.Filters;
 using ModularCA.Auth.Authorization;
 using ModularCA.Auth.Interfaces;
 using ModularCA.Core.Services;
@@ -132,6 +133,8 @@ public class AdminKeyCeremonyController : ControllerBase
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
     [Authorize]
+    [AccessRule("Depends on the CA", "The right to create the CA directly: a root needs a system administrator; an intermediate, a system administrator or a holder of ca.manage across the CA's scope who also holds ca.manage on the parent when it belongs to another space. 403 otherwise.")]
+    [ProducesResponseType(typeof(KeyCeremonyInitiated), 200)]
     public async Task<IActionResult> Initiate(
         [FromBody] InitiateCeremonyRequest request,
         [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
@@ -338,6 +341,8 @@ public class AdminKeyCeremonyController : ControllerBase
     /// <param name="page">1-based page. Defaults to 1.</param>
     /// <param name="pageSize">Ceremonies per page. Defaults to 25, clamped to 1-100.</param>
     [HttpGet]
+    [AccessRule("Signed in, filtered", "Any signed-in account; the answer holds only the ceremonies the caller may see, by the rule the remarks give, and every count is over those alone.")]
+    [ProducesResponseType(typeof(KeyCeremonyPage), 200)]
     public async Task<IActionResult> List([FromQuery] string? status = null, [FromQuery] string? view = null,
         [FromQuery] string? family = null, [FromQuery] int page = 1, [FromQuery] int pageSize = 25)
     {
@@ -596,6 +601,8 @@ public class AdminKeyCeremonyController : ControllerBase
     /// </remarks>
     /// <param name="id">The ceremony's id.</param>
     [HttpGet("{id:guid}")]
+    [AccessRule("Can see the ceremony", "A caller who can see the ceremony under the rule of the list. 403 otherwise.")]
+    [ProducesResponseType(typeof(KeyCeremonyDetail), 200)]
     public async Task<IActionResult> GetById(Guid id)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -662,6 +669,8 @@ public class AdminKeyCeremonyController : ControllerBase
     /// <param name="spaceId">The space; left out for the instance.</param>
     [HttpGet("approvers")]
     [HttpGet("approvers/{spaceId:guid}")]
+    [AccessRule("System administrator", "A system administrator, the only account that may change the requirement of either scope. 403 otherwise.")]
+    [ProducesResponseType(typeof(KeyCeremonyApprovers), 200)]
     public async Task<IActionResult> Approvers([FromRoute] Guid? spaceId = null)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -724,6 +733,8 @@ public class AdminKeyCeremonyController : ControllerBase
     /// <param name="spaceId">The space; left out for the instance.</param>
     [HttpGet("requirement")]
     [HttpGet("requirement/{spaceId:guid}")]
+    [AccessRule("ca.manage or ca.approve", "A system administrator; a holder of ca.manage or ca.approve across the scope (space-wide for a space, at system scope for the instance); or, for a space, a holder of ca.approve on one of its X.509 CAs. 403 otherwise.")]
+    [ProducesResponseType(typeof(KeyCeremonyRequirement), 200)]
     public async Task<IActionResult> Requirement([FromRoute] Guid? spaceId = null)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -840,6 +851,8 @@ public class AdminKeyCeremonyController : ControllerBase
     /// <param name="mfaToken">The step-up token for <c>approve-ceremony</c>, sent as the <c>X-MFA-Token</c> header.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("{id:guid}/approve")]
+    [AccessRule("May approve the ceremony", "A caller who can see the ceremony and may approve it: a change to a privileged account needs a tier that covers the tier it affects, a policy change an administrator of its scope. The initiator never approves (400).")]
+    [ProducesResponseType(typeof(KeyCeremonyApproval), 200)]
     public async Task<IActionResult> Approve(
         Guid id,
         [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
@@ -917,6 +930,8 @@ public class AdminKeyCeremonyController : ControllerBase
     /// <param name="mfaToken">The step-up token for <c>reject-ceremony</c>, sent as the <c>X-MFA-Token</c> header.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("{id:guid}/reject")]
+    [AccessRule("Can see the ceremony", "A caller who can see the ceremony. A policy change also needs an administrator of its scope or its initiator; a change to a privileged account, a system administrator or a holder of a tier that could approve it, and never the account it changes. 403 otherwise.")]
+    [ProducesResponseType(typeof(KeyCeremonyStatusChange), 200)]
     public async Task<IActionResult> Reject(Guid id, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -973,6 +988,8 @@ public class AdminKeyCeremonyController : ControllerBase
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{id:guid}")]
+    [AccessRule("Initiator", "The ceremony's initiator, while they can still see it under the rule of the list. 403 otherwise.")]
+    [ProducesResponseType(typeof(KeyCeremonyStatusChange), 200)]
     public async Task<IActionResult> Cancel(Guid id, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -1080,6 +1097,7 @@ public class AdminKeyCeremonyController : ControllerBase
     /// <param name="mfaToken">The step-up token for <c>execute-ceremony</c>, sent as the <c>X-MFA-Token</c> header.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("{id:guid}/execute")]
+    [AccessRule("Initiator or approver", "The ceremony's initiator or one of its approvers, while they can still see it; a change to a privileged account also needs a tier that still covers it, and a cross-certification a system administrator. 403 otherwise.")]
     public async Task<IActionResult> Execute(Guid id, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -1214,6 +1232,8 @@ public class AdminKeyCeremonyController : ControllerBase
                     .FirstOrDefaultAsync(ca => ca.Id == parameters.ParentCaId.Value && ca.IsEnabled);
                 if (parentCa?.Certificate == null)
                     return BadRequest(new { error = "Parent CA not found or disabled." });
+                if (await ModularCA.Core.Services.CaServiceRule.SentenceAsync(_db, parentCa, SpaceFence.From(HttpContext, Capabilities.CertView).Allows, HttpContext.RequestAborted) is string parentState)
+                    return BadRequest(new { error = $"The parent CA cannot sign a new CA. {parentState}" });
 
                 newCa = await _caCreation.CreateIntermediateAsync(
                     parentCa, parentCa.Certificate,
@@ -1599,7 +1619,7 @@ public class AdminKeyCeremonyController : ControllerBase
         {
             try
             {
-                activated = await rekey.ActivateAsync(parameters.CaId, user.Username, HttpContext.RequestAborted);
+                activated = await rekey.ActivateAsync(parameters.CaId, user.Username, HttpContext.RequestAborted, SpaceFence.From(HttpContext, Capabilities.CertView).Allows);
                 await _audit.LogAsync(AuditActionType.CaRekeyActivated, user.Id, user.Username, "CertificateAuthority", staged.Ca.Id.ToString(),
                     new { CeremonyId = ceremony.Id, staged.Ca.Name, Active = activated.Active.Generation, Replaced = activated.Replaced.Generation, activated.Incomplete },
                     HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: staged.Ca.Id, spaceId: staged.Ca.SpaceId);
@@ -1930,3 +1950,216 @@ public class InitiateCeremonyRequest
     /// </summary>
     public ModularCA.Shared.Models.KeyCeremonyParameters? Parameters { get; set; }
 }
+
+/// <summary>The ceremony <c>POST /api/v1/admin/ceremonies</c> opened.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="OperationType"/>
+/// <param name="Description"/>
+/// <param name="TargetEntityId"/>
+/// <param name="RequiredApprovals">The quorum: approvals needed, the initiator never counting.</param>
+/// <param name="CurrentApprovals"/>
+/// <param name="Status"><c>Pending</c>, or <c>Approved</c> when no approval is needed.</param>
+/// <param name="CreatedAt"/>
+/// <param name="ExpiresAt">The deadline for approval.</param>
+/// <param name="Message"/>
+public sealed record KeyCeremonyInitiated(
+    Guid Id,
+    string OperationType,
+    string Description,
+    string TargetEntityId,
+    int RequiredApprovals,
+    int CurrentApprovals,
+    string Status,
+    DateTime CreatedAt,
+    DateTime ExpiresAt,
+    string Message);
+
+/// <summary>One page of the key ceremonies the caller may see, from <c>GET /api/v1/admin/ceremonies</c>.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Items"/>
+/// <param name="TotalCount">How many ceremonies match the filters, over those the caller may see.</param>
+/// <param name="Page"/>
+/// <param name="PageSize"/>
+/// <param name="TotalPages"/>
+/// <param name="Counts">Counts over every ceremony the caller may see, whatever the filters.</param>
+/// <param name="Viewer">What the caller could ever see and approve, from their own grants.</param>
+public sealed record KeyCeremonyPage(
+    IReadOnlyList<KeyCeremonyListItem> Items,
+    int TotalCount,
+    int Page,
+    int PageSize,
+    int TotalPages,
+    KeyCeremonyCounts Counts,
+    KeyCeremonyViewer Viewer);
+
+/// <summary>One key ceremony in the list, with what the caller may do with it.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="OperationType"/>
+/// <param name="CeremonyType"/>
+/// <param name="Description"/>
+/// <param name="TargetEntityId"/>
+/// <param name="InitiatedByUserId"/>
+/// <param name="InitiatedByUsername"/>
+/// <param name="RequiredApprovals"/>
+/// <param name="CurrentApprovals"/>
+/// <param name="Status"><c>Pending</c>, <c>Approved</c>, <c>Rejected</c>, <c>Executed</c>, <c>Cancelled</c> or <c>Expired</c>.</param>
+/// <param name="CreatedAt"/>
+/// <param name="ExpiresAt"/>
+/// <param name="ExecutedAt"/>
+/// <param name="ApprovalsJson">The approval records, as a JSON array in a string.</param>
+/// <param name="CanApprove"/>
+/// <param name="ApprovalRefusal">Why the caller may not approve it, when there is a reason to give.</param>
+/// <param name="CanExecute"/>
+/// <param name="QuorumReachable">For a pending ceremony, whether it can still reach its quorum; null otherwise.</param>
+/// <param name="ApprovalsStillNeeded">For a pending ceremony, the approvals it still needs; null otherwise.</param>
+/// <param name="EligibleApprovers">For a pending ceremony, how many accounts could still approve it; null otherwise.</param>
+public sealed record KeyCeremonyListItem(
+    Guid Id,
+    string OperationType,
+    string CeremonyType,
+    string Description,
+    string TargetEntityId,
+    Guid InitiatedByUserId,
+    string InitiatedByUsername,
+    int RequiredApprovals,
+    int CurrentApprovals,
+    string Status,
+    DateTime CreatedAt,
+    DateTime ExpiresAt,
+    DateTime? ExecutedAt,
+    string ApprovalsJson,
+    bool CanApprove,
+    string? ApprovalRefusal,
+    bool CanExecute,
+    bool? QuorumReachable,
+    int? ApprovalsStillNeeded,
+    int? EligibleApprovers);
+
+/// <summary>Counts over every key ceremony the caller may see.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="NeedsMyAction">Pending ceremonies the caller may approve and approved ones they may execute.</param>
+/// <param name="Pending"/>
+/// <param name="All"/>
+public sealed record KeyCeremonyCounts(int NeedsMyAction, int Pending, int All);
+
+/// <summary>What the caller could ever see and approve among key ceremonies, naming no ceremony.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Families">The families they could see: <c>CaCreation</c>, <c>PolicyChange</c>, <c>ControlledUserChange</c>.</param>
+/// <param name="Approves">The families they could approve.</param>
+/// <param name="Cas">The names of the CAs whose ceremonies they approve only through a grant on that CA.</param>
+/// <param name="Reach">How far their approvals of privileged-account changes reach: <c>admin</c>, <c>manager</c>, <c>mixed</c>, or null.</param>
+public sealed record KeyCeremonyViewer(
+    IReadOnlyList<string> Families,
+    IReadOnlyList<string> Approves,
+    IReadOnlyList<string> Cas,
+    string? Reach);
+
+/// <summary>One key ceremony in full, with what the caller may do with it.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="OperationType"/>
+/// <param name="CeremonyType"/>
+/// <param name="Description"/>
+/// <param name="TargetEntityId"/>
+/// <param name="InitiatedByUserId"/>
+/// <param name="InitiatedByUsername"/>
+/// <param name="RequiredApprovals"/>
+/// <param name="CurrentApprovals"/>
+/// <param name="Status"/>
+/// <param name="CreatedAt"/>
+/// <param name="ExpiresAt"/>
+/// <param name="ExecutedAt"/>
+/// <param name="ParametersJson">The parameters locked when the ceremony was opened, as JSON in a string.</param>
+/// <param name="ApprovalsJson">The approval records, as a JSON array in a string.</param>
+/// <param name="CanApprove"/>
+/// <param name="ApprovalRefusal">Why the caller may not approve it, when there is a reason to give.</param>
+/// <param name="CanExecute"/>
+/// <param name="QuorumReachable">For a pending ceremony, whether it can still reach its quorum; null otherwise.</param>
+/// <param name="ApprovalsStillNeeded">For a pending ceremony, the approvals it still needs; null otherwise.</param>
+/// <param name="EligibleApprovers">For a pending ceremony, how many accounts could still approve it; null otherwise.</param>
+/// <param name="TierScope">For a change to a privileged account, the scope of the tier it affects; null otherwise.</param>
+public sealed record KeyCeremonyDetail(
+    Guid Id,
+    string OperationType,
+    string CeremonyType,
+    string Description,
+    string TargetEntityId,
+    Guid InitiatedByUserId,
+    string InitiatedByUsername,
+    int RequiredApprovals,
+    int CurrentApprovals,
+    string Status,
+    DateTime CreatedAt,
+    DateTime ExpiresAt,
+    DateTime? ExecutedAt,
+    string ParametersJson,
+    string ApprovalsJson,
+    bool CanApprove,
+    string? ApprovalRefusal,
+    bool CanExecute,
+    bool? QuorumReachable,
+    int? ApprovalsStillNeeded,
+    int? EligibleApprovers,
+    string? TierScope);
+
+/// <summary>Whether a CA key ceremony opened in a scope could reach its quorum.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Scope"><c>instance</c> or <c>space</c>.</param>
+/// <param name="SpaceId"/>
+/// <param name="RequireKeyCeremony"/>
+/// <param name="RequiredApprovals">The scope's quorum, at least 1.</param>
+/// <param name="EligibleApprovers">Accounts other than the caller that could approve a CA ceremony there.</param>
+/// <param name="Reachable">Whether that number meets the quorum.</param>
+public sealed record KeyCeremonyApprovers(
+    string Scope,
+    Guid? SpaceId,
+    bool RequireKeyCeremony,
+    int RequiredApprovals,
+    int EligibleApprovers,
+    bool Reachable);
+
+/// <summary>Whether key ceremonies are required in a scope, and with what quorum.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Scope"><c>instance</c> or <c>space</c>.</param>
+/// <param name="SpaceId"/>
+/// <param name="SpaceName"/>
+/// <param name="RequireKeyCeremony"/>
+/// <param name="RequiredApprovals">The scope's quorum, at least 1.</param>
+/// <param name="EligibleApprovers">For a system administrator, accounts other than the caller that could approve a CA ceremony there; null for anyone else.</param>
+/// <param name="Reachable">For a system administrator, whether that number meets the quorum; null for anyone else.</param>
+/// <param name="CanChange">True for a system administrator, the only account that may change the requirement.</param>
+/// <param name="CallerIsSuper">For a system administrator, whether they are system-super under the badge they wear; null for anyone else.</param>
+/// <param name="PrivilegedApprovers">For a system administrator, how many other accounts could approve a change to an instance-wide privileged account; null for anyone else.</param>
+/// <param name="PrivilegedRequiredApprovals">For a system administrator, the instance's quorum for changes to privileged accounts; null for anyone else.</param>
+public sealed record KeyCeremonyRequirement(
+    string Scope,
+    Guid? SpaceId,
+    string? SpaceName,
+    bool RequireKeyCeremony,
+    int RequiredApprovals,
+    int? EligibleApprovers,
+    bool? Reachable,
+    bool CanChange,
+    bool? CallerIsSuper,
+    int? PrivilegedApprovers,
+    int? PrivilegedRequiredApprovals);
+
+/// <summary>The answer to approving a key ceremony.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="CurrentApprovals"/>
+/// <param name="RequiredApprovals"/>
+/// <param name="Status"><c>Approved</c> once the quorum is reached, otherwise <c>Pending</c>.</param>
+/// <param name="Message"/>
+public sealed record KeyCeremonyApproval(
+    Guid Id,
+    int CurrentApprovals,
+    int RequiredApprovals,
+    string Status,
+    string Message);
+
+/// <summary>The answer to rejecting or canceling a key ceremony.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record KeyCeremonyStatusChange(Guid Id, string Status, string Message);

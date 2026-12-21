@@ -170,6 +170,8 @@ public sealed partial class InProcessSigningService
             return new SigningRefusedException(SigningRefusalReason.PurposeNotPermitted,
                 $"The cross-certificate would be valid from {notBefore:O} to {notAfter:O}; it lies within the signing root's certificate ({issuerNotBefore:O} to {issuerNotAfter:O}) and ends no later than the subject root's ({subjectNotAfter:O}).");
 
+        if (await CaNotIssuingAsync(db, subject.Id, "cross-certificate", cancellationToken) is { } subjectStopped)
+            return subjectStopped;
         if (await JudgeCrossCeremonyAsync(db, issuer, subject, notAfter, shape.PathLength.IntValue, context, cancellationToken) is { } ceremonyRefusal)
             return ceremonyRefusal;
         if (await db.CaCertificates.AsNoTracking().AnyAsync(h => h.Kind == CaCertificateEntity.KindCross && h.KeyId == subjectKeyId && h.SignerKeyId == signingKeyId

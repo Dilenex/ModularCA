@@ -29,12 +29,16 @@ public class PublicCaCertController(
     IFeatureFlagService featureFlags) : ControllerBase
 {
     /// <summary>
-    /// Lists the enabled CAs with what a relying party needs to trust and check their certificates.
+    /// Lists the CAs with what a relying party needs to trust and check their certificates.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// No sign-in. The answer is an array, one object per enabled CA whose space, if it has one,
-    /// is enabled (the instance's internal system signing CA is left out): <c>name</c>, <c>label</c>, <c>type</c>, <c>isDefault</c>,
+    /// No sign-in. The answer is an array, one object per CA with a certificate (the instance's
+    /// internal system signing CA is left out). "A disabled CA stops issuing, but continues
+    /// responding and revoking through the protocols it has enabled": a CA that is disabled, in a
+    /// disabled space or beneath a disabled CA is listed like any other, since relying parties
+    /// still check what it issued, and the list does not say which CAs issue. Each object carries
+    /// <c>name</c>, <c>label</c>, <c>type</c>, <c>isDefault</c>,
     /// <c>isRoot</c>, <c>serialNumber</c>, <c>subjectDN</c>, <c>issuer</c>, <c>notBefore</c>,
     /// <c>notAfter</c>, <c>keyAlgorithm</c>, <c>keySize</c>, <c>signatureAlgorithm</c>, and
     /// <c>sha256Fingerprint</c>: the SHA-256 of the DER certificate as 64 uppercase hex digits, so
@@ -60,13 +64,13 @@ public class PublicCaCertController(
     /// </para>
     /// </remarks>
     [HttpGet]
+    [ProducesResponseType(typeof(List<PublicCaListItem>), 200)]
     public async Task<IActionResult> ListCAs()
     {
         var cas = await db.CertificateAuthorities
             .Include(ca => ca.Certificate)
-            .Where(ca => ca.IsEnabled && ca.Certificate != null
-                && !(ca.Certificate.SubjectDN != null && ca.Certificate.SubjectDN.Contains("System Signing CA"))
-                && !db.Spaces.Any(s => s.Id == ca.SpaceId && !s.IsEnabled))
+            .Where(ca => ca.Certificate != null
+                && !(ca.Certificate.SubjectDN != null && ca.Certificate.SubjectDN.Contains("System Signing CA")))
             .AsNoTracking()
             .ToListAsync();
 
@@ -259,20 +263,19 @@ public class PublicCaCertController(
     /// has the serial or it is not a CA certificate (the same answer, so a leaf serial cannot be
     /// told from an unknown one), and for a certificate withdrawn from service: a link certificate
     /// of a root re-key, or a certificate of an abandoned root re-key, as on the short address
-    /// <c>/ca/{serialOrLabel}</c>. While the CA, or the space that holds it, is disabled, the
-    /// answer is 503 with the JSON body the instance-wide protocol switches give; it is served
-    /// again once both are enabled. The CA's CRLs stay available throughout.
+    /// <c>/ca/{serialOrLabel}</c>. A CA that is disabled, in a disabled space or beneath a
+    /// disabled CA is served like any other: providing its certificate counts as answering.
     /// </para>
     /// </remarks>
     /// <param name="serial">The serial number of the CA certificate, in hex.</param>
     [HttpGet("{serial}")]
+    [ProducesResponseType(typeof(FileResult), 200, "application/pkix-cert", "application/x-pem-file")]
+    [ProducesResponseType(404)]
     public async Task<IActionResult> GetCaCert(string serial)
     {
         var cert = await PublicCaLookup.BySerialAsync(certStore, db, serial, HttpContext.RequestAborted);
         if (cert == null)
             return NotFound();
-        if (await PublicCaLookup.CaDisabledAsync(db, cert.CertificateId, HttpContext.RequestAborted))
-            return PublicCaLookup.Unavailable();
 
         // Filename sanitization routes through the shared DownloadFilenameUtil.
         var cn = DownloadFilenameUtil.ExtractCn(cert.SubjectDN) ?? serial;
@@ -294,3 +297,32 @@ public class PublicCaCertController(
         return File(rawCert, "application/pkix-cert", $"{safeName}.cer");
     }
 }
+
+/// <summary>One CA in the list of <c>GET /api/v1/public/ca</c>.</summary>
+/// <remarks>Documents the object <see cref="PublicCaCertController.ListCAs"/> writes; the action does not use this type.</remarks>
+public sealed record PublicCaListItem(
+    string Name,
+    string? Label,
+    string Type,
+    bool IsDefault,
+    bool IsRoot,
+    string SerialNumber,
+    string SubjectDN,
+    string Issuer,
+    DateTime NotBefore,
+    DateTime NotAfter,
+    DateTime? LastCrlGenerated,
+    long? CrlNumber,
+    DateTime? CrlThisUpdate,
+    DateTime? CrlNextUpdate,
+    bool CrlStale,
+    int? CrlEntryCount,
+    int? CrlIntervalMinutes,
+    bool DeltaCrlAvailable,
+    string KeyAlgorithm,
+    string KeySize,
+    string SignatureAlgorithm,
+    string Sha256Fingerprint,
+    IReadOnlyList<string> CdpUrls,
+    IReadOnlyList<string> OcspUrls,
+    IReadOnlyList<string> CaIssuerUrls);

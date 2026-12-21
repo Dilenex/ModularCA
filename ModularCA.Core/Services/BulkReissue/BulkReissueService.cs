@@ -662,6 +662,9 @@ public sealed class BulkReissueService
                 {
                     case ErrorCodes.QuotaExceeded:
                         return BulkReissueReasons.Quota;
+                    case ErrorCodes.KeyRevokedForCompromise:
+                    case ErrorCodes.KeyReuseAfterCompromise:
+                        return BulkReissueReasons.KeyCompromised;
                     case ErrorCodes.RequestProfileRefused:
                         return BulkReissueReasons.RequestProfile;
                     case ErrorCodes.CertificateRetired:

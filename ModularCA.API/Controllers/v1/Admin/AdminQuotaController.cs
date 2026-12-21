@@ -33,6 +33,7 @@ public class AdminQuotaController(
     /// The caller sees the CAs inside their space fence; an instance-wide caller sees all.
     /// </summary>
     [HttpGet]
+    [ProducesResponseType(typeof(QuotaUsageSummary), 200)]
     public async Task<IActionResult> GetAllQuotas()
     {
         var summary = await quotaService.GetUsageSummaryAsync();
@@ -58,9 +59,13 @@ public class AdminQuotaController(
     /// pending usage. Space quotas were removed in 0.4.0; quotas are per CA, on its admin group.
     /// Gated to SystemAdmin (space configuration is admin-only).
     /// <c>instance</c> carries the instance's own CA policy and its CAs (those with no space: the system signing CA, SSH CAs).
+    /// Each CA carries <c>notIssuing</c>: null while it issues, otherwise why it does not ("Not issuing:
+    /// Example Root is disabled."), whether it is disabled itself, its space is, or a CA above it,
+    /// possibly in another space, is disabled or in a disabled space.
     /// </summary>
     [HttpGet("by-space")]
     [Authorize(Policy = "SystemAdmin")]
+    [ProducesResponseType(typeof(QuotaBySpace), 200)]
     public async Task<IActionResult> GetQuotasBySpace()
     {
         // Per-CA quota usage (issued/pending computed live), keyed by CaId. Only enabled CAs appear
@@ -80,6 +85,7 @@ public class AdminQuotaController(
             .Where(ca => (ca.SpaceId == null || spaceIds.Contains(ca.SpaceId.Value)) && !ca.IsDeleted)
             .Select(ca => new { ca.Id, ca.SpaceId, ca.Name, ca.Label, ca.Type, ca.IsEnabled, ca.IsSshCa })
             .ToListAsync();
+        var service = await CaServiceMap.LoadAsync(db);
         var casBySpace = cas.Where(c => c.SpaceId != null).GroupBy(c => c.SpaceId!.Value).ToDictionary(g => g.Key, g => g.ToList());
         var instanceCas = cas.Where(c => c.SpaceId == null).ToList();
 
@@ -103,6 +109,7 @@ public class AdminQuotaController(
                 Label = label,
                 Type = type,
                 IsEnabled = isEnabled,
+                NotIssuing = isSshCa ? (isEnabled ? null : "Not issuing: this CA is disabled.") : service.StatusOf(id).Sentence(),
                 IsSshCa = isSshCa,
                 Quota = q == null ? null : new
                 {
@@ -177,6 +184,7 @@ public class AdminQuotaController(
     /// </summary>
     /// <param name="caId">The certificate authority ID.</param>
     [HttpGet("{caId:guid}")]
+    [ProducesResponseType(typeof(QuotaStatus), 200)]
     public async Task<IActionResult> GetQuota(Guid caId)
     {
         try
@@ -195,9 +203,9 @@ public class AdminQuotaController(
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <c>maxCertificates</c> caps the CA's active certificates. <c>maxPendingRequests</c> is a limit
-    /// on its pending certificate requests that is stored and shown but not enforced: nothing
-    /// refuses a request over it. 0 is unlimited, and a negative value is 400. Only a CA's
+    /// <c>maxCertificates</c> caps the CA's active certificates. <c>maxPendingRequests</c> is a soft
+    /// cap on its pending certificate requests: a guide value that ModularCA records but does not
+    /// enforce. 0 is unlimited, and a negative value is 400. Only a CA's
     /// Administrator group takes a quota (400 for any other group); a group that does not exist is
     /// 404.
     /// </para>
@@ -212,6 +220,7 @@ public class AdminQuotaController(
     /// <param name="request">The new quota limits.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{groupId:guid}")]
+    [ProducesResponseType(typeof(QuotaGroupLimits), 200)]
     public async Task<IActionResult> UpdateQuota(Guid groupId, [FromBody] UpdateQuotaRequest request)
     {
         var group = await db.CaGroups.Include(g => g.Grants).FirstOrDefaultAsync(g => g.Id == groupId);
@@ -270,6 +279,132 @@ public class UpdateQuotaRequest
     /// <summary>Maximum certificates that can be issued. 0 = unlimited.</summary>
     public int MaxCertificates { get; set; }
 
-    /// <summary>A limit on pending certificate requests, stored and shown but not enforced: nothing refuses a request over it. 0 = none.</summary>
+    /// <summary>A soft cap on pending certificate requests: a guide value that ModularCA records but does not enforce. 0 = none.</summary>
     public int MaxPendingRequests { get; set; }
 }
+
+/// <summary>Every space with its CAs and each CA's issuance quota, the instance's own CAs, and totals, from <c>GET /api/v1/admin/quotas/by-space</c>.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Spaces"/>
+/// <param name="Instance">The instance's own CA policy and its CAs (those with no space).</param>
+/// <param name="Totals"/>
+public sealed record QuotaBySpace(
+    IReadOnlyList<QuotaSpaceItem> Spaces,
+    QuotaInstanceItem Instance,
+    QuotaTotals Totals);
+
+/// <summary>One space with its CAs and their quotas.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Name"/>
+/// <param name="Slug"/>
+/// <param name="Description"/>
+/// <param name="IsEnabled"/>
+/// <param name="CreatedAt"/>
+/// <param name="MaxValidityDays">The validity ceiling in days; 0 for none.</param>
+/// <param name="ValidityCeilingBehavior"/>
+/// <param name="RequireKeyCeremony"/>
+/// <param name="CeremonyRequiredApprovals"/>
+/// <param name="CaCount"/>
+/// <param name="UserCount">The distinct members of the space's groups.</param>
+/// <param name="IssuedCertificates">Active certificates across the space's CAs.</param>
+/// <param name="CertificateAuthorities"/>
+public sealed record QuotaSpaceItem(
+    Guid Id,
+    string Name,
+    string Slug,
+    string? Description,
+    bool IsEnabled,
+    DateTime CreatedAt,
+    int MaxValidityDays,
+    ValidityCeilingBehavior ValidityCeilingBehavior,
+    bool RequireKeyCeremony,
+    int CeremonyRequiredApprovals,
+    int CaCount,
+    int UserCount,
+    int IssuedCertificates,
+    IReadOnlyList<QuotaCaItem> CertificateAuthorities);
+
+/// <summary>The instance's own CA policy and its CAs, those with no space.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="RequireKeyCeremony"/>
+/// <param name="CeremonyRequiredApprovals"/>
+/// <param name="MaxValidityDays">The validity ceiling in days; 0 for none.</param>
+/// <param name="ValidityCeilingBehavior"/>
+/// <param name="CaCount"/>
+/// <param name="UserCount">The distinct members of the instance's groups.</param>
+/// <param name="IssuedCertificates">Active certificates across the instance's CAs.</param>
+/// <param name="CertificateAuthorities"/>
+public sealed record QuotaInstanceItem(
+    bool RequireKeyCeremony,
+    int CeremonyRequiredApprovals,
+    int MaxValidityDays,
+    ValidityCeilingBehavior ValidityCeilingBehavior,
+    int CaCount,
+    int UserCount,
+    int IssuedCertificates,
+    IReadOnlyList<QuotaCaItem> CertificateAuthorities);
+
+/// <summary>One CA with its issuance quota.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Name"/>
+/// <param name="Label"/>
+/// <param name="Type"/>
+/// <param name="IsEnabled"/>
+/// <param name="NotIssuing">Why the CA does not issue, in a sentence; null while it issues.</param>
+/// <param name="IsSshCa"/>
+/// <param name="Quota">Its quota and usage; null for a CA the usage summary leaves out, such as a disabled one.</param>
+public sealed record QuotaCaItem(
+    Guid Id,
+    string Name,
+    string? Label,
+    string? Type,
+    bool IsEnabled,
+    string? NotIssuing,
+    bool IsSshCa,
+    QuotaCaUsage? Quota);
+
+/// <summary>A CA's issuance quota and usage.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="GroupId">The CA's Administrator group, which holds the quota.</param>
+/// <param name="MaxCertificates">The cap on active certificates; 0 for unlimited.</param>
+/// <param name="MaxPendingRequests">The soft cap on pending requests; 0 for none.</param>
+/// <param name="IssuedCount"/>
+/// <param name="PendingCount"/>
+/// <param name="RemainingCount"/>
+/// <param name="UsagePercent"/>
+/// <param name="IsExceeded"/>
+public sealed record QuotaCaUsage(
+    Guid? GroupId,
+    int MaxCertificates,
+    int MaxPendingRequests,
+    int IssuedCount,
+    int PendingCount,
+    int RemainingCount,
+    double UsagePercent,
+    bool IsExceeded);
+
+/// <summary>Totals over the quotas of every space.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="TotalSpaces"/>
+/// <param name="TotalCAs">The enabled CAs in the usage summary.</param>
+/// <param name="CasAtLimit">CAs that reached their quota.</param>
+/// <param name="CasNearLimit">CAs at 80 percent of their quota or more.</param>
+public sealed record QuotaTotals(
+    int TotalSpaces,
+    int TotalCAs,
+    int CasAtLimit,
+    int CasNearLimit);
+
+/// <summary>The quota limits saved on a CA's Administrator group.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Name"/>
+/// <param name="MaxCertificates">The cap on active certificates; 0 for unlimited.</param>
+/// <param name="MaxPendingRequests">The soft cap on pending requests; 0 for none.</param>
+public sealed record QuotaGroupLimits(
+    Guid Id,
+    string Name,
+    int MaxCertificates,
+    int MaxPendingRequests);

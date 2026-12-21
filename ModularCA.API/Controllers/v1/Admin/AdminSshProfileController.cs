@@ -152,6 +152,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     [HttpGet("signing")]
     [Authorize(Policy = "CaOperator")]
     [RefuseQueryKey("tenantId", "spaceId")]
+    [ProducesResponseType(typeof(List<SshProfileSigningItem>), 200)]
     public async Task<IActionResult> GetSigningProfiles([FromQuery] Guid? caId = null, [FromQuery] Guid? spaceId = null)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -222,6 +223,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     /// </summary>
     [HttpGet("signing/{id:guid}")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(SshProfileSigningItem), 200)]
     public async Task<IActionResult> GetSigningProfile(Guid id)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -273,6 +275,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     [Authorize]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.SshCaKey, "request.SshCaKeyId")]
     [RequireStepUp(StepUpOps.CreateSshProfile)]
+    [ProducesResponseType(typeof(SshProfileCreatedResult), 200)]
     public async Task<IActionResult> CreateSigningProfile([FromBody] CreateSshSigningProfileRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -338,6 +341,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     [HttpPut("signing/{id:guid}")]
     [Authorize(Policy = "CaAdmin")]
     [RequireStepUp(StepUpOps.UpdateSshProfile, "id")]
+    [ProducesResponseType(typeof(SshProfileUpdatedResult), 200)]
     public async Task<IActionResult> UpdateSigningProfile(Guid id, [FromBody] UpdateSshSigningProfileRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -410,6 +414,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     [HttpDelete("signing/{id:guid}")]
     [Authorize(Policy = "CaAdmin")]
     [RequireStepUp(StepUpOps.DeleteSshProfile, "id")]
+    [ProducesResponseType(typeof(SshMessageResult), 200)]
     public async Task<IActionResult> DeleteSigningProfile(Guid id)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -466,6 +471,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     [HttpGet("cert")]
     [Authorize(Policy = "CaOperator")]
     [RefuseQueryKey("tenantId", "spaceId")]
+    [ProducesResponseType(typeof(List<SshProfileCertItem>), 200)]
     public async Task<IActionResult> GetCertProfiles([FromQuery] Guid? caId = null, [FromQuery] Guid? spaceId = null)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -491,6 +497,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     /// </summary>
     [HttpGet("cert/{id:guid}")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(SshProfileCertItem), 200)]
     public async Task<IActionResult> GetCertProfile(Guid id)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -536,6 +543,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     [Authorize]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.AnyCa)]
     [RequireStepUp(StepUpOps.CreateSshProfile)]
+    [ProducesResponseType(typeof(SshProfileCreatedResult), 200)]
     public async Task<IActionResult> CreateCertProfile([FromBody] CreateSshCertProfileRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -600,6 +608,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     [Authorize]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.AnyCa)]
     [RequireStepUp(StepUpOps.UpdateSshProfile, "id")]
+    [ProducesResponseType(typeof(SshProfileUpdatedResult), 200)]
     public async Task<IActionResult> UpdateCertProfile(Guid id, [FromBody] UpdateSshCertProfileRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -654,6 +663,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     [Authorize]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.AnyCa)]
     [RequireStepUp(StepUpOps.DeleteSshProfile, "id")]
+    [ProducesResponseType(typeof(SshMessageResult), 200)]
     public async Task<IActionResult> DeleteCertProfile(Guid id)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -707,6 +717,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     [HttpGet("request")]
     [Authorize(Policy = "CaOperator")]
     [RefuseQueryKey("tenantId", "spaceId")]
+    [ProducesResponseType(typeof(List<SshProfileRequestItem>), 200)]
     public async Task<IActionResult> GetRequestProfiles([FromQuery] Guid? caId = null, [FromQuery] Guid? spaceId = null)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -755,6 +766,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     /// </summary>
     [HttpGet("request/{id:guid}")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(SshProfileRequestItem), 200)]
     public async Task<IActionResult> GetRequestProfile(Guid id)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -795,6 +807,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     [Authorize]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.Ca, "request.CertificateAuthorityId")]
     [RequireStepUp(StepUpOps.CreateSshProfile)]
+    [ProducesResponseType(typeof(SshProfileCreatedResult), 200)]
     public async Task<IActionResult> CreateRequestProfile([FromBody] CreateSshRequestProfileRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -874,6 +887,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     [HttpPut("request/{id:guid}")]
     [Authorize(Policy = "CaAdmin")]
     [RequireStepUp(StepUpOps.UpdateSshProfile, "id")]
+    [ProducesResponseType(typeof(SshProfileUpdatedResult), 200)]
     public async Task<IActionResult> UpdateRequestProfile(Guid id, [FromBody] UpdateSshRequestProfileRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -945,6 +959,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     [HttpDelete("request/{id:guid}")]
     [Authorize(Policy = "CaAdmin")]
     [RequireStepUp(StepUpOps.DeleteSshProfile, "id")]
+    [ProducesResponseType(typeof(SshMessageResult), 200)]
     public async Task<IActionResult> DeleteRequestProfile(Guid id)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -1002,6 +1017,7 @@ public class AdminSshProfileController(ModularCADbContext db, IAuditService audi
     /// <param name="id">The profile.</param>
     [HttpGet("{kind}/{id:guid}/usage")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(ModularCA.Shared.Models.ProfileUsage.ProfileUsageModel), 200)]
     public async Task<IActionResult> GetUsage(string kind, Guid id)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -1204,3 +1220,90 @@ public class UpdateSshRequestProfileRequest
     /// <summary>New certificate type: <c>user</c>, <c>host</c>, or <c>either</c> to clear it; omitted, unchanged.</summary>
     public string? CertificateType { get; set; }
 }
+
+/// <summary>An SSH signing profile: how an SSH CA key signs certificates under it.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The profile.</param>
+/// <param name="Name">Its name.</param>
+/// <param name="Description">Its description, or null.</param>
+/// <param name="SshCaKeyId">The SSH CA key it is bound to; null when bound to none.</param>
+/// <param name="MaxValidityHours">The longest certificate it allows, in hours.</param>
+/// <param name="AllowUserCerts">Whether it signs user certificates.</param>
+/// <param name="AllowHostCerts">Whether it signs host certificates.</param>
+/// <param name="ForceCommand">The force command written into every user certificate signed under it, or null.</param>
+/// <param name="SourceAddressRestrictions">The source addresses written into every user certificate signed under it: a JSON array written as a string.</param>
+/// <param name="DefaultExtensions">The extensions a certificate gets when its request asks for none: a JSON array written as a string.</param>
+/// <param name="CreatedAt">When it was created, UTC.</param>
+public sealed record SshProfileSigningItem(
+    Guid Id,
+    string Name,
+    string? Description,
+    Guid? SshCaKeyId,
+    int MaxValidityHours,
+    bool AllowUserCerts,
+    bool AllowHostCerts,
+    string? ForceCommand,
+    string SourceAddressRestrictions,
+    string DefaultExtensions,
+    DateTime CreatedAt);
+
+/// <summary>An SSH certificate profile from the instance-wide catalog: what principals, extensions and validity a certificate may have.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The profile.</param>
+/// <param name="Name">Its name.</param>
+/// <param name="Description">Its description, or null.</param>
+/// <param name="AllowedPrincipalPatterns">Regular expressions a principal must match one of: a JSON array written as a string; empty allows any.</param>
+/// <param name="MaxPrincipals">How many principals one certificate may carry.</param>
+/// <param name="AllowedExtensions">The extensions a request may ask for: a JSON array written as a string; empty allows any.</param>
+/// <param name="RequiredExtensions">The extensions added to every user certificate: a JSON array written as a string.</param>
+/// <param name="MaxValidityHours">The longest certificate it allows, in hours.</param>
+/// <param name="CertificateType"><c>user</c>, <c>host</c>, or null when it serves either.</param>
+/// <param name="CreatedAt">When it was created, UTC.</param>
+public sealed record SshProfileCertItem(
+    Guid Id,
+    string Name,
+    string? Description,
+    string AllowedPrincipalPatterns,
+    int MaxPrincipals,
+    string AllowedExtensions,
+    string RequiredExtensions,
+    int MaxValidityHours,
+    string? CertificateType,
+    DateTime CreatedAt);
+
+/// <summary>An SSH request profile: which signing and certificate profiles a request may use, and whether it needs approval.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The profile.</param>
+/// <param name="Name">Its name.</param>
+/// <param name="Description">Its description, or null.</param>
+/// <param name="AllowedSshSigningProfileIds">The signing profiles it allows: a JSON array of ids written as a string; empty allows any.</param>
+/// <param name="AllowedSshCertProfileIds">The certificate profiles it allows: a JSON array of ids written as a string; empty allows any.</param>
+/// <param name="RequireApproval">Whether a request under it needs approval.</param>
+/// <param name="MaxValidityHours">The longest certificate it allows, in hours.</param>
+/// <param name="CertificateAuthorityId">The CA it is bound to; null when bound to none.</param>
+/// <param name="CertificateType"><c>user</c>, <c>host</c>, or null when it serves either.</param>
+/// <param name="CreatedAt">When it was created, UTC.</param>
+public sealed record SshProfileRequestItem(
+    Guid Id,
+    string Name,
+    string? Description,
+    string AllowedSshSigningProfileIds,
+    string AllowedSshCertProfileIds,
+    bool RequireApproval,
+    int MaxValidityHours,
+    Guid? CertificateAuthorityId,
+    string? CertificateType,
+    DateTime CreatedAt);
+
+/// <summary>A newly created SSH profile.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The profile.</param>
+/// <param name="Name">Its name.</param>
+/// <param name="CreatedAt">When it was created, UTC.</param>
+public sealed record SshProfileCreatedResult(Guid Id, string Name, DateTime CreatedAt);
+
+/// <summary>An SSH profile after a change.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The profile.</param>
+/// <param name="Name">Its name.</param>
+public sealed record SshProfileUpdatedResult(Guid Id, string Name);

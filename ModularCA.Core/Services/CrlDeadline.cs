@@ -11,8 +11,9 @@ namespace ModularCA.Core.Services;
 public static class CrlDeadline
 {
     /// <summary>
-    /// The earliest <c>nextUpdate</c> among the newest full CRLs of the enabled X.509 CAs, as UTC;
-    /// null when none has been signed. A read of what is stored: it signs nothing.
+    /// The earliest <c>nextUpdate</c> among the newest full CRLs of the X.509 CAs that are not
+    /// deleted, as UTC; null when none has been signed. A disabled CA counts: it stops issuing but
+    /// still publishes CRLs. A read of what is stored: it signs nothing.
     /// </summary>
     /// <param name="db">The application database.</param>
     /// <param name="cancellationToken">Cancels the read.</param>
@@ -20,7 +21,7 @@ public static class CrlDeadline
     {
         ArgumentNullException.ThrowIfNull(db);
         var nextUpdates = await db.CertificateAuthorities.AsNoTracking()
-            .Where(ca => !ca.IsSshCa && ca.IsEnabled)
+            .Where(ca => !ca.IsSshCa && !ca.IsDeleted)
             .Select(ca => db.Crls
                 .Where(c => !c.IsDelta && c.Task!.CaCertificateId == ca.CertificateId)
                 .OrderByDescending(c => c.CrlNumber)

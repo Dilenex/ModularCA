@@ -46,6 +46,7 @@ public class AdminBulkReissueController(
     /// <param name="take">How many to return, at most 200.</param>
     [HttpGet("")]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.Ca, "caId")]
+    [ProducesResponseType(typeof(BulkReissueListAnswer), 200)]
     public async Task<IActionResult> List(Guid caId, [FromQuery] int take = 50)
         => Ok(new { items = await bulk.ListAsync(caId, take, HttpContext.RequestAborted) });
 
@@ -85,6 +86,7 @@ public class AdminBulkReissueController(
     [ModeGate(ModeOperation.Issue)]
     [HttpPost("")]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.Ca, "caId")]
+    [ProducesResponseType(typeof(BulkReissueView), 202)]
     public async Task<IActionResult> CreatePlan(Guid caId, [FromBody] BulkReissuePlanRequest request)
     {
         await currentUser.EnsureLoadedAsync();
@@ -111,6 +113,7 @@ public class AdminBulkReissueController(
     /// <param name="planId">The plan.</param>
     [HttpGet("{planId:guid}")]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.Ca, "caId")]
+    [ProducesResponseType(typeof(BulkReissueView), 200)]
     public async Task<IActionResult> Get(Guid caId, Guid planId)
         => await bulk.ViewAsync(caId, planId, HttpContext.RequestAborted) is { } view ? Ok(view) : NotFound(new { error = "The bulk reissue plan was not found." });
 
@@ -132,6 +135,7 @@ public class AdminBulkReissueController(
     /// <param name="certProfileId">Only rows of this certificate profile.</param>
     [HttpGet("{planId:guid}/certificates")]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.Ca, "caId")]
+    [ProducesResponseType(typeof(BulkReissueRowPage), 200)]
     public async Task<IActionResult> Certificates(Guid caId, Guid planId, [FromQuery] Guid? after = null, [FromQuery] int take = 100,
         [FromQuery] string? plan = null, [FromQuery] string? outcome = null, [FromQuery] string? reason = null, [FromQuery] Guid? certProfileId = null)
     {
@@ -168,6 +172,7 @@ public class AdminBulkReissueController(
     /// <param name="planId">The plan.</param>
     [HttpGet("{planId:guid}/report.csv")]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.Ca, "caId")]
+    [ProducesResponseType(typeof(string), 200, "text/csv; charset=utf-8")]
     public async Task<IActionResult> Report(Guid caId, Guid planId)
     {
         if (!await OwnsAsync(caId, planId))
@@ -192,6 +197,7 @@ public class AdminBulkReissueController(
     [ModeGate(ModeOperation.Issue)]
     [HttpPost("{planId:guid}/run")]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.Ca, "caId")]
+    [ProducesResponseType(typeof(BulkReissueView), 202)]
     public async Task<IActionResult> Run(Guid caId, Guid planId, [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
         await currentUser.EnsureLoadedAsync();
@@ -229,6 +235,7 @@ public class AdminBulkReissueController(
     [ModeGate(ModeOperation.Restriction)]
     [HttpPost("{planId:guid}/cancel")]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.Ca, "caId")]
+    [ProducesResponseType(typeof(BulkReissueView), 200)]
     public async Task<IActionResult> Cancel(Guid caId, Guid planId)
     {
         await currentUser.EnsureLoadedAsync();
@@ -270,3 +277,14 @@ public class AdminBulkReissueController(
         return denied;
     }
 }
+
+/// <summary>The bulk reissues of a CA, newest first.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Items">Each plan with its options, state, counts and, once run, the run's progress.</param>
+public sealed record BulkReissueListAnswer(IReadOnlyList<BulkReissueView> Items);
+
+/// <summary>A page of a bulk reissue plan's certificates.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Items">The rows of the page.</param>
+/// <param name="Next">The <c>certificateId</c> to pass as <c>after</c> for the next page; null on the last page.</param>
+public sealed record BulkReissueRowPage(IReadOnlyList<BulkReissueRowView> Items, Guid? Next);

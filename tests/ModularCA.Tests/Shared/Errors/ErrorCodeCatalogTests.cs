@@ -132,7 +132,7 @@ public class ErrorCodeCatalogTests
             "MCA-POL-005", "MCA-POL-006",
             "MCA-PRF-000", "MCA-PRF-001", "MCA-PRF-002", "MCA-PRF-003",
             "MCA-REQ-000", "MCA-REQ-001", "MCA-REQ-002", "MCA-REQ-003", "MCA-REQ-004",
-            "MCA-REQ-005", "MCA-REQ-006", "MCA-REQ-007", "MCA-REQ-008",
+            "MCA-REQ-005", "MCA-REQ-006", "MCA-REQ-007", "MCA-REQ-008", "MCA-REQ-009",
             "MCA-RES-000", "MCA-RES-001", "MCA-RES-002", "MCA-RES-003", "MCA-RES-004",
             "MCA-RES-005", "MCA-RES-006", "MCA-RES-007", "MCA-RES-008", "MCA-RES-009",
             "MCA-RES-010", "MCA-RES-011", "MCA-RES-012", "MCA-RES-013", "MCA-RES-014",

@@ -53,7 +53,7 @@ public class AdminRoleController(
     /// through an assignment, so a deletion can say what it takes away.
     /// </summary>
     [HttpGet]
-    [ProducesResponseType(200)]
+    [ProducesResponseType(typeof(IReadOnlyList<RoleListItem>), 200)]
     [ProducesResponseType(401)]
     public async Task<IActionResult> GetAll()
     {
@@ -96,7 +96,7 @@ public class AdminRoleController(
     /// <c>RequestProfile</c>.
     /// </remarks>
     [HttpGet("capability-catalog")]
-    [ProducesResponseType(200)]
+    [ProducesResponseType(typeof(RoleCapabilityCatalogResult), 200)]
     public IActionResult GetCapabilityCatalog() => Ok(new
     {
         Areas = CapabilityCatalog.Areas,
@@ -131,6 +131,7 @@ public class AdminRoleController(
     /// Returns a role by ID with its full list of capability bindings.
     /// </summary>
     [HttpGet("{id:guid}")]
+    [ProducesResponseType(typeof(RoleDetail), 200)]
     public async Task<IActionResult> GetById(Guid id)
     {
         var role = await _db.Roles
@@ -166,6 +167,7 @@ public class AdminRoleController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
     [RequireStepUp(StepUpOps.CreateRole)]
+    [ProducesResponseType(typeof(RoleCreated), 201)]
     public async Task<IActionResult> Create([FromBody] CreateRoleRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -237,6 +239,7 @@ public class AdminRoleController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id:guid}")]
     [RequireStepUp(StepUpOps.UpdateRole, "id")]
+    [ProducesResponseType(typeof(RoleMessage), 200)]
     public async Task<IActionResult> Update(Guid id, [FromBody] UpdateRoleRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -360,6 +363,7 @@ public class AdminRoleController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("{id:guid}/capabilities")]
     [RequireStepUp(StepUpOps.UpdateRole, "id")]
+    [ProducesResponseType(typeof(RoleCapabilityBinding), 200)]
     public async Task<IActionResult> AddCapability(Guid id, [FromBody] AddRoleCapabilityRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -431,6 +435,7 @@ public class AdminRoleController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{id:guid}/capabilities/{capabilityId:guid}")]
     [RequireStepUp(StepUpOps.UpdateRole, "id")]
+    [ProducesResponseType(typeof(RoleMessage), 200)]
     public async Task<IActionResult> RemoveCapability(Guid id, Guid capabilityId)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -481,6 +486,7 @@ public class AdminRoleController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{id:guid}")]
     [RequireStepUp(StepUpOps.DeleteRole, "id")]
+    [ProducesResponseType(typeof(RoleMessage), 200)]
     public async Task<IActionResult> Delete(Guid id)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -625,3 +631,87 @@ public class AddRoleCapabilityRequest
     /// <summary>For a capability limited to one profile: the profile's id.</summary>
     public Guid? ResourceId { get; set; }
 }
+
+/// <summary>A role in the list, with what it carries and how many hold it.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Name"/>
+/// <param name="Description"/>
+/// <param name="IsBuiltIn"/>
+/// <param name="SpaceId">The space the role belongs to; null for a system-wide role.</param>
+/// <param name="CapabilityCount">How many capability bindings the role has, counting each profile limit.</param>
+/// <param name="CapabilityNames">The capabilities the role carries, each once, whether held everywhere or for one profile.</param>
+/// <param name="GroupCount">How many group assignments the role has.</param>
+/// <param name="UserCount">How many direct user assignments the role has.</param>
+/// <param name="CreatedAt"/>
+public sealed record RoleListItem(
+    Guid Id,
+    string Name,
+    string? Description,
+    bool IsBuiltIn,
+    Guid? SpaceId,
+    int CapabilityCount,
+    IReadOnlyList<string> CapabilityNames,
+    int GroupCount,
+    int UserCount,
+    DateTime CreatedAt);
+
+/// <summary>The capabilities a role may carry, in plain words and by area.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Areas">The areas, in the order the console shows them.</param>
+/// <param name="Capabilities">Each capability with its area and what it lets a holder do.</param>
+/// <param name="LimitResourceTypes">The profile kinds a limit may name: <c>CertProfile</c>, <c>SigningProfile</c> and <c>RequestProfile</c>.</param>
+public sealed record RoleCapabilityCatalogResult(
+    IReadOnlyList<string> Areas,
+    IReadOnlyList<CapabilityDescription> Capabilities,
+    IReadOnlyList<string> LimitResourceTypes);
+
+/// <summary>A role with its full list of capability bindings.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Name"/>
+/// <param name="Description"/>
+/// <param name="IsBuiltIn"/>
+/// <param name="SpaceId">The space the role belongs to; null for a system-wide role.</param>
+/// <param name="CreatedAt"/>
+/// <param name="Capabilities"/>
+public sealed record RoleDetail(
+    Guid Id,
+    string Name,
+    string? Description,
+    bool IsBuiltIn,
+    Guid? SpaceId,
+    DateTime CreatedAt,
+    IReadOnlyList<RoleCapabilityBinding> Capabilities);
+
+/// <summary>One capability a role carries, with its profile limit if any.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The binding's id.</param>
+/// <param name="Capability"/>
+/// <param name="ResourceType">For a capability limited to one profile: <c>CertProfile</c>, <c>SigningProfile</c> or <c>RequestProfile</c>.</param>
+/// <param name="ResourceId">For a capability limited to one profile: the profile's id.</param>
+public sealed record RoleCapabilityBinding(
+    Guid Id,
+    string Capability,
+    string? ResourceType,
+    Guid? ResourceId);
+
+/// <summary>A role just created.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Name"/>
+/// <param name="Description"/>
+/// <param name="IsBuiltIn"/>
+/// <param name="SpaceId">The space the role belongs to; null for a system-wide role.</param>
+/// <param name="CreatedAt"/>
+public sealed record RoleCreated(
+    Guid Id,
+    string Name,
+    string? Description,
+    bool IsBuiltIn,
+    Guid? SpaceId,
+    DateTime CreatedAt);
+
+/// <summary>A confirmation message.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record RoleMessage(string Message);

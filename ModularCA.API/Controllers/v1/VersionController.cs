@@ -29,6 +29,7 @@ public class VersionController : ControllerBase
     /// <c>{ "version": "0.1.0-rc2", "commit": "386f835", "buildTime": "2026-06-28T..Z" }</c>.
     /// </summary>
     [HttpGet]
+    [ProducesResponseType(typeof(VersionBuildInfo), 200)]
     public IActionResult Get() => Ok(Info);
 
     private static object ResolveInfo()
@@ -73,3 +74,13 @@ public class VersionController : ControllerBase
         return new { version, commit, buildTime };
     }
 }
+
+/// <summary>The running application's version and build provenance.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Version">The release version, such as <c>0.5.0-dev.1.18</c>.</param>
+/// <param name="Commit">The short (7-character) git commit of the build, or <c>unknown</c>.</param>
+/// <param name="BuildTime">When the entry assembly was written, in UTC (ISO 8601); null when it cannot be read.</param>
+public sealed record VersionBuildInfo(
+    string Version,
+    string Commit,
+    string? BuildTime);

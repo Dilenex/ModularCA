@@ -239,7 +239,9 @@ done
 # not list would be kept on every host it reaches once a later build changes it.
 if [[ -f "$STAGE/install.sh" ]]; then
     for unit in modularca.service modularca-signer.service; do
-        if ! (. "$STAGE/install.sh" && shipped_in "$STAGE/deploy/$unit" >/dev/null); then
+        # install.sh has a STAGE of its own, so the path is taken before it is sourced.
+        packaged_unit="$STAGE/deploy/$unit"
+        if ! (. "$STAGE/install.sh" && shipped_in "$packaged_unit" >/dev/null); then
             echo "REFUSING: deploy/$unit is not listed in KNOWN_UNITS in packaging/install.sh. Add the line:" >&2
             printf '    "%s %s %s"\n' "$(sha256sum < "$STAGE/deploy/$unit" | cut -d' ' -f1)" "$unit" "$VERSION" >&2
             exit 1

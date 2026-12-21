@@ -253,6 +253,20 @@ public class ScepPkiOperationTests
         return gen.GenerateKeyPair();
     }
 
+    /// <summary>A P-256, P-384 or P-521 key, as a device with an elliptic-curve key holds.</summary>
+    private static AsymmetricCipherKeyPair Ec(string curve = "P-256")
+        => KeyAlgorithmPolicy.GenerateKeyPair("ECDSA", curve);
+
+    /// <summary>The signature algorithm a key of this kind signs a certificate, request or CMS message with in these tests.</summary>
+    private static string SignatureAlgorithmFor(AsymmetricKeyParameter key) => key switch
+    {
+        Org.BouncyCastle.Crypto.Parameters.RsaKeyParameters => "SHA256WITHRSA",
+        Org.BouncyCastle.Crypto.Parameters.ECKeyParameters => "SHA256WITHECDSA",
+        Org.BouncyCastle.Crypto.Parameters.Ed25519PrivateKeyParameters => "Ed25519",
+        Org.BouncyCastle.Crypto.Parameters.MLDsaPrivateKeyParameters mlDsa => mlDsa.Parameters.Name,
+        _ => throw new NotSupportedException(key.GetType().Name),
+    };
+
     /// <summary>The self-signed certificate a first-time SCEP enrollee signs its PKCSReq with.</summary>
     private static X509Certificate SelfSigned(AsymmetricCipherKeyPair key, string subject)
     {
@@ -263,23 +277,26 @@ public class ScepPkiOperationTests
         gen.SetNotBefore(DateTime.UtcNow.AddDays(-1));
         gen.SetNotAfter(DateTime.UtcNow.AddDays(1));
         gen.SetPublicKey(key.Public);
-        return gen.Generate(new Asn1SignatureFactory("SHA256WITHRSA", key.Private, new SecureRandom()));
+        return gen.Generate(new Asn1SignatureFactory(SignatureAlgorithmFor(key.Private), key.Private, new SecureRandom()));
     }
 
     /// <summary>
-    /// Builds a SCEP message: the given content, enveloped to the CA where one is wanted, inside a
-    /// SignedData carrying the SCEP attributes and signed by <paramref name="signerCert"/>.
+    /// Builds a SCEP message: the given content, enveloped to the CA where one is wanted (with
+    /// <paramref name="requestCipher"/>, AES-256-CBC unless given), inside a SignedData carrying the
+    /// SCEP attributes and signed by <paramref name="signerCert"/>.
     /// </summary>
     private static byte[] Message(
         TestCaMaterial ca, AsymmetricCipherKeyPair signerKey, X509Certificate signerCert,
-        string messageType, string transactionId, byte[]? payload, DateTime? signingTime = null)
+        string messageType, string transactionId, byte[]? payload, DateTime? signingTime = null,
+        string? requestCipher = null)
     {
         byte[] content;
         if (payload != null)
         {
             var env = new CmsEnvelopedDataGenerator();
             env.AddKeyTransRecipient(ca.Certificate);
-            content = env.Generate(new CmsProcessableByteArray(payload), new DerObjectIdentifier(CmsEnvelopedGenerator.Aes256Cbc)).GetEncoded();
+            content = env.Generate(new CmsProcessableByteArray(payload),
+                new DerObjectIdentifier(requestCipher ?? CmsEnvelopedGenerator.Aes256Cbc)).GetEncoded();
         }
         else
         {
@@ -298,8 +315,9 @@ public class ScepPkiOperationTests
             attrs.Add(new CmsAttribute(CmsAttributes.SigningTime, new DerSet(new Org.BouncyCastle.Asn1.Cms.Time(at))));
 
         var gen = new CmsSignedDataGenerator();
-        gen.AddSigner(signerKey.Private, signerCert, CmsSignedDataGenerator.DigestSha256,
-            new Org.BouncyCastle.Asn1.Cms.AttributeTable(attrs), null);
+        gen.AddSignerInfoGenerator(new SignerInfoGeneratorBuilder()
+            .WithSignedAttributeGenerator(new DefaultSignedAttributeTableGenerator(new Org.BouncyCastle.Asn1.Cms.AttributeTable(attrs)))
+            .Build(new Asn1SignatureFactory(SignatureAlgorithmFor(signerKey.Private), signerKey.Private), signerCert));
         gen.AddCertificates(Org.BouncyCastle.Utilities.Collections.CollectionUtilities.CreateStore(
             new List<X509Certificate> { signerCert }));
         return gen.Generate(new CmsProcessableByteArray(content), encapsulate: true).GetEncoded();
@@ -307,11 +325,18 @@ public class ScepPkiOperationTests
 
     /// <summary>A PKCS#10 over a fresh key, as a device would send.</summary>
     private static byte[] Csr(AsymmetricCipherKeyPair key, string subject)
-        => new Pkcs10CertificationRequest("SHA256WITHRSA", new X509Name(subject), key.Public, null, key.Private)
+        => new Pkcs10CertificationRequest(SignatureAlgorithmFor(key.Private), new X509Name(subject), key.Public, null, key.Private)
             .GetDerEncoded();
 
-    /// <summary>The pkiStatus and failInfo a CertRep carries, and the certificates it encapsulates.</summary>
-    private static (string? PkiStatus, string? FailInfo, List<X509Certificate> Certs) Read(byte[] response)
+    /// <summary>
+    /// The pkiStatus and failInfo a CertRep carries, and the certificates it encapsulates, opened
+    /// with <paramref name="requester"/>'s private key. A CertRep that carries certificates in the
+    /// clear fails the test wherever it is read: every answer with certificates is enveloped
+    /// (RFC 8894 §3.3.2). Without <paramref name="requester"/> an enveloped answer reads as no
+    /// certificates, which is enough for a test that looks only at the status.
+    /// </summary>
+    private static (string? PkiStatus, string? FailInfo, List<X509Certificate> Certs) Read(
+        byte[] response, AsymmetricCipherKeyPair? requester = null)
     {
         var signed = new CmsSignedData(response);
         var signer = signed.GetSignerInfos().GetSigners().Cast<SignerInformation>().First();
@@ -332,12 +357,126 @@ public class ScepPkiOperationTests
             var bytes = ms.ToArray();
             if (bytes.Length > 0)
             {
-                foreach (X509Certificate c in new CmsSignedData(bytes).GetCertificates().EnumerateMatches(null))
-                    certs.Add(c);
+                var info = Org.BouncyCastle.Asn1.Cms.ContentInfo.GetInstance(Asn1Object.FromByteArray(bytes));
+                Assert.True(info.ContentType.Equals(PkcsObjectIdentifiers.EnvelopedData),
+                    $"a CertRep carries {info.ContentType} where an EnvelopedData belongs: certificates must never be answered in the clear");
+                AssertDer(bytes);
+                if (requester != null)
+                    certs.AddRange(Open(bytes, requester).Certs);
             }
         }
 
         return (Value(IdPkiStatus), Value(IdFailInfo), certs);
+    }
+
+    /// <summary>
+    /// The envelope is DER: definite lengths throughout, so re-encoding it in DER gives the same
+    /// octets (an indefinite length would not survive the round trip).
+    /// </summary>
+    private static void AssertDer(byte[] encoding)
+        => Assert.True(encoding.AsSpan().SequenceEqual(Asn1Object.FromByteArray(encoding).GetEncoded(Asn1Encodable.Der)),
+            "the pkcsPKIEnvelope is not DER");
+
+    /// <summary>
+    /// Opens the pkcsPKIEnvelope of a CertRep with the requester's private key, as a client does, and
+    /// reads the certs-only PKCS#7 inside. Returns the envelope too, for its recipient and algorithm.
+    /// Key transport is opened by BouncyCastle; key agreement by <see cref="OpenKeyAgreement"/>, since
+    /// BouncyCastle for .NET opens neither OpenSSL's ECDH envelopes nor the product's.
+    /// </summary>
+    private static (CmsEnvelopedData Envelope, RecipientInformation Recipient, List<X509Certificate> Certs) Open(
+        byte[] envelope, AsymmetricCipherKeyPair requester)
+    {
+        var enveloped = new CmsEnvelopedData(envelope);
+        var recipient = Assert.Single(enveloped.GetRecipientInfos().GetRecipients().Cast<RecipientInformation>());
+        var inner = recipient is KeyAgreeRecipientInformation
+            ? OpenKeyAgreement(envelope, requester.Private)
+            : recipient.GetContent(requester.Private);
+        var certsOnly = new CmsSignedData(inner);
+        Assert.Empty(certsOnly.GetSignerInfos().GetSigners());
+        return (enveloped, recipient, certsOnly.GetCertificates().EnumerateMatches(null).Cast<X509Certificate>().ToList());
+    }
+
+    /// <summary>
+    /// The receiving side of RFC 5753 ephemeral-static ECDH, written here apart from the product's
+    /// generator and checked against envelopes OpenSSL made
+    /// (<see cref="The_test_receiver_opens_an_ecdh_envelope_openssl_made"/>): Z from the private key
+    /// and the originator's point, the key-encryption key from the X9.63 KDF over Z and
+    /// ECC-CMS-SharedInfo, the content key unwrapped (RFC 3394), the content decrypted.
+    /// </summary>
+    internal static byte[] OpenKeyAgreement(byte[] envelope, AsymmetricKeyParameter privateKey)
+    {
+        var envelopedData = EnvelopedData.GetInstance(
+            Org.BouncyCastle.Asn1.Cms.ContentInfo.GetInstance(Asn1Object.FromByteArray(envelope)).Content);
+        var kari = (KeyAgreeRecipientInfo)Org.BouncyCastle.Asn1.Cms.RecipientInfo.GetInstance(Assert.Single(envelopedData.RecipientInfos)).Info;
+        var ec = (Org.BouncyCastle.Crypto.Parameters.ECPrivateKeyParameters)privateKey;
+        var point = ec.Parameters.Curve.DecodePoint(kari.Originator.OriginatorKey.PublicKey.GetOctets());
+        var agreement = new Org.BouncyCastle.Crypto.Agreement.ECDHBasicAgreement();
+        agreement.Init(ec);
+        var z = Org.BouncyCastle.Utilities.BigIntegers.AsUnsignedByteArray(agreement.GetFieldSize(),
+            agreement.CalculateAgreement(new Org.BouncyCastle.Crypto.Parameters.ECPublicKeyParameters(point, ec.Parameters)));
+
+        var digest = kari.KeyEncryptionAlgorithm.Algorithm.Id switch
+        {
+            "1.3.132.1.11.1" => "SHA-256",
+            "1.3.132.1.11.2" => "SHA-384",
+            "1.3.132.1.11.3" => "SHA-512",
+            var other => throw new NotSupportedException(other),
+        };
+        var wrap = AlgorithmIdentifier.GetInstance(kari.KeyEncryptionAlgorithm.Parameters);
+        var kekBytes = wrap.Algorithm.Id switch
+        {
+            "2.16.840.1.101.3.4.1.5" => 16,
+            "2.16.840.1.101.3.4.1.25" => 24,
+            "2.16.840.1.101.3.4.1.45" => 32,
+            var other => throw new NotSupportedException(other),
+        };
+        var sharedInfo = new Asn1EncodableVector { wrap };
+        if (kari.UserKeyingMaterial != null)
+            sharedInfo.Add(new DerTaggedObject(true, 0, kari.UserKeyingMaterial));
+        sharedInfo.Add(new DerTaggedObject(true, 2, new DerOctetString(new byte[] { 0, 0, (byte)(kekBytes * 8 >> 8), (byte)(kekBytes * 8) })));
+        var kek = new byte[kekBytes];
+        var kdf = new Org.BouncyCastle.Crypto.Generators.Kdf2BytesGenerator(DigestUtilities.GetDigest(digest));
+        kdf.Init(new Org.BouncyCastle.Crypto.Parameters.KdfParameters(z, new DerSequence(sharedInfo).GetDerEncoded()));
+        kdf.GenerateBytes(kek, 0, kek.Length);
+
+        var encryptedKey = RecipientEncryptedKey.GetInstance(Assert.Single(kari.RecipientEncryptedKeys)).EncryptedKey.GetOctets();
+        var unwrap = new Org.BouncyCastle.Crypto.Engines.AesWrapEngine();
+        unwrap.Init(false, new Org.BouncyCastle.Crypto.Parameters.KeyParameter(kek));
+        var cek = unwrap.Unwrap(encryptedKey, 0, encryptedKey.Length);
+
+        var content = envelopedData.EncryptedContentInfo;
+        var cipher = CipherUtilities.GetCipher(content.ContentEncryptionAlgorithm.Algorithm);
+        cipher.Init(false, new Org.BouncyCastle.Crypto.Parameters.ParametersWithIV(
+            new Org.BouncyCastle.Crypto.Parameters.KeyParameter(cek),
+            Asn1OctetString.GetInstance(content.ContentEncryptionAlgorithm.Parameters).GetOctets()));
+        return cipher.DoFinal(content.EncryptedContent.GetOctets());
+    }
+
+    /// <summary>
+    /// The test receiver opens what OpenSSL 3.5 made with <c>openssl cms -encrypt</c> to a P-256 key
+    /// (<c>ecdh_kdf_md:sha256</c>, AES-128-CBC) and to a P-384 key (<c>sha384</c>, AES-256-CBC): so
+    /// what it opens from the product is what OpenSSL would open. The keys are test keys made for this.
+    /// </summary>
+    [Theory]
+    [InlineData(
+        "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgjDo9wS4lxb0ByqNWCk+wrKwIgKjq7iLWQv9Od6KyhoahRANCAARLIT1NH8An4o3SS/OXZTtkQHAHtua8dLcHmsSziI2Fq2qXMRTcbnPvRnRdGN6ymt3gGwt/vhuEfNIUZwuS0x2e",
+        "MIIBMwYJKoZIhvcNAQcDoIIBJDCCASACAQIxgbyhgbkCAQOgUaFPMAkGByqGSM49AgEDQgAEd0mD4ZnWs65i3ELJkMoCtGE052n79Xrr1dV91QkAzH9gvqkYuQRr3FRyEswXpyAM8DjM2yTG9/lhPzbzu9XmwjAVBgYrgQQBCwEwCwYJYIZIAWUDBAEFMEowSDAsMBQxEjAQBgNVBAMMCWthdC1QLTI1NgIUN3hE0lBrydK+MO2oXls5tRPSbQMEGOZDLP5Nu8C1bFyfNsnqQc3/z7KRUg2q8TBcBgkqhkiG9w0BBwEwHQYJYIZIAWUDBAECBBD63FRhaG7p5Xs+M9rgZXHVgDDxYoNb6jhVnjdSnRQ5aGDU3pLNxQd9hy7o+dfNQzqV2TNuBOS3hrpVd6kKUdeARC4=")]
+    [InlineData(
+        "MIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDDmmbIvN3a+gQ0WV0K6X54FKYNUiQyRgwu7XZjkqsx/Uvsx61DJ0DrevbB4+Tnj5OuhZANiAAQL6GnzYewF/VVkRMqdYDAm56gTWmJ+dP1xgQJqh5tDXdXNZXLXg+bOrWdtJeqOcdDkFZ/2RefhE8/URcjxRcFGA7s5Ppot4tAZunFRLBLcQrLglTC+xqF880Q7Mv+HPBQ=",
+        "MIIBYwYJKoZIhvcNAQcDoIIBVDCCAVACAQIxgeyhgekCAQOgcaFvMAkGByqGSM49AgEDYgAE4A1SwNC1g/HdkzOgcUvjZx6UjqTdvaK1NwQRGovYMf02KfHBdQHihehVj+W/m4nvwmHqZNy/TNPzk4aiAqaczS/Ka5o3tHAitSngVP8UmR3ZX90tovuxm8m1NpyYworoMBUGBiuBBAELAjALBglghkgBZQMEAS0wWjBYMCwwFDESMBAGA1UEAwwJa2F0LVAtMzg0AhQTWeHEYGGx2qWMsTCVsHCYKdrE/gQoB6JjfZxf59frYb8EMOVP2JMTGz7A4g1ICmVQC6ocGw5dry83mG8NADBcBgkqhkiG9w0BBwEwHQYJYIZIAWUDBAEqBBCrnmqeG+GqgEojHemnOypxgDACKgcxu1Src/TspTBtZNI7hpYcJcy6TidjaKTQUGhE4jRfrJDc8ZhPBfKROQ05PGw=")]
+    public void The_test_receiver_opens_an_ecdh_envelope_openssl_made(string pkcs8, string envelope)
+    {
+        var key = ModularCA.Shared.Signing.KeyCodec.PrivateKey(Convert.FromBase64String(pkcs8));
+        Assert.Equal("OpenSSL made this for the SCEP test receiver.",
+            System.Text.Encoding.ASCII.GetString(OpenKeyAgreement(Convert.FromBase64String(envelope), key)));
+    }
+
+    /// <summary>The encapsulated content of a CertRep: its pkcsPKIEnvelope, or nothing.</summary>
+    private static byte[] EnvelopeOf(byte[] response)
+    {
+        using var ms = new MemoryStream();
+        ((CmsProcessableByteArray)new CmsSignedData(response).SignedContent).GetInputStream().CopyTo(ms);
+        return ms.ToArray();
     }
 
     /// <summary>
@@ -499,6 +638,8 @@ public class ScepPkiOperationTests
         const string subject = "CN=printer-twice.lab.test";
         var (signer, row) = IssuedSigner(h, key, "02C06F12", subject);
         var pair = SerialRecordedTwice.Record(h.Db, row);
+        // A new key, so the refusal shown is the signer's revocation and not its compromised key.
+        var renewed = Rsa();
 
         var before = await RefusedAsync("tx-twice-before");
         await upgrade(h.Db, pair.Revoked, pair.Duplicate);
@@ -507,7 +648,7 @@ public class ScepPkiOperationTests
         async Task<bool> RefusedAsync(string transactionId)
         {
             var (status, failInfo, _) = Read(await h.Service.PkiOperationAsync(
-                Message(h.Ca, key, signer, "19", transactionId, Csr(key, subject)), "lab", "10.0.0.5"));
+                Message(h.Ca, key, signer, "19", transactionId, Csr(renewed, subject)), "lab", "10.0.0.5"));
             if (status == "0")
                 return false;
             Assert.Equal(("2", "2"), (status, failInfo));
@@ -531,7 +672,7 @@ public class ScepPkiOperationTests
             Message(h.Ca, key, signerCert, "19", "tx-issued", Csr(key, "CN=printer1.lab.test")),
             "lab", "10.0.0.5");
 
-        var (status, failInfo, certs) = Read(response);
+        var (status, failInfo, certs) = Read(response, key);
         Assert.Equal("0", status);
         Assert.Null(failInfo);
         Assert.Contains(certs, c => c.SubjectDN.ToString().Contains("printer1.lab.test"));
@@ -695,22 +836,87 @@ public class ScepPkiOperationTests
 
         await TakeOutOfServiceAsync(h, state);
 
-        var polled = Read(await h.Service.PkiOperationAsync(Message(h.Ca, key, signerCert, "20", "tx-done", null), "lab", "10.0.0.5"));
+        var polled = Read(await h.Service.PkiOperationAsync(Message(h.Ca, key, signerCert, "20", "tx-done", null), "lab", "10.0.0.5"), key);
         Assert.Equal("0", polled.PkiStatus);
         Assert.Contains(polled.Certs, c => c.SubjectDN.ToString().Contains("printer11.lab.test"));
     }
 
-    [Fact]
-    public async Task Scep_switched_off_for_a_ca_out_of_service_still_refuses_everything()
+    /// <summary>
+    /// SCEP switched off for a CA out of service refuses every operation, GetCACert and GetCACaps
+    /// included: the CA keeps answering only through the protocols it has enabled.
+    /// </summary>
+    [Theory]
+    [InlineData("disabled")]
+    [InlineData("space-disabled")]
+    public async Task Scep_switched_off_for_a_ca_out_of_service_still_refuses_everything(string state)
     {
         var h = Build(requireApproval: false);
         h.Db.CaProtocolConfigs.Single().IsEnabled = false;
         await h.Db.SaveChangesAsync();
-        await TakeOutOfServiceAsync(h, "disabled");
+        await TakeOutOfServiceAsync(h, state);
         var key = Rsa();
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => h.Service.PkiOperationAsync(
             Message(h.Ca, key, SelfSigned(key, "CN=x"), "20", "tx-any", null), "lab", "10.0.0.5"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => h.Service.GetCaCertAsync("lab", "10.0.0.5"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => h.Service.GetCaCapsAsync("lab", "10.0.0.5"));
+    }
+
+    /// <summary>
+    /// A CA out of service with SCEP on keeps answering GetCACert and GetCACaps, which a client needs
+    /// to poll for a request it already made: the same CA certificate, and the same capability list,
+    /// Renewal included, since what it lists is what the responder understands and a PKCSReq is
+    /// refused there as a RenewalReq is. Neither is audited, as in service. The issuing messages are
+    /// refused all the same (<see cref="A_ca_out_of_service_refuses_pkcs_req_and_still_answers_cert_poll"/>).
+    /// </summary>
+    [Theory]
+    [InlineData("disabled")]
+    [InlineData("space-disabled")]
+    public async Task A_ca_out_of_service_still_answers_get_ca_cert_and_get_ca_caps(string state)
+    {
+        var h = Build(requireApproval: false);
+        var capsInService = await h.Service.GetCaCapsAsync("lab", "10.0.0.5");
+        await TakeOutOfServiceAsync(h, state);
+
+        var (data, isPkcs7) = await h.Service.GetCaCertAsync("lab", "10.0.0.5");
+        Assert.False(isPkcs7);
+        Assert.Equal(h.Ca.Certificate.GetEncoded(), data);
+
+        var caps = await h.Service.GetCaCapsAsync("lab", "10.0.0.5");
+        Assert.Equal(capsInService, caps);
+        Assert.Contains("Renewal", caps.Split('\n'));
+
+        // Addressed with no label, the default CA answers whatever its state.
+        Assert.Equal(h.Ca.Certificate.GetEncoded(), (await h.Service.GetCaCertAsync(null, "10.0.0.5")).data);
+        Assert.Empty(h.Audit.Entries);
+    }
+
+    /// <summary>
+    /// Out of service, GetCACert and GetCACaps say no more about a CA than an unknown label does:
+    /// one whose key is not RSA, with SCEP on or off, and one with SCEP off, are refused with the
+    /// generic failure (the controller's 400), not the reason (its 409), and nothing is audited.
+    /// In service the reason is still given (<see cref="Get_ca_cert_at_a_non_rsa_ca_is_refused_with_the_reason_and_audited"/>,
+    /// <see cref="A_non_rsa_ca_with_scep_switched_off_still_gives_the_reason"/>).
+    /// </summary>
+    [Theory]
+    [InlineData("disabled", true)]
+    [InlineData("disabled", false)]
+    [InlineData("space-disabled", true)]
+    [InlineData("space-disabled", false)]
+    public async Task A_non_rsa_ca_out_of_service_is_refused_as_an_unknown_label_is(string state, bool scepOn)
+    {
+        var h = Build(requireApproval: false);
+        MakeCaElliptic(h);
+        h.Db.CaProtocolConfigs.Single().IsEnabled = scepOn;
+        await h.Db.SaveChangesAsync();
+        await TakeOutOfServiceAsync(h, state);
+
+        // Exactly InvalidOperationException, as for a label that names no CA: never the
+        // ProtocolIncompatibleException that carries the key-type reason.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => h.Service.GetCaCertAsync("no-such-ca", "10.0.0.5"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => h.Service.GetCaCertAsync("lab", "10.0.0.5"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => h.Service.GetCaCapsAsync("lab", "10.0.0.5"));
+        Assert.Empty(h.Audit.Entries);
     }
 
     [Fact]
@@ -735,7 +941,7 @@ public class ScepPkiOperationTests
         var collected = await h.Service.PkiOperationAsync(
             Message(h.Ca, key, signerCert, "20", "tx-loop", null), "lab", "10.0.0.5");
 
-        var (status, failInfo, certs) = Read(collected);
+        var (status, failInfo, certs) = Read(collected, key);
         Assert.Equal("0", status);
         Assert.Null(failInfo);
         Assert.Contains(certs, c => c.SubjectDN.ToString().Contains("printer5.lab.test"));
@@ -746,7 +952,7 @@ public class ScepPkiOperationTests
 
         // Again, because a client that missed the first answer re-sends the same message.
         var again = Read(await h.Service.PkiOperationAsync(
-            Message(h.Ca, key, signerCert, "20", "tx-loop", null), "lab", "10.0.0.5"));
+            Message(h.Ca, key, signerCert, "20", "tx-loop", null), "lab", "10.0.0.5"), key);
         Assert.Equal("0", again.PkiStatus);
         Assert.Contains(again.Certs, c => c.SubjectDN.ToString().Contains("printer5.lab.test"));
     }
@@ -1104,12 +1310,17 @@ public class ScepPkiOperationTests
         var (signer, row) = IssuedSigner(h, key, "7A1B2C3D", subject);
         var requested = newKey ? Rsa() : key;
 
-        var renewed = Read(await h.Service.PkiOperationAsync(
-            Message(h.Ca, key, signer, "17", "tx-renewal", Csr(requested, subject)), "lab", "10.0.0.5"));
+        var response = await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signer, "17", "tx-renewal", Csr(requested, subject)), "lab", "10.0.0.5");
+        var renewed = Read(response, key);
 
         Assert.Equal("0", renewed.PkiStatus);
         Assert.Null(renewed.FailInfo);
         Assert.Contains(renewed.Certs, c => c.SubjectDN.ToString() == subject);
+        // Encrypted to the certificate the renewal was signed with, not to the new request's key.
+        var recipient = Open(EnvelopeOf(response), key).Recipient;
+        Assert.Equal(signer.SerialNumber, recipient.RecipientID.SerialNumber);
+        Assert.True(signer.IssuerDN.Equivalent(recipient.RecipientID.Issuer));
         Assert.Equal(row.CertificateId, Assert.Single(h.Db.CertificateRequests).RenewalOfCertificateId);
         Assert.Contains(h.Audit.Entries, e => e.Operation == "RenewalReq" && e.Success);
     }
@@ -1491,7 +1702,7 @@ public class ScepPkiOperationTests
 
         await h.ApproveAndIssueAsync();
         var collected = Read(await h.Service.PkiOperationAsync(
-            Message(h.Ca, oldKey, signer, "20", "tx-renewal-poll", null), "lab", "10.0.0.5"));
+            Message(h.Ca, oldKey, signer, "20", "tx-renewal-poll", null), "lab", "10.0.0.5"), oldKey);
         Assert.Equal("0", collected.PkiStatus);
         Assert.Contains(collected.Certs, c => c.SubjectDN.ToString() == subject);
     }
@@ -1640,57 +1851,500 @@ public class ScepPkiOperationTests
         Assert.Empty(h.Db.ScepTransactions);
     }
 
+    // ── The encrypted answer (RFC 8894 §3.3.2) ──────────────────────────────────────────────
+
     /// <summary>
-    /// A device whose own key is Ed25519 enrolls at an RSA CA: it signs the PKCSReq with a
-    /// self-signed Ed25519 certificate (SHA-512, RFC 8419) and its PKCS#10 with the same key,
-    /// and envelopes the request to the CA's RSA key. The CertRep is a signed, unencrypted
-    /// certs-only message, so the device needs no decryption key and is answered SUCCESS.
-    /// (An Ed448 device is not shown: BouncyCastle cannot build the CMS SignedData such a
-    /// device would send, see <c>EdDsaTimestampLimitTests</c>.)
+    /// A fresh key of the kind a test names: RSA-2048 or RSA-1024, P-256, P-384 or P-521, another
+    /// named curve by its BouncyCastle name (secp256k1, brainpoolP256r1, secp224r1, sect283k1),
+    /// Ed25519 or ML-DSA-65.
     /// </summary>
-    [Fact]
-    public async Task A_device_with_an_ed25519_key_enrolls_at_an_rsa_ca()
+    private static AsymmetricCipherKeyPair KeyOf(string kind) => kind switch
+    {
+        "RSA-2048" => Rsa(),
+        "RSA-1024" => RsaOf(1024),
+        "P-256" or "P-384" or "P-521" => Ec(kind),
+        "Ed25519" => KeyAlgorithmPolicy.GenerateKeyPair("Ed25519", ""),
+        "ML-DSA-65" => KeyAlgorithmPolicy.GenerateKeyPair("ML-DSA-65", ""),
+        _ when Org.BouncyCastle.Asn1.X9.ECNamedCurveTable.GetOid(kind) is { } curve => NamedCurve(curve),
+        _ => throw new NotSupportedException(kind),
+    };
+
+    /// <summary>An RSA key of <paramref name="bits"/> bits.</summary>
+    private static AsymmetricCipherKeyPair RsaOf(int bits)
+    {
+        var gen = new RsaKeyPairGenerator();
+        gen.Init(new KeyGenerationParameters(new SecureRandom(), bits));
+        return gen.GenerateKeyPair();
+    }
+
+    /// <summary>A key on a named curve, its parameters the curve's identifier.</summary>
+    private static AsymmetricCipherKeyPair NamedCurve(DerObjectIdentifier curve)
+    {
+        var gen = new Org.BouncyCastle.Crypto.Generators.ECKeyPairGenerator();
+        gen.Init(new Org.BouncyCastle.Crypto.Parameters.ECKeyGenerationParameters(curve, new SecureRandom()));
+        return gen.GenerateKeyPair();
+    }
+
+    /// <summary>
+    /// A PKCSReq is answered SUCCESS with the certificates in an EnvelopedData encrypted to the
+    /// self-signed certificate it was signed with: by RSA key transport for an RSA key and by
+    /// ephemeral-static ECDH for an elliptic-curve key, the curve's own SHA-2 KDF and AES key wrap.
+    /// The client opens it with its private key and finds a certs-only PKCS#7 holding the
+    /// certificate issued and the CA.
+    /// </summary>
+    [Theory]
+    [InlineData("RSA-2048", "1.2.840.113549.1.1.1")]
+    [InlineData("P-256", "1.3.132.1.11.1")]
+    [InlineData("P-384", "1.3.132.1.11.2")]
+    [InlineData("P-521", "1.3.132.1.11.3")]
+    public async Task A_pkcs_req_is_answered_encrypted_to_the_key_that_signed_it(string kind, string keyEncryptionOid)
     {
         var h = Build(requireApproval: false);
-        var key = KeyAlgorithmPolicy.GenerateKeyPair("Ed25519", "");
+        var key = KeyOf(kind);
+        var subject = $"CN=device-{kind.ToLowerInvariant()}.lab.test";
+        var signerCert = SelfSigned(key, subject);
+
+        var response = await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signerCert, "19", $"tx-enc-{kind}", Csr(key, subject)), "lab", "10.0.0.5");
+
+        var (status, failInfo, _) = Read(response);
+        Assert.True(status == "0", $"pkiStatus {status}, failInfo {failInfo}: {string.Join(" | ", h.Audit.Entries.Select(e => e.Error))}");
+        var (envelope, recipient, certs) = Open(EnvelopeOf(response), key);
+        Assert.Equal(kind == "RSA-2048" ? typeof(KeyTransRecipientInformation) : typeof(KeyAgreeRecipientInformation), recipient.GetType());
+        Assert.Equal(keyEncryptionOid, recipient.KeyEncryptionAlgOid);
+        Assert.Equal(signerCert.SerialNumber, recipient.RecipientID.SerialNumber);
+        Assert.True(signerCert.IssuerDN.Equivalent(recipient.RecipientID.Issuer));
+        Assert.Equal(CmsEnvelopedGenerator.Aes256Cbc, envelope.EncryptionAlgOid);
+        Assert.Contains(certs, c => c.SubjectDN.ToString() == subject);
+        Assert.Contains(certs, c => c.Equals(h.Ca.Certificate));
+        AssertDer(EnvelopeOf(response));
+        // The requester's certificate is its only recipient, and another key of the same kind does not open it.
+        Assert.ThrowsAny<Exception>(() => Open(EnvelopeOf(response), KeyOf(kind)));
+    }
+
+    /// <summary>
+    /// The content encryption follows the request: the AES-CBC key size the client used for its own
+    /// envelope, and AES-128-CBC (what GetCACaps' <c>AES</c> names) when it used triple DES. An
+    /// answer is never encrypted with DES or triple DES.
+    /// </summary>
+    [Theory]
+    [InlineData("2.16.840.1.101.3.4.1.2", "2.16.840.1.101.3.4.1.2")] // AES-128-CBC
+    [InlineData("2.16.840.1.101.3.4.1.22", "2.16.840.1.101.3.4.1.22")] // AES-192-CBC
+    [InlineData("2.16.840.1.101.3.4.1.42", "2.16.840.1.101.3.4.1.42")] // AES-256-CBC
+    [InlineData("1.2.840.113549.3.7", "2.16.840.1.101.3.4.1.2")] // DES-EDE3-CBC is answered with AES-128-CBC
+    public async Task The_answer_is_encrypted_with_aes_whatever_the_request_used(string requestCipher, string expected)
+    {
+        var h = Build(requireApproval: false);
+        var key = Rsa();
+        var signerCert = SelfSigned(key, "CN=printer20.lab.test");
+
+        var response = await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signerCert, "19", $"tx-cipher-{requestCipher}", Csr(key, "CN=printer20.lab.test"), requestCipher: requestCipher),
+            "lab", "10.0.0.5");
+
+        Assert.Equal("0", Read(response).PkiStatus);
+        Assert.Equal(expected, Open(EnvelopeOf(response), key).Envelope.EncryptionAlgOid);
+    }
+
+    /// <summary>
+    /// A request an approver held is collected by a poll signed with the same key, and that answer
+    /// is encrypted to the poll's signer as well, for an RSA and an elliptic-curve key alike. A poll
+    /// carries no request envelope, so its content encryption is AES-128-CBC.
+    /// </summary>
+    [Theory]
+    [InlineData("RSA-2048")]
+    [InlineData("P-256")]
+    public async Task A_cert_poll_is_answered_encrypted_to_the_key_that_signed_it(string kind)
+    {
+        var h = Build(requireApproval: true);
+        var key = KeyOf(kind);
+        var subject = $"CN=poller-{kind.ToLowerInvariant()}.lab.test";
+        var signerCert = SelfSigned(key, subject);
+        Assert.Equal("3", Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signerCert, "19", "tx-enc-poll", Csr(key, subject)), "lab", "10.0.0.5")).PkiStatus);
+        await h.ApproveAndIssueAsync();
+
+        var response = await h.Service.PkiOperationAsync(Message(h.Ca, key, signerCert, "20", "tx-enc-poll", null), "lab", "10.0.0.5");
+
+        var (status, _, certs) = Read(response, key);
+        Assert.Equal("0", status);
+        Assert.Contains(certs, c => c.SubjectDN.ToString() == subject);
+        Assert.Equal(CmsEnvelopedGenerator.Aes128Cbc, Open(EnvelopeOf(response), key).Envelope.EncryptionAlgOid);
+    }
+
+    /// <summary>
+    /// A RenewalReq signed with an elliptic-curve certificate this CA issued is answered encrypted to
+    /// that certificate by key agreement, whatever key the new request certifies.
+    /// </summary>
+    [Fact]
+    public async Task An_ec_renewal_is_answered_encrypted_to_the_certificate_it_renews()
+    {
+        var h = Build(requireApproval: false);
+        var key = Ec();
+        const string subject = "CN=printer21.lab.test";
+        var (signer, _) = IssuedSigner(h, key, "3F21", subject);
+
+        var response = await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signer, "17", "tx-ec-renewal", Csr(Ec(), subject)), "lab", "10.0.0.5");
+
+        var (status, failInfo, certs) = Read(response, key);
+        Assert.True(status == "0", $"pkiStatus {status}, failInfo {failInfo}: {string.Join(" | ", h.Audit.Entries.Select(e => e.Error))}");
+        Assert.Contains(certs, c => c.SubjectDN.ToString() == subject);
+        var recipient = Open(EnvelopeOf(response), key).Recipient;
+        Assert.IsType<KeyAgreeRecipientInformation>(recipient);
+        Assert.Equal(signer.SerialNumber, recipient.RecipientID.SerialNumber);
+    }
+
+    /// <summary>
+    /// A PKCSReq, RenewalReq or CertPoll signed with a key that cannot receive an encrypted answer
+    /// (Ed25519, ML-DSA, RSA under 2048 bits, a curve other than P-256, P-384 and P-521) is refused with badAlg before anything is stored or issued, and the SCEP
+    /// tab says why. It is never answered in the clear. (An Ed448 signer is not shown: BouncyCastle
+    /// cannot build the CMS SignedData such a device would send, see <c>EdDsaTimestampLimitTests</c>.)
+    /// </summary>
+    [Theory]
+    [InlineData("Ed25519", "19", "a Ed25519 key")]
+    [InlineData("Ed25519", "17", "a Ed25519 key")]
+    [InlineData("Ed25519", "20", "a Ed25519 key")]
+    [InlineData("ML-DSA-65", "19", "a ML-DSA-65 key")]
+    [InlineData("RSA-1024", "19", "a 1024-bit RSA key")]
+    [InlineData("RSA-1024", "20", "a 1024-bit RSA key")]
+    [InlineData("brainpoolP256r1", "19", "an elliptic-curve key on brainpoolP256r1")]
+    [InlineData("secp256k1", "20", "an elliptic-curve key on secp256k1")]
+    public async Task A_request_signed_with_a_key_that_cannot_decrypt_is_refused_with_bad_alg(string kind, string messageType, string described)
+    {
+        var h = Build(requireApproval: false);
+        var key = KeyOf(kind);
         const string subject = "CN=sensor1.lab.test";
-        var certGen = new X509V3CertificateGenerator();
-        certGen.SetSerialNumber(BigInteger.ValueOf(7));
-        certGen.SetIssuerDN(new X509Name(subject));
-        certGen.SetSubjectDN(new X509Name(subject));
-        certGen.SetNotBefore(DateTime.UtcNow.AddDays(-1));
-        certGen.SetNotAfter(DateTime.UtcNow.AddDays(1));
-        certGen.SetPublicKey(key.Public);
-        var signerCert = certGen.Generate(new Asn1SignatureFactory("Ed25519", key.Private, new SecureRandom()));
-        var csr = new Pkcs10CertificationRequest("Ed25519", new X509Name(subject), key.Public, null, key.Private).GetDerEncoded();
+        var signerCert = SelfSigned(key, subject);
 
-        var env = new CmsEnvelopedDataGenerator();
-        env.AddKeyTransRecipient(h.Ca.Certificate);
-        var content = env.Generate(new CmsProcessableByteArray(csr), new DerObjectIdentifier(CmsEnvelopedGenerator.Aes256Cbc)).GetEncoded();
-        var nonce = new byte[16];
-        new SecureRandom().NextBytes(nonce);
-        var attrs = new Asn1EncodableVector
-        {
-            new CmsAttribute(IdMessageType, new DerSet(new DerPrintableString("19"))),
-            new CmsAttribute(IdTransactionId, new DerSet(new DerPrintableString("tx-ed25519-device"))),
-            new CmsAttribute(IdSenderNonce, new DerSet(new DerOctetString(nonce))),
-        };
-        var gen = new CmsSignedDataGenerator();
-        gen.AddSignerInfoGenerator(new SignerInfoGeneratorBuilder()
-            .WithSignedAttributeGenerator(new DefaultSignedAttributeTableGenerator(new Org.BouncyCastle.Asn1.Cms.AttributeTable(attrs)))
-            .Build(new Asn1SignatureFactory("Ed25519", key.Private), signerCert));
-        gen.AddCertificates(Org.BouncyCastle.Utilities.Collections.CollectionUtilities.CreateStore(new List<X509Certificate> { signerCert }));
-        var message = gen.Generate(new CmsProcessableByteArray(content), encapsulate: true).GetEncoded();
-
-        var response = await h.Service.PkiOperationAsync(message, "lab", "10.0.0.5");
+        var response = await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signerCert, messageType, $"tx-noenc-{kind}-{messageType}", messageType == "20" ? null : Csr(key, subject)),
+            "lab", "10.0.0.5");
 
         var (status, failInfo, certs) = Read(response);
+        Assert.Equal("2", status);
+        Assert.True(failInfo == "0", $"failInfo {failInfo}: {string.Join(" | ", h.Audit.Entries.Select(e => e.Error))}");
+        Assert.Empty(certs);
+        Assert.Empty(EnvelopeOf(response));
+        Assert.Empty(h.Db.CertificateRequests);
+        Assert.Empty(h.Db.ScepTransactions);
+        var entry = Assert.Single(h.Audit.Entries);
+        Assert.False(entry.Success);
+        Assert.Contains($"signed with {described}, which cannot receive the encrypted answer", entry.Error);
+    }
+
+    /// <summary>
+    /// The refusal is about the key that signs the SCEP message, not the key being certified: a
+    /// device whose own key is Ed25519 enrolls when it signs the message with an RSA certificate
+    /// of its own, and the answer is encrypted to that certificate.
+    /// </summary>
+    [Fact]
+    public async Task An_ed25519_key_enrolls_when_the_message_is_signed_with_an_rsa_key()
+    {
+        var h = Build(requireApproval: false);
+        var deviceKey = KeyAlgorithmPolicy.GenerateKeyPair("Ed25519", "");
+        var transportKey = Rsa();
+        const string subject = "CN=sensor2.lab.test";
+        var transportCert = SelfSigned(transportKey, subject);
+
+        var response = await h.Service.PkiOperationAsync(
+            Message(h.Ca, transportKey, transportCert, "19", "tx-ed25519-transport", Csr(deviceKey, subject)), "lab", "10.0.0.5");
+
+        var (status, failInfo, certs) = Read(response, transportKey);
         Assert.True(status == "0", $"pkiStatus {status}, failInfo {failInfo}: {string.Join(" | ", h.Audit.Entries.Select(e => e.Error))}");
         Assert.NotEmpty(certs);
         var request = Assert.Single(h.Db.CertificateRequests);
         Assert.Equal("Ed25519", request.KeyAlgorithm);
-        Assert.Equal("Ed25519", request.SignatureAlgorithm);
         Assert.Equal("Issued", Assert.Single(h.Db.ScepTransactions).Status);
+    }
+
+    /// <summary>
+    /// A first enrollment signed with an RSA transport key for a key that cannot receive an
+    /// encrypted answer is refused with badAlg when it would await approval: once approved, only a
+    /// poll signed with the requested key could collect it, and that poll is refused. Nothing is
+    /// handed to an approver, and the SCEP tab says why. The same split with an RSA key requested
+    /// still waits for its approver, since a poll signed with that key can collect the answer.
+    /// </summary>
+    [Theory]
+    [InlineData("Ed25519", true)]
+    [InlineData("ML-DSA-65", true)]
+    [InlineData("RSA-2048", false)]
+    public async Task A_split_key_request_nobody_could_collect_after_approval_is_refused(string requestedKind, bool refused)
+    {
+        var h = Build(requireApproval: true);
+        var transportKey = Rsa();
+        const string subject = "CN=sensor3.lab.test";
+
+        var response = await h.Service.PkiOperationAsync(
+            Message(h.Ca, transportKey, SelfSigned(transportKey, subject), "19", $"tx-split-{requestedKind}", Csr(KeyOf(requestedKind), subject)),
+            "lab", "10.0.0.5");
+
+        var (status, failInfo, _) = Read(response);
+        if (!refused)
+        {
+            Assert.Equal("3", status);
+            Assert.Equal("PendingApproval", Assert.Single(h.Db.CertificateRequests).Status);
+            return;
+        }
+        Assert.Equal("2", status);
+        Assert.Equal("0", failInfo);
+        Assert.Empty(h.Db.CertificateRequests);
+        Assert.DoesNotContain(h.Db.ScepTransactions, t => t.Status == "PendingApproval");
+        Assert.Contains(h.Audit.Entries, e => !e.Success && e.Error != null
+            && e.Error.Contains("would await approval") && e.Error.Contains($"a {requestedKind} key") && e.Error.Contains("(badAlg)"));
+    }
+
+    /// <summary>
+    /// A split-key enrollment, issued at once (a PKCSReq signed with an RSA transport key for another
+    /// key), whose SUCCESS answer was lost: the client polls with the same transaction id, signed with
+    /// the same transport key, and gets the same certificate again, encrypted to that key, as often as
+    /// it asks. Nothing is issued again, and a poll signed with any other key collects nothing.
+    /// </summary>
+    [Theory]
+    [InlineData("Ed25519")]
+    [InlineData("RSA-2048")]
+    public async Task A_split_key_enrollment_whose_answer_was_lost_is_collected_again_with_the_transport_key(string requestedKind)
+    {
+        var h = Build(requireApproval: false);
+        var transportKey = Rsa();
+        const string subject = "CN=sensor4.lab.test";
+        var transportCert = SelfSigned(transportKey, subject);
+        var first = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, transportKey, transportCert, "19", "tx-lost", Csr(KeyOf(requestedKind), subject)), "lab", "10.0.0.5"), transportKey);
+        Assert.Equal("0", first.PkiStatus);
+        var issued = Assert.Single(first.Certs, c => c.SubjectDN.ToString() == subject);
+        var certificatesAfterIssue = h.Db.Certificates.Count();
+
+        for (var poll = 0; poll < 2; poll++)
+        {
+            var again = Read(await h.Service.PkiOperationAsync(
+                Message(h.Ca, transportKey, transportCert, "20", "tx-lost", null), "lab", "10.0.0.5"), transportKey);
+            Assert.Equal("0", again.PkiStatus);
+            Assert.Equal(issued.GetEncoded(), Assert.Single(again.Certs, c => c.SubjectDN.ToString() == subject).GetEncoded());
+        }
+
+        var strangerKey = Rsa();
+        var stranger = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, strangerKey, SelfSigned(strangerKey, subject), "20", "tx-lost", null), "lab", "10.9.9.9"));
+        Assert.Equal("2", stranger.PkiStatus);
+        Assert.Equal("4", stranger.FailInfo);
+        Assert.Empty(stranger.Certs);
+
+        Assert.Equal(certificatesAfterIssue, h.Db.Certificates.Count());
+        Assert.Single(h.Db.CertificateRequests);
+    }
+
+    /// <summary>
+    /// A split-key enrollment an approver held: once approved, the client collects it with a poll
+    /// signed with the transport key the PKCSReq was signed with, and again when that answer is lost;
+    /// a poll signed with the requested key still collects it too. Each answer is encrypted to the
+    /// key that signed the poll, the certificate is the same every time, and a stranger gets nothing.
+    /// </summary>
+    [Fact]
+    public async Task A_split_key_request_held_for_approval_is_collected_again_by_either_key()
+    {
+        var h = Build(requireApproval: true);
+        var transportKey = Rsa();
+        var requestedKey = Rsa();
+        const string subject = "CN=sensor5.lab.test";
+        var transportCert = SelfSigned(transportKey, subject);
+        Assert.Equal("3", Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, transportKey, transportCert, "19", "tx-held-split", Csr(requestedKey, subject)), "lab", "10.0.0.5")).PkiStatus);
+
+        var strangerKey = Rsa();
+        var strangerCert = SelfSigned(strangerKey, subject);
+        Assert.Equal("4", Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, strangerKey, strangerCert, "20", "tx-held-split", null), "lab", "10.9.9.9")).FailInfo);
+
+        await h.ApproveAndIssueAsync();
+        var issuedPem = h.Db.Certificates.Single(c => c.CertificateId == h.Db.CertificateRequests.Single().IssuedCertificateId).Pem;
+        var issued = CertificateUtil.ParseFromPem(issuedPem).GetEncoded();
+
+        foreach (var (key, cert) in new[] { (transportKey, transportCert), (transportKey, transportCert), (requestedKey, SelfSigned(requestedKey, subject)) })
+        {
+            var collected = Read(await h.Service.PkiOperationAsync(
+                Message(h.Ca, key, cert, "20", "tx-held-split", null), "lab", "10.0.0.5"), key);
+            Assert.Equal("0", collected.PkiStatus);
+            Assert.Equal(issued, Assert.Single(collected.Certs, c => c.SubjectDN.ToString() == subject).GetEncoded());
+        }
+
+        var stranger = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, strangerKey, strangerCert, "20", "tx-held-split", null), "lab", "10.9.9.9"));
+        Assert.Equal("2", stranger.PkiStatus);
+        Assert.Equal("4", stranger.FailInfo);
+        Assert.Equal(2, h.Db.Certificates.Count());
+    }
+
+    /// <summary>The value of a signed attribute of a SCEP message or CertRep, as DER.</summary>
+    private static byte[]? AttributeOf(byte[] cms, DerObjectIdentifier oid)
+    {
+        var signer = new CmsSignedData(cms).GetSignerInfos().GetSigners().Cast<SignerInformation>().First();
+        var attr = signer.SignedAttributes?[oid];
+        return attr == null || attr.AttrValues.Count == 0 ? null : attr.AttrValues[0].ToAsn1Object().GetEncoded(Asn1Encodable.Der);
+    }
+
+    /// <summary>
+    /// An answer that cannot be encrypted once the certificate exists is not a refusal and not a
+    /// clear answer: the client gets failInfo badAlg under its own transaction id with its nonce
+    /// echoed, and the SCEP tab records the certificate as issued and not delivered. A key that
+    /// passes the checks cannot make the envelope fail, so the test makes it fail.
+    /// </summary>
+    [Fact]
+    public async Task A_certificate_issued_whose_answer_cannot_be_encrypted_is_recorded_as_not_delivered()
+    {
+        var h = Build(requireApproval: false);
+        h.Service.SealAnswer = (_, _, _) => throw new InvalidOperationException("the envelope failed");
+        var key = Rsa();
+        const string subject = "CN=printer30.lab.test";
+        var request = Message(h.Ca, key, SelfSigned(key, subject), "19", "tx-undelivered", Csr(key, subject));
+
+        var response = await h.Service.PkiOperationAsync(request, "lab", "10.0.0.5");
+
+        var (status, failInfo, _) = Read(response);
+        Assert.Equal("2", status);
+        Assert.Equal("0", failInfo);
+        Assert.Empty(EnvelopeOf(response));
+        Assert.Equal(AttributeOf(request, IdTransactionId), AttributeOf(response, IdTransactionId));
+        Assert.Equal(AttributeOf(request, IdSenderNonce), AttributeOf(response, new DerObjectIdentifier("2.16.840.1.113733.1.9.6")));
+        Assert.Equal("Issued", Assert.Single(h.Db.ScepTransactions).Status);
+        Assert.Contains(h.Audit.Entries, e => e.Operation == "PKCSReq" && e.Success && e.Serial != null);
+        var undelivered = Assert.Single(h.Audit.Entries, e => !e.Success);
+        Assert.Equal("PKCSReq", undelivered.Operation);
+        Assert.NotNull(undelivered.Serial);
+        Assert.Contains($"Certificate {undelivered.Serial} is issued but was not delivered", undelivered.Error);
+    }
+
+    /// <summary>
+    /// The same for a poll that collects a certificate: failInfo badAlg under the client's
+    /// transaction id, and a GetCertInitial row saying the certificate is issued and not delivered.
+    /// </summary>
+    [Fact]
+    public async Task A_poll_whose_answer_cannot_be_encrypted_is_recorded_as_not_delivered()
+    {
+        var h = Build(requireApproval: false);
+        var key = Rsa();
+        const string subject = "CN=printer31.lab.test";
+        var signerCert = SelfSigned(key, subject);
+        Assert.Equal("0", Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signerCert, "19", "tx-undelivered-poll", Csr(key, subject)), "lab", "10.0.0.5"), key).PkiStatus);
+        h.Service.SealAnswer = (_, _, _) => throw new InvalidOperationException("the envelope failed");
+
+        var poll = Message(h.Ca, key, signerCert, "20", "tx-undelivered-poll", null);
+        var response = await h.Service.PkiOperationAsync(poll, "lab", "10.0.0.5");
+
+        var (status, failInfo, _) = Read(response);
+        Assert.Equal("2", status);
+        Assert.Equal("0", failInfo);
+        Assert.Equal(AttributeOf(poll, IdTransactionId), AttributeOf(response, IdTransactionId));
+        Assert.Equal(AttributeOf(poll, IdSenderNonce), AttributeOf(response, new DerObjectIdentifier("2.16.840.1.113733.1.9.6")));
+        var undelivered = Assert.Single(h.Audit.Entries, e => !e.Success);
+        Assert.Equal("GetCertInitial", undelivered.Operation);
+        Assert.Contains("is issued but was not delivered", undelivered.Error);
+    }
+
+    /// <summary>
+    /// A SCEP exchange for the outside validators (<c>tests/interop-validators</c>): the CA, the
+    /// requester's self-signed certificate and private key, the certificate issued, and two CertReps
+    /// that carry it, the answer to the PKCSReq and the answer to a poll after it.
+    /// </summary>
+    internal sealed record InteropExchange(
+        X509Certificate Ca, X509Certificate Requester, AsymmetricKeyParameter RequesterKey, X509Certificate Issued,
+        byte[] PkcsReqAnswer, byte[] PollAnswer);
+
+    /// <summary>
+    /// Runs a PKCSReq (its envelope AES-128-CBC) and a poll through the responder for a requester key
+    /// of <paramref name="kind"/> (see <see cref="KeyOf"/>), and returns what a client receives, for
+    /// <c>InteropFixtureExportTests</c> to write. Both answers are checked here first, with
+    /// BouncyCastle, so the export fails rather than hand the validators an answer that is wrong.
+    /// </summary>
+    internal static async Task<InteropExchange> InteropExchangeAsync(string kind)
+    {
+        var h = Build(requireApproval: false);
+        var key = KeyOf(kind);
+        var subject = $"CN=scep-{kind.ToLowerInvariant()}.interop.test,O=Example Lab";
+        var requester = SelfSigned(key, subject);
+        var answer = await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, requester, "19", "tx-interop", Csr(key, subject), requestCipher: CmsEnvelopedGenerator.Aes128Cbc),
+            "lab", "192.0.2.10");
+        var poll = await h.Service.PkiOperationAsync(Message(h.Ca, key, requester, "20", "tx-interop", null), "lab", "192.0.2.10");
+
+        var (status, failInfo, certs) = Read(answer, key);
+        Assert.True(status == "0", $"pkiStatus {status}, failInfo {failInfo}: {string.Join(" | ", h.Audit.Entries.Select(e => e.Error))}");
+        var issued = Assert.Single(certs, c => !c.Equals(h.Ca.Certificate));
+        Assert.Equal("0", Read(poll, key).PkiStatus);
+        return new InteropExchange(h.Ca.Certificate, requester, key.Private, issued, answer, poll);
+    }
+
+    /// <summary>Which keys receive an answer, and how; see <see cref="ScepResponseEnvelope.KindOf(SubjectPublicKeyInfo)"/>.</summary>
+    [Theory]
+    [InlineData("RSA-2048", "KeyTransport")]
+    [InlineData("P-256", "KeyAgreement")]
+    [InlineData("P-384", "KeyAgreement")]
+    [InlineData("P-521", "KeyAgreement")]
+    [InlineData("Ed25519", "None")]
+    [InlineData("ML-DSA-65", "None")]
+    [InlineData("RSA-1024", "None")]
+    [InlineData("secp256k1", "None")]
+    [InlineData("brainpoolP256r1", "None")]
+    [InlineData("secp224r1", "None")]
+    [InlineData("sect283k1", "None")]
+    public void A_key_receives_an_answer_by_transport_agreement_or_not_at_all(string kind, string expected)
+    {
+        var key = KeyOf(kind);
+        Assert.Equal(expected, ScepResponseEnvelope.KindOf(SelfSigned(key, "CN=probe")).ToString());
+    }
+
+    /// <summary>
+    /// An RSA certificate whose key is restricted to RSASSA-PSS (id-RSASSA-PSS) does not receive
+    /// key transport: that key may only sign (RFC 4055).
+    /// </summary>
+    [Fact]
+    public void An_rsassa_pss_key_receives_nothing()
+    {
+        var key = Rsa();
+        var gen = new X509V3CertificateGenerator();
+        gen.SetSerialNumber(BigInteger.ValueOf(8));
+        gen.SetIssuerDN(new X509Name("CN=pss"));
+        gen.SetSubjectDN(new X509Name("CN=pss"));
+        gen.SetNotBefore(DateTime.UtcNow.AddDays(-1));
+        gen.SetNotAfter(DateTime.UtcNow.AddDays(1));
+        var rsaSpki = ModularCA.Shared.Signing.KeyCodec.SubjectPublicKeyInfoOf(key.Public);
+        gen.SetSubjectPublicKeyInfo(new SubjectPublicKeyInfo(new AlgorithmIdentifier(PkcsObjectIdentifiers.IdRsassaPss), rsaSpki.PublicKey.GetOctets()));
+        var pss = gen.Generate(new Asn1SignatureFactory("SHA256WITHRSA", key.Private, new SecureRandom()));
+
+        Assert.Equal(ScepResponseEnvelope.RecipientKind.None, ScepResponseEnvelope.KindOf(pss));
+        Assert.Equal("RSA restricted to RSASSA-PSS", ScepResponseEnvelope.KeyAlgorithmName(pss));
+    }
+
+    /// <summary>
+    /// The content encryption read from a request's own envelope: its AES-CBC key size, and
+    /// AES-128-CBC for anything else, no envelope, or bytes that are not one.
+    /// </summary>
+    [Fact]
+    public void The_content_encryption_of_an_answer_follows_an_aes_request_only()
+    {
+        var ca = TestCaMaterial.CreateCa("CN=Envelope CA");
+        byte[] EnvelopeWith(string cipher)
+        {
+            var env = new CmsEnvelopedDataGenerator();
+            env.AddKeyTransRecipient(ca.Certificate);
+            return env.Generate(new CmsProcessableByteArray([1, 2, 3]), new DerObjectIdentifier(cipher)).GetEncoded();
+        }
+
+        Assert.Equal(CmsEnvelopedGenerator.Aes256Cbc, ScepResponseEnvelope.ContentEncryptionFor(EnvelopeWith(CmsEnvelopedGenerator.Aes256Cbc)));
+        Assert.Equal(CmsEnvelopedGenerator.Aes192Cbc, ScepResponseEnvelope.ContentEncryptionFor(EnvelopeWith(CmsEnvelopedGenerator.Aes192Cbc)));
+        Assert.Equal(CmsEnvelopedGenerator.Aes128Cbc, ScepResponseEnvelope.ContentEncryptionFor(EnvelopeWith(CmsEnvelopedGenerator.DesEde3Cbc)));
+        Assert.Equal(CmsEnvelopedGenerator.Aes128Cbc, ScepResponseEnvelope.ContentEncryptionFor(null));
+        Assert.Equal(CmsEnvelopedGenerator.Aes128Cbc, ScepResponseEnvelope.ContentEncryptionFor([]));
+        Assert.Equal(CmsEnvelopedGenerator.Aes128Cbc, ScepResponseEnvelope.ContentEncryptionFor([0x30, 0x03, 0x02, 0x01, 0x00]));
+    }
+
+    /// <summary>Sealing to a key that cannot receive is refused, never a clear answer.</summary>
+    [Fact]
+    public void Sealing_to_a_key_that_cannot_receive_throws()
+    {
+        var key = KeyOf("Ed25519");
+        Assert.Throws<InvalidOperationException>(() => ScepResponseEnvelope.Seal([0x30, 0x00], SelfSigned(key, "CN=probe"), CmsEnvelopedGenerator.Aes128Cbc));
     }
 
     /// <summary>

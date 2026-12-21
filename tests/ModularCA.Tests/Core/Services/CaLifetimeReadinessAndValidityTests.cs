@@ -109,19 +109,26 @@ public sealed class CaLifetimeReadinessAndValidityTests
         Ca("Alert", now.AddDays(3));
         Ca("Expired", now.AddDays(-2));
         Ca("Disabled", now.AddDays(-2), enabled: false);
+        Ca("Deleted", now.AddDays(-2)).IsDeleted = true;
         db.SaveChanges();
         var alerts = new RecordingAlertService();
         var job = new CertExpiryNotificationJob(null!, db, null!, alerts, new SystemConfig(), NullLogger<CertExpiryNotificationJob>.Instance, null!);
 
-        Assert.Equal(3, await job.AlertOnCaCertificatesAsync(CancellationToken.None));
+        // A disabled CA counts: it still signs CRLs and OCSP answers under its certificate.
+        Assert.Equal(4, await job.AlertOnCaCertificatesAsync(CancellationToken.None));
 
         Assert.Equal(new[]
             {
+                (CertExpiryNotificationJob.CaCertificateExpiredAlert, AlertSeverity.Critical),
                 (CertExpiryNotificationJob.CaCertificateExpiredAlert, AlertSeverity.Critical),
                 (CertExpiryNotificationJob.CaCertificateExpiringAlert, AlertSeverity.Critical),
                 (CertExpiryNotificationJob.CaCertificateExpiringAlert, AlertSeverity.Warning),
             }.OrderBy(x => x.Item1).ThenBy(x => x.Item2),
             alerts.Raised.Select(a => (a.EventType, a.Severity)).OrderBy(x => x.EventType).ThenBy(x => x.Severity));
+        var disabled = Assert.Single(alerts.Raised, a => a.Message.Contains("'Disabled'"));
+        Assert.Contains("which is not issuing", disabled.Message);
+        Assert.Contains("cannot be renewed while it is not issuing: enable the CA to renew it", disabled.Message);
+        Assert.DoesNotContain(alerts.Raised, a => a.Message.Contains("'Expired'") && a.Message.Contains("not issuing"));
     }
 
     // ── The validity chosen ─────────────────────────────────────────────────────────────────

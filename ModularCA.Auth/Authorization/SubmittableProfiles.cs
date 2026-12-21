@@ -41,7 +41,8 @@ public sealed class SubmittableProfiles
 
     /// <summary>
     /// Resolves what <paramref name="userId"/> may submit against. A signing profile whose CA is
-    /// deleted is left out: nothing can be issued from it. Each one carries its CA's id, space,
+    /// deleted, or out of service (disabled, in a disabled space or beneath a disabled CA,
+    /// <see cref="ModularCA.Core.Services.CaServiceRule"/>), is left out: nothing can be issued from it. Each one carries its CA's id, space,
     /// name and default flag, which the lists hand to the request form so it can filter by the
     /// chosen CA and start on the default one.
     /// </summary>
@@ -63,17 +64,18 @@ public sealed class SubmittableProfiles
         var issuers = profiles.Where(p => p.IssuerId != null).Select(p => p.IssuerId!.Value).Distinct().ToList();
         var liveCas = (await db.CertificateAuthorities.AsNoTracking()
                 .Where(ca => ca.CertificateId != null && issuers.Contains(ca.CertificateId.Value))
-                .Select(ca => new { ca.Id, ca.SpaceId, ca.Name, IsDefault = ca.IsDefault && ca.IsEnabled, CertificateId = ca.CertificateId!.Value })
+                .Select(ca => new { ca.Id, ca.SpaceId, ca.Name, ca.IsDefault, CertificateId = ca.CertificateId!.Value })
                 .ToListAsync())
             .GroupBy(ca => ca.CertificateId)
             .ToDictionary(g => g.Key, g => g.First());
+        var service = liveCas.Count == 0 ? null : await ModularCA.Core.Services.CaServiceMap.LoadAsync(db);
 
         var submittable = new List<SigningProfile>();
         foreach (var profile in profiles)
         {
             if (profile.IssuerId is not Guid issuer)
                 submittable.Add(new SigningProfile(profile.Id, null, null));
-            else if (liveCas.TryGetValue(issuer, out var ca) && fence.Allows(ca.SpaceId))
+            else if (liveCas.TryGetValue(issuer, out var ca) && fence.Allows(ca.SpaceId) && !service!.OutOfService(ca.Id))
                 submittable.Add(new SigningProfile(profile.Id, ca.Id, ca.SpaceId, ca.Name, ca.IsDefault));
         }
         return new(submittable);

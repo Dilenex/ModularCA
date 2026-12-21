@@ -68,6 +68,7 @@ public class AccountBadgesController(
 
     /// <summary>The caller's badges.</summary>
     [HttpGet]
+    [ProducesResponseType(typeof(List<AccessBadgeDto>), 200)]
     public async Task<IActionResult> List()
     {
         if (await CallerAsync() is not Guid userId) return Unauthorized();
@@ -76,6 +77,7 @@ public class AccountBadgesController(
 
     /// <summary>The grant sources the caller holds and may put on a badge.</summary>
     [HttpGet("sources")]
+    [ProducesResponseType(typeof(List<AccessBadgeSourceOptionDto>), 200)]
     public async Task<IActionResult> Sources()
     {
         if (await CallerAsync() is not Guid userId) return Unauthorized();
@@ -85,6 +87,7 @@ public class AccountBadgesController(
     /// <summary>Creates a badge.</summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
+    [ProducesResponseType(typeof(AccessBadgeDto), 201)]
     public async Task<IActionResult> Create([FromBody] AccessBadgeWriteRequest request)
     {
         if (await CallerAsync() is not Guid userId) return Unauthorized();
@@ -103,6 +106,7 @@ public class AccountBadgesController(
 
     /// <summary>One badge.</summary>
     [HttpGet("{id:guid}")]
+    [ProducesResponseType(typeof(AccessBadgeDto), 200)]
     public async Task<IActionResult> Get(Guid id)
     {
         if (await CallerAsync() is not Guid userId) return Unauthorized();
@@ -116,6 +120,7 @@ public class AccountBadgesController(
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id:guid}")]
+    [ProducesResponseType(typeof(AccessBadgeDto), 200)]
     public async Task<IActionResult> Update(Guid id, [FromBody] AccessBadgeWriteRequest request)
     {
         if (await CallerAsync() is not Guid userId) return Unauthorized();
@@ -141,6 +146,7 @@ public class AccountBadgesController(
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{id:guid}")]
+    [ProducesResponseType(204)]
     public async Task<IActionResult> Delete(Guid id)
     {
         if (await CallerAsync() is not Guid userId) return Unauthorized();

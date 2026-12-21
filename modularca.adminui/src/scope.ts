@@ -1,5 +1,6 @@
 import { can, canAnywhere, canInSpace, canOnCaInSpace, canSpaceWide, canUseSshTab, consoleCas, spacesOf, type CaCapabilities, type EffectiveCapabilities, type SpaceOption } from './authz';
 import type { Gate } from './gates';
+import { caServiceState } from './pages/disableWarnings';
 
 /**
  * The console's CA scope: what the scoped tables list and what the scoped nav entries are
@@ -47,6 +48,22 @@ export function caScope(ca: { id: string; label: string; name?: string; spaceId:
 /** A CA as the console names it: its display name, or its label when it has none. */
 export function caDisplayName(ca: { label: string; name?: string }): string {
     return ca.name || ca.label;
+}
+
+/**
+ * The state the scope switcher marks a CA with, in the CA list's words: "Disabled" for a CA that
+ * is disabled itself, "Not issuing" for one held by its space or a CA above it; null while it
+ * issues, or when the server did not say. The CA stays selectable either way.
+ */
+export function scopeCaState(ca: { isEnabled?: boolean | null; issuing?: boolean | null }): string | null {
+    const state = caServiceState(ca);
+    return state.status === 'enabled' ? null : state.label;
+}
+
+/** A CA as the scope switcher lists it: its group, its display name, "(SSH)" for an SSH CA, and its state when it is not issuing. */
+export function scopeCaOptionLabel(group: string | null, ca: { label: string; name?: string; isSshCa?: boolean; isEnabled?: boolean | null; issuing?: boolean | null }): string {
+    const state = scopeCaState(ca);
+    return `${group ? `${group} / ` : ''}${caDisplayName(ca)}${ca.isSshCa ? ' (SSH)' : ''}${state ? ` · ${state}` : ''}`;
 }
 
 /**

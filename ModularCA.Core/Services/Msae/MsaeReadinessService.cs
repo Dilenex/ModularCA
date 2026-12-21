@@ -151,12 +151,15 @@ public sealed class MsaeReadinessService(
         var msae = await db.CaProtocolConfigs.AsNoTracking()
             .FirstOrDefaultAsync(p => p.CaId == ca.Id && p.Protocol == MsaeEnrollmentService.Protocol, cancellation);
         var protocolFix = new MsaeReadinessFix { Label = "Open Protocol Config", Path = $"/authorities/protocols{scope}" };
-        if (!ca.IsEnabled)
+        var service = await CaServiceRule.StatusAsync(db, ca, cancellation);
+        if (service.OutOfService)
         {
             steps.Add(new MsaeReadinessStep
             {
                 Key = "msae-enabled", Title = "Windows autoenrollment turned on for this CA", State = MsaeReadinessState.Fail,
-                Detail = "This CA is disabled, so every Windows request is refused. Enable it on its page.",
+                Detail = service.Cause == CaServiceCause.Disabled
+                    ? "This CA is disabled, so every Windows request is refused. Enable it on its page."
+                    : $"{service.Sentence(causeVisible: false)} Every Windows request is refused until it issues again; its page says why.",
                 Fix = new MsaeReadinessFix { Label = "Open the CA", Path = $"/authorities/manage/{ca.Id}" },
             });
         }

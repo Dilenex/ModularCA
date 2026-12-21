@@ -71,6 +71,7 @@ public class AdminSshController(ISshCaService sshCaService, ICurrentUserService 
     /// </remarks>
     [HttpGet("ca-keys")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(List<SshCaKeyListItem>), 200)]
     public async Task<IActionResult> GetCaKeys()
     {
         var baseUrl = !string.IsNullOrWhiteSpace(config.Https.PublicDomain)
@@ -126,6 +127,7 @@ public class AdminSshController(ISshCaService sshCaService, ICurrentUserService 
     /// </summary>
     [HttpGet("plaintext-notice")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(SshPlaintextNoticeView), 200)]
     public async Task<IActionResult> GetPlaintextNotice()
     {
         if (!SpaceFence.From(HttpContext, ModularCA.Shared.Authorization.Capabilities.CertRevoke).Allows(null))
@@ -293,6 +295,7 @@ public class AdminSshController(ISshCaService sshCaService, ICurrentUserService 
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("ca-keys/{caKeyId:guid}/review-by")]
     [Authorize(Policy = "CaAdmin")]
+    [ProducesResponseType(typeof(SshCaKeyReviewByResult), 200)]
     public async Task<IActionResult> SetReviewBy(Guid caKeyId, [FromBody] SetSshCaKeyReviewByRequest request)
     {
         await currentUser.EnsureLoadedAsync();
@@ -317,6 +320,7 @@ public class AdminSshController(ISshCaService sshCaService, ICurrentUserService 
     /// </summary>
     [HttpGet("ca-keys/{id:guid}/public-key")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(string), 200, "text/plain")]
     public async Task<IActionResult> GetCaPublicKey(Guid id)
     {
         // The service throws for an id that names no key; that is a 404 here, not a server error.
@@ -370,6 +374,7 @@ public class AdminSshController(ISshCaService sshCaService, ICurrentUserService 
     [Authorize(Policy = "CaOperator")]
     [RequireStepUp(StepUpOps.SignSshCert, "caKeyId")]
     [RequireUnlockedSigner]
+    [ProducesResponseType(typeof(SshSignedCertificateResult), 200)]
     public async Task<IActionResult> SignUserKey(Guid caKeyId, [FromBody] SignSshUserKeyRequest request)
     {
         await currentUser.EnsureLoadedAsync();
@@ -486,6 +491,7 @@ public class AdminSshController(ISshCaService sshCaService, ICurrentUserService 
     [Authorize(Policy = "CaOperator")]
     [RequireStepUp(StepUpOps.SignSshCert, "caKeyId")]
     [RequireUnlockedSigner]
+    [ProducesResponseType(typeof(SshSignedCertificateResult), 200)]
     public async Task<IActionResult> SignHostKey(Guid caKeyId, [FromBody] SignSshHostKeyRequest request)
     {
         await currentUser.EnsureLoadedAsync();
@@ -610,6 +616,7 @@ public class AdminSshController(ISshCaService sshCaService, ICurrentUserService 
     /// <param name="sort"><c>createdAt</c>, <c>keyId</c> or <c>validBefore</c>, descending with a leading <c>-</c>; <c>-createdAt</c> by default.</param>
     [HttpGet("ca-keys/{caKeyId:guid}/certificates")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(IReadOnlyList<SshCertificateView>), 200)]
     public async Task<IActionResult> GetCertificates(Guid caKeyId, [FromQuery] int page = 1, [FromQuery] int pageSize = 50, [FromQuery] string? sort = null)
     {
         var certs = await sshCaService.GetCertificatesAsync(page, pageSize, caKeyId, sort);
@@ -622,6 +629,7 @@ public class AdminSshController(ISshCaService sshCaService, ICurrentUserService 
     /// </summary>
     [HttpGet("certificates/{id:guid}/download")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(FileResult), 200, "text/plain")]
     public async Task<IActionResult> DownloadCertificate(Guid id)
     {
         var cert = await sshCaService.GetCertificateByIdAsync(id);
@@ -653,6 +661,8 @@ public class AdminSshController(ISshCaService sshCaService, ICurrentUserService 
     /// <param name="id">The SSH CA key.</param>
     [HttpGet("ca-keys/{id:guid}/krl")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(FileResult), 200, "application/octet-stream")]
+    [ProducesResponseType(304)]
     public async Task<IActionResult> DownloadKrl(Guid id)
     {
         try
@@ -673,6 +683,7 @@ public class AdminSshController(ISshCaService sshCaService, ICurrentUserService 
     [HttpPost("ca-keys/{caKeyId:guid}/certificates/{id:guid}/revoke")]
     [Authorize(Policy = "CaOperator")]
     [RequireStepUp(StepUpOps.RevokeSshCert, "id")]
+    [ProducesResponseType(typeof(SshMessageResult), 200)]
     public async Task<IActionResult> RevokeCertificate(Guid caKeyId, Guid id)
     {
         await currentUser.EnsureLoadedAsync();
@@ -815,3 +826,104 @@ public class SignSshHostKeyRequest
     /// <summary>Required SSH cert profile ID; validates principals and validity.</summary>
     public Guid SshCertProfileId { get; set; }
 }
+
+/// <summary>One SSH CA key in the list of <c>GET /api/v1/admin/ssh/ca-keys</c>, with where its private key is held and the state of its KRL.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The SSH CA key.</param>
+/// <param name="Name">Its name.</param>
+/// <param name="CertificateAuthorityId">The CA that rights on the key are held on.</param>
+/// <param name="KeyType"><c>ed25519</c>, <c>ecdsa</c> or <c>rsa</c>.</param>
+/// <param name="KeySize">The key size in bits; null for a fixed-size key type such as ed25519.</param>
+/// <param name="PublicKey">The public key, in OpenSSH form.</param>
+/// <param name="IsUserCa">Whether the key signs user certificates.</param>
+/// <param name="IsHostCa">Whether the key signs host certificates.</param>
+/// <param name="MaxValidityHours">The longest certificate the key signs, in hours.</param>
+/// <param name="IsEnabled">Whether the key is enabled.</param>
+/// <param name="CreatedAt">When the key was created, UTC.</param>
+/// <param name="ReviewBy">An advisory review date, UTC, that changes nothing about what the key signs.</param>
+/// <param name="KeyAdvisories">Advisories on the key: an RSA key under 3072 bits keeps signing and is marked for replacement.</param>
+/// <param name="KeyStorage">Where the private key is held: <c>signer</c>, <c>pkcs11</c> or <c>legacyFile</c>.</param>
+/// <param name="SignerState">What the signer reports: <c>held</c>, <c>awaitingImport</c>, <c>notHeld</c> or <c>unknown</c>.</param>
+/// <param name="SignerStateCode">For a key that is not held, the reason as a code.</param>
+/// <param name="SignerStateReason">For a key that is not held, the reason in words, with the path looked at and what the signer answered.</param>
+/// <param name="KeyFile">Where the key file is expected, for a key awaiting import.</param>
+/// <param name="ImportedAt">When a key that was a plaintext file on the node was imported.</param>
+/// <param name="KrlUrl">The public address hosts fetch the KRL from.</param>
+/// <param name="KrlVersion">The KRL's version.</param>
+/// <param name="KrlRevokedCertificates">How many certificates the KRL lists.</param>
+/// <param name="KrlLastRevokedAt">The time of the newest revocation; null when nothing is revoked or the time was not recorded.</param>
+/// <param name="PublicKeyUrl">The public address hosts fetch the public key from.</param>
+public sealed record SshCaKeyListItem(
+    Guid Id,
+    string Name,
+    Guid CertificateAuthorityId,
+    string KeyType,
+    int? KeySize,
+    string PublicKey,
+    bool IsUserCa,
+    bool IsHostCa,
+    int MaxValidityHours,
+    bool IsEnabled,
+    DateTime CreatedAt,
+    DateTime? ReviewBy,
+    IReadOnlyList<CaKeyAdvisory> KeyAdvisories,
+    string KeyStorage,
+    string SignerState,
+    string? SignerStateCode,
+    string? SignerStateReason,
+    string? KeyFile,
+    DateTime? ImportedAt,
+    string KrlUrl,
+    ulong? KrlVersion,
+    int? KrlRevokedCertificates,
+    DateTime? KrlLastRevokedAt,
+    string PublicKeyUrl);
+
+/// <summary>The notice that this install kept SSH CA keys in plaintext before the signer held them, from <c>GET /api/v1/admin/ssh/plaintext-notice</c>.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Applies">Whether any key was, or still is, a plaintext file on the node.</param>
+/// <param name="AwaitingImport">How many keys are still files on the node.</param>
+/// <param name="FirstImportedAt">When the first key was imported; null when none has been.</param>
+/// <param name="LastImportedAt">When the last key was imported; null when none has been.</param>
+/// <param name="Message">The notice, for the operator.</param>
+/// <param name="Keys">The keys that were imported, oldest import first.</param>
+/// <param name="EarlierArchives">The backup archives and pre-restore snapshots in the backup directory written before the last import, which may still hold the keys.</param>
+public sealed record SshPlaintextNoticeView(
+    bool Applies,
+    int AwaitingImport,
+    DateTime? FirstImportedAt,
+    DateTime? LastImportedAt,
+    string Message,
+    IReadOnlyList<SshPlaintextNoticeKeyItem> Keys,
+    IReadOnlyList<SshPlaintextNoticeArchive> EarlierArchives);
+
+/// <summary>One SSH CA key that was a plaintext file on the node and has been imported into the signer.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The SSH CA key.</param>
+/// <param name="Name">The key's name when it was imported.</param>
+/// <param name="Fingerprint">The SHA-256 fingerprint of its public key.</param>
+/// <param name="ImportedAt">When it was imported, UTC.</param>
+/// <param name="KeyFile">The file it was read from, on the host that imported it.</param>
+/// <param name="KeyFileRemoved">Whether that file has been overwritten and deleted.</param>
+public sealed record SshPlaintextNoticeKeyItem(Guid Id, string Name, string Fingerprint, DateTime ImportedAt, string KeyFile, bool KeyFileRemoved);
+
+/// <summary>An SSH CA key's id and its new advisory review date.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The SSH CA key.</param>
+/// <param name="ReviewBy">When the key is to be reviewed, UTC.</param>
+public sealed record SshCaKeyReviewByResult(Guid Id, DateTime? ReviewBy);
+
+/// <summary>A newly signed SSH certificate.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The certificate row.</param>
+/// <param name="KeyId">The key id the CA wrote: the name hosts log.</param>
+/// <param name="SerialNumber">The certificate's serial number.</param>
+/// <param name="SignedCertificate">The certificate in OpenSSH form.</param>
+/// <param name="ValidAfter">The start of validity, UTC.</param>
+/// <param name="ValidBefore">The end of validity, UTC.</param>
+public sealed record SshSignedCertificateResult(Guid Id, string KeyId, long SerialNumber, string SignedCertificate, DateTime ValidAfter, DateTime ValidBefore);
+
+/// <summary>A sentence saying what was done.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message">The sentence.</param>
+public sealed record SshMessageResult(string Message);

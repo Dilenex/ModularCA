@@ -31,7 +31,8 @@ namespace ModularCA.API.Controllers.v1.User
         /// <para>
         /// Each item has <c>name</c>, <c>label</c>, <c>isDefault</c>, <c>directoryUrl</c> and
         /// <c>eabRequired</c>, ordered by name. A CA is listed when it serves ACME by the rule its
-        /// directory applies (enabled, not an SSH CA, not one of the system's own CAs with a
+        /// directory and new-account apply (issuing: enabled, not in a disabled space and not beneath
+        /// a disabled CA; not an SSH CA, not one of the system's own CAs with a
         /// <c>system-</c> label, ACME switched on in its protocol configuration), has a label to
         /// address it by, and is in a space where the caller may request certificates, by the
         /// rule <c>GET /api/v1/user/authorities</c> applies. While ACME is switched off for the
@@ -47,12 +48,14 @@ namespace ModularCA.API.Controllers.v1.User
         /// </remarks>
         /// <returns>The CAs that serve ACME, with their directory URLs.</returns>
         [HttpGet]
+        [ProducesResponseType(typeof(List<AcmeOfferedCa>), 200)]
         public async Task<IActionResult> List()
         {
             if (!featureFlags.IsEnabled(ProtocolCompatibility.FeatureFlagName("ACME")))
                 return Ok(Array.Empty<object>());
 
             var fence = SpaceFence.From(HttpContext, ModularCA.Shared.Authorization.Capabilities.CertRequest);
+            // A disabled CA is left out here; a CA out of service for another cause, by the policy below.
             var query = db.CertificateAuthorities.AsNoTracking()
                 .Where(ca => ca.IsEnabled && !ca.IsSshCa && ca.Label != null && ca.Label != "");
             if (!fence.InstanceWide)
@@ -90,4 +93,18 @@ namespace ModularCA.API.Controllers.v1.User
         private string PublicHttpsBaseUrl()
             => ModularCA.Core.Services.ProtocolClientAddress.HttpsBase(config, Request.IsHttps, Request.Host.ToString(), Request.Host.Host);
     }
+
+    /// <summary>A CA that serves ACME to the caller, with the directory URL to give an ACME client.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Name">The CA's name.</param>
+    /// <param name="Label">The CA's label, which its ACME URLs are under.</param>
+    /// <param name="IsDefault">Whether the CA is the instance's default CA.</param>
+    /// <param name="DirectoryUrl">The absolute URL of the CA's ACME directory.</param>
+    /// <param name="EabRequired">Whether an ACME client must register with an external account binding at this CA.</param>
+    public sealed record AcmeOfferedCa(
+        string Name,
+        string Label,
+        bool IsDefault,
+        string DirectoryUrl,
+        bool EabRequired);
 }

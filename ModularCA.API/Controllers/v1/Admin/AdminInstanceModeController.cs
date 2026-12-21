@@ -47,6 +47,7 @@ public class AdminInstanceModeController(
     /// <summary>Returns the mode, who set it and when.</summary>
     [HttpGet]
     [ProducesResponseType(typeof(InstanceModeStatus), 200)]
+    [AccessRule("Signed in", "Any signed-in account, because the console shows a standing banner whenever the mode is not full.")]
     public async Task<IActionResult> Get() => Ok(await WithCrlExpiryAsync(Describe(gate.Current, store), gate.Current.Mode));
 
     /// <summary>

@@ -34,14 +34,16 @@ import { CrashCourseButton, CrashCourseOffer } from '../components/tour/TourOffe
 import { useTour } from '../components/tour/TourProvider';
 import { ADMIN_CRASH_COURSE } from '../tours/tourDefinitions';
 import { useAuth } from '../context/AuthContext';
-import { AUTHORITIES, CA_AUDIT, CA_MANAGE, CA_MANAGE_SPACE, CERT_REQUEST, CERTIFICATES, SYSTEM_ADMIN, USER_MANAGE } from '../gates';
+import { AUTHORITIES, CA_AUDIT, CA_MANAGE, CA_MANAGE_SPACE, CERT_REQUEST, CERTIFICATES, ENROLLMENT_CREDENTIALS, SYSTEM_ADMIN, USER_MANAGE } from '../gates';
+import { ENDED_WITHOUT_CA_PATH } from '../components/enrollmentForm';
+import { caServiceState } from './disableWarnings';
 import { fetchHealthReady, useHealthInputs } from '../hooks/useHealthInputs';
 import { HEADLINE_DOT, attentionItems, healthHeadline } from './systemHealthModel';
 import { ATTENTION_DOT, ATTENTION_TEXT, dashboardHealthItems, emptyAttention } from './dashboardAttention';
 import { groupTileParts } from './groupScope';
 import {
     MULTIPLE_ADMINISTRATORS_DISMISSAL_KEY, collapseRepeatedRuns, countsLine, databaseLine, multipleAdministratorsDismissal,
-    multipleAdministratorsNotice, OUTGROWN_CHECK_FAILED, administratorsReadFailed, administratorsReadUsable, outgrownNotice, overviewCas, readMultipleAdministratorsDismissal, showMultipleAdministratorsNotice, startHere,
+    caLessTokensWarning, multipleAdministratorsNotice, OUTGROWN_CHECK_FAILED, administratorsReadFailed, administratorsReadUsable, outgrownNotice, overviewCas, readMultipleAdministratorsDismissal, showMultipleAdministratorsNotice, startHere,
     TILE_GATES, withoutServiceCertificates, type AdministratorsState, type MultipleAdministratorsDismissal,
 } from './dashboardModel';
 import { CEREMONIES_PATH } from './ceremonyLinks';
@@ -254,6 +256,19 @@ const Dashboard: React.FC = () => {
         return () => { cancelled = true; };
     }, []);
 
+    // Enrollment tokens made before 0.5.0 without a CA that no longer work, for whoever may manage
+    // enrollment tokens. Nothing is dismissed: the warning stays until those tokens are revoked.
+    const canManageTokens = !authLoading && allows(ENROLLMENT_CREDENTIALS);
+    const [caLessTokens, setCaLessTokens] = useState<number | null>(null);
+    useEffect(() => {
+        if (!canManageTokens) { setCaLessTokens(null); return; }
+        let cancelled = false;
+        apiGet<any>('/api/v1/admin/enrollment-tokens/ended-without-ca', { toast: false })
+            .then((r) => { if (!cancelled) setCaLessTokens(typeof r?.count === 'number' ? r.count : null); })
+            .catch(() => { if (!cancelled) setCaLessTokens(null); });
+        return () => { cancelled = true; };
+    }, [canManageTokens]);
+
     // The account's dismissal of the more-than-one-administrator notice, kept in its preferences:
     // undefined while read, null when there is none (or the preferences could not be read).
     const [adminDismissal, setAdminDismissal] = useState<MultipleAdministratorsDismissal | null | undefined>(undefined);
@@ -428,6 +443,7 @@ const Dashboard: React.FC = () => {
     const multipleAdmins = showMultipleAdministratorsNotice(administrators, adminDismissal) ? multipleAdministratorsNotice(administrators) : null;
     // Self-approval with several system-supers, or key ceremonies off in any scope while several people can manage CAs.
     const outgrown = outgrownNotice(administrators);
+    const caLessWarning = caLessTokensWarning(caLessTokens);
 
     const statLabelClass = 'text-xs font-semibold text-ink-muted uppercase tracking-wide';
     const statValueClass = 'text-2xl font-bold text-ink mt-1';
@@ -618,6 +634,12 @@ const Dashboard: React.FC = () => {
         ) : administratorsFailed && (
             <p role="status" className="bg-warn-soft border border-warn/40 rounded px-3 py-2 text-xs text-warn">{OUTGROWN_CHECK_FAILED}</p>
         ),
+        tokens: caLessWarning && (
+            <section aria-label="Enrollment tokens no longer valid" className="bg-warn-soft border border-warn/40 rounded px-3 py-2 text-xs text-warn">
+                <p>{caLessWarning}</p>
+                <p className="mt-1"><Link to={ENDED_WITHOUT_CA_PATH} className="underline font-semibold hover:text-ink">Show these tokens</Link></p>
+            </section>
+        ),
         administrators: multipleAdmins && (
             <section aria-label={multipleAdmins.title} className="bg-info-soft border border-info/40 rounded px-3 py-2 flex items-center justify-between gap-3 flex-wrap">
                 <p className="text-sm text-ink max-w-3xl">
@@ -725,7 +747,7 @@ const Dashboard: React.FC = () => {
                     )}
                     {visibleCas && visibleCas.slice(0, RESERVED_ROWS.cas).map((ca) => {
                         const caKey = ca.id || ca.serialNumber || ca.certificateId;
-                        const isEnabled = ca.isEnabled !== false;
+                        const service = caServiceState(ca);
                         const count = certsByCa[ca.id || ca.caId] ?? 0;
 
                         return (
@@ -739,7 +761,7 @@ const Dashboard: React.FC = () => {
                                 </div>
                                 <div className="flex items-center gap-3 flex-shrink-0">
                                     <span className="text-xs text-ink-muted">{count} cert{count !== 1 ? 's' : ''}</span>
-                                    <StatusBadge status={isEnabled ? 'enabled' : 'disabled'} label={isEnabled ? 'Enabled' : 'Disabled'} />
+                                    <span title={service.title ?? undefined}><StatusBadge status={service.status} label={service.label} /></span>
                                 </div>
                             </div>
                         );
@@ -912,6 +934,7 @@ const Dashboard: React.FC = () => {
     if (crashCourseOffered) tops.push('offer');
     if (firstSteps.length > 0) tops.push('start');
     if (outgrown || administratorsFailed) tops.push('outgrown');
+    if (caLessWarning) tops.push('tokens');
     if (multipleAdmins) tops.push('administrators');
     if (canSeeHealth || database || certStatsError) tops.push('health');
     for (const t of tiles) {
@@ -923,7 +946,7 @@ const Dashboard: React.FC = () => {
         tiles: tiles.map((t) => t.id),
         activity: canOpenAudit,
         requests: !pendingLoading && !pendingError && pendingCount > 0,
-    }).map((c) => ({ id: c.id, ask: c.ask, static: c.static, content: nodes[c.id] }));
+    }).map((c) => ({ id: c.id, ask: c.ask, static: c.static, orderHeight: c.orderHeight, content: nodes[c.id] }));
 
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">

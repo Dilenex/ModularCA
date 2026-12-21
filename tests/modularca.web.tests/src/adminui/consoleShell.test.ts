@@ -123,7 +123,7 @@ describe('the scope control', () => {
         expect(caDisplayName({ label: 'no-name', name: '' })).toBe('no-name');
         const switcher = read('modularca.adminui/src/components/ScopeSwitcher.tsx');
         expect(switcher).not.toMatch(/ca\.label \|\|/);
-        expect(switcher.match(/caDisplayName\(ca\)/g)).toHaveLength(2);
+        expect(switcher.match(/scopeCaOptionLabel\((t\.name|'Instance'), ca\)/g)).toHaveLength(2);
         expect(read('modularca.adminui/src/components/GlobalSearch.tsx')).toContain('title: caDisplayName(ca)');
     });
 });

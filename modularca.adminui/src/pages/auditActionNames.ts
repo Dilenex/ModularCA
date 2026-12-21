@@ -30,6 +30,8 @@ export const ACTION_PLAIN_NAMES: Readonly<Record<string, string>> = {
     'CertificateHeld': 'Certificate held',
     'CertificateUnheld': 'Certificate released from hold',
     'CertificateReissued': 'Certificate reissued',
+    'CompromisedKeyRefused': 'Request refused: compromised key',
+    'CertificateRenewalsFlagged': 'Renewals flagged for review',
     'BulkReissuePlanned': 'Bulk reissue planned',
     'BulkReissueStarted': 'Bulk reissue started',
     'BulkReissueCancelRequested': 'Bulk reissue cancellation requested',

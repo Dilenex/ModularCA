@@ -56,6 +56,12 @@ export interface CardSpec {
     /** The card's height, in px, as last measured or estimated. Missing counts as 0. */
     height?: number;
     /**
+     * The height the card is ordered by among the medium cards, in place of `height`: the height
+     * it reserves, for a card whose measured height moves a little with what it holds, so two such
+     * cards never change places when one outgrows the other.
+     */
+    orderHeight?: number;
+    /**
      * A medium or small card that comes first: in the side column beside the wide cards when there
      * is one it fits, otherwise before the wide cards (zone `lead`), in listed order.
      */
@@ -66,6 +72,13 @@ export interface CardSpec {
      * are medium or small cards to join; otherwise under them at the block's width.
      */
     trailing?: boolean;
+    /**
+     * Never stretched: the card keeps its own height where its line is taller, and a line of such
+     * cards takes no share when its column is squared off, so a column of them that ends short
+     * leaves the room under its last card. For cards whose height changes with what they hold. It
+     * changes the placement only, never the plan.
+     */
+    noStretch?: boolean;
 }
 
 /** The width steps for a content width. */
@@ -110,6 +123,8 @@ export interface PlannedCard {
     zone: CardZone;
     x: number;
     width: number;
+    /** The card is never stretched (CardSpec's `noStretch`). */
+    noStretch?: boolean;
 }
 
 /** The structure and widths for a set of cards at a content width. Heights only decided its order and counts. */
@@ -219,9 +234,12 @@ interface Item {
     table: boolean;
     lead: boolean;
     trailing: boolean;
+    noStretch: boolean;
     /** min(ask, C). */
     need: number;
     h: number;
+    /** What a medium card is ordered by: its `orderHeight`, or its height. */
+    o: number;
     index: number;
 }
 
@@ -296,13 +314,13 @@ function planCards(cards: readonly CardSpec[], width: number, options: CardPlanO
     const floor = narrow ? C : empty ? S.half : S.quarter;
     const items: Item[] = cards.map((c, index) => ({
         id: c.id, kind: cardKind(num(c.ask)), static: c.static, table: !!c.table, lead: !!c.lead && !c.static && cardKind(num(c.ask)) !== 'wide',
-        trailing: isTrailing(c), index, h: num(c.height), need: Math.min(C, num(c.ask)),
+        trailing: isTrailing(c), noStretch: !!c.noStretch, index, h: num(c.height), o: num(c.orderHeight ?? c.height), need: Math.min(C, num(c.ask)),
     }));
 
     const sections: PlanSection[] = [];
     const placed: PlannedCard[] = [];
     const slot = (c: Item, x: number, w: number, zone: CardZone): PlanSlot => {
-        placed.push({ id: c.id, kind: c.kind, zone, x, width: w });
+        placed.push({ id: c.id, kind: c.kind, zone, x, width: w, ...(c.noStretch ? { noStretch: true } : null) });
         return { id: c.id, x, width: w };
     };
     /** The widths of a line of cards `w` wide in `room`: each table raised to its floor when the line still fits. */
@@ -349,7 +367,7 @@ function planCards(cards: readonly CardSpec[], width: number, options: CardPlanO
     }
 
     for (const c of tops) row([c], C, 'top');
-    if (options.mediumOrder !== 'listed') mids.sort((a, b) => b.h - a.h || a.index - b.index);
+    if (options.mediumOrder !== 'listed') mids.sort((a, b) => b.o - a.o || a.index - b.index);
 
     const widest = (list: Item[]) => list.reduce((m, c) => Math.max(m, c.need), 0);
     const shape = (b: Item): { w: number; side: number; medium: boolean } | null => {
@@ -457,7 +475,7 @@ function planCards(cards: readonly CardSpec[], width: number, options: CardPlanO
     const joined = mids.length + smalls.length ? trailing.filter((c) => fits(c.need, S.half)) : [];
     if (joined.length) {
         mids.push(...joined);
-        mids.sort(options.mediumOrder === 'listed' ? (a, b) => a.index - b.index : (a, b) => b.h - a.h || a.index - b.index);
+        mids.sort(options.mediumOrder === 'listed' ? (a, b) => a.index - b.index : (a, b) => b.o - a.o || a.index - b.index);
     }
 
     const smallNeed = widest(smalls), midNeed = widest(mids);
@@ -525,7 +543,7 @@ function planCards(cards: readonly CardSpec[], width: number, options: CardPlanO
 }
 
 function inputsOf(cards: readonly CardSpec[], width: number, narrow: boolean): string {
-    return JSON.stringify([round(width), narrow, cards.map((c) => [c.id, num(c.ask), c.static ?? '', !!c.table, !!c.lead, !!c.trailing])]);
+    return JSON.stringify([round(width), narrow, cards.map((c) => [c.id, num(c.ask), c.static ?? '', !!c.table, !!c.lead, !!c.trailing, !!c.noStretch])]);
 }
 
 function finish(C: number, narrow: boolean, empty: boolean, sections: PlanSection[], cards: PlannedCard[], specs: readonly CardSpec[]): CardPlan {
@@ -604,7 +622,8 @@ export function cardBlock(sets: readonly (readonly CardSpec[])[], width: number,
  * is at most 48 px per line, shared evenly; in `columns` when the lines' allowances
  * (max(48 px, 30% of the line's height)) add up to at least the shortfall, shared in proportion.
  * Within a line, a card at most 48 px shorter than the line's tallest card is stretched to the
- * line's final height; a shorter one keeps its own height.
+ * line's final height; a shorter one keeps its own height. A `noStretch` card is never stretched,
+ * and a line of only such cards takes no share and counts as no line when squaring off.
  */
 export function placeCardLayout(plan: CardPlan, heights: CardHeights, block?: CardBlock | null): CardPlacement {
     const g = CARD_GAP_PX;
@@ -633,12 +652,14 @@ export function placeCardLayout(plan: CardPlan, heights: CardHeights, block?: Ca
         });
         const bottom = Math.max(...cols.map((c) => c.bottom));
         for (const c of cols) {
-            const spare = bottom - c.bottom, n = c.lines.length;
+            // A line of only `noStretch` cards takes no share.
+            const gives = c.lines.map((l) => l.line.some((p) => !kindOf.get(p.id)!.noStretch));
+            const spare = bottom - c.bottom, n = gives.filter(Boolean).length;
             if (spare <= 0.5 || !n) continue;
             let shares: number[] | null = null;
-            if (s.kind === 'block' && spare / n <= CARD_STRETCH_MAX_PX + EPS) shares = c.lines.map(() => spare / n);
+            if (s.kind === 'block' && spare / n <= CARD_STRETCH_MAX_PX + EPS) shares = gives.map((k) => (k ? spare / n : 0));
             if (s.kind === 'columns') {
-                const allow = c.lines.map((l) => Math.max(CARD_STRETCH_MAX_PX, CARD_STRETCH_SHARE * l.natural));
+                const allow = c.lines.map((l, i) => (gives[i] ? Math.max(CARD_STRETCH_MAX_PX, CARD_STRETCH_SHARE * l.natural) : 0));
                 const total = allow.reduce((a, b) => a + b, 0);
                 if (total >= spare) shares = allow.map((a) => (spare * a) / total);
             }
@@ -649,7 +670,7 @@ export function placeCardLayout(plan: CardPlan, heights: CardHeights, block?: Ca
         for (const c of cols) for (const l of c.lines) for (const p of l.line) {
             const h = own(p.id), info = kindOf.get(p.id)!;
             const card: PlacedCard = { id: p.id, kind: info.kind, zone: info.zone, x: p.x + offset, y: l.y, width: p.width };
-            if (l.height - h > EPS && l.natural - h <= CARD_STRETCH_MAX_PX + EPS) card.height = l.height;
+            if (!info.noStretch && l.height - h > EPS && l.natural - h <= CARD_STRETCH_MAX_PX + EPS) card.height = l.height;
             out.push(card);
         }
         placedSections.push({

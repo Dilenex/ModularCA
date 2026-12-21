@@ -81,8 +81,8 @@ public static class OcspResponderRules
 /// <param name="ResponderSubject">Subject of that certificate.</param>
 /// <param name="ResponderNotAfter">When that certificate expires.</param>
 /// <param name="CaEnabled">
-/// False for a disabled CA, which still answers OCSP while its OCSP is on but cannot have its
-/// responder certificate reissued until it is enabled again.
+/// False for a disabled CA, which still answers OCSP while its OCSP is on, and whose responder
+/// certificate is still reissued and renewed (<see cref="CaServiceRule.OwnOcspResponderExceptionAsync"/>).
 /// </param>
 public sealed record OcspResponderState(Guid CaId, string Mode, string? Problem,
     string? ResponderSerial = null, string? ResponderSubject = null, DateTime? ResponderNotAfter = null, bool CaEnabled = true);

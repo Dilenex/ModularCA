@@ -155,7 +155,6 @@ public sealed class ModeGateEndpointTests : IDisposable
     [InlineData("ModularCA.API.Controllers.v1.Acme.AcmeOrderController", "FinalizeOrder", ModeOperation.Issue)]
     [InlineData("ModularCA.API.Controllers.v1.Acme.AcmeOrderController", "RevokeCert", ModeOperation.Restriction)]
     [InlineData("ModularCA.API.Controllers.v1.Est.EstController", "SimpleEnroll", ModeOperation.Issue)]
-    [InlineData("ModularCA.API.Controllers.v1.Scep.ScepController", "Post", ModeOperation.Issue)]
     [InlineData("ModularCA.API.Controllers.v1.Msae.MsaeController", "Ces", ModeOperation.Issue)]
     // Protocol reads stay up in DR mode; what issues does not.
     [InlineData("ModularCA.API.Controllers.v1.Msae.MsaeController", "Cep", ModeOperation.Manage)]
@@ -175,12 +174,14 @@ public sealed class ModeGateEndpointTests : IDisposable
     }
 
     /// <summary>
-    /// Two protocol endpoints carry a read and a change on one route: SCEP's GET (GetCACert and
-    /// GetCACaps beside PKIOperation) and the ACME account URL (POST-as-GET beside an update).
-    /// The read is answered in every mode, so the action asks the gate itself for the change.
+    /// Protocol endpoints that carry a read and a change on one route: SCEP's GET (GetCACert and
+    /// GetCACaps beside PKIOperation), SCEP's POST (CertPoll beside PKCSReq), CMP, and the ACME
+    /// account URL (POST-as-GET beside an update). The action asks the gate itself for the class
+    /// of what this request does.
     /// </summary>
     [Theory]
     [InlineData("ModularCA.API.Controllers.v1.Scep.ScepController", "Get", "HandlePkiOperationGet", ModeOperation.Issue)]
+    [InlineData("ModularCA.API.Controllers.v1.Scep.ScepController", "Post", "Post", ModeOperation.Issue)]
     [InlineData("ModularCA.API.Controllers.v1.Acme.AcmeAccountController", "UpdateAccount", "UpdateAccount", ModeOperation.Fact)]
     [InlineData("ModularCA.API.Controllers.v1.Cmp.CmpController", "Post", "Post", ModeOperation.Issue)]
     public void A_route_that_reads_and_changes_asks_the_gate_for_the_change_only(string controller, string action, string asksIn, ModeOperation declaredAs)
@@ -221,6 +222,119 @@ public sealed class ModeGateEndpointTests : IDisposable
         Assert.Equal(ModeOperation.Issue, Of(Message(Org.BouncyCastle.Asn1.Cmp.PkiBody.TYPE_INIT_REQ, empty)));
         Assert.Equal(ModeOperation.Issue, Of([0x30, 0x03, 0x02, 0x01]));
         Assert.Equal(ModeOperation.Issue, Of([]));
+    }
+
+    /// <summary>
+    /// SCEP carries enrollment and polling on one route. A CertPoll (GetCertInitial) never issues:
+    /// it asks after a request already made and hands out a certificate already issued, in a CertRep
+    /// the CA signs, so it is a fact, answered in maintenance mode as an ACME order poll and an OCSP
+    /// answer are, and refused in DR mode, where the CA signs nothing new. A PKCSReq, a RenewalReq,
+    /// another type and a message that cannot be read are enrollments.
+    /// </summary>
+    [Fact]
+    public void A_SCEP_cert_poll_is_a_fact_and_everything_else_an_enrollment()
+    {
+        var classify = ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Scep.ScepController")
+            .GetMethod("ModeOperationOf", BindingFlags.NonPublic | BindingFlags.Static)!;
+        ModeOperation Of(byte[] cms) => (ModeOperation)classify.Invoke(null, [cms])!;
+        Assert.Equal(ModeOperation.Fact, Of(ScepMessage("20")));
+        Assert.Equal(ModeOperation.Issue, Of(ScepMessage("19")));
+        Assert.Equal(ModeOperation.Issue, Of(ScepMessage("17")));
+        Assert.Equal(ModeOperation.Issue, Of(ScepMessage("21")));
+        Assert.Equal(ModeOperation.Issue, Of([0x30, 0x03, 0x02, 0x01]));
+        Assert.Equal(ModeOperation.Issue, Of([]));
+
+        Assert.True(InstanceModeGate.Allows(InstanceMode.Maintenance, Of(ScepMessage("20"))));
+        Assert.False(InstanceModeGate.Allows(InstanceMode.Maintenance, Of(ScepMessage("19"))));
+        Assert.False(InstanceModeGate.Allows(InstanceMode.DisasterRecovery, Of(ScepMessage("20"))));
+    }
+
+    /// <summary>A SCEP PKIOperation of the given messageType, signed by a throwaway self-signed key.</summary>
+    private static byte[] ScepMessage(string messageType)
+    {
+        var key = Org.BouncyCastle.Security.GeneratorUtilities.GetKeyPairGenerator("EC");
+        key.Init(new Org.BouncyCastle.Crypto.KeyGenerationParameters(new Org.BouncyCastle.Security.SecureRandom(), 256));
+        var pair = key.GenerateKeyPair();
+        var gen = new Org.BouncyCastle.X509.X509V3CertificateGenerator();
+        gen.SetSerialNumber(Org.BouncyCastle.Math.BigInteger.One);
+        gen.SetIssuerDN(new Org.BouncyCastle.Asn1.X509.X509Name("CN=device"));
+        gen.SetSubjectDN(new Org.BouncyCastle.Asn1.X509.X509Name("CN=device"));
+        gen.SetNotBefore(DateTime.UtcNow.AddDays(-1));
+        gen.SetNotAfter(DateTime.UtcNow.AddDays(1));
+        gen.SetPublicKey(pair.Public);
+        var cert = gen.Generate(new Org.BouncyCastle.Crypto.Operators.Asn1SignatureFactory("SHA256WITHECDSA", pair.Private));
+        var attrs = new Org.BouncyCastle.Asn1.Asn1EncodableVector
+        {
+            new Org.BouncyCastle.Asn1.Cms.Attribute(new Org.BouncyCastle.Asn1.DerObjectIdentifier("2.16.840.1.113733.1.9.2"),
+                new Org.BouncyCastle.Asn1.DerSet(new Org.BouncyCastle.Asn1.DerPrintableString(messageType))),
+        };
+        var signed = new Org.BouncyCastle.Cms.CmsSignedDataGenerator();
+        signed.AddSignerInfoGenerator(new Org.BouncyCastle.Cms.SignerInfoGeneratorBuilder()
+            .WithSignedAttributeGenerator(new Org.BouncyCastle.Cms.DefaultSignedAttributeTableGenerator(new Org.BouncyCastle.Asn1.Cms.AttributeTable(attrs)))
+            .Build(new Org.BouncyCastle.Crypto.Operators.Asn1SignatureFactory("SHA256WITHECDSA", pair.Private), cert));
+        return signed.Generate(new Org.BouncyCastle.Cms.CmsProcessableByteArray([]), encapsulate: true).GetEncoded();
+    }
+
+
+    /// <summary>
+    /// Through the controller, in maintenance mode: a CertPoll reaches the service, by POST and by
+    /// GET, and a PKCSReq is answered 503 without reaching it. In DR mode the CertPoll is refused too.
+    /// </summary>
+    [Theory]
+    [InlineData(InstanceMode.Maintenance, "20", true)]
+    [InlineData(InstanceMode.Maintenance, "19", false)]
+    [InlineData(InstanceMode.Maintenance, "17", false)]
+    [InlineData(InstanceMode.DisasterRecovery, "20", false)]
+    [InlineData(InstanceMode.Full, "19", true)]
+    public async Task A_SCEP_cert_poll_is_answered_in_maintenance_mode_and_an_enrollment_is_not(InstanceMode mode, string messageType, bool reaches)
+    {
+        foreach (var byGet in new[] { false, true })
+        {
+            var scep = new CountingScep();
+            var message = ScepMessage(messageType);
+            var services = new ServiceCollection();
+            services.AddSingleton<IAuditService>(_audit);
+            services.AddSingleton<IInstanceModeGate>(new FixedModeGate(mode));
+            var http = new DefaultHttpContext { RequestServices = services.BuildServiceProvider() };
+            http.Request.Method = byGet ? HttpMethods.Get : HttpMethods.Post;
+            http.Request.Path = "/scep/lab";
+            if (!byGet)
+            {
+                http.Request.Body = new MemoryStream(message);
+                http.Request.ContentType = "application/x-pki-message";
+            }
+            var controller = Activator.CreateInstance(ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Scep.ScepController"), scep)!;
+            controller.GetType().GetProperty("ControllerContext")!.SetValue(controller, new ControllerContext { HttpContext = http });
+
+            var result = byGet
+                ? await (Task<IActionResult>)controller.GetType().GetMethod("Get")!.Invoke(controller, ["PKIOperation", Convert.ToBase64String(message), "lab"])!
+                : await (Task<IActionResult>)controller.GetType().GetMethod("Post")!.Invoke(controller, ["lab"])!;
+
+            Assert.Equal(reaches ? 1 : 0, scep.Calls);
+            if (reaches)
+                Assert.IsType<FileContentResult>(result);
+            else
+                Assert.Equal(503, Assert.IsType<ObjectResult>(result).StatusCode);
+        }
+    }
+
+    /// <summary>A gate fixed at one mode.</summary>
+    private sealed class FixedModeGate(InstanceMode mode) : IInstanceModeGate
+    {
+        public InstanceModeRecord Current { get; } = new(mode, InstanceModeSource.Administrator, "test");
+    }
+
+    /// <summary>Counts the PKIOperations that reach the service and answers each with a placeholder.</summary>
+    private sealed class CountingScep : IScepService
+    {
+        public int Calls { get; private set; }
+        public Task<(byte[] data, bool isPkcs7)> GetCaCertAsync(string? caLabel = null, string? sourceIp = null) => throw new NotSupportedException();
+        public Task<string> GetCaCapsAsync(string? caLabel = null, string? sourceIp = null) => throw new NotSupportedException();
+        public Task<byte[]> PkiOperationAsync(byte[] cmsRequest, string? caLabel = null, string? sourceIp = null)
+        {
+            Calls++;
+            return Task.FromResult(new byte[] { 0x30, 0x00 });
+        }
     }
 
     /// <summary>The repository's root: the directory that holds the solution file.</summary>

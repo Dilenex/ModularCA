@@ -208,7 +208,11 @@ export default function AuthFlowDiagram() {
                         Independently of that setting, every mTLS sign-in reads the certificate&apos;s own
                         status: a certificate revoked by any path, or on hold, is refused and the attempt audited
                         (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">mtls_certificate_revoked</code>), and a
-                        credential whose certificate record no longer exists is refused too.
+                        credential whose certificate record no longer exists is refused too. So is a certificate
+                        issued beneath a CA that is revoked or on hold (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">mtls_issuer_revoked</code>),
+                        disabled or deleted (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">mtls_issuer_disabled</code>), or in a disabled or
+                        deleted space (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">mtls_issuer_space_disabled</code>), whether that is the issuing CA
+                        or one above it; such a certificate does not count as a sign-in factor either.
                         Failed chain validation increments the failed login counter and can trigger account lockout.
                     </p>
                 </div>
@@ -365,7 +369,8 @@ export default function AuthFlowDiagram() {
                         by default; 0 for none, at least 5): the console warns a minute before and then signs out, ending only that browser&apos;s
                         session (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">POST /auth/session/end</code>); the refresh refuses a session idle for longer</li>
                     <li><strong>Client address:</strong> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Security.BindRefreshTokenToIp</code> (on
-                        by default) records a refresh that comes from another address than the last one in the audit log. It never refuses the refresh</li>
+                        by default) records a refresh that comes from another address than the last one in the audit log. It never refuses the refresh.
+                        Addresses are compared as addresses, so an IPv4 client seen in its IPv6-mapped form counts as the same address</li>
                     <li><strong>Fingerprint binding:</strong> <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Security.BindRefreshTokenToFingerprint</code> (on
                         by default) binds the token to a hash of the browser&apos;s User-Agent. A refresh from another one is refused and the token revoked, unless <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Security.AllowRefreshTokenMismatch</code> is on, which logs it and lets it through</li>
                     <li><strong>Account status enforced on refresh:</strong> Locked, disabled, or temporarily locked users cannot refresh</li>
@@ -378,7 +383,10 @@ export default function AuthFlowDiagram() {
                         method and address of the request, is accepted for 60 seconds after it was made (and up to 60 seconds ahead of the server&apos;s
                         clock), and is accepted once. The console makes a new proof for each request, so a client whose clock is within a
                         minute of the server&apos;s is not affected; a bound session on a client whose clock is further off cannot refresh. A sign-in with no proof, from a client that cannot make one, gets a session that is not bound and
-                        is not checked</li>
+                        is not checked. The sign-in and refresh answers say whether the session is bound (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">dpopBound</code>).
+                        The console never sends a bound session&apos;s refresh without a proof: when the browser cannot make one, it tries again and keeps the
+                        session, and a refresh refused for its proof is tried once more with a fresh proof before the session ends. The audit row of a
+                        refused refresh says what was wrong with the proof</li>
                     <li><strong>Rate limited:</strong> per client address, 300 refreshes per 5 minutes</li>
                 </ul>
             </section>

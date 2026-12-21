@@ -24,6 +24,10 @@ export interface CardLayoutCard {
     lead?: boolean;
     /** A wide card that keeps its listed place after the medium and small cards (CardSpec's `trailing`). */
     trailing?: boolean;
+    /** Never stretched to line up with its neighbors: it keeps its own height (CardSpec's `noStretch`). */
+    noStretch?: boolean;
+    /** The height the card is ordered by among the medium cards, in place of its measured one (CardSpec's `orderHeight`). */
+    orderHeight?: number;
     content: React.ReactNode;
 }
 
@@ -81,14 +85,14 @@ function insideStretchedCard(node: Node): boolean {
  * the wrapper does not shrink with it. No animation.
  */
 export function CardLayout({ cards, header, headerClassName = 'space-y-4 sm:space-y-6', className, mediumOrder, blockSets }: CardLayoutProps) {
-    const inputs = JSON.stringify(cards.map((c) => [c.id, c.ask, c.static ?? '', !!c.table, !!c.lead, !!c.trailing]));
+    const inputs = JSON.stringify(cards.map((c) => [c.id, c.ask, c.static ?? '', !!c.table, !!c.lead, !!c.trailing, !!c.noStretch, c.orderHeight ?? null]));
     const blockKey = blockSets ? JSON.stringify(blockSets.map((set) => set.map((c) => [c.id, c.ask, c.static ?? '', !!c.table, !!c.lead, !!c.trailing, c.height ?? 0]))) : '';
     // Keyed on the declarations alone, like the cards.
     const sets: CardSpec[][] | null = useMemo(() => (blockKey ? (JSON.parse(blockKey) as [string, number, string, boolean, boolean, boolean, number][][])
         .map((set) => set.map(([id, ask, s, table, lead, trailing, height]) => ({ id, ask, static: (s || undefined) as CardStatic | undefined, table, lead, trailing, height }))) : null), [blockKey]);
     // Keyed on the inputs alone, so a new array holding the same cards does not re-settle.
-    const specs: CardSpec[] = useMemo(() => (JSON.parse(inputs) as [string, number, string, boolean, boolean, boolean][])
-        .map(([id, ask, s, table, lead, trailing]) => ({ id, ask, static: (s || undefined) as CardStatic | undefined, table, lead, trailing })), [inputs]);
+    const specs: CardSpec[] = useMemo(() => (JSON.parse(inputs) as [string, number, string, boolean, boolean, boolean, boolean, number | null][])
+        .map(([id, ask, s, table, lead, trailing, noStretch, orderHeight]) => ({ id, ask, static: (s || undefined) as CardStatic | undefined, table, lead, trailing, noStretch, orderHeight: orderHeight ?? undefined })), [inputs]);
     const [view, setView] = useState<View>({ mode: 'flow' });
     const container = useRef<HTMLDivElement>(null);
     const wrappers = useRef(new Map<string, HTMLDivElement>());

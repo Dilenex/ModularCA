@@ -72,6 +72,7 @@ public class AdminBackupController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost]
     [RequireStepUp(StepUpOps.CreateBackup)]
+    [ProducesResponseType(typeof(BackupCreateResult), 200)]
     public async Task<IActionResult> CreateBackup()
     {
         await _currentUser.EnsureLoadedAsync();
@@ -147,6 +148,7 @@ public class AdminBackupController(
     /// </remarks>
     /// <returns>The archives, newest first.</returns>
     [HttpGet]
+    [ProducesResponseType(typeof(List<BackupArchiveItem>), 200)]
     public async Task<IActionResult> ListBackups()
     {
         await _currentUser.EnsureLoadedAsync();
@@ -201,6 +203,7 @@ public class AdminBackupController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("download")]
     [RequireStepUp(StepUpOps.DownloadBackup)]
+    [ProducesResponseType(typeof(FileResult), 200, "application/octet-stream")]
     public async Task<IActionResult> DownloadBackup([FromBody] BackupFileRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -292,6 +295,7 @@ public class AdminBackupController(
     [RequireStepUp(StepUpOps.UploadBackup)]
     [RequestSizeLimit(BackupArchiveFiles.MaxUploadRequestBytes)]
     [DisableFormValueModelBinding]
+    [ProducesResponseType(typeof(BackupUploadResult), 200)]
     public async Task<IActionResult> UploadBackup(CancellationToken cancellationToken)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -424,6 +428,7 @@ public class AdminBackupController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("delete-upload")]
     [RequireStepUp(StepUpOps.DeleteBackupUpload)]
+    [ProducesResponseType(typeof(BackupDeletedArchive), 200)]
     public async Task<IActionResult> DeleteUploadedBackup([FromBody] BackupFileRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -504,6 +509,7 @@ public class AdminBackupController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("preview-restore")]
     [RequireStepUp(StepUpOps.RestoreBackup)]
+    [ProducesResponseType(typeof(BackupRestorePreview), 200)]
     public async Task<IActionResult> PreviewRestore(
         [FromBody] RestoreRequest request)
     {
@@ -716,6 +722,7 @@ public class AdminBackupController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("restore")]
     [RequireStepUp(StepUpOps.RestoreBackup)]
+    [ProducesResponseType(typeof(BackupRestoreResult), 200)]
     public async Task<IActionResult> RestoreBackup(
         [FromBody] RestoreRequest request)
     {
@@ -929,6 +936,7 @@ public class AdminBackupController(
     /// </summary>
     /// <returns>A DR status summary with readiness level, the backup directory and any detected issues.</returns>
     [HttpGet("dr-status")]
+    [ProducesResponseType(typeof(BackupDrStatus), 200)]
     public async Task<IActionResult> GetDrStatus()
     {
         await _currentUser.EnsureLoadedAsync();
@@ -1054,6 +1062,7 @@ public class AdminBackupController(
     /// </summary>
     /// <returns>A <see cref="BackupEncryptionStatusResponse"/> describing the current mode and key file presence.</returns>
     [HttpGet("encryption")]
+    [ProducesResponseType(typeof(BackupEncryptionStatusResponse), 200)]
     public IActionResult GetEncryptionStatus()
     {
         var randomKeyPath = Path.Combine(AppContext.BaseDirectory, _config.Backup?.EncryptionKeyPath ?? "config/backup.key");
@@ -1074,13 +1083,16 @@ public class AdminBackupController(
     /// <c>StoredPassword</c> mode. Derives a KEK from the password via scrypt and writes it
     /// to the password key file. The password itself is never persisted, logged, or echoed back.
     /// Requires step-up MFA verification with operation token <c>set-backup-password</c>. 409
-    /// when another settings save kept this node's settings for 15 seconds.
+    /// when another settings save kept this node's settings for 15 seconds, and 500 when
+    /// <c>config.yaml</c> could not be written: then the mode is unchanged and, unless backups
+    /// already used a stored password, the password key file is removed again.
     /// </summary>
     /// <param name="request">Request body containing the new password.</param>
     /// <returns>Success message with the new mode, or an error response.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("encryption/set-password")]
     [RequireStepUp(StepUpOps.SetBackupPassword)]
+    [ProducesResponseType(typeof(BackupEncryptionModeChanged), 200)]
     public async Task<IActionResult> SetBackupPassword(
         [FromBody] SetBackupPasswordRequest request)
     {
@@ -1112,9 +1124,15 @@ public class AdminBackupController(
             return StatusCode(500, new { error = "Failed to write backup password key file. Please try again or contact your administrator." });
         }
 
-        // Update the in-memory config and persist to config.yaml so future process restarts pick it up.
-        if (await SetEncryptionModeAsync("StoredPassword") is { } busy)
-            return busy;
+        if (await SetEncryptionModeAsync("StoredPassword") is { } notSaved)
+        {
+            if (BackupKeyManager.ParseMode(_config.Backup?.EncryptionMode) != BackupEncryptionMode.StoredPassword)
+            {
+                try { System.IO.File.Delete(passwordKeyPath); }
+                catch (Exception ex) { Serilog.Log.Warning(ex, "Failed to delete the unused password key file"); }
+            }
+            return notSaved;
+        }
 
         // Audit — NEVER include request.Password in the details object or any log call.
         await _audit.LogAsync(
@@ -1131,14 +1149,17 @@ public class AdminBackupController(
     /// <summary>
     /// Reverts backup encryption from <c>StoredPassword</c> mode back to <c>RandomKey</c> mode.
     /// Requires the random key file (<c>backup.key</c>) to already exist — if it is missing,
-    /// the caller must bootstrap or regenerate it first. Deletes the password key file on success.
-    /// Requires step-up MFA verification with operation token <c>change-backup-encryption-mode</c>.
-    /// 409 when another settings save kept this node's settings for 15 seconds.
+    /// the caller must bootstrap or regenerate it first. Deletes the password key file once the
+    /// mode is saved. Requires step-up MFA verification with operation token
+    /// <c>change-backup-encryption-mode</c>. 409 when another settings save kept this node's
+    /// settings for 15 seconds, and 500 when <c>config.yaml</c> could not be written: then the
+    /// mode and the password key file are unchanged.
     /// </summary>
     /// <returns>Success message with the new mode, or an error response.</returns>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("encryption/revert-to-random-key")]
     [RequireStepUp(StepUpOps.ChangeBackupEncryptionMode)]
+    [ProducesResponseType(typeof(BackupEncryptionModeChanged), 200)]
     public async Task<IActionResult> RevertToRandomKey()
     {
         await _currentUser.EnsureLoadedAsync();
@@ -1152,15 +1173,14 @@ public class AdminBackupController(
         if (!System.IO.File.Exists(randomKeyPath))
             return BadRequest(new { error = "Cannot revert to RandomKey mode: backup.key is missing. Run `--bootstrap` or regenerate the key first." });
 
-        // Delete the password key file (if it exists)
+        if (await SetEncryptionModeAsync("RandomKey") is { } notSaved)
+            return notSaved;
+
         if (System.IO.File.Exists(passwordKeyPath))
         {
             try { System.IO.File.Delete(passwordKeyPath); }
             catch (Exception ex) { Serilog.Log.Warning(ex, "Failed to delete password key file"); }
         }
-
-        if (await SetEncryptionModeAsync("RandomKey") is { } busy)
-            return busy;
 
         await _audit.LogAsync(
             AuditActionType.ConfigUpdated,
@@ -1174,39 +1194,48 @@ public class AdminBackupController(
     }
 
     /// <summary>
-    /// Sets the backup encryption mode and persists the current <see cref="SystemConfig"/> to <c>config/config.yaml</c> through
-    /// <see cref="ModularCA.Shared.Utils.ConfigYamlWriter"/>, as every other settings page does:
-    /// without the <c>DB</c> section, which <c>db.yaml</c> owns, with environment-sourced secrets
-    /// held back, and in place, so the file keeps its owner, group and mode (on a split install
-    /// the signer reads it through its group). Failures are swallowed: the in-memory change still
-    /// applies for the running process even if the YAML file is read-only (e.g. container
-    /// deployments). A request without the settings services
-    /// (<see cref="SettingsServicesMissingException"/>) is not such a failure and is not
-    /// swallowed: it fails the request. The mode is set and written under the settings gate; null,
-    /// or the 409 to answer when another settings save kept the gate.
+    /// Sets the backup encryption mode and saves it under the settings gate. The mode names a key
+    /// file on this host, so only this host's <c>config.yaml</c> is written
+    /// (<see cref="ConfigSave.WriteFile"/>). A save that fails changes nothing: the mode in memory
+    /// is put back, so the running process and its next start agree on the mode. A mode already in
+    /// force is not saved again. Null when the mode is in force; otherwise the 409 to answer when
+    /// another settings save kept the gate, or a 500 with a <c>correlationId</c> when the file could
+    /// not be written. A request without the settings services
+    /// (<see cref="SettingsServicesMissingException"/>) also puts the mode back, and fails the request.
     /// </summary>
     private async Task<IActionResult?> SetEncryptionModeAsync(string mode)
     {
+        if (_config.Backup is not { } backup || BackupKeyManager.ParseMode(backup.EncryptionMode) == BackupKeyManager.ParseMode(mode))
+            return null;
         var (hold, busy) = await ConfigSave.HoldAsync(HttpContext);
         if (busy != null)
             return busy;
         await using var heldGate = hold;
-        if (_config.Backup != null)
-            _config.Backup.EncryptionMode = mode;
+        var before = backup.EncryptionMode;
+        backup.EncryptionMode = mode;
         try
         {
-            var configYamlPath = Path.Combine(AppContext.BaseDirectory, "config", "config.yaml");
-            if (!System.IO.File.Exists(configYamlPath))
-                return null;
-            // The encryption mode names a key file on this host, so the file alone is written.
             ConfigSave.WriteFile(HttpContext, _config, _envOverlay);
+            return null;
         }
-        catch (Exception ex) when (ex is not SettingsServicesMissingException)
+        catch (SettingsServicesMissingException)
         {
-            // Don't fail the request — the in-memory config change took effect.
-            Serilog.Log.Warning(ex, "Failed to persist backup encryption mode to config.yaml — change is in-memory only until next save");
+            backup.EncryptionMode = before;
+            throw;
         }
-        return null;
+        catch (Exception ex)
+        {
+            backup.EncryptionMode = before;
+            var correlationId = ModularCA.API.Middleware.CorrelationIdMiddleware.Of(HttpContext);
+            Serilog.Log.Error(ex, "config.yaml could not be written; the backup encryption mode stays {Mode} (correlationId={CorrelationId})",
+                BackupKeyManager.ParseMode(before), correlationId);
+            return new ObjectResult(new
+            {
+                error = $"config.yaml on this host could not be written, so the backup encryption mode was not changed and stays {BackupKeyManager.ParseMode(before)}. "
+                    + $"The server log has the cause under correlation id {correlationId}.",
+                correlationId,
+            }) { StatusCode = 500 };
+        }
     }
 
     /// <summary>
@@ -1329,3 +1358,89 @@ public class SetBackupPasswordRequest
     /// <summary>The plaintext password to derive the backup KEK from. Validated by <c>BackupKeyManager.ValidatePassword</c>.</summary>
     public string Password { get; set; } = "";
 }
+
+/// <summary>The answer to an on-demand backup: the archive written.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="FileName">The archive's file name: the encrypted <c>.enc</c> the list shows.</param>
+/// <param name="Path">The archive's full path on this host.</param>
+public sealed record BackupCreateResult(string FileName, string Path);
+
+/// <summary>One archive in the backup directory.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="FileName">The archive's file name.</param>
+/// <param name="SizeBytes">Its size in bytes.</param>
+/// <param name="CreatedUtc">When it was created (UTC).</param>
+/// <param name="Encrypted">Whether it is an encrypted <c>.enc</c> archive.</param>
+/// <param name="Uploaded">Whether it was taken in by upload (<c>modularca-upload-*.enc</c>).</param>
+/// <param name="Verification">The last check of the archive: <c>passed</c>, <c>failed</c> or <c>unchecked</c>, when, the issues, and its source.</param>
+public sealed record BackupArchiveItem(string FileName, long SizeBytes, DateTime CreatedUtc, bool Encrypted, bool Uploaded, BackupArchiveVerification Verification);
+
+/// <summary>The answer to uploading a backup archive.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="FileName">The name the archive is kept under.</param>
+/// <param name="UploadedName">The name it was sent with.</param>
+/// <param name="SizeBytes">Its size in bytes.</param>
+public sealed record BackupUploadResult(string FileName, string? UploadedName, long SizeBytes);
+
+/// <summary>An uploaded archive that was deleted.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="FileName">The deleted archive's file name.</param>
+/// <param name="SizeBytes">Its size in bytes.</param>
+public sealed record BackupDeletedArchive(string FileName, long SizeBytes);
+
+/// <summary>What is known of an archive before a restore, with the single-use token the restore needs.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="ConfirmationToken">The token for one <c>POST /api/v1/admin/backup/restore</c> of this archive by this caller.</param>
+/// <param name="ExpiresInSeconds">How long the token is good for: 300.</param>
+/// <param name="FileName">The archive's file name.</param>
+/// <param name="SizeBytes">Its size in bytes.</param>
+/// <param name="CreatedUtc">When it was created (UTC).</param>
+/// <param name="Encrypted">Whether it is an encrypted <c>.enc</c> archive.</param>
+/// <param name="Manifest">The manifest of a plain archive, as the archive holds it; null for an encrypted one or when none could be read.</param>
+/// <param name="ManifestNote">Why <c>manifest</c> is null; null when it is given.</param>
+public sealed record BackupRestorePreview(
+    string ConfirmationToken,
+    int ExpiresInSeconds,
+    string FileName,
+    long SizeBytes,
+    DateTime CreatedUtc,
+    bool Encrypted,
+    JsonElement? Manifest,
+    string? ManifestNote);
+
+/// <summary>The answer to a restore that succeeded.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message">What happened and what to do next.</param>
+/// <param name="FileName">The archive restored.</param>
+/// <param name="Verdict">The restore's verdict.</param>
+/// <param name="Restarting">Always true: the node restarts by itself.</param>
+/// <param name="SignerRestartRequired">True with a remote signer, which must be restarted too.</param>
+public sealed record BackupRestoreResult(string Message, string FileName, string Verdict, bool Restarting, bool SignerRestartRequired);
+
+/// <summary>Disaster recovery readiness: the latest backup, its validity, the backup directory and any issues.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="LastBackupTimestamp">When the latest backup was created (UTC); null when there is none.</param>
+/// <param name="LastBackupAgeHours">Its age in hours, to one decimal; null when there is none.</param>
+/// <param name="BackupCount">The backups this instance made that are in the directory.</param>
+/// <param name="LatestBackupValid">Whether the latest backup passed the structural check.</param>
+/// <param name="KeystoreBackedUp">Whether the latest backup holds keystores; null when it is encrypted or there is none.</param>
+/// <param name="ConfigBackedUp">Whether the latest backup holds the configuration; null when it is encrypted or there is none.</param>
+/// <param name="DrReadiness"><c>Ready</c>, <c>Warning</c> or <c>Critical</c>.</param>
+/// <param name="BackupDirectory">The backup directory on this host.</param>
+/// <param name="Issues">What affects recovery; empty when nothing does.</param>
+public sealed record BackupDrStatus(
+    DateTime? LastBackupTimestamp,
+    double? LastBackupAgeHours,
+    int BackupCount,
+    bool LatestBackupValid,
+    bool? KeystoreBackedUp,
+    bool? ConfigBackedUp,
+    string DrReadiness,
+    string BackupDirectory,
+    IReadOnlyList<string> Issues);
+
+/// <summary>The answer to changing the backup encryption mode.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message">What happened.</param>
+/// <param name="Mode">The mode now in force: <c>StoredPassword</c> or <c>RandomKey</c>.</param>
+public sealed record BackupEncryptionModeChanged(string Message, string Mode);

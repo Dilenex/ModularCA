@@ -130,6 +130,13 @@ public static class AcmeProblems
     public static AcmeProblem Validity { get; } = Invalid(400, Malformed,
         "The certificate's validity period (the order's notBefore and notAfter, or the default when it names none) is outside what this CA issues.");
 
+    /// <summary>
+    /// A CSR for a key revoked as compromised under any CA of the instance: <c>badPublicKey</c>,
+    /// the order left ready for a CSR with a new key. It names no certificate and no holder.
+    /// </summary>
+    public static AcmeProblem KeyCompromised { get; } = Ready(400, BadPublicKey,
+        "The CSR's public key belongs to a certificate that was revoked because its key was compromised. Generate a new key pair and send a new CSR.");
+
     /// <summary>The problem document a finalize refusal is answered with; see the class remarks.</summary>
     /// <param name="refusal">What the order service, the pipeline or issuance threw.</param>
     public static AcmeProblem ForFinalize(Exception refusal) => refusal switch
@@ -137,6 +144,7 @@ public static class AcmeProblems
         AcmeFinalizeRefusalException acme => ForOrderService(acme),
         CertificatePolicyViolationException policy => ForPolicyRefusal(policy),
         RequestValidationException validity when ErrorCodes.IsValidityRefusal(validity.Code) => Validity,
+        InvalidRequestException compromised when compromised.Code == ErrorCodes.KeyRevokedForCompromise => KeyCompromised,
         InvalidRequestException csr when csr.Code == ErrorCodes.CsrKeyCannotSign => Ready(400, BadCsr,
             "The CSR asks to certify an ML-KEM key, which cannot sign; ACME certifies signature keys only."),
         InvalidRequestException => Ready(400, BadCsr,
@@ -226,6 +234,7 @@ public static class AcmeProblems
                 "The CA will not issue a certificate with a name or subject the CSR asks for; leave it out or use another CA."),
             EnrollmentRefusalReason.KeyRejectedByProfile => Ready(400, BadPublicKey,
                 "The CSR's public key is not one this CA accepts for this certificate."),
+            EnrollmentRefusalReason.KeyCompromised => KeyCompromised,
             EnrollmentRefusalReason.MalformedRequest or EnrollmentRefusalReason.ProofOfPossessionInvalid => Ready(400, BadCsr,
                 "The CSR could not be read, or is not signed by the key it asks to have certified."),
             _ => CaCannotIssue,

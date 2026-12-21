@@ -149,6 +149,17 @@ namespace ModularCA.Core.Services
         }
 
         /// <inheritdoc />
+        public Task<IssuanceResult> IssueServiceCertificateAsync(Guid csrId, DateTime? notBefore, DateTime? notAfter,
+            X509Certificate caCert, KeyRef caKey, SigningContext caSigningContext, string serviceRole, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(caCert);
+            ArgumentNullException.ThrowIfNull(caKey);
+            ArgumentNullException.ThrowIfNull(caSigningContext);
+            return IssueCertificateInternalAsync(csrId, notBefore, notAfter, new PreResolvedCa(caCert, caKey, caSigningContext, serviceRole),
+                allowCaProfile: false, ValidityCeilingEnforcement.AlwaysShorten, cancellationToken);
+        }
+
+        /// <inheritdoc />
         public Task<IssuanceResult> IssueCaCertificateAsync(Guid csrId, DateTime? notBefore, DateTime? notAfter,
             CancellationToken cancellationToken = default)
             => IssueCertificateInternalAsync(csrId, notBefore, notAfter, null, allowCaProfile: true, ValidityCeilingEnforcement.AlwaysShorten, cancellationToken);
@@ -166,9 +177,10 @@ namespace ModularCA.Core.Services
 
         /// <summary>
         /// The issuing CA as the CA creation seam names it: the certificate, the signer's
-        /// reference to its key and the context the signature is asked under.
+        /// reference to its key and the context the signature is asked under, and for one of the
+        /// CA's service certificates the role's key (<see cref="InfrastructureCertRole.Key"/>).
         /// </summary>
-        private sealed record PreResolvedCa(X509Certificate Certificate, KeyRef Key, SigningContext Context);
+        private sealed record PreResolvedCa(X509Certificate Certificate, KeyRef Key, SigningContext Context, string? ServiceRole = null);
 
         /// <summary>
         /// What the PQC Only guard is told of a request besides its issuer and key: the exemption
@@ -207,6 +219,11 @@ namespace ModularCA.Core.Services
         /// one the row records. A request not flagged <c>IsInfrastructureCert</c> under a profile
         /// the system keeps for its own certificates is refused
         /// (<see cref="InfrastructureCertProfiles.EnsureRequestableAsync"/>, <see cref="ErrorCodes.InfrastructureProfileAsDefault"/>).
+        /// A key that a certificate of the instance was revoked for as compromised, under any CA, is
+        /// refused before anything is signed (<see cref="CompromisedKeyGuard"/>,
+        /// <see cref="ErrorCodes.KeyRevokedForCompromise"/>). A renewal of a certificate flagged for
+        /// review carries the flag to the new certificate once it has committed
+        /// (<see cref="RenewalFlags.CarryAsync"/>).
         /// </summary>
         /// <param name="allowCaProfile">
         /// Whether a cert profile carrying <c>IsCaProfile</c> may be used. False on every public
@@ -381,15 +398,19 @@ namespace ModularCA.Core.Services
 
             // A revoked, expired, disabled, deleted or unregistered CA does not sign. The CA creation
             // seam alone may lack an authority row, because the new CA's row is not committed yet.
+            // That seam is also the only way to the one exception for a CA out of service: its own
+            // OCSP responder certificate (CaServiceRule.OwnOcspResponderExceptionAsync).
+            var ownOcspResponderException = preResolvedCa?.ServiceRole != null
+                && await CaServiceRule.OwnOcspResponderExceptionAsync(_db, refCACert.CertificateId, caMatch, csrEntity, preResolvedCa.ServiceRole, cancellationToken);
             var issuingCaEntity = await IssuingCaGuard.EnsureUsableAsync(
-                _db, refCACert, caMatch, requireAuthority: preResolvedCa == null, DateTime.UtcNow, cancellationToken);
+                _db, refCACert, caMatch, requireAuthority: preResolvedCa == null, DateTime.UtcNow, cancellationToken, ownOcspResponderException);
             // Hoisted out of the block below because the validity ceiling further down needs it too.
             // An instance CA (no space) gets the instance's policy, never none.
             EffectivePolicy? caSpace = null;
             if (issuingCaEntity != null)
             {
                 caSpace = await _policies.ResolveAsync(issuingCaEntity.SpaceId, cancellationToken);
-                EnsureScopeIssues(caSpace);
+                EnsureScopeIssues(caSpace, ownOcspResponderException);
 
                 // The System Signing CA signs keystore entries only — never end-entity
                 // certs or sub-CAs. A signing profile pointing at it would exfiltrate
@@ -414,6 +435,11 @@ namespace ModularCA.Core.Services
                 ModularCA.Core.Authorization.CertProfileScope.Ensure(
                     profileScope.SpaceId, profileScope.CertificateAuthorityId, scopeCaId, issuingScope.SpaceId);
             }
+
+            // A key revoked as compromised under any CA of the instance is not certified again, by
+            // whatever path the request came; read now, so a revocation since the request was made counts.
+            await new CompromisedKeyGuard(_db, _audit, _logger).EnsureNotCompromisedAsync(
+                publicKeyOverride ?? KeyCodec.PublicKeyOf(csr!), "Issuance", cancellationToken, issuingScope.CaId, issuingScope.SpaceId);
 
             var (validFrom, validTo) = IssuerBoundWindow(notBefore, notAfter, effectiveCertProfile,
                 csrEntity.IsInfrastructureCert, isCaCertificate: allowCaProfile || effectiveCertProfile.IsCaProfile,
@@ -515,6 +541,8 @@ namespace ModularCA.Core.Services
             if (issuanceTransaction != null)
                 await issuanceTransaction.CommitAsync(cancellationToken);
 
+            await CarryReviewFlagsAsync(csrEntity.RenewalOfCertificateId, csrEntity.IssuedCertificateId, CancellationToken.None);
+
             // Submit to Certificate Transparency logs (fire-and-forget — never blocks issuance).
             // After the commit, so the request's lock is not held across calls to the logs.
             await SubmitToCTLogsIfEnabledAsync(issuedCert, caMatch, effectiveCertProfile, certModel.SerialNumber);
@@ -533,6 +561,27 @@ namespace ModularCA.Core.Services
             await EmitCertificateIssuedAuditAsync(csrEntity, certModel, issuingCaEntity);
 
             return new IssuanceResult(certPem, issuanceDiagnostics);
+        }
+
+        /// <summary>
+        /// Carries the open review flags of <paramref name="predecessorId"/> to its renewal or
+        /// replacement (<see cref="RenewalFlags.CarryAsync"/>), after the new certificate has
+        /// committed: a failure is logged and leaves the certificate issued, and the compliance scan
+        /// raises a flag that was not carried (<see cref="RenewalFlags.ReconcileAsync"/>).
+        /// </summary>
+        private async Task CarryReviewFlagsAsync(Guid? predecessorId, Guid? newCertificateId, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await RenewalFlags.CarryAsync(_db, predecessorId, newCertificateId, DateTime.UtcNow, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                foreach (var entry in _db.ChangeTracker.Entries<CertComplianceFindingEntity>().Where(e => e.State == EntityState.Added).ToList())
+                    entry.State = EntityState.Detached;
+                _logger.LogWarning(ex, "The review flags of certificate {Predecessor} could not be carried to {Certificate}; the compliance scan raises them later.",
+                    predecessorId, newCertificateId);
+            }
         }
 
         /// <summary>
@@ -652,6 +701,11 @@ namespace ModularCA.Core.Services
         /// request's key is refused, as it always was, by the PKCS#10 parse. A request not flagged
         /// <c>IsInfrastructureCert</c> under a profile the system keeps for its own certificates is
         /// refused before the predecessor is touched (<see cref="InfrastructureCertProfiles.EnsureRequestableAsync"/>).
+        /// So is a key revoked as compromised under any certificate of the instance
+        /// (<see cref="CompromisedKeyGuard"/>), a dry run included. A predecessor flagged for review
+        /// passes its flag to the replacement once it has committed (<see cref="RenewalFlags.CarryAsync"/>).
+        /// A predecessor revoked for key compromise, or a CA certificate revoked for CA or AA
+        /// compromise, is not reissued over the same key (<see cref="ErrorCodes.KeyReuseAfterCompromise"/>).
         /// </summary>
         private async Task<ReissueOutcome> ReissueCoreAsync(Guid? certId, string? certSN, Guid? csrId, DateTime? notBefore, DateTime? notAfter, string? newSubjectDn, List<string>? newSans,
             ValidityCeilingEnforcement ceilingEnforcement, ReissueOptions options)
@@ -869,8 +923,11 @@ namespace ModularCA.Core.Services
             // reissue" and the CA signed a fresh certificate for the compromised key. The
             // comparison now runs on its own, and a comparison that cannot be made refuses
             // rather than allows: a compromise check that fails open is no check.
-            if (string.Equals(prevCert.RevocationReason, nameof(RevocationReason.KeyCompromise), StringComparison.OrdinalIgnoreCase)
-                || string.Equals(prevCert.RevocationReason, nameof(RevocationReason.CACompromise), StringComparison.OrdinalIgnoreCase))
+            //
+            // Which reasons count is the compromised-key check's rule: key compromise always, CA
+            // or AA compromise only on a CA certificate. A leaf revoked because its issuer was
+            // compromised keeps a good key, so a bulk reissue under a new CA may certify it again.
+            if (CompromisedKeyGuard.IsCompromiseFor(prevCert.RevocationReason, prevCert.IsCA))
             {
                 if (ReusesCompromisedKey(prevCert, reissuePublicKey, out var compareError))
                 {
@@ -883,6 +940,12 @@ namespace ModularCA.Core.Services
                         "Generate a new key pair and submit a fresh CSR.", ErrorCodes.KeyReuseAfterCompromise);
                 }
             }
+
+            // The same key revoked as compromised under any other certificate, at any CA, refuses
+            // the reissue too, before the predecessor is touched.
+            // A dry run (a bulk reissue plan) refuses alike but writes no audit row.
+            await new CompromisedKeyGuard(_db, options.DryRun ? null : _audit, _logger).EnsureNotCompromisedAsync(
+                reissuePublicKey, "Reissue", CancellationToken.None, reissueCaEntity.Id, reissueCaEntity.SpaceId);
 
             if (csrEntity.CertProfileId == null)
                 throw new ConfigurationValidationException("No certificate profile associated with CSR");
@@ -1121,6 +1184,9 @@ namespace ModularCA.Core.Services
             // commit together, releasing the reservation taken above.
             if (issuanceTransaction != null)
                 await issuanceTransaction.CommitAsync();
+
+            if (newCertForLink != null)
+                await CarryReviewFlagsAsync(prevCert.CertificateId, newCertForLink.CertificateId, CancellationToken.None);
 
             // Submit to Certificate Transparency logs (fire-and-forget — never blocks issuance)
             await SubmitToCTLogsIfEnabledAsync(issuedCert, caMatch, effectiveCertProfile, certModel.SerialNumber);
@@ -1624,14 +1690,17 @@ namespace ModularCA.Core.Services
         /// Refuses issuance under a CA whose scope does not issue: a disabled space
         /// (<c>SpaceDisabled</c>), or a space that no longer exists or is soft-deleted
         /// (<c>IssuingCaDisabled</c>), which has no policy to issue under and never means "no
-        /// ceiling". An instance CA resolves to the instance, which always issues.
+        /// ceiling". An instance CA resolves to the instance, which always issues. A disabled space
+        /// does not refuse the CA's own OCSP responder certificate when
+        /// <paramref name="ownOcspResponderException"/> says it is admitted
+        /// (<see cref="CaServiceRule.OwnOcspResponderExceptionAsync"/>).
         /// </summary>
-        private static void EnsureScopeIssues(EffectivePolicy scope)
+        private static void EnsureScopeIssues(EffectivePolicy scope, bool ownOcspResponderException = false)
         {
             if (!scope.Found)
                 throw new ConfigurationValidationException(
                     $"Certificate issuance is blocked — the issuing CA's space {scope.SpaceId} no longer exists.", ErrorCodes.IssuingCaDisabled);
-            if (!scope.IsEnabled)
+            if (!scope.IsEnabled && !ownOcspResponderException)
                 throw new ConfigurationValidationException("Certificate issuance is blocked — the space is disabled.", ErrorCodes.SpaceDisabled);
         }
 

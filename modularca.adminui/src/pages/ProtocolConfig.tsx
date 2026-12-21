@@ -18,17 +18,17 @@ import ProtocolDefaults from './ProtocolDefaults';
 import { PROTOCOL_COLUMN_SIZES, protocolConfigCards } from './protocolConfigLayout';
 import { CardLayout } from '@shared/components/CardLayout';
 import { issuableCertProfiles } from './protocolDefaultsModel';
-import { PROTOCOL_CANNOT_RUN, advisoriesOf, advisoryCode, classicalOnlyNotice, isBlockingAdvisory, openEnrollmentNotice, systemProfileNotice, type ProtocolAdvisory } from './protocolAdvisories';
+import { PROTOCOL_CANNOT_RUN, advisoriesOf, advisoryCode, classicalOnlyNotice, heldWords, protocolAdvisoryTitle, isBlockingAdvisory, openEnrollmentNotice, savedAdvisoryNotes, systemProfileNotice, type ProtocolAdvisory } from './protocolAdvisories';
 import {
     ACME_CHALLENGE_OPTIONS, failedProfileLists, initialProtocolConfigState, itemsOf, protocolConfigReducer, saveTarget,
     settleProtocolConfigPage, shownConfigs, type PageList,
 } from './protocolConfigLoad';
 import {
-    CELL_WORDS, caIdOf, cellLabel, cellState, defaultsSpace, flattenCas, hiddenProtocols, lacksRequestProfile, linkedProtocol,
+    caIdOf, cellLabel, cellState, cellWords, defaultsSpace, flattenCas, hiddenProtocols, lacksRequestProfile, linkedProtocol,
     rowOf, takesProfiles, toTableCa, visibleProtocols, type CellState, type TableCa,
 } from './protocolTable';
 import {
-    certProfilesFor, cmpSignerNotice, configRunState, designatedRequestProfiles, formChanged, formFromConfig, formProblem, groupRequestProfiles,
+    certProfilesFor, cmpSignerNotice, configRunState, designatedRequestProfileHint, designatedRequestProfiles, formChanged, formFromConfig, formProblem, groupRequestProfiles,
     lacksRequestProfileInForm, leadCertProfile, missingAddressText, noRequestProfileNotice, pairStateOf, requestBody, requestProfileChoices,
     requestProfileLeads, requestProfilePairNotice, type ProtocolForm, type RequestProfileChoice,
 } from './protocolSettingsForm';
@@ -214,7 +214,7 @@ const ProtocolConfig: React.FC = () => {
         setSaving(`${caId}:${protocol}`);
         try {
             const saved = await apiPutWithMfa<any>(`/api/v1/admin/protocol-configs/${caId}/${protocol}`, requestBody(protocol, form), requireStepUp, StepUpOps.UpdateProtocolConfig, caId);
-            const notes: string[] = Array.isArray(saved?.advisories) ? saved.advisories.filter((a: unknown) => typeof a === 'string') : [];
+            const notes = savedAdvisoryNotes(saved);
             if (notes.length > 0) showToast('warning', notes.join(' '));
             else showToast('success', `${protocol} settings saved.`);
             const data = await apiGet<any>(`/api/v1/admin/protocol-configs/${caId}`);
@@ -256,7 +256,7 @@ const ProtocolConfig: React.FC = () => {
             key: `protocol-${protocol}`, header: protocol, ...PROTOCOL_COLUMN_SIZES.protocol, truncate: false, card: 'fact',
             headerTitle: `Whether each CA runs ${protocol}. A cell opens its ${protocol} settings.`,
             sortValue: (ca) => ['cannotRun', 'on', 'off'].indexOf(cellState(ca, protocol)), sortable: true,
-            exportValue: (ca) => CELL_WORDS[cellState(ca, protocol)],
+            exportValue: (ca) => cellWords(ca, protocol),
             render: (ca) => {
                 const state = cellState(ca, protocol);
                 const pressed = selectedCaId === ca.id && selectedProtocol === protocol;
@@ -265,7 +265,7 @@ const ProtocolConfig: React.FC = () => {
                     <button type="button" aria-pressed={pressed} aria-label={label} title={label}
                         onClick={(e) => { e.stopPropagation(); open(ca.id, protocol); }}
                         className={`text-left rounded px-1 py-0.5 focus-visible:outline-2 focus-visible:outline-accent ${pressed ? 'bg-accent-soft ring-2 ring-accent' : 'hover:bg-hover'}`}>
-                        <StatusBadge status={CELL_BADGE[state]} label={CELL_WORDS[state]} />
+                        <StatusBadge status={CELL_BADGE[state]} label={cellWords(ca, protocol)} />
                         {lacksRequestProfile(rowOf(ca, protocol)) && <span className="block text-[10px] text-warn mt-0.5">No request profile</span>}
                     </button>
                 );
@@ -468,7 +468,7 @@ const ProtocolSettings: React.FC<ProtocolSettingsProps> = ({
             <div className="px-4 py-3 border-b border-line flex flex-wrap items-center gap-x-3 gap-y-2">
                 <h2 id="protocol-settings-heading" className="text-sm font-semibold text-ink">{protocol} on {tableCa.name}</h2>
                 {loaded && (config
-                    ? <StatusBadge status={CELL_BADGE[runState]} label={runState === 'cannotRun' ? CELL_WORDS.cannotRun : runState === 'on' ? 'Enabled' : 'Disabled'} />
+                    ? <StatusBadge status={CELL_BADGE[runState]} label={runState === 'cannotRun' ? heldWords(advisoriesOf(config)) : runState === 'on' ? 'Enabled' : 'Disabled'} />
                     : <StatusBadge status="disabled" label="Not Configured" />)}
                 <button type="button" onClick={onClose} className={`${actionButton} ml-auto`}>Close</button>
             </div>
@@ -479,7 +479,7 @@ const ProtocolSettings: React.FC<ProtocolSettingsProps> = ({
                     <>
                         {advisories.map((a) => isBlockingAdvisory(a) ? (
                             <InlineNotice key={a.reason} severity={PROTOCOL_CANNOT_RUN.severity}
-                                notice={{ title: `${protocol} cannot run on this CA`, detail: a.message, code: advisoryCode(a.reason) }} />
+                                notice={{ title: protocolAdvisoryTitle(protocol, a), detail: a.message, code: advisoryCode(a.reason) }} />
                         ) : (
                             <InlineNotice key={a.reason} severity="warning" notice={{ title: 'PQC Only applies to this CA', detail: a.message, code: advisoryCode(a.reason) }} />
                         ))}
@@ -531,6 +531,7 @@ const ProtocolSettings: React.FC<ProtocolSettingsProps> = ({
                                                 ? 'For requests that name no template; a template names its own.'
                                                 : 'Its name rules and approval apply to every request this protocol takes. Choosing one selects its default certificate profile.'}
                                         </FieldHint>
+                                        {requestGroups.designated.length > 0 && <FieldHint>{designatedRequestProfileHint(protocol)}</FieldHint>}
                                         {/* Next to the field it is about, and gone as soon as the setting is. */}
                                         {noRequestProfile && <InlineNotice className="mt-2" severity="warning" notice={noRequestProfile} />}
                                     </div>

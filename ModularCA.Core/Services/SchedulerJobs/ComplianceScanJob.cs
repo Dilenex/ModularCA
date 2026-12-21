@@ -98,7 +98,10 @@ public class ComplianceScanJob : SingletonCronJob
     /// unresolved findings, parses each certificate via BouncyCastle, checks for known
     /// vulnerability patterns, and persists findings. Then:
     /// <list type="bullet">
-    /// <item>The findings of certificates that are no longer active are closed.</item>
+    /// <item>Review flags recent revocations should have raised and did not are raised
+    /// (<see cref="RenewalFlags.ReconcileAsync"/>).</item>
+    /// <item>The findings of certificates that are no longer active are closed, except the review
+    /// flags of a certificate on hold.</item>
     /// <item>An accepted finding whose end date has passed is open again: its acceptance is
     /// cleared, and if the scan finds its problem again and it is critical, the alert is raised
     /// again.</item>
@@ -135,6 +138,21 @@ public class ComplianceScanJob : SingletonCronJob
             .Where(c => !c.Revoked && c.NotAfter > now)
             .ToListAsync(cancellationToken);
 
+        // Flags recent revocations should have raised and did not (a flagging that failed after
+        // its revocation committed, a renewal flag not carried, a key not yet fingerprinted).
+        try
+        {
+            var reconciled = await RenewalFlags.ReconcileAsync(_db, now, cancellationToken);
+            if (reconciled > 0)
+                _logger.LogWarning("Raised {Count} review flag(s) that recent revocations had not raised.", reconciled);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            foreach (var entry in _db.ChangeTracker.Entries<CertComplianceFindingEntity>().Where(e => e.State == EntityState.Added).ToList())
+                entry.State = EntityState.Detached;
+            _logger.LogWarning(ex, "The review flags of recent revocations could not be reconciled; the next scan tries again.");
+        }
+
         // Unresolved findings, accepted ones included, so nothing already reported is raised twice.
         var existingFindings = await _db.CertComplianceFindings
             .Where(v => !v.IsResolved)
@@ -142,7 +160,8 @@ public class ComplianceScanJob : SingletonCronJob
 
         var activeCertIds = activeCerts.Select(c => c.CertificateId).ToHashSet();
 
-        var changedFindings = CloseFindingsOfInactiveCertificates(existingFindings, activeCertIds, now);
+        var onHold = await OnHoldWithFlagsAsync(existingFindings, activeCertIds, now, cancellationToken);
+        var changedFindings = CloseFindingsOfInactiveCertificates(existingFindings, activeCertIds, now, onHold);
 
         var lapsed = ReopenLapsedAcceptances(existingFindings, now);
         changedFindings += lapsed.Count;
@@ -628,18 +647,48 @@ public class ComplianceScanJob : SingletonCronJob
     internal static bool ExemptFromSanCheck(CertificateEntity cert, bool infrastructure) => cert.IsCA || infrastructure;
 
     /// <summary>
-    /// Closes the unresolved findings, accepted or not, of certificates that are no longer in the
-    /// active set (revoked or expired). Returns how many it closed; the caller saves.
+    /// The certificates outside the active set that are on hold and unexpired and have an
+    /// unresolved review flag (<see cref="RenewalFlags.Types"/>): a hold is released as often as
+    /// not, and a released certificate must still be flagged.
     /// </summary>
-    private int CloseFindingsOfInactiveCertificates(
+    private async Task<HashSet<Guid>> OnHoldWithFlagsAsync(List<CertComplianceFindingEntity> existingFindings, HashSet<Guid> activeCertIds,
+        DateTime now, CancellationToken cancellationToken)
+    {
+        var flagged = existingFindings
+            .Where(f => !f.IsResolved && RenewalFlags.IsFlagType(f.Type) && !activeCertIds.Contains(f.CertificateId))
+            .Select(f => f.CertificateId)
+            .Distinct()
+            .ToList();
+        var onHold = new HashSet<Guid>();
+        foreach (var chunk in flagged.Chunk(500))
+        {
+            var rows = await _db.Certificates.AsNoTracking()
+                .Where(c => chunk.Contains(c.CertificateId) && c.Revoked && c.NotAfter > now)
+                .Select(c => new { c.CertificateId, c.Revoked, c.RevocationReason })
+                .ToListAsync(cancellationToken);
+            onHold.UnionWith(rows.Where(r => RevocationStatus.IsOnHold(r.Revoked, r.RevocationReason)).Select(r => r.CertificateId));
+        }
+        return onHold;
+    }
+
+    /// <summary>
+    /// Closes the unresolved findings, accepted or not, of certificates that are no longer in the
+    /// active set (revoked or expired), but not the review flags (<see cref="RenewalFlags.Types"/>)
+    /// of a certificate on hold (<paramref name="onHoldWithFlags"/>), which stay with it through a
+    /// release. Returns how many it closed; the caller saves.
+    /// </summary>
+    internal int CloseFindingsOfInactiveCertificates(
         List<CertComplianceFindingEntity> existingFindings,
         HashSet<Guid> activeCertIds,
-        DateTime now)
+        DateTime now,
+        HashSet<Guid>? onHoldWithFlags = null)
     {
         var closed = 0;
         foreach (var finding in existingFindings)
         {
             if (finding.IsResolved || activeCertIds.Contains(finding.CertificateId))
+                continue;
+            if (onHoldWithFlags != null && onHoldWithFlags.Contains(finding.CertificateId) && RenewalFlags.IsFlagType(finding.Type))
                 continue;
             finding.IsResolved = true;
             finding.ResolvedAt = now;

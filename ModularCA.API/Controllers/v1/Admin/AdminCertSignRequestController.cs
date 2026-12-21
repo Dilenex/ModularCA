@@ -81,6 +81,7 @@ public class AdminCertSignRequestController(
     [HttpGet]
     [Authorize(Policy = "CaAuditor")]
     [RefuseQueryKey("tenantId", "spaceId")]
+    [ProducesResponseType(typeof(List<CertRequestDto>), 200)]
     public async Task<IActionResult> RetrievePendingRequests([FromQuery] Guid? caId = null, [FromQuery] Guid? spaceId = null)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -136,6 +137,7 @@ public class AdminCertSignRequestController(
     [HttpPost]
     [Authorize]
     [RequireCaCapability(Capabilities.CertRevoke, CaTarget.SigningProfile, "request.SigningProfileId")]
+    [ProducesResponseType(typeof(CsrGeneratedAnswer), 200)]
     public async Task<IActionResult> Generate([FromBody] CreateCsrRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -180,6 +182,7 @@ public class AdminCertSignRequestController(
     [HttpPost("{id:guid}/pkcs12")]
     [Authorize(Policy = "CaOperator")]
     [RequireStepUp(StepUpOps.ExportCert, "id")]
+    [ProducesResponseType(typeof(FileResult), 200, "application/x-pkcs12")]
     public async Task<IActionResult> DownloadPkcs12(Guid id, [FromBody] HeldKeyPkcs12Request request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -227,6 +230,7 @@ public class AdminCertSignRequestController(
     [HttpPost("{id:guid}/key-cms")]
     [Authorize(Policy = "CaOperator")]
     [RequireStepUp(StepUpOps.ExportCert, "id")]
+    [ProducesResponseType(typeof(FileResult), 200, "application/cms")]
     public async Task<IActionResult> DownloadKeyCms(Guid id, [FromBody] HeldKeyCmsRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -258,6 +262,7 @@ public class AdminCertSignRequestController(
     /// </remarks>
     [HttpGet("kem-recipients")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(IReadOnlyList<KemRecipientCandidate>), 200)]
     public async Task<IActionResult> GetKemRecipients()
     {
         await _currentUser.EnsureLoadedAsync();
@@ -281,6 +286,7 @@ public class AdminCertSignRequestController(
     [HttpPost("parse-csr")]
     [Authorize]
     [RequireCaCapability(Capabilities.CertView, CaTarget.AnyCa)]
+    [ProducesResponseType(typeof(ParseCsrResponse), 200)]
     public IActionResult ParseCsr([FromBody] ParseCsrRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.Pem))
@@ -324,6 +330,7 @@ public class AdminCertSignRequestController(
     [HttpPost("validate-against-profile")]
     [Authorize]
     [RequireCaCapability(Capabilities.CertView, CaTarget.AnyCa)]
+    [ProducesResponseType(typeof(ValidateAgainstProfileResponse), 200)]
     public async Task<IActionResult> ValidateAgainstProfile([FromBody] ValidateAgainstProfileRequest request)
     {
         // The rules issuance applies are the effective profile's, after inheritance; validating
@@ -665,6 +672,7 @@ public class AdminCertSignRequestController(
     [Authorize]
     [RequireCaCapability(Capabilities.CertApprove, CaTarget.Csr, "id")]
     [RequireStepUp(StepUpOps.ApproveRequest, "id")]
+    [ProducesResponseType(typeof(CsrApprovalAnswer), 200)]
     public async Task<IActionResult> Approve(Guid id, [FromBody] ApproveCsrRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -760,6 +768,7 @@ public class AdminCertSignRequestController(
     /// </remarks>
     [HttpGet("{id:guid}/approvals")]
     [Authorize(Policy = "CaAuditor")]
+    [ProducesResponseType(typeof(List<CsrApprovalItem>), 200)]
     public async Task<IActionResult> GetApprovals(Guid id)
     {
         var csr = await _db.CertificateRequests.FirstOrDefaultAsync(c => c.Id == id);
@@ -800,6 +809,7 @@ public class AdminCertSignRequestController(
     /// </remarks>
     [HttpGet("{id:guid}/approval-outlook")]
     [Authorize(Policy = "CaAuditor")]
+    [ProducesResponseType(typeof(CsrApprovalOutlookAnswer), 200)]
     public async Task<IActionResult> GetApprovalOutlook(Guid id)
     {
         var csr = await _db.CertificateRequests.AsNoTracking().Include(c => c.Approvals).FirstOrDefaultAsync(c => c.Id == id);
@@ -841,6 +851,7 @@ public class AdminCertSignRequestController(
     [HttpGet("approval-outlook")]
     [Authorize]
     [RequireCaCapability(Capabilities.CertRevoke, CaTarget.SigningProfile, "signingProfileId")]
+    [ProducesResponseType(typeof(CsrSubmissionOutlookAnswer), 200)]
     public async Task<IActionResult> GetSubmissionApprovalOutlook([FromQuery] Guid requestProfileId, [FromQuery] Guid signingProfileId, [FromQuery] Guid? certProfileId = null)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -887,6 +898,7 @@ public class AdminCertSignRequestController(
     [Authorize]
     [RequireCaCapability(Capabilities.CertApprove, CaTarget.Csr, "id")]
     [RequireStepUp(StepUpOps.RejectRequest, "id")]
+    [ProducesResponseType(typeof(CsrDecisionAnswer), 200)]
     public async Task<IActionResult> Reject(Guid id, [FromBody] RejectCsrRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -945,6 +957,7 @@ public class AdminCertSignRequestController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
     [HttpPost("{id:guid}/cancel")]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(CsrDecisionAnswer), 200)]
     public async Task<IActionResult> Cancel(Guid id, [FromBody] CancelCsrRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -1076,3 +1089,55 @@ public class RejectCsrRequest
     /// </summary>
     public string Reason { get; set; } = "Unspecified";
 }
+
+/// <summary>A certificate request submitted for a key pair the server generated.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="CsrId">The id of the stored request.</param>
+/// <param name="Csr">The request in PEM; empty for an ML-KEM key, which cannot sign.</param>
+/// <param name="KeyHeld">Whether the CA holds the private key until the certificate is issued.</param>
+public sealed record CsrGeneratedAnswer(Guid CsrId, string Csr, bool KeyHeld);
+
+/// <summary>The result of recording an approval of a certificate request.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message">A sentence describing the outcome.</param>
+/// <param name="Status">The request's status after the approval: <c>Approved</c> or <c>PartiallyApproved</c>.</param>
+/// <param name="ApprovalCount">The approvals the request has now.</param>
+/// <param name="RequiredCount">The approvals it needs.</param>
+/// <param name="SelfApproved">Whether this was a system-super's approval of their own request.</param>
+public sealed record CsrApprovalAnswer(string Message, string Status, int ApprovalCount, int RequiredCount, bool SelfApproved);
+
+/// <summary>One approval or rejection decision recorded for a certificate request.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="ApproverId"/>
+/// <param name="ApproverUsername"/>
+/// <param name="Decision"><c>Approved</c> or <c>Rejected</c>.</param>
+/// <param name="Comment"/>
+/// <param name="Timestamp"/>
+public sealed record CsrApprovalItem(Guid Id, Guid ApproverId, string ApproverUsername, string Decision, string? Comment, DateTime Timestamp);
+
+/// <summary>How a certificate request's approval stands and whether it can still be completed.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="RequiredCount"/>
+/// <param name="ApprovalCount"/>
+/// <param name="OthersWhoCanApprove">How many other accounts could still approve it.</param>
+/// <param name="RequesterMaySelfApprove">Whether the requester's own approval would complete it.</param>
+/// <param name="CanComplete">Whether the people who can approve it are enough to complete it.</param>
+/// <param name="SelfApproved">Whether it was approved by its own requester.</param>
+public sealed record CsrApprovalOutlookAnswer(int RequiredCount, int ApprovalCount, int OthersWhoCanApprove, bool RequesterMaySelfApprove, bool CanComplete, bool SelfApproved);
+
+/// <summary>How a request the caller is about to submit would be approved.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="RequiresApproval">Whether the request profile requires approval; when false the counts are 0 and <c>canComplete</c> is true.</param>
+/// <param name="RequiredCount"/>
+/// <param name="OthersWhoCanApprove">How many other accounts could approve the request.</param>
+/// <param name="RequesterMaySelfApprove">Whether the caller's own approval would complete it.</param>
+/// <param name="CanComplete">Whether the people who can approve it are enough to complete it.</param>
+public sealed record CsrSubmissionOutlookAnswer(bool RequiresApproval, int RequiredCount, int OthersWhoCanApprove, bool RequesterMaySelfApprove, bool CanComplete);
+
+/// <summary>The result of rejecting or canceling a certificate request.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message"/>
+/// <param name="Id">The request's id.</param>
+/// <param name="Reason">The reason recorded on the request.</param>
+public sealed record CsrDecisionAnswer(string Message, Guid Id, string Reason);

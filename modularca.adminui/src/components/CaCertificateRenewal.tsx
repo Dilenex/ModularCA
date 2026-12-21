@@ -16,7 +16,6 @@ import ConfirmModal from './ConfirmModal';
 import { advisoryBox } from '../pages/caLifecycle';
 import { recertifyRefusal } from '../pages/caKeys';
 import { localDay } from '../pages/listDisplay';
-import { PUBLIC_ADDRESS_UNAVAILABLE, publicCaAddressServed } from '../pages/disableWarnings';
 import { can as canOn, canAtSpace } from '../authz';
 import {
     HISTORY_COLUMN_LAYOUT, RENEWAL_MAX_YEARS, RENEWAL_MIN_YEARS, hasRsaBelow3072, historyBadge, historyFileName, isRootCa, originLabel, renewalCannotExtend, renewalEffects, renewalMinimumYears, renewalUnavailable,
@@ -43,7 +42,6 @@ function downloadPem(pem: string, filename: string) {
 const CaCertificateRenewal: React.FC<{ ca: any; onRenewed: () => void }> = ({ ca, onRenewed }) => {
     const { requireStepUp } = useStepUp();
     const { can, capabilities } = useAuth();
-    const publicServed = publicCaAddressServed(ca);
 
     const [rows, setRows] = useState<CaCertificateHistoryRow[] | null>(null);
     const [loadError, setLoadError] = useState<NoticeInput | null>(null);
@@ -113,9 +111,7 @@ const CaCertificateRenewal: React.FC<{ ca: any; onRenewed: () => void }> = ({ ca
             key: 'download', header: 'Certificate', ...HISTORY_COLUMN_LAYOUT.download, truncate: false, exportValue: () => '', render: (r) => (
                 <span className="flex flex-nowrap items-center gap-2 whitespace-nowrap">
                     {r.pem && <button type="button" className={actionButton} onClick={() => downloadPem(r.pem!, historyFileName(ca, r))}>Download PEM</button>}
-                    {publicServed
-                        ? <a className="text-xs text-accent-ink underline" href={`/ca/${encodeURIComponent(r.serialNumber)}`}>Public address</a>
-                        : <span className="text-xs text-ink-muted" title={PUBLIC_ADDRESS_UNAVAILABLE}>Public address unavailable</span>}
+                    <a className="text-xs text-accent-ink underline" href={`/ca/${encodeURIComponent(r.serialNumber)}`}>Public address</a>
                 </span>
             ),
         },

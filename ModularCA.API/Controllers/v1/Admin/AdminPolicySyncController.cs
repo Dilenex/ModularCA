@@ -39,6 +39,7 @@ public class AdminPolicySyncController(
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
+    [ProducesResponseType(typeof(PolicySyncResult), 200)]
     public async Task<IActionResult> SyncFromDirectory([FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
     {
         await currentUser.EnsureLoadedAsync();
@@ -119,6 +120,7 @@ public class AdminPolicySyncController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost("/api/v1/admin/policy/import")]
     [RequestSizeLimit(MaxYamlUploadBytes)]
+    [ProducesResponseType(typeof(PolicySyncResult), 200)]
     public async Task<IActionResult> ImportYaml(
         [FromQuery] string profileType,
         IFormFile file,

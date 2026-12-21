@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-    CERTIFICATE_POLICY_OFF, HEALTH_CARDS, attentionItems, backupView, cardOfHash, cardStates, certificateLine, crlLine, healthHeadline, healthPath, healthyCards,
+    CERTIFICATE_POLICY_OFF, CERTIFICATE_SIGN_IN_NO_DOMAIN, HEALTH_CARDS, attentionItems, backupView, cardOfHash, cardStates, certificateLine, crlLine, healthHeadline, healthPath, healthyCards,
     hoursAgo, keystoreFacts, type Fetched, type HealthInputs,
 } from '@adminui/pages/systemHealthModel';
 import { INSTANCE_MODE_PATH } from '@adminui/pages/instanceMode';
@@ -58,6 +58,13 @@ describe('the headline of System Health', () => {
         const items = attentionItems(inputs);
         expect(items).toEqual([]);
         expect(healthHeadline(inputs.health, items)).toEqual({ text: 'Healthy', tone: 'ok' });
+    });
+
+    it('says a protocol on a CA that is not issuing is not issuing, since it still answers', () => {
+        const inputs = calm({
+            hierarchy: ok([{ id: 'r', name: 'Root', protocolConfigs: [{ protocol: 'ACME', enabled: true, advisories: [{ reason: 'CaDisabled', message: 'The CA is disabled.' }] }] }]),
+        });
+        expect(attentionItems(inputs)[0]).toMatchObject({ tone: 'warn', text: 'ACME on Root is not issuing', detail: 'The CA is disabled.' });
     });
 
     it('says what needs attention without calling a healthy server with a refusing protocol healthy, and gives the reason once', () => {
@@ -194,6 +201,26 @@ describe('the Needs attention list', () => {
         const on = ok({ ...healthyReady, checks: { ...healthyReady.checks, certificatePolicy: { enabled: true } } });
         expect(attentionItems(calm({ health: on }))).toEqual([]);
         // An older server that does not report it says nothing either.
+        expect(attentionItems(calm())).toEqual([]);
+    });
+
+    it('warns in amber that certificate sign-in is on without a public domain, in 20 to 40 words, and links to the Public Domain card', () => {
+        const signIn = (enabled: boolean, publicDomainSet: boolean) =>
+            ok({ ...healthyReady, checks: { ...healthyReady.checks, certificateSignIn: { enabled, publicDomainSet } } });
+        const broken = signIn(true, false);
+        const items = attentionItems(calm({ health: broken }));
+        expect(items).toEqual([{ key: 'certificate-sign-in-no-domain', tone: 'warn', card: 'checks', ...CERTIFICATE_SIGN_IN_NO_DOMAIN }]);
+        expect(items[0].to).toBe('/settings?tab=General');
+        expect(items[0].detail).toMatch(/refused/);
+        expect(items[0].detail).toMatch(/Public Domain card of Settings/);
+        const words = `${items[0].text} ${items[0].detail}`.split(/\s+/).length;
+        expect(words).toBeGreaterThanOrEqual(20);
+        expect(words).toBeLessThanOrEqual(40);
+        expect(healthHeadline(broken, items).tone).toBe('warn');
+
+        // Off, or on with a public domain, or a server that does not report it: nothing to say.
+        expect(attentionItems(calm({ health: signIn(false, false) }))).toEqual([]);
+        expect(attentionItems(calm({ health: signIn(true, true) }))).toEqual([]);
         expect(attentionItems(calm())).toEqual([]);
     });
 

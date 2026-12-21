@@ -231,6 +231,12 @@ func main() {
 		name, family, checks, issuingSerial, rootSerial, description := f[0], f[1], strings.Split(f[2], ","), f[3], f[4], f[6]
 		dir := filepath.Join(fixtures, name)
 		fmt.Printf("# case %s (%s): %s\n", name, family, description)
+		if family == "scep" {
+			for _, check := range checks {
+				result("SKIP", name, check, "a SCEP answer is CMS, which the standard library does not read; the OpenSSL validators check it")
+			}
+			continue
+		}
 		unknown := unknownAlgorithms(dir)
 		for _, check := range checks {
 			if len(unknown) > 0 && check != "parse" {

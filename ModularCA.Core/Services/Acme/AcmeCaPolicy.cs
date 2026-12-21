@@ -16,11 +16,11 @@ public static class AcmeCaPolicy
 
     /// <summary>
     /// Why <paramref name="ca"/> does not serve ACME issuance, or null when it does. Refused: a CA out
-    /// of service, disabled or in a disabled space (<see cref="CaServiceRule"/>), a deleted CA, an SSH CA, a CA with a reserved <c>system-</c> label, and a CA without an
+    /// of service, disabled, in a disabled space or beneath such a CA (<see cref="CaServiceRule"/>), a deleted CA, an SSH CA, a CA with a reserved <c>system-</c> label, and a CA without an
     /// enabled ACME configuration (a missing row counts as not enabled).
     /// </summary>
     public static async Task<string?> RefusalAsync(ModularCADbContext db, CertificateAuthorityEntity ca, CancellationToken ct = default)
-        => await CaServiceRule.OutOfServiceAsync(db, ca, ct) ? $"CA '{ca.Label ?? ca.Name}' is not issuing: it, or the space that holds it, is disabled." : await ServiceRefusalAsync(db, ca, ct);
+        => await CaServiceRule.OutOfServiceAsync(db, ca, ct) ? $"CA '{ca.Label ?? ca.Name}' is not issuing: it, the space that holds it, or a CA above it is disabled." : await ServiceRefusalAsync(db, ca, ct);
 
     /// <summary>
     /// Why <paramref name="ca"/> answers no ACME request at all, or null when it answers those a CA

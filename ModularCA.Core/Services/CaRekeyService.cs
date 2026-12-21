@@ -205,8 +205,8 @@ public sealed partial class CaRekeyService(
     /// Composite ML-DSA one (<see cref="ErrorCodes.CaRekeyNotBuiltForCa"/>), its key is on a token
     /// (<see cref="ErrorCodes.CaRekeyHsmKeyUnsupported"/>), it has no public base URL
     /// (<see cref="ErrorCodes.CaRekeyNeedsPublicBaseUrl"/>) or certificates with no issuer link
-    /// (<see cref="ErrorCodes.CaRekeyUnlinkedCertificates"/>); it is disabled or revoked; its parent
-    /// cannot sign a CA; the key is one a new CA may not have or the profiles do not list.
+    /// (<see cref="ErrorCodes.CaRekeyUnlinkedCertificates"/>); it is disabled, in a disabled space or
+    /// revoked; its parent is out of service (<see cref="CaServiceRule"/>) or cannot sign a CA; the key is one a new CA may not have or the profiles do not list.
     /// </exception>
     /// <exception cref="ResourceConflictException">A re-key of the CA is already under way, or for the system signing CA a system key move waits for the signer's restart (<see cref="ErrorCodes.CaRekeyInProgress"/>).</exception>
     /// <exception cref="CertificatePolicyViolationException">PQC Only or the certificate policy refuses the new key.</exception>
@@ -278,8 +278,8 @@ public sealed partial class CaRekeyService(
             throw new ConfigurationValidationException(
                 $"The key of CA '{ca.Name}' is held on a PKCS#11 token. Re-keying a CA whose key is on a token is not built in this version.",
                 ErrorCodes.CaRekeyHsmKeyUnsupported);
-        if (!ca.IsEnabled)
-            throw new ConfigurationValidationException($"CA '{ca.Name}' is disabled. Enable it before it is re-keyed.", ErrorCodes.IssuingCaDisabled);
+        if (await CaServiceRule.OwnRefusalAsync(db, ca, "it is re-keyed", mayNameParentIn, ct) is string outOfService)
+            throw new ConfigurationValidationException(outOfService, ErrorCodes.IssuingCaDisabled);
         if (currentRow.Revoked)
             throw new ConfigurationValidationException(
                 $"The certificate of CA '{ca.Name}' is revoked. A revoked CA is not re-keyed: whoever relies on it has been told not to.", ErrorCodes.IssuingCaRevoked);
@@ -305,8 +305,6 @@ public sealed partial class CaRekeyService(
             parent = await db.CertificateAuthorities.AsNoTracking().Include(c => c.Certificate).FirstOrDefaultAsync(c => c.Id == ca.ParentCaId, ct);
             if (parent?.Certificate == null)
                 throw new ConfigurationValidationException($"The parent CA of '{ca.Name}' no longer exists, so nothing can certify its new key.");
-            if (!parent.IsEnabled)
-                throw new ConfigurationValidationException($"The {ParentPhrase(parent, mayNameParentIn)} is disabled and cannot certify a new key.", ErrorCodes.IssuingCaDisabled);
             parentCertificate = Parse(parent.Certificate);
             await IssuingCaGuard.EnsureUsableAsync(db, parent.Certificate, parentCertificate, requireAuthority: true, now, ct);
             if (!CaCreationService.MaySignSubordinateCa(parentCertificate))
@@ -546,6 +544,8 @@ public sealed partial class CaRekeyService(
     /// the signer commits the key and the generation is staged. A pending generation with no
     /// certificate, or whose key the signer no longer holds (it restarted), is abandoned, its
     /// certificate revoked, and null is returned so the caller begins again under the same ceremony.
+    /// A key is not committed while the CA is out of service (<see cref="CaServiceRule"/>): that is
+    /// refused with <see cref="ErrorCodes.IssuingCaDisabled"/>, and the pending generation is left as it is.
     /// </summary>
     private async Task<CaRekeyStageResult?> ResumePendingAsync(CaKeyGenerationEntity pending, Guid? ceremonyId, CancellationToken ct)
     {
@@ -554,6 +554,9 @@ public sealed partial class CaRekeyService(
         var head = await db.Certificates.AsNoTracking().FirstOrDefaultAsync(c => c.CertificateId == pending.HeadCertificateId, ct);
         if (head != null && pending.PendingKeyRef is Guid pendingRef)
         {
+            // Committing makes the new key one the CA signs with: not while the CA is out of service.
+            if (await CaServiceRule.OwnRefusalAsync(db, ca, "it is re-keyed", null, ct) is string refusal)
+                throw new ConfigurationValidationException(refusal, ErrorCodes.IssuingCaDisabled);
             try
             {
                 await signer.CommitKeyAsync(new KeyRef(pendingRef), head.CertificateId, keyContext, ct);
@@ -848,7 +851,9 @@ public sealed partial class CaRekeyService(
     /// (<see cref="CaCertificateEntity.KindLinkNewWithOld"/> or
     /// <see cref="CaCertificateEntity.KindLinkOldWithNew"/>, over the subject key, naming the
     /// signing key). A stop between signing and storing leaves the link unrecorded, and it is
-    /// signed again by the next call.
+    /// signed again by the next call. A link still to sign is refused while the root is out of
+    /// service (<see cref="CaServiceRule"/>), with <see cref="ConfigurationValidationException"/>
+    /// (<see cref="ErrorCodes.IssuingCaDisabled"/>).
     /// </summary>
     private async Task<(IReadOnlyList<CaRekeyLink> Links, int Signed)> EnsureLinksAsync(Guid caId, CaKeyGenerationEntity staged, string? actor, CancellationToken ct)
     {
@@ -878,6 +883,9 @@ public sealed partial class CaRekeyService(
             var signerKeyId = newWithOld ? activeKeyId : staged.KeyId;
             if (await db.CaCertificates.AsNoTracking().AnyAsync(h => h.CertificateAuthorityId == caId && h.Kind == kind && h.KeyId == subjectKeyId && h.SignerKeyId == signerKeyId, ct))
                 continue;
+            // A link is a new CA certificate: a root out of service signs none, whoever asks.
+            if (await CaServiceRule.OwnRefusalAsync(db, ca, "its link certificates are signed", null, ct) is string refusal)
+                throw new ConfigurationValidationException(refusal, ErrorCodes.IssuingCaDisabled);
             await SignLinkAsync(ca, staged, kind, activeRow, active, signerRow, signerCertificate, subjectRow, subjectCertificate, subjectKeyId, signerKeyId, linkEnd, actor, ct);
             signed++;
         }
@@ -1164,11 +1172,17 @@ public sealed partial class CaRekeyService(
     /// issues nothing until <see cref="ReconcileAsync"/> runs; it is never left with two active keys.
     /// A root's link certificates are completed first (<see cref="EnsureLinksAsync"/>): the signer
     /// activates a root only with its <c>NewWithOld</c> link on record. Its children keep the
-    /// certificates the earlier key signed until each is re-certified.
+    /// certificates the earlier key signed until each is re-certified. A CA out of service
+    /// (<see cref="CaServiceRule"/>) is refused, as at <see cref="PlanAsync"/>.
     /// </summary>
     /// <exception cref="ResourceConflictException">The CA has no staged key (<see cref="ErrorCodes.CaRekeyState"/>).</exception>
+    /// <exception cref="ConfigurationValidationException">The CA is out of service (<see cref="ErrorCodes.IssuingCaDisabled"/>).</exception>
     /// <exception cref="SigningRefusedException">The signer refused the activation.</exception>
-    public async Task<CaRekeyActivationResult> ActivateAsync(Guid caId, string? actor, CancellationToken ct = default)
+    /// <param name="caId">The CA whose staged key is activated.</param>
+    /// <param name="actor">Who activates it, for the record.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <param name="mayNameParentIn">The caller's space fence: a refusal names the CA's space, or a CA or space above, only where it admits that space; null never names them.</param>
+    public async Task<CaRekeyActivationResult> ActivateAsync(Guid caId, string? actor, CancellationToken ct = default, Func<Guid?, bool>? mayNameParentIn = null)
     {
         ModularCA.Shared.Modes.InstanceModeGate.ThrowIfRefused(modeGate, ModularCA.Shared.Modes.ModeOperation.Frozen, "Activating a CA's new key");
         var ca = await db.CertificateAuthorities.AsNoTracking().FirstOrDefaultAsync(c => c.Id == caId && !c.IsSshCa, ct)
@@ -1178,6 +1192,8 @@ public sealed partial class CaRekeyService(
             ?? throw new ResourceConflictException(
                 $"CA '{ca.Name}' has no staged new key to activate. Stage one first (POST /api/v1/admin/authorities/{caId}/rekey), or reconcile a re-key that stopped part way.",
                 ErrorCodes.CaRekeyState);
+        if (await CaServiceRule.OwnRefusalAsync(db, ca, "its new key is activated", mayNameParentIn, ct) is string refusal)
+            throw new ConfigurationValidationException(refusal, ErrorCodes.IssuingCaDisabled);
         if (ca.ParentCaId == null)
         {
             await pqcOnly.EnsureCaRekeyAsync(ca, staged.KeyAlgorithm, null, null, ct);
@@ -1354,6 +1370,8 @@ public sealed partial class CaRekeyService(
     /// they are not revoked at all, judged under their row locks (<see cref="CertificateRowLock"/>); a
     /// CRL from each key. Returns what did not finish, each with its reason; reconcile repeats it.
     /// The system signing CA gets no OCSP responder, timestamp or CMP signer: it issues nothing.
+    /// A CA out of service (<see cref="CaServiceRule"/>) is issued its OCSP responder alone; the
+    /// timestamp and CMP signers are reported as not finished.
     /// </summary>
     private async Task<List<string>> AfterActivationAsync(Guid caId, Guid replacedId, CancellationToken ct)
     {
@@ -1364,6 +1382,13 @@ public sealed partial class CaRekeyService(
         var missingOcsp = helpers && ca.OcspResponderCertificateId == null;
         var missingTsa = helpers && ca.TsaCertificateId == null && replaced.TsaCertificateId != null;
         var missingCmp = helpers && ca.CmpSigningCertificateId == null && replaced.CmpSigningCertificateId != null;
+        // A CA out of service is issued its OCSP responder alone (CaServiceRule.OwnOcspResponderExceptionAsync);
+        // asking for the others too would have the whole reissue refused.
+        if ((missingTsa || missingCmp) && await CaServiceRule.OutOfServiceAsync(db, ca, ct))
+        {
+            incomplete.Add("The new key's timestamp or CMP signer was not issued: the CA is not issuing. Reconcile the re-key once it issues again.");
+            (missingTsa, missingCmp) = (false, false);
+        }
         if (missingOcsp || missingTsa || missingCmp)
         {
             try
@@ -1484,7 +1509,9 @@ public sealed partial class CaRekeyService(
     /// it; a staged root's link certificates a stop left unsigned are signed (G6). With an active
     /// key of a later generation whose helpers are missing: the after-steps are
     /// repeated. The system signing CA's active later key that is not yet the system key and not
-    /// designated to become it is designated (<see cref="DesignateSystemKeyAsync"/>). A pending re-key is left for its ceremony to be executed again, or aborted. A
+    /// designated to become it is designated (<see cref="DesignateSystemKeyAsync"/>). A pending re-key is left for its ceremony to be executed again, or aborted.
+    /// While the CA is out of service (<see cref="CaServiceRule"/>) a staged key the signer has not
+    /// made active is left as it is: neither activated nor its links signed. A
     /// signer that reports no state (older than re-key) changes nothing.
     /// </summary>
     public async Task<CaRekeyReconcileResult> ReconcileAsync(Guid caId, string? actor, CancellationToken ct = default)
@@ -1503,6 +1530,10 @@ public sealed partial class CaRekeyService(
             var keys = await signer.ListKeysAsync(SigningContext.ForCa(SignerCaller, SigningPurpose.Certificate, ca.Id, ca.SpaceId), ct);
             var newState = X509SignerKeys.Find(keys, staged.HeadCertificateId)?.State;
             var oldState = ca.CertificateId is Guid current ? X509SignerKeys.Find(keys, current)?.State : null;
+            // What the signer already did is recorded whatever the CA's state; asking it to
+            // activate a key, or signing a root's missing links, waits until the CA issues again.
+            if (newState != CaKeyGenerationEntity.StateActive && await CaServiceRule.OwnRefusalAsync(db, ca, "its new key is activated", null, ct) is string refusal)
+                return new CaRekeyReconcileResult(caId, $"Key generation {staged.Generation} of CA '{ca.Name}' is staged; nothing was changed. {refusal}", false, []);
             if (newState != CaKeyGenerationEntity.StateActive && oldState == CaKeyGenerationEntity.StateRevocationOnly)
             {
                 await signer.ActivateCaKeyAsync(new KeyRef(staged.HeadCertificateId), KeyContext(ca, staged.RekeyCeremonyId), ct);

@@ -147,6 +147,7 @@ public class MfaStepUpController : ControllerBase
     /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("verify-stepup/totp")]
+    [ProducesResponseType(typeof(StepUpTokenIssued), 200)]
     public async Task<IActionResult> VerifyStepUpTotp([FromBody] StepUpTotpRequest request)
     {
         var userId = _currentUser.UserId;
@@ -287,6 +288,7 @@ public class MfaStepUpController : ControllerBase
     /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("verify-stepup/webauthn")]
+    [ProducesResponseType(typeof(StepUpTokenIssued), 200)]
     public async Task<IActionResult> VerifyStepUpWebAuthn()
     {
         var userId = _currentUser.UserId;
@@ -784,4 +786,13 @@ public class StepUpWebAuthnRequest
     /// <summary>Several targets for this one verification, in place of <c>targetId</c>: at most 100, none blank. The token is then good once for each.</summary>
     public List<string>? TargetIds { get; set; }
 }
+
+/// <summary>A step-up token for one operation, to send in the <c>X-MFA-Token</c> header of the guarded call.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="MfaToken">The step-up token; good once, from this session, for this operation and target only.</param>
+/// <param name="ExpiresInSeconds">How long the token lasts: the security policy's step-up token lifetime (30 to 300 seconds).</param>
+/// <param name="Operation">The operation the token is for, as sent.</param>
+/// <param name="TargetId">The one target the token is for, as sent; null when none was sent.</param>
+/// <param name="TargetCount">How many targets <c>targetIds</c> named; null when it was not sent.</param>
+public sealed record StepUpTokenIssued(string MfaToken, int ExpiresInSeconds, string Operation, string? TargetId, int? TargetCount);
 

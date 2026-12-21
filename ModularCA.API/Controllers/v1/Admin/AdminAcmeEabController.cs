@@ -52,6 +52,7 @@ public class AdminAcmeEabController(
     /// </summary>
     [HttpGet]
     [Authorize(Policy = "CaOperator")]
+    [ProducesResponseType(typeof(List<AcmeEabKeyListItem>), 200)]
     public async Task<IActionResult> ListEabKeys()
     {
         if (!SpaceFence.From(HttpContext, Capabilities.CertRevoke).InstanceWide)
@@ -132,6 +133,7 @@ public class AdminAcmeEabController(
     [Authorize]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.AnyCa)]
     [RequireStepUp(StepUpOps.CreateEabKey)]
+    [ProducesResponseType(typeof(AcmeEabKeyCreation), 200)]
     public async Task<IActionResult> CreateEabKey([FromBody] CreateEabKeyRequest? request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -221,6 +223,7 @@ public class AdminAcmeEabController(
     [Authorize]
     [RequireCaCapability(Capabilities.CaManage, CaTarget.AnyCa)]
     [RequireStepUp(StepUpOps.DeleteEabKey, "id")]
+    [ProducesResponseType(typeof(AcmeEabKeyDeletion), 200)]
     public async Task<IActionResult> DeleteEabKey(Guid id)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -277,3 +280,55 @@ public class CreateEabKeyRequest
     /// </summary>
     public Guid? CertificateAuthorityId { get; set; }
 }
+
+/// <summary>One external account binding key in <c>GET /api/v1/admin/acme/eab-keys</c>; never any of its material.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The key's database id.</param>
+/// <param name="KeyId">The key identifier given to ACME clients.</param>
+/// <param name="Description">The administrator's description; null for none.</param>
+/// <param name="IsUsed">Whether the key has bound an account.</param>
+/// <param name="UsedAt">When the key bound an account; null while unused.</param>
+/// <param name="UsedByAccountId">The ACME account the key bound; null while unused.</param>
+/// <param name="CreatedAt">When the key was created.</param>
+/// <param name="ExpiresAt">When the key stops being accepted; null for no end.</param>
+/// <param name="CertificateAuthorityId">The one CA that accepts the key; null for a key accepted at every CA.</param>
+/// <param name="CaName">That CA's name; null for a key accepted at every CA.</param>
+/// <param name="CaLabel">That CA's label; null for a key accepted at every CA or a CA without a label.</param>
+public sealed record AcmeEabKeyListItem(
+    Guid Id,
+    string KeyId,
+    string? Description,
+    bool IsUsed,
+    DateTime? UsedAt,
+    Guid? UsedByAccountId,
+    DateTime CreatedAt,
+    DateTime? ExpiresAt,
+    Guid? CertificateAuthorityId,
+    string? CaName,
+    string? CaLabel);
+
+/// <summary>A new external account binding key, with its HMAC key this once.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id">The key's database id.</param>
+/// <param name="KeyId">The key identifier given to ACME clients.</param>
+/// <param name="HmacKey">The HMAC key, base64url; returned only in this answer.</param>
+/// <param name="Description">The administrator's description; null for none.</param>
+/// <param name="CreatedAt">When the key was created.</param>
+/// <param name="ExpiresAt">When the key stops being accepted; null for no end.</param>
+/// <param name="CertificateAuthorityId">The one CA that accepts the key; null for a key accepted at every CA.</param>
+/// <param name="CaName">That CA's name; null for a key accepted at every CA.</param>
+/// <param name="CaLabel">That CA's label; null for a key accepted at every CA or a CA without a label.</param>
+public sealed record AcmeEabKeyCreation(
+    Guid Id,
+    string KeyId,
+    string HmacKey,
+    string? Description,
+    DateTime CreatedAt,
+    DateTime? ExpiresAt,
+    Guid? CertificateAuthorityId,
+    string? CaName,
+    string? CaLabel);
+
+/// <summary>The confirmation that an external account binding key was deleted.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+public sealed record AcmeEabKeyDeletion(string Message);

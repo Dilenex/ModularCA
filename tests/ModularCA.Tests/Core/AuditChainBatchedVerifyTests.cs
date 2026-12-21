@@ -469,4 +469,25 @@ public class AuditChainBatchedVerifyTests
         Assert.Equal(3, instance.GetProperty("TotalRecords").GetInt32());
         Assert.False(instance.GetProperty("Truncated").GetBoolean());
     }
+
+    /// <summary>
+    /// Both verify endpoints answer 503 with the other audit reads' body when no audit database is
+    /// configured; they answered 400, as if the request were at fault.
+    /// </summary>
+    [Fact]
+    public async Task The_verify_endpoints_answer_503_without_an_audit_database()
+    {
+        using var mainDb = ModularCA.Tests.TestUtils.InMemoryDbContextFactory.Create();
+        var controller = Activator.CreateInstance(
+            ModularCA.Tests.Roles.ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Admin.AdminAuditController"),
+            mainDb, null, null, null, null)!;
+
+        foreach (var (action, args) in new (string, object?[])[] { ("VerifyAllChains", [null, CancellationToken.None]), ("VerifyHashChain", [null, null, CancellationToken.None]) })
+        {
+            var result = await (Task<Microsoft.AspNetCore.Mvc.IActionResult>)controller.GetType().GetMethod(action)!.Invoke(controller, args)!;
+            var refused = Assert.IsType<Microsoft.AspNetCore.Mvc.ObjectResult>(result);
+            Assert.Equal(503, refused.StatusCode);
+            Assert.Equal("Audit database is not configured", refused.Value!.GetType().GetProperty("error")!.GetValue(refused.Value));
+        }
+    }
 }

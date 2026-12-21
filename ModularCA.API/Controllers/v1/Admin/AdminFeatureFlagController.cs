@@ -27,6 +27,7 @@ public class AdminFeatureFlagController(
     /// Returns all feature flags with their current state and metadata.
     /// </summary>
     [HttpGet]
+    [ProducesResponseType(typeof(List<FeatureFlagItem>), 200)]
     public async Task<IActionResult> GetAll()
     {
         var flags = await db.FeatureFlags
@@ -41,6 +42,7 @@ public class AdminFeatureFlagController(
     /// Returns a single feature flag by name.
     /// </summary>
     [HttpGet("{name}")]
+    [ProducesResponseType(typeof(FeatureFlagItem), 200)]
     public async Task<IActionResult> GetByName(string name)
     {
         var flag = await db.FeatureFlags.AsNoTracking().FirstOrDefaultAsync(f => f.Name == name);
@@ -74,6 +76,7 @@ public class AdminFeatureFlagController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{name}")]
     [RequireStepUp(StepUpOps.UpdateFeatureFlag, "name")]
+    [ProducesResponseType(typeof(FeatureFlagUpdateResult), 200)]
     public async Task<IActionResult> Update(string name, [FromBody] FeatureFlagUpdateRequest request)
     {
         var flag = await db.FeatureFlags.FirstOrDefaultAsync(f => f.Name == name);
@@ -106,3 +109,20 @@ public class FeatureFlagUpdateRequest
     /// <summary>The flag's optional setting, as text (a port, an address, an interval and so on); null keeps the current value.</summary>
     public string? Value { get; set; }
 }
+
+/// <summary>A feature flag: its name, state, optional value, description and whether a change waits for a restart.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Name">The flag's name, such as <c>ACME.Enabled</c>.</param>
+/// <param name="Enabled">Whether the flag is on.</param>
+/// <param name="Value">The flag's optional setting, as text; null when it has none.</param>
+/// <param name="Description">What the flag controls; null when none is stored.</param>
+/// <param name="RequiresRestart">Whether a change takes effect only when the service next starts.</param>
+public sealed record FeatureFlagItem(string Name, bool Enabled, string? Value, string? Description, bool RequiresRestart);
+
+/// <summary>A feature flag as it stands after a change.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Name">The flag's name.</param>
+/// <param name="Enabled">Whether the flag is now on.</param>
+/// <param name="Value">The flag's optional setting, as text; null when it has none.</param>
+/// <param name="RequiresRestart">Whether the change takes effect only when the service next starts.</param>
+public sealed record FeatureFlagUpdateResult(string Name, bool Enabled, string? Value, bool RequiresRestart);

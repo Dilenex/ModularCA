@@ -23,6 +23,7 @@ namespace ModularCA.API.Controllers.v1.Admin;
 [Route("api/v1/admin/service-identities")]
 [Authorize]
 [NodeRole(ProcessRole.Control)]
+[AccessRule("ca.manage at its scope", "A system administrator, or a holder of ca.manage at the identity's scope: at system scope for a system identity, space-wide for a space's, on the CA for a CA's. The list holds only the identities the caller may manage; another is 404 to read and 403 to change.")]
 public class AdminServiceIdentityController(
     ServiceIdentityService identities,
     ICurrentUserService currentUser,
@@ -31,6 +32,7 @@ public class AdminServiceIdentityController(
 {
     /// <summary>The identities the caller may manage, with scope names and groups.</summary>
     [HttpGet]
+    [ProducesResponseType(typeof(IReadOnlyList<ServiceIdentityItem>), 200)]
     public async Task<IActionResult> List()
     {
         await currentUser.EnsureLoadedAsync();
@@ -41,6 +43,7 @@ public class AdminServiceIdentityController(
 
     /// <summary>One identity.</summary>
     [HttpGet("{id:guid}")]
+    [ProducesResponseType(typeof(ServiceIdentityItem), 200)]
     public async Task<IActionResult> Get(Guid id)
     {
         await currentUser.EnsureLoadedAsync();
@@ -54,6 +57,7 @@ public class AdminServiceIdentityController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPost]
     [RequireStepUp(StepUpOps.CreateUser)]
+    [ProducesResponseType(typeof(ServiceIdentityItem), 200)]
     public async Task<IActionResult> Create([FromBody] ServiceIdentityRequest request)
     {
         await currentUser.EnsureLoadedAsync();
@@ -74,6 +78,7 @@ public class AdminServiceIdentityController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id:guid}")]
     [RequireStepUp(StepUpOps.UpdateUser, "id")]
+    [ProducesResponseType(typeof(ServiceIdentityItem), 200)]
     public async Task<IActionResult> Update(Guid id, [FromBody] ServiceIdentityUpdateRequest request)
     {
         await currentUser.EnsureLoadedAsync();
@@ -92,6 +97,7 @@ public class AdminServiceIdentityController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut("{id:guid}/groups")]
     [RequireStepUp(StepUpOps.UpdateUserGroups, "id")]
+    [ProducesResponseType(typeof(ServiceIdentityItem), 200)]
     public async Task<IActionResult> SetGroups(Guid id, [FromBody] ServiceIdentityGroupsRequest request)
     {
         await currentUser.EnsureLoadedAsync();
@@ -111,6 +117,7 @@ public class AdminServiceIdentityController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpDelete("{id:guid}")]
     [RequireStepUp(StepUpOps.DeleteUser, "id")]
+    [ProducesResponseType(204)]
     public async Task<IActionResult> Delete(Guid id)
     {
         await currentUser.EnsureLoadedAsync();
@@ -206,3 +213,47 @@ public class ServiceIdentityGroupsRequest
     /// <summary>The complete set of groups the identity should belong to, each within its scope; null or empty removes every membership. Leaving a group revokes SSH certificates that relied on a login name it gave.</summary>
     public List<Guid>? GroupIds { get; set; }
 }
+
+/// <summary>A service identity with its scope and groups.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="Username"/>
+/// <param name="DisplayName"/>
+/// <param name="Description"/>
+/// <param name="IsActive"/>
+/// <param name="CreatedAt"/>
+/// <param name="Scope"><c>system</c>, <c>space</c> or <c>ca</c>.</param>
+/// <param name="SpaceId">The space the identity is scoped to; null for a system identity.</param>
+/// <param name="SpaceName">That space's name; null when there is none.</param>
+/// <param name="CaId">The CA the identity is scoped to; null for a system or space identity.</param>
+/// <param name="CaLabel">That CA's label; null when there is none.</param>
+/// <param name="Groups">The groups the identity belongs to.</param>
+public sealed record ServiceIdentityItem(
+    Guid Id,
+    string Username,
+    string? DisplayName,
+    string? Description,
+    bool IsActive,
+    DateTime CreatedAt,
+    string Scope,
+    Guid? SpaceId,
+    string? SpaceName,
+    Guid? CaId,
+    string? CaLabel,
+    IReadOnlyList<ServiceIdentityGroupItem> Groups);
+
+/// <summary>A group a service identity belongs to.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="GroupId"/>
+/// <param name="Name"/>
+/// <param name="DisplayName"/>
+/// <param name="CertificateAuthorityId">The CA the group is scoped to; null for a group that is not CA-scoped.</param>
+/// <param name="SpaceId">The space the group belongs to; null for a system group.</param>
+/// <param name="TemplateName"/>
+public sealed record ServiceIdentityGroupItem(
+    Guid GroupId,
+    string Name,
+    string DisplayName,
+    Guid? CertificateAuthorityId,
+    Guid? SpaceId,
+    string? TemplateName);

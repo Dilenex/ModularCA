@@ -47,7 +47,7 @@ import { caLifecycleBody, caLifecycleProblem, caLifecycleSummary } from './caLif
 import { InstanceModeLine } from '../components/InstanceModeCard';
 import { PqcOnlyCard } from '../components/PqcOnlyCard';
 import {
-    NIST_PASSWORD_PRESET, NIST_PRESET_SUMMARY, RECOMMENDED_SESSION_HOURS, hoursPhrase, idleMinimumNote, refreshTokenRule, sessionMaximumAdvice,
+    NIST_PASSWORD_PRESET, NIST_PRESET_SUMMARY, RECOMMENDED_SESSION_HOURS, hoursPhrase, idleMinimumNote, refreshTokenRule, sessionMaximumAdvice, sessionsSummary,
     type PasswordPolicyGuidance,
 } from './tighterDefaults';
 import {
@@ -1090,7 +1090,7 @@ const ConfigTab: React.FC<{ tab: Tab }> = ({ tab }) => {
                         (tokens) and JWT/refresh binding (security middleware), each group with its own Save. */}
                     <div className={cardClass}>
                         <SectionHeader fields={CARD_FIELDS.tokenBinding} title="Sessions" expanded={expanded === 'tokenBinding'} onToggle={() => toggle('tokenBinding')}
-                            description={`Session maximum ${securityPolicy ? hoursPhrase(securityPolicy.maxSessionLifetimeHours) : '...'}, refresh ${config.tokens?.refreshTokenDays || 7}d, access token 7m (fixed) — JWT IP binding: ${jwtIpBindingMode(config.security?.bindJwtToIp)}`} />
+                            description={sessionsSummary(savedValue('securityPolicy'), savedConfig()?.tokens?.refreshTokenDays, jwtIpBindingMode(savedConfig()?.security?.bindJwtToIp))} />
                         {expanded === 'tokenBinding' && (
                             <div className="p-4 border-t border-line space-y-4">
                                 <div className="bg-info-soft border border-info/40 rounded p-3 text-xs text-info">

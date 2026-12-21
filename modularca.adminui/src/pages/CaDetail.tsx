@@ -5,19 +5,26 @@ import type { NoticeInput } from '@shared/notifications/notice';
 import { InlineNotice } from '@shared/components/InlineNotice';
 import { errorNotice } from '@shared-auth/api/notices';
 import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom';
-import { apiGet } from '../api/client';
+import { apiGet, apiPutWithMfa } from '../api/client';
+import { useStepUp } from '../components/StepUpMfaContext';
+import { useToast } from '@shared/context/ToastContext';
+import ConfirmModal from '../components/ConfirmModal';
+import { actionButton } from '@shared/components/actionButtons';
 import { usePqcOnlyState } from '../hooks/usePqcOnlyState';
 import { isInPqcOnly, pqcChainVerdict, pqcOnlyW7 } from './pqcOnly';
 import { DataTable, type DataTableColumn } from '@shared/components/DataTable';
-import { Capabilities } from '@shared/generated';
+import { Capabilities, StepUpOps } from '@shared/generated';
 import { StatusBadge, Tag } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
-import { PUBLIC_ADDRESS_UNAVAILABLE, publicCaAddressServed } from './disableWarnings';
+import {
+    CA_MTLS_SIGN_IN_STOPS_WARNING, MTLS_ACKNOWLEDGEMENT_FIELD, MTLS_SIGN_IN_STOPS_CHECKBOX, caDisableQuestion, caDisableWarning, caDisabledToast,
+    caEnableQuestion, caEnabledToast, caServiceState, casIssuingBeneath, mayChangeCaState, needsMtlsAcknowledgement,
+} from './disableWarnings';
 import { CopyValue } from '../components/CopyValue';
 import { COMPOSITE_EXPERIMENTAL_LABEL, algorithmDisplay, isCompositeMlDsa } from '@shared/compositeMlDsa';
 import { DetailPage, DetailSection } from '../components/DetailPage';
 import { OCSP_DIRECT_SIGNING, OCSP_NOT_SERVED_REASON, ocspStatus } from './ocspReadiness';
-import { PROTOCOL_CANNOT_RUN, advisoriesOf, advisoryCode, openEnrollmentNotice } from './protocolAdvisories';
+import { PROTOCOL_CANNOT_RUN, advisoriesOf, advisoryCode, openEnrollmentNotice, protocolAdvisoryTitle } from './protocolAdvisories';
 import { keyAdvisoriesOf } from './tighterDefaults';
 import { advisoryNoticeSeverity, advisoryTitle, cryptoperiodRows } from './caLifecycle';
 import { parentCaDisplay } from './caParentDisplay';
@@ -73,7 +80,10 @@ function flattenCas(cas: any[]): any[] {
 /// tab strip move with the cards of the card layout; each tab's sections are its cards
 /// (caDetailLayout.ts). Every section stays mounted (ParkedContent), so a panel keeps what it
 /// shows when another tab is opened. CAs are not edited in
-/// place (creation lives on the CA Management page). After a panel's action the CA is read again
+/// place (creation lives on the CA Management page); the header's Disable or Enable, offered to
+/// whoever holds ca.manage at system scope and on the CA, confirms first and changes the CA's
+/// state behind step-up, with a second, ticked confirmation when the server says certificate
+/// sign-in would stop where it is required. After a panel's action the CA is read again
 /// in place: only the first read of a CA replaces the page with "Loading…".
 /// </summary>
 const CaDetail: React.FC = () => {
@@ -89,7 +99,13 @@ const CaDetail: React.FC = () => {
     };
 
     const { can } = useAuth();
+    const { requireStepUp } = useStepUp();
+    const { showToast } = useToast();
     const parking = useParking();
+    // The Disable or Enable dialog, and the second one that acknowledges certificate sign-in stopping.
+    const [stateConfirm, setStateConfirm] = useState<'disable' | 'enable' | null>(null);
+    const [mtlsConfirm, setMtlsConfirm] = useState(false);
+    const [mtlsAcknowledged, setMtlsAcknowledged] = useState(false);
 
     const [ca, setCa] = useState<any | null>(null);
     const { state: pqcOnly } = usePqcOnlyState();
@@ -144,18 +160,54 @@ const CaDetail: React.FC = () => {
     const typeBadge = caTypeBadge(ca);
     const parent = parentCaDisplay(ca, visibleCas);
     const ocsp = ocspStatus(ca.ocspResponder);
-    // Wire name is `isEnabled`; `ca.enabled` was always undefined, so a disabled CA
-    // presented as enabled here and in CaManagement.
-    const enabled = !!ca.isEnabled;
+    // Disabled itself, held by its space or a CA above it (Not issuing), or enabled.
+    const service = caServiceState(ca);
     const cert = ca.certificate;
     const pqcVerdict = !ca.isSshCa && isInPqcOnly(pqcOnly, ca.spaceId ?? null) ? pqcChainVerdict(visibleCas, ca.id) : null;
     const pqcStops = pqcVerdict?.kind === 'ownKey' || pqcVerdict?.kind === 'chain';
     const protocols: any[] = ca.protocolConfigs ?? [];
     const reloadCa = () => setReload((n) => n + 1);
+    const caName: string = ca.name || ca.subjectDN;
+    const mayChangeState = mayChangeCaState(can, ca.id);
+    const failed = (err: any) => { if (err?.message !== 'Step-up MFA cancelled') showToast('error', err?.message || 'Operation failed'); };
+
+    /** PUT { isEnabled: false }; the answer counts the CAs beneath that stop issuing and the client certificates that stop signing in. */
+    const disableCa = async (acknowledge: boolean) => {
+        const body = acknowledge ? { isEnabled: false, [MTLS_ACKNOWLEDGEMENT_FIELD]: true } : { isEnabled: false };
+        const result = await apiPutWithMfa<{ casBeneathStopIssuing?: number; mtlsCredentialsAffected?: number; mtlsUsersSignedOut?: number; callerSignedOut?: boolean }>(
+            `/api/v1/admin/authorities/${ca.id}`, body, requireStepUp, StepUpOps.UpdateCa, ca.id, { toast: false });
+        showToast('success', caDisabledToast(caName, result?.casBeneathStopIssuing, result?.mtlsCredentialsAffected,
+            result?.mtlsUsersSignedOut, result?.callerSignedOut));
+        reloadCa();
+    };
+
+    const confirmStateChange = async () => {
+        const action = stateConfirm;
+        setStateConfirm(null);
+        try {
+            if (action === 'enable') {
+                const result = await apiPutWithMfa<{ casBeneathResumeIssuing?: number; advisories?: string[] }>(
+                    `/api/v1/admin/authorities/${ca.id}`, { isEnabled: true }, requireStepUp, StepUpOps.UpdateCa, ca.id);
+                showToast('success', caEnabledToast(caName, result?.casBeneathResumeIssuing));
+                for (const advisory of result?.advisories ?? []) showToast('warning', advisory);
+                reloadCa();
+            } else if (action === 'disable') {
+                try {
+                    await disableCa(false);
+                } catch (err) {
+                    // No CA would be left to sign in with a client certificate where one is
+                    // required: the server asks for an acknowledgement, given with a ticked box.
+                    if (!needsMtlsAcknowledgement(err)) throw err;
+                    setMtlsAcknowledged(false);
+                    setMtlsConfirm(true);
+                }
+            }
+        } catch (err) { failed(err); }
+    };
     // What the Services tab warns of: OCSP refusing, protocols that cannot run, SCEP open to anyone.
     // Above the tabs only a count and the way there; the notices themselves are on the tab.
     const protocolNotices = protocols.flatMap((pc: any) => [
-        ...advisoriesOf(pc).map((a) => ({ key: `${pc.protocol}-${a.reason}`, severity: PROTOCOL_CANNOT_RUN.severity, notice: { title: `${pc.protocol} cannot run on this CA`, detail: a.message, code: advisoryCode(a.reason) } })),
+        ...advisoriesOf(pc).map((a) => ({ key: `${pc.protocol}-${a.reason}`, severity: PROTOCOL_CANNOT_RUN.severity, notice: { title: protocolAdvisoryTitle(pc.protocol, a), detail: a.message, code: advisoryCode(a.reason) } })),
         ...[openEnrollmentNotice(pc, true)].filter((o): o is NonNullable<typeof o> => !!o)
             .map((o) => ({ key: `${pc.protocol}-${o.reason}`, severity: 'warning' as const, notice: { title: 'SCEP is open to anyone who can reach it', detail: o.message, code: advisoryCode(o.reason) } })),
     ]);
@@ -241,14 +293,7 @@ const CaDetail: React.FC = () => {
                     <>
                         <DetailField label="CDP" value={`${ca.serviceUrls.publicBaseUrl}/crl/${ca.label || ca.certificate?.serialNumber || ''}`} mono />
                         <DetailField label="OCSP" value={`${ca.serviceUrls.publicBaseUrl}/ocsp`} mono />
-                        {publicCaAddressServed(ca)
-                            ? <DetailField label="CA Issuer" value={`${ca.serviceUrls.publicBaseUrl}/ca/${ca.label || ca.certificate?.serialNumber || ''}`} mono />
-                            : <DetailField label="CA Issuer" value={
-                                <span>
-                                    <span className="data-mono break-all">{`${ca.serviceUrls.publicBaseUrl}/ca/${ca.label || ca.certificate?.serialNumber || ''}`}</span>
-                                    {' '}<span className="text-xs text-warn" title={PUBLIC_ADDRESS_UNAVAILABLE}>unavailable while disabled</span>
-                                </span>
-                            } />}
+                        <DetailField label="CA Issuer" value={`${ca.serviceUrls.publicBaseUrl}/ca/${ca.label || ca.certificate?.serialNumber || ''}`} mono />
                     </>
                 )}
             </DetailSection>
@@ -290,7 +335,7 @@ const CaDetail: React.FC = () => {
                                 </span>
                             ) },
                             // One state per protocol: an enabled protocol that cannot run says so in place of Enabled.
-                            { key: 'enabled', header: 'State', ...PROTOCOL_COLUMN_SIZES.enabled, truncate: false, sortable: true, sortValue: (pc: any) => protocolStateOf(!!pc.enabled, advisoriesOf(pc).length > 0).label, exportValue: (pc: any) => protocolStateOf(!!pc.enabled, advisoriesOf(pc).length > 0).label, render: (pc: any) => { const s = protocolStateOf(!!pc.enabled, advisoriesOf(pc).length > 0); return <StatusBadge status={s.status} label={s.label} />; } },
+                            { key: 'enabled', header: 'State', ...PROTOCOL_COLUMN_SIZES.enabled, truncate: false, sortable: true, sortValue: (pc: any) => protocolStateOf(!!pc.enabled, advisoriesOf(pc)).label, exportValue: (pc: any) => protocolStateOf(!!pc.enabled, advisoriesOf(pc)).label, render: (pc: any) => { const s = protocolStateOf(!!pc.enabled, advisoriesOf(pc)); return <StatusBadge status={s.status} label={s.label} />; } },
                             // The request profile leads: it decides what a requester may ask for, then the certificate and signing profiles.
                             { key: 'requestProfile', header: 'Request profile', ...PROTOCOL_COLUMN_SIZES.requestProfile, exportValue: (pc: any) => pc.requestProfileName || '', render: (pc: any) => <span className="text-ink-muted truncate" title={pc.requestProfileName || undefined}>{pc.requestProfileName || '-'}</span> },
                             { key: 'certProfile', header: 'Certificate profile', ...PROTOCOL_COLUMN_SIZES.certProfile, exportValue: (pc: any) => pc.certProfileName || '', render: (pc: any) => <span className="text-ink-muted truncate" title={pc.certProfileName || undefined}>{pc.certProfileName || '-'}</span> },
@@ -355,15 +400,25 @@ const CaDetail: React.FC = () => {
         <DetailPage
             breadcrumbs={[{ label: 'Authorities', to: '/authorities/manage' }, { label: ca.name || ca.subjectDN }]}
             title={ca.name || ca.subjectDN}
-            status={<span className="flex items-center gap-2"><Tag label={typeBadge.label} /><StatusBadge status={enabled ? 'enabled' : 'disabled'} label={enabled ? 'Enabled' : 'Disabled'} /></span>}
+            status={<span className="flex items-center gap-2"><Tag label={typeBadge.label} /><span title={service.title ?? undefined}><StatusBadge status={service.status} label={service.label} /></span></span>}
             backTo="/authorities/manage"
             // The plain data-tour wrappers in the body are what this walkthrough points at.
             tour={<WalkthroughButton tourId="admin-ca-detail" />}
-            actions={refreshing ? <span className="text-xs text-ink-muted" role="status">Refreshing…</span> : undefined}
+            actions={(refreshing || mayChangeState) ? (
+                <div className="flex items-center gap-2 flex-wrap">
+                    {refreshing && <span className="text-xs text-ink-muted" role="status">Refreshing…</span>}
+                    {mayChangeState && (ca.isEnabled !== false
+                        ? <button type="button" onClick={() => setStateConfirm('disable')} className={actionButton}>Disable</button>
+                        : <button type="button" onClick={() => setStateConfirm('enable')} className={actionButton}>Enable</button>)}
+                </div>
+            ) : undefined}
         >
             {() => ({
                 notices: (<>
                     {error && <InlineNotice notice={error} className="mb-3" />}
+                    {service.status === 'held' && service.title && (
+                        <InlineNotice notice={{ severity: 'warning', title: 'This CA is not issuing', detail: `${service.title} It still answers revocation and status requests, and its certificate can still be downloaded. Its own certificate is not renewed until it issues again.` }} className="mb-3" />
+                    )}
 
                     {/* Six short facts in a card as wide as the block: as many columns of about 28rem as fit, in reading order. */}
                     <div data-tour="ca-summary" className="grid">
@@ -433,7 +488,45 @@ const CaDetail: React.FC = () => {
                 cards: caTabCards(tab, layoutFacts).map((c) => ({ id: c.id, ask: c.ask, static: c.static, table: c.table, content: <ParkedSlot element={parking(c.id)} /> })),
                 // One block for the four tabs, so the summary, the notices and the tab strip keep their place.
                 blockSets: caBlockSets(layoutFacts),
-                dialogs: <ParkedContent element={parking} pieces={sections} />,
+                dialogs: (<>
+                    <ParkedContent element={parking} pieces={sections} />
+                    <ConfirmModal
+                        isOpen={stateConfirm != null}
+                        title={stateConfirm === 'enable' ? 'Enable CA' : 'Disable CA'}
+                        message={stateConfirm === 'enable' ? caEnableQuestion(caName) : (
+                            <>
+                                <p>{caDisableQuestion(caName)}</p>
+                                <p className="mt-2 text-warn">{caDisableWarning(casIssuingBeneath(ca))}</p>
+                            </>
+                        )}
+                        confirmLabel={stateConfirm === 'enable' ? 'Enable' : 'Disable'}
+                        tone={stateConfirm === 'enable' ? 'accent' : 'warn'}
+                        onConfirm={confirmStateChange}
+                        onCancel={() => setStateConfirm(null)}
+                    />
+                    <ConfirmModal
+                        isOpen={mtlsConfirm}
+                        title="Certificate sign-in would stop"
+                        message={(
+                            <>
+                                <p className="text-warn">{CA_MTLS_SIGN_IN_STOPS_WARNING}</p>
+                                <label className="mt-3 flex items-start gap-2 text-ink">
+                                    <input type="checkbox" className="mt-0.5" checked={mtlsAcknowledged} onChange={(e) => setMtlsAcknowledged(e.target.checked)} />
+                                    <span>{MTLS_SIGN_IN_STOPS_CHECKBOX}</span>
+                                </label>
+                            </>
+                        )}
+                        confirmLabel="Disable"
+                        tone="warn"
+                        confirmDisabled={!mtlsAcknowledged}
+                        onConfirm={async () => {
+                            setMtlsConfirm(false);
+                            try { await disableCa(true); }
+                            catch (err) { failed(err); }
+                        }}
+                        onCancel={() => setMtlsConfirm(false)}
+                    />
+                </>),
             })}
         </DetailPage>
     );

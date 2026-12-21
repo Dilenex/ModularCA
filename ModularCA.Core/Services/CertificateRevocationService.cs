@@ -170,7 +170,11 @@ namespace ModularCA.Core.Services
         /// their state is judged as it stands under the lock, so a concurrent hold or release
         /// cannot overwrite or clear the revocation. <paramref name="journaling"/> says whether the
         /// signer's journal records the revocation, the cascade's included, before the commit
-        /// (<see cref="JournaledRevocation"/>) or after it from the queue.
+        /// (<see cref="JournaledRevocation"/>) or after it from the queue. Once committed, the live
+        /// certificates renewed from each certificate revoked, and for a compromise of its key the
+        /// live certificates over that key, are flagged for review (<see cref="RenewalFlags"/>),
+        /// unless the reason is a hold or superseded; quiet or not, only the notice of the flags
+        /// depends on <paramref name="quiet"/>.
         /// </summary>
         private async Task<RevocationResult> RevokeAsync(
             Guid? certificateId,
@@ -232,6 +236,8 @@ namespace ModularCA.Core.Services
                 : await WithdrawCrossCertificatesAsync(certEntity, reason, siblings, now);
             var holders = await MtlsCredentialStatus.HoldersOfCertificateAsync(_db, certEntity.CertificateId);
             var ended = await UserSessionTermination.EndAllSessionsAsync(_db, holders, now);
+            var beneath = await EndSessionsBeneathAsync(alsoRevoked.Concat(crossRevoked).Prepend(certEntity), holders,
+                reason == RevocationReason.CertificateHold ? "mtls_issuer_on_hold" : "mtls_issuer_revoked", now);
             var mtlsRevoked = await MtlsCredentialStatus.MarkRevokedForCertificateAsync(_db, certEntity.CertificateId, now);
             await JournaledRevocation.SaveAndCommitAsync(_db, transaction, SignerFor(journaling),
                 reason == RevocationReason.CertificateHold ? "hold" : "revocation", _logger);
@@ -239,6 +245,8 @@ namespace ModularCA.Core.Services
                 _logger.LogInformation("Revoking certificate {CertId} also revoked {Count} mTLS sign-in credential(s) issued as it.",
                     certEntity.CertificateId, mtlsRevoked);
             await RecordEndedSessionsAsync(certEntity, ended, "mtls_certificate_revoked");
+            if (beneath != null)
+                await beneath.RecordAsync(_cache, _audit, actor.UserId, actor.Username);
 
             MetricsService.CertsRevoked.WithLabels(certEntity.Issuer ?? "unknown", reason.ToString()).Inc();
 
@@ -256,6 +264,10 @@ namespace ModularCA.Core.Services
             await AuditSiblingsAsync(AuditActionType.CertificateRevoked, certEntity, crossRevoked, null, actor,
                 "A cross-certificate of a root's key is withdrawn and revoked with the root's certificate.");
 
+            var flagged = 0;
+            foreach (var revokedRow in alsoRevoked.Prepend(certEntity))
+                flagged += await FlagRenewalsAsync(revokedRow, reason, now, actor, notify: !quiet);
+
             return new RevocationResult(
                 certEntity.CertificateId,
                 certEntity.SerialNumber,
@@ -264,7 +276,134 @@ namespace ModularCA.Core.Services
                 now,
                 crlNumber,
                 wasOnHold ? RevocationReason.CertificateHold : null)
-            { AlsoSerialNumbers = alsoRevoked.Concat(crossRevoked).Select(s => s.SerialNumber).ToList() };
+            { AlsoSerialNumbers = alsoRevoked.Concat(crossRevoked).Select(s => s.SerialNumber).ToList(), RenewalsFlagged = flagged };
+        }
+
+        /// <summary>
+        /// Flags for review what revoking <paramref name="revoked"/> casts doubt on
+        /// (<see cref="RenewalFlags.FlagAsync(ModularCADbContext, CertificateEntity, string, DateTime, DateTime?, CancellationToken)"/>):
+        /// its live renewals and, when the revocation made its key compromised, the live
+        /// certificates over its key. Runs after the revocation has committed, audits the flags as
+        /// <see cref="AuditActionType.CertificateRenewalsFlagged"/> under the revoked certificate's
+        /// CA and, when <paramref name="notify"/>, tells those told of revocations. A failure does
+        /// not undo the revocation: it is logged, audited as a failed
+        /// <see cref="AuditActionType.CertificateRenewalsFlagged"/>, and the compliance scan raises
+        /// the flags later (<see cref="RenewalFlags.ReconcileAsync"/>).
+        /// </summary>
+        /// <returns>How many certificates were flagged.</returns>
+        private async Task<int> FlagRenewalsAsync(CertificateEntity revoked, RevocationReason reason, DateTime now, RevocationActor actor, bool notify)
+        {
+            if (!RenewalFlags.Flags(reason))
+                return 0;
+            var storedReason = revoked.RevocationReason ?? reason.ToString();
+            RenewalFlagResult result;
+            try
+            {
+                result = await RenewalFlags.FlagAsync(_db, revoked, storedReason, now);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Revoking certificate {Serial} could not flag the certificates it casts doubt on; the compliance scan raises them later.", revoked.SerialNumber);
+                foreach (var entry in _db.ChangeTracker.Entries<CertComplianceFindingEntity>().Where(e => e.State == EntityState.Added).ToList())
+                    entry.State = EntityState.Detached;
+                await AuditFlagsAsync(revoked, storedReason, actor, null, ex.GetType().Name);
+                return 0;
+            }
+            if (result.Flagged.Count == 0)
+                return 0;
+
+            var serials = result.Flagged.Select(f => f.SerialNumber).ToList();
+            _logger.LogWarning("Revoking certificate {Serial} ({Reason}) flagged {Count} certificate(s) for review{More}.",
+                revoked.SerialNumber, storedReason, serials.Count, result.Truncated ? $"; more than {RenewalFlags.MaxFlagged} were found and the rest were not flagged" : "");
+            await AuditFlagsAsync(revoked, storedReason, actor, result, null);
+            if (notify)
+            {
+                try { await _notifications.NotifyRenewalsFlaggedAsync(revoked.SerialNumber, storedReason, serials.Take(50).ToList(), serials.Count); }
+                catch (Exception ex) { _logger.LogWarning(ex, "The notice of certificates flagged by revoking certificate {Serial} failed", revoked.SerialNumber); }
+            }
+            return serials.Count;
+        }
+
+        /// <summary>
+        /// Audits the flags a revocation raised, or (<paramref name="result"/> null) that raising them
+        /// failed with <paramref name="failure"/>. The row under the CA of the revoked certificate
+        /// lists the flagged certificates of that CA and counts the others; each other CA whose
+        /// certificates were flagged gets a row of its own that lists them and names the revoked
+        /// certificate only as another CA's.
+        /// </summary>
+        private async Task AuditFlagsAsync(CertificateEntity revoked, string reason, RevocationActor actor, RenewalFlagResult? result, string? failure)
+        {
+            if (_audit == null)
+                return;
+            try
+            {
+                var owner = await CompromisedKeyGuard.ScopeOfAsync(_db, revoked.CertificateId, revoked.IsCA, revoked.IssuerCertificateId, revoked.SigningProfileId);
+                if (result == null)
+                {
+                    await _audit.LogAsync(AuditActionType.CertificateRenewalsFlagged, actor.UserId, actor.Username, "Certificate", revoked.CertificateId.ToString(),
+                        new { revoked.SerialNumber, Reason = reason, Failure = failure, actor.CeremonyId }, sourceIp: actor.SourceIp, success: false,
+                        errorMessage: "The certificates this revocation casts doubt on could not be flagged; the compliance scan flags them later.",
+                        certificateAuthorityId: owner?.CaId, spaceId: owner?.SpaceId);
+                    return;
+                }
+
+                var byCa = await FlaggedByCaAsync(result.Flagged);
+                var ownCa = owner?.CaId ?? Guid.Empty;
+                var own = byCa.Where(g => g.Key == ownCa).SelectMany(g => g.Value.Flagged).ToList();
+                static List<string> SerialsOf(IEnumerable<RenewedCertificate> flagged, string type)
+                    => flagged.Where(f => f.Type == type).Select(f => f.SerialNumber).Take(200).ToList();
+                await _audit.LogAsync(AuditActionType.CertificateRenewalsFlagged, actor.UserId, actor.Username, "Certificate", revoked.CertificateId.ToString(),
+                    new
+                    {
+                        revoked.SerialNumber, Reason = reason, Count = result.Flagged.Count, result.Truncated,
+                        Renewed = SerialsOf(own, RenewalFlags.FindingType),
+                        SameKey = SerialsOf(own, RenewalFlags.SameKeyType),
+                        UnderOtherCas = result.Flagged.Count - own.Count,
+                        actor.CeremonyId,
+                    },
+                    sourceIp: actor.SourceIp, success: true, certificateAuthorityId: owner?.CaId, spaceId: owner?.SpaceId);
+                foreach (var (caId, group) in byCa.Where(g => g.Key != ownCa))
+                    await _audit.LogAsync(AuditActionType.CertificateRenewalsFlagged, null, null, "Certificate", null,
+                        new
+                        {
+                            RevokedUnder = "another CA", Reason = reason, Count = group.Flagged.Count,
+                            Renewed = SerialsOf(group.Flagged, RenewalFlags.FindingType),
+                            SameKey = SerialsOf(group.Flagged, RenewalFlags.SameKeyType),
+                        },
+                        success: true, certificateAuthorityId: caId == Guid.Empty ? null : caId, spaceId: group.SpaceId);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not audit the flags raised by revoking certificate {Serial}", revoked.SerialNumber);
+            }
+        }
+
+        /// <summary>The flagged certificates by the CA each belongs to (<see cref="Guid.Empty"/> when none can be named), with that CA's space.</summary>
+        private async Task<Dictionary<Guid, (Guid? SpaceId, List<RenewedCertificate> Flagged)>> FlaggedByCaAsync(IReadOnlyList<RenewedCertificate> flagged)
+        {
+            var groups = new Dictionary<Guid, (Guid? SpaceId, List<RenewedCertificate> Flagged)>();
+            var byId = flagged.GroupBy(f => f.CertificateId).ToDictionary(g => g.Key, g => g.ToList());
+            var issuerOwners = new Dictionary<(Guid?, Guid?), ModularCA.Core.Helpers.IssuerChainResolver.CaOwner?>();
+            foreach (var chunk in byId.Keys.Chunk(500))
+            {
+                var rows = await _db.Certificates.AsNoTracking().Where(c => chunk.Contains(c.CertificateId))
+                    .Select(c => new { c.CertificateId, c.IsCA, c.IssuerCertificateId, c.SigningProfileId })
+                    .ToListAsync();
+                foreach (var row in rows)
+                {
+                    ModularCA.Core.Helpers.IssuerChainResolver.CaOwner? owner;
+                    if (row.IsCA)
+                        owner = await CompromisedKeyGuard.ScopeOfAsync(_db, row.CertificateId, true, row.IssuerCertificateId, row.SigningProfileId);
+                    else if (!issuerOwners.TryGetValue((row.IssuerCertificateId, row.SigningProfileId), out owner))
+                        issuerOwners[(row.IssuerCertificateId, row.SigningProfileId)] = owner =
+                            await CompromisedKeyGuard.ScopeOfAsync(_db, row.CertificateId, false, row.IssuerCertificateId, row.SigningProfileId);
+                    var key = owner?.CaId ?? Guid.Empty;
+                    if (!groups.TryGetValue(key, out var group))
+                        groups[key] = group = (owner?.SpaceId, []);
+                    group.Flagged.AddRange(byId[row.CertificateId]);
+                }
+            }
+            return groups;
         }
 
         /// <summary>
@@ -506,8 +645,11 @@ namespace ModularCA.Core.Services
             }
             var holders = await MtlsCredentialStatus.HoldersOfCertificateAsync(_db, certEntity.CertificateId);
             var ended = await UserSessionTermination.EndAllSessionsAsync(_db, holders, now);
+            var beneath = await EndSessionsBeneathAsync(alsoHeld.Prepend(certEntity), holders, "mtls_issuer_on_hold", now);
             await JournaledRevocation.SaveAndCommitAsync(_db, transaction, _signer, "hold", _logger);
             await RecordEndedSessionsAsync(certEntity, ended, "mtls_certificate_on_hold");
+            if (beneath != null)
+                await beneath.RecordAsync(_cache, _audit, actor.UserId, actor.Username);
 
             var crlNumber = await TryRegenerateCrlAsync(certEntity);
             await AuditSiblingsAsync(AuditActionType.CertificateHeld, certEntity, alsoHeld, nameof(RevocationReason.CertificateHold), actor);
@@ -575,6 +717,21 @@ namespace ModularCA.Core.Services
                 now,
                 crlNumber)
             { AlsoSerialNumbers = alsoReleased.Select(s => s.SerialNumber).ToList() };
+        }
+
+        /// <summary>
+        /// Ends, on the tracked context, the sessions of the holders of client certificates issued
+        /// beneath the CA certificates among <paramref name="rows"/>, which this save revokes or
+        /// holds (<see cref="MtlsIssuerSignOut.EndForRevocationAsync"/>); accounts in
+        /// <paramref name="alreadyEnded"/> are left out. Null when no row is a CA certificate.
+        /// A release from hold ends nothing: the certificates beneath count again.
+        /// </summary>
+        private async Task<MtlsIssuerSignOut?> EndSessionsBeneathAsync(IEnumerable<CertificateEntity> rows, IReadOnlyCollection<Guid> alreadyEnded, string reason, DateTime now)
+        {
+            var caCertificates = rows.Where(r => r.IsCA).Select(r => r.CertificateId).Distinct().ToList();
+            return caCertificates.Count == 0
+                ? null
+                : await MtlsIssuerSignOut.EndForRevocationAsync(_db, caCertificates, reason, now, alreadyEnded);
         }
 
         /// <summary>

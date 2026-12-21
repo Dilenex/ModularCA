@@ -45,19 +45,17 @@ public class PublicShortUrlController(
     /// 404 when nothing matches, when the serial is that of a certificate that is not a CA's (the
     /// same answer as an unknown serial), and for a certificate withdrawn from service: a link
     /// certificate of a root re-key, or a certificate of an abandoned root re-key.
-    /// While the CA, or the space that holds it, is disabled, the answer is 503 with the JSON body
-    /// the instance-wide protocol switches give; it is served again once both are enabled. The CA's
-    /// CRLs stay available throughout.
+    /// A CA that is disabled, in a disabled space or beneath a disabled CA is served like any
+    /// other: providing its certificate counts as answering.
     /// </para>
     /// </remarks>
     /// <param name="serialOrLabel">The certificate's serial number in hex, or the CA's label.</param>
     [HttpGet("/ca/{serialOrLabel}")]
+    [ProducesResponseType(typeof(FileResult), 200, "application/pkix-cert", "application/x-pem-file")]
     public async Task<IActionResult> GetCaCert(string serialOrLabel)
     {
         var cert = await ResolveCaCertAsync(serialOrLabel);
         if (cert == null || !cert.IsCA) return NotFound();
-        if (await PublicCaLookup.CaDisabledAsync(db, cert.CertificateId, HttpContext.RequestAborted))
-            return PublicCaLookup.Unavailable();
         var serial = cert.SerialNumber;
 
         var cn = DownloadFilenameUtil.ExtractCn(cert.SubjectDN) ?? serial;
@@ -92,12 +90,13 @@ public class PublicShortUrlController(
     /// </para>
     /// <para>
     /// 404 when no CA matches, for a withdrawn certificate, and when the CA has published no CRL.
-    /// With CRLs switched off for the instance the route answers 503. A disabled CA, or one in a
-    /// disabled space, keeps publishing: its CRLs are served as before.
+    /// With CRLs switched off for the instance the route answers 503. A CA that is disabled, in a
+    /// disabled space or beneath a disabled CA keeps publishing: its CRLs are served as before.
     /// </para>
     /// </remarks>
     /// <param name="serialOrLabel">The serial number of the CA's certificate in hex, or the CA's label.</param>
     [HttpGet("/crl/{serialOrLabel}")]
+    [ProducesResponseType(typeof(FileResult), 200, "application/pkix-crl", "application/x-pem-file")]
     public async Task<IActionResult> GetCrl(string serialOrLabel)
     {
         var cert = await ResolveCaCertAsync(serialOrLabel);
@@ -132,6 +131,7 @@ public class PublicShortUrlController(
     /// </remarks>
     /// <param name="serialOrLabel">The serial number of the CA's certificate in hex, or the CA's label.</param>
     [HttpGet("/crl/{serialOrLabel}/delta")]
+    [ProducesResponseType(typeof(FileResult), 200, "application/pkix-crl", "application/x-pem-file")]
     public async Task<IActionResult> GetDeltaCrl(string serialOrLabel)
     {
         var cert = await ResolveCaCertAsync(serialOrLabel);
@@ -177,6 +177,7 @@ public class PublicShortUrlController(
     [HttpPost("/ocsp")]
     [HttpPost("/ocsp/ca/{caLabel}")]
     [RequestSizeLimit(ModularCA.Core.Services.Ocsp.OcspRequestLimits.MaxPostBytes)]
+    [ProducesResponseType(typeof(FileResult), 200, "application/ocsp-response")]
     public async Task<IActionResult> OcspPost(string? caLabel = null)
     {
         var ocspService = HttpContext.RequestServices.GetRequiredService<IOcspService>();
@@ -203,6 +204,7 @@ public class PublicShortUrlController(
     [HttpGet("/ocsp/{encodedRequest}")]
     [HttpGet("/ocsp/ca/{caLabel}/{encodedRequest}")]
     [RequestSizeLimit(8 * 1024)]
+    [ProducesResponseType(typeof(FileResult), 200, "application/ocsp-response")]
     public async Task<IActionResult> OcspGet(string encodedRequest, string? caLabel = null)
     {
         var ocspService = HttpContext.RequestServices.GetRequiredService<IOcspService>();

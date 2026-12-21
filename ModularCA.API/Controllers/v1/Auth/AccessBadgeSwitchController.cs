@@ -59,6 +59,7 @@ public class AccessBadgeSwitchController(
     /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost]
+    [ProducesResponseType(typeof(AccessBadgeSwitchResponse), 200)]
     public async Task<IActionResult> Switch([FromBody] AccessBadgeSwitchRequest request)
     {
         await currentUser.EnsureLoadedAsync();

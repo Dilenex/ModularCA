@@ -53,6 +53,7 @@ public class AcmeChallengeController(
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Manage)]
     [HttpPost("authz/{id:guid}")]
     [AcmeServedOutOfService]
+    [ProducesResponseType(typeof(AcmeAuthorizationDto), 200)]
     public async Task<IActionResult> GetAuthorization(Guid id)
     {
         var jws = HttpContext.Items["AcmeJws"] as AcmeJwsPayload
@@ -77,10 +78,11 @@ public class AcmeChallengeController(
     /// logged and written as an unsuccessful <c>ChallengeRefused</c> row on the ACME audit tab.
     /// An account that has spent its failed-validation budget is answered 429 <c>rateLimited</c>
     /// with <c>Retry-After</c> (RFC 8555 §6.6), and the challenge stays pending. At a CA that is
-    /// disabled, or in a disabled space, it is refused with 403 <c>unauthorized</c> saying the CA is not issuing.
+    /// disabled, in a disabled space or beneath a disabled CA, it is refused with 403 <c>unauthorized</c> saying the CA is not issuing.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("challenge/{id:guid}")]
+    [ProducesResponseType(typeof(AcmeChallengeDto), 200)]
     public async Task<IActionResult> RespondToChallenge(Guid id)
     {
         var jws = HttpContext.Items["AcmeJws"] as AcmeJwsPayload

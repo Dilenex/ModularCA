@@ -59,6 +59,7 @@ public class UserCertSignRequestController(
     /// </remarks>
     [HttpGet]
     [Authorize(Policy = "CaUser")]
+    [ProducesResponseType(typeof(List<CsrUserRequestItem>), 200)]
     public async Task<IActionResult> GetMyRequests()
     {
         await _currentUser.EnsureLoadedAsync();
@@ -117,6 +118,7 @@ public class UserCertSignRequestController(
     [HttpPost("{id:guid}/pkcs12")]
     [Authorize(Policy = "CaUser")]
     [RequireStepUp(StepUpOps.ExportCert, "id")]
+    [ProducesResponseType(typeof(FileResult), 200, "application/x-pkcs12")]
     public async Task<IActionResult> DownloadPkcs12(Guid id, [FromBody] HeldKeyPkcs12Request request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -162,6 +164,7 @@ public class UserCertSignRequestController(
     [HttpPost("{id:guid}/key-cms")]
     [Authorize(Policy = "CaUser")]
     [RequireStepUp(StepUpOps.ExportCert, "id")]
+    [ProducesResponseType(typeof(FileResult), 200, "application/cms")]
     public async Task<IActionResult> DownloadKeyCms(Guid id, [FromBody] HeldKeyCmsRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -185,6 +188,7 @@ public class UserCertSignRequestController(
     /// </remarks>
     [HttpGet("kem-recipients")]
     [Authorize(Policy = "CaUser")]
+    [ProducesResponseType(typeof(IReadOnlyList<KemRecipientCandidate>), 200)]
     public async Task<IActionResult> GetKemRecipients()
     {
         await _currentUser.EnsureLoadedAsync();
@@ -217,6 +221,7 @@ public class UserCertSignRequestController(
     [HttpPost]
     [Authorize]
     [RequireCaCapability(Capabilities.CertRequest, CaTarget.SigningProfile, "request.SigningProfileId")]
+    [ProducesResponseType(typeof(ModularCA.API.Controllers.v1.Admin.CsrGeneratedAnswer), 200)]
     public async Task<IActionResult> Generate([FromBody] CreateCsrRequest request)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -321,6 +326,7 @@ public class UserCertSignRequestController(
     [HttpPost("kem/challenge")]
     [Authorize]
     [RequireCaCapability(Capabilities.CertRequest, CaTarget.AnyCa)]
+    [ProducesResponseType(typeof(CsrKemChallengeAnswer), 200)]
     public async Task<IActionResult> KemChallenge([FromBody] KemChallengeRequest request, [FromServices] KemPossessionChallenge challenges)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -373,6 +379,7 @@ public class UserCertSignRequestController(
     [HttpPost("kem")]
     [Authorize]
     [RequireCaCapability(Capabilities.CertRequest, CaTarget.SigningProfile, "request.SigningProfileId")]
+    [ProducesResponseType(typeof(CsrKemSubmittedAnswer), 200)]
     public async Task<IActionResult> SubmitKemRequest(
         [FromBody] KemRequestSubmission request,
         [FromServices] KemPossessionChallenge challenges,
@@ -467,6 +474,7 @@ public class UserCertSignRequestController(
     [HttpPost("request-with-key")]
     [Authorize]
     [RequireCaCapability(Capabilities.CertRequest, CaTarget.SigningProfile, "req.SigningProfileId")]
+    [ProducesResponseType(typeof(CsrServerKeyAnswer), 200)]
     public async Task<IActionResult> RequestWithServerKey([FromBody] IssueWithKeyRequest req)
     {
         await _currentUser.EnsureLoadedAsync();
@@ -637,6 +645,7 @@ public class UserCertSignRequestController(
     [HttpGet("key-options")]
     [Authorize]
     [RequireCaCapability(Capabilities.CertRequest, CaTarget.SigningProfile, "signingProfileId")]
+    [ProducesResponseType(typeof(ServerKeyOptions), 200)]
     public async Task<IActionResult> GetKeyOptions(
         [FromQuery] Guid signingProfileId,
         [FromQuery] Guid certProfileId,
@@ -676,6 +685,7 @@ public class UserCertSignRequestController(
     [HttpPost("parse-csr")]
     [Authorize]
     [RequireCaCapability(Capabilities.CertRequest, CaTarget.AnyCa)]
+    [ProducesResponseType(typeof(ParseCsrResponse), 200)]
     public IActionResult ParseCsr([FromBody] ParseCsrRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.Pem))
@@ -719,6 +729,7 @@ public class UserCertSignRequestController(
     [HttpPost("validate-against-profile")]
     [Authorize]
     [RequireCaCapability(Capabilities.CertRequest, CaTarget.AnyCa)]
+    [ProducesResponseType(typeof(ValidateAgainstProfileResponse), 200)]
     public async Task<IActionResult> ValidateAgainstProfile([FromBody] ValidateAgainstProfileRequest request)
     {
         // The rules issuance applies are the effective profile's, after inheritance; validating
@@ -900,3 +911,51 @@ public class ParseCsrRequest
     [Required, MaxLength(65536)]
     public string Pem { get; set; } = string.Empty;
 }
+
+/// <summary>One certificate request the caller submitted.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Id"/>
+/// <param name="SubjectDN">The requested subject distinguished name.</param>
+/// <param name="Status"/>
+/// <param name="SubmittedAt"/>
+/// <param name="CertProfileId"/>
+/// <param name="SigningProfileId"/>
+/// <param name="IssuedCertificateSerial">The issued certificate's serial number; null until a certificate is issued.</param>
+/// <param name="KeyHeld">Whether the CA still holds a private key it generated for the request.</param>
+/// <param name="HeldKeyDeliveredAt">When that key was downloaded, if it was.</param>
+public sealed record CsrUserRequestItem(
+    Guid Id,
+    string SubjectDN,
+    string Status,
+    DateTime SubmittedAt,
+    Guid? CertProfileId,
+    Guid? SigningProfileId,
+    string? IssuedCertificateSerial,
+    bool KeyHeld,
+    DateTime? HeldKeyDeliveredAt);
+
+/// <summary>A challenge proving possession of an ML-KEM key, the first step of a request for it.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Token">An opaque string to send back unchanged.</param>
+/// <param name="Ciphertext">The ML-KEM ciphertext, base64.</param>
+/// <param name="Algorithm">The ML-KEM parameter set of the key.</param>
+/// <param name="ExpiresAt">When the challenge expires, ten minutes ahead.</param>
+public sealed record CsrKemChallengeAnswer(string Token, string Ciphertext, string Algorithm, DateTimeOffset ExpiresAt);
+
+/// <summary>A certificate request stored for an ML-KEM key the caller proved.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message"/>
+/// <param name="RequestId"/>
+/// <param name="KeyHeld">Always false: the CA never had the private key.</param>
+/// <param name="CertificateIssued">Always false: the request waits for approval.</param>
+/// <param name="Algorithm">The ML-KEM parameter set of the key.</param>
+public sealed record CsrKemSubmittedAnswer(string Message, Guid RequestId, bool KeyHeld, bool CertificateIssued, string Algorithm);
+
+/// <summary>A certificate request submitted for a key pair the server generated, from subject fields.</summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="Message"/>
+/// <param name="RequestId"/>
+/// <param name="KeyHeld">Always true: the CA holds the private key until the certificate is issued.</param>
+/// <param name="CertificateIssued">Always false: the request waits for approval.</param>
+/// <param name="Csr">The request the server built, in PEM; null for an ML-KEM key, which cannot sign.</param>
+public sealed record CsrServerKeyAnswer(string Message, Guid RequestId, bool KeyHeld, bool CertificateIssued, string? Csr);

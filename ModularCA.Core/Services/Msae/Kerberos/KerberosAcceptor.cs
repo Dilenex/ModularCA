@@ -206,9 +206,9 @@ public sealed class KerberosAcceptor(
     /// <summary>The standard Kerberos v5 GSS-API mechanism OID.</summary>
     internal const string Krb5Mechanism = "1.2.840.113554.1.2.2";
 
-    /// <summary>NTLMSSP messages begin with the signature "NTLMSSP ".</summary>
+    /// <summary>NTLMSSP messages begin with the signature "NTLMSSP\0".</summary>
     private static bool IsNtlm(ReadOnlyMemory<byte> token)
-        => token.Length >= 8 && token.Span[..8].SequenceEqual("NTLMSSP "u8);
+        => token.Length >= 8 && token.Span[..8].SequenceEqual("NTLMSSP\0"u8);
 
     /// <summary>
     /// A best-effort description of a token the acceptor could not use, for the operator: the

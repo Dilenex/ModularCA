@@ -28,6 +28,7 @@ export const {
     getToken,
     clearTokens,
     forceRefresh,
+    prepareStepUp,
     readCsrfCookie,
     api,
     apiGet,

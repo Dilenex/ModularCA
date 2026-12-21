@@ -119,4 +119,12 @@ describe('CAs under Needs attention', () => {
             { caId: 'c', caName: 'c', tone: 'warn', title: 'c: Certificate expires in 20 days', message: 'Renew it.', to: '/authorities/manage/c' },
         ]);
     });
+
+    it('adds why a CA is not issuing after its notice, and nothing for a CA that issues', () => {
+        const items = caLifecycleAttention(health([
+            { caId: 'a', caName: 'Resting', keyAdvisories: [expired], notIssuing: 'Not issuing: this CA is disabled.' },
+            { caId: 'b', caName: 'Busy', keyAdvisories: [expired], notIssuing: null },
+        ]));
+        expect(items.map((i) => i.message)).toEqual(['It expired. Not issuing: this CA is disabled.', 'It expired.']);
+    });
 });

@@ -16,6 +16,9 @@ public static class BulkReissueReasons
     /// <summary>The certificate profile or the target's signing profile does not list the subject key's algorithm, size or signature algorithm (<c>ProfileValidationException</c>).</summary>
     public const string KeyNotAllowed = "KeyNotAllowed";
 
+    /// <summary>The certificate's key is the key of a certificate revoked as compromised (key, CA or AA compromise), under any CA (<c>MCA-REQ-009</c>, <c>MCA-CFG-009</c>); a reissue keeps the key, so its holder enrolls with a new one.</summary>
+    public const string KeyCompromised = "KeyCompromised";
+
     /// <summary>The algorithm policy or the system key policy refuses the certificate: a forbidden algorithm, a sunset date, a minimum key size (<c>MCA-POL-000</c>).</summary>
     public const string AlgorithmPolicy = "AlgorithmPolicy";
 
@@ -95,7 +98,7 @@ public static class BulkReissueReasons
     /// <summary>Every reason, in the order the report lists them.</summary>
     public static readonly IReadOnlyList<string> All =
     [
-        RequiresApproval, KeyNotAllowed, AlgorithmPolicy, NameConstraints, PqcOnly, DifferentSpace, ProfileNotAtTarget, RequestProfile,
+        RequiresApproval, KeyNotAllowed, KeyCompromised, AlgorithmPolicy, NameConstraints, PqcOnly, DifferentSpace, ProfileNotAtTarget, RequestProfile,
         CaOrInfrastructure, NoStoredRequest, Quota, ProfileUseDenied, Retired, TargetCaUnusable, Other,
         EnrolledByProtocol, SignInCredential, NoHolderAccount,
         Revoked, Expired, AlreadyReissued,

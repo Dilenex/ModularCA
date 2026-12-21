@@ -63,11 +63,7 @@ public class ProtocolFeatureGateMiddleware
     /// <summary>The media type of the 503 answer for a switched-off endpoint.</summary>
     internal const string UnavailableContentType = "application/json";
 
-    /// <summary>
-    /// The body of the 503 answer for a switched-off endpoint. The public CA certificate downloads
-    /// give the same body for a CA that is disabled or in a disabled space; those addresses have no
-    /// instance-wide switch, so there it means only that.
-    /// </summary>
+    /// <summary>The body of the 503 answer for a switched-off endpoint.</summary>
     internal static readonly string UnavailableBody = JsonSerializer.Serialize(
         new { error = "This protocol is currently disabled by the system administrator." }, JsonOptions);
 

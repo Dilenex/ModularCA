@@ -217,4 +217,190 @@ public sealed class PublicEnrollmentNamedTargetTests
         ca.Db.SaveChanges();
         await RefusedBeforeSpendingAsync(ca, Named(ca), "not one it allows");
     }
+
+    // ── a key revoked as compromised ───────────────────────────────────────────────────────────
+
+    /// <summary>Records a certificate over <paramref name="key"/> revoked for key compromise.</summary>
+    private static void RevokeAsCompromised(Ca ca, ECDsa key)
+    {
+        using var old = new CertificateRequest("CN=old-device", key, HashAlgorithmName.SHA256).CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow.AddDays(30));
+        ca.Db.Certificates.Add(new CertificateEntity
+        {
+            CertificateId = Guid.NewGuid(), SerialNumber = old.SerialNumber, SubjectDN = "CN=old-device", Issuer = "CN=old-device", RawCertificate = old.RawData,
+            NotBefore = old.NotBefore.ToUniversalTime(), NotAfter = old.NotAfter.ToUniversalTime(),
+            Revoked = true, RevocationReason = "KeyCompromise", RevocationDate = DateTime.UtcNow,
+        });
+        ca.Db.SaveChanges();
+    }
+
+    private static async Task<IActionResult> SubmitCsrAsync(object controller, string csrPem)
+    {
+        var request = Activator.CreateInstance(ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Public.QrEnrollmentRequest"))!;
+        request.GetType().GetProperty("CsrPem")!.SetValue(request, csrPem);
+        return await (Task<IActionResult>)controller.GetType().GetMethod("SubmitEnrollment")!.Invoke(controller, ["the-token", request])!;
+    }
+
+    /// <summary>
+    /// A key revoked as compromised is refused with its code before the token is spent, so the
+    /// holder can retry with a new key; a second such refusal on the token spends a use, so one
+    /// token cannot ask about many keys for free.
+    /// </summary>
+    [Fact]
+    public async Task A_compromised_key_is_refused_first_for_free_and_then_at_the_cost_of_a_use()
+    {
+        var ca = Seed();
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        RevokeAsCompromised(ca, key);
+        var token = Named(ca);
+        token.ExpiresAt = DateTime.UtcNow.AddHours(1);
+        var audit = new RecordingAuditService();
+        var controller = Controller(ca, token, audit, null, out var tokens);
+        var csr = new CertificateRequest("CN=device", key, HashAlgorithmName.SHA256).CreateSigningRequestPem();
+
+        var first = Assert.IsType<BadRequestObjectResult>(await SubmitCsrAsync(controller, csr));
+        Assert.Contains(ModularCA.Shared.Errors.ErrorCodes.KeyRevokedForCompromise, JsonSerializer.Serialize(first.Value));
+        Assert.Equal(0, tokens.Consumed);
+
+        Assert.IsType<BadRequestObjectResult>(await SubmitCsrAsync(controller, csr));
+        Assert.Equal(1, tokens.Consumed);
+        Assert.Empty(ca.Db.CertificateRequests);
+        // One row per refusal under the requesting CA, naming no certificate; the revoked one,
+        // which belongs to no CA here, is named in a row at system scope.
+        var refused = audit.Scoped.Where(e => e.Action == AuditActionType.CompromisedKeyRefused).ToList();
+        var requester = refused.Where(r => r.CaId == ca.CaId).ToList();
+        Assert.Equal(2, requester.Count);
+        Assert.All(requester, r => Assert.DoesNotContain("CompromisedSerialNumber", JsonSerializer.Serialize(r.Details)));
+        Assert.All(refused.Except(requester), r => Assert.Null(r.CaId));
+    }
+
+    /// <summary>
+    /// Possession is proven before the key is looked up: a CSR whose signature does not verify is
+    /// refused as such, before the token is spent, and says nothing about whether its key is compromised.
+    /// </summary>
+    [Fact]
+    public async Task A_csr_not_signed_by_its_key_is_refused_before_the_compromised_key_check()
+    {
+        var ca = Seed();
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        RevokeAsCompromised(ca, key);
+        var audit = new RecordingAuditService();
+        var controller = Controller(ca, Named(ca), audit, null, out var tokens);
+        var der = new CertificateRequest("CN=device", key, HashAlgorithmName.SHA256).CreateSigningRequest();
+        der[^1] ^= 0x01;
+        var forged = PemEncoding.WriteString("CERTIFICATE REQUEST", der);
+
+        var result = Assert.IsType<BadRequestObjectResult>(await SubmitCsrAsync(controller, forged));
+
+        Assert.DoesNotContain(ModularCA.Shared.Errors.ErrorCodes.KeyRevokedForCompromise, JsonSerializer.Serialize(result.Value));
+        Assert.Equal(0, tokens.Consumed);
+        Assert.DoesNotContain(audit.Entries, e => e.Action == AuditActionType.CompromisedKeyRefused);
+    }
+
+    /// <summary>A disabled root above the seeded CA, so the seeded CA is stopped from above.</summary>
+    private static void DisabledParent(Ca ca)
+    {
+        var parent = new CertificateAuthorityEntity { Id = Guid.NewGuid(), Name = "upper", Label = "upper", IsEnabled = false };
+        ca.Db.CertificateAuthorities.Add(parent);
+        ca.Db.CertificateAuthorities.Single(c => c.Id == ca.CaId).ParentCaId = parent.Id;
+        ca.Db.SaveChanges();
+    }
+
+    [Fact]
+    public async Task A_token_made_before_without_a_CA_is_refused_as_an_expired_token_is_and_the_audit_says_why()
+    {
+        var ca = Seed();
+        var caLess = new EnrollmentTokenEntity { Id = Guid.NewGuid(), SpaceId = Guid.NewGuid() };
+        Assert.True(CaLessEnrollmentTokens.Is(caLess));
+        var audit = new RecordingAuditService();
+
+        var refused = await SubmitAsync(Controller(ca, caLess, audit, null, out var tokens));
+        var unknown = await SubmitAsync(Controller(ca, null!, new RecordingAuditService(), null, out _));
+
+        var body = JsonSerializer.Serialize(Assert.IsType<BadRequestObjectResult>(refused).Value);
+        Assert.Equal(JsonSerializer.Serialize(Assert.IsType<BadRequestObjectResult>(unknown).Value), body);
+        Assert.Contains("Invalid, expired, or exhausted enrollment token.", body);
+        Assert.Equal(0, tokens.Consumed);
+        Assert.Empty(ca.Db.CertificateRequests);
+        var entry = Assert.Single(audit.Entries);
+        Assert.Equal(AuditActionType.QrEnrollmentRejected, entry.Action);
+        Assert.Equal(caLess.Id.ToString(), entry.TargetId);
+        Assert.Contains(CaLessEnrollmentTokens.Reason, JsonSerializer.Serialize(entry.Details));
+    }
+
+    [Fact]
+    public async Task A_token_made_before_without_a_CA_is_not_described_to_anyone()
+    {
+        var ca = Seed();
+        var controller = Controller(ca, new EnrollmentTokenEntity { Id = Guid.NewGuid() }, new RecordingAuditService(), null, out _);
+
+        var info = await (Task<IActionResult>)controller.GetType().GetMethod("GetEnrollmentInfo")!.Invoke(controller, ["the-token"])!;
+
+        Assert.IsType<NotFoundObjectResult>(info);
+    }
+
+    [Fact]
+    public async Task A_token_made_before_whose_CA_is_beneath_a_disabled_CA_is_refused_before_it_is_spent()
+    {
+        var ca = Seed();
+        DisabledParent(ca);
+        await RefusedBeforeSpendingAsync(ca, new EnrollmentTokenEntity { Id = Guid.NewGuid(), CertificateAuthorityId = ca.CaId }, "upper is disabled");
+        await RefusedBeforeSpendingAsync(ca, Named(ca), "upper is disabled");
+    }
+
+    [Fact]
+    public async Task A_token_made_before_that_names_both_profiles_is_refused_before_it_is_spent_when_their_CA_is_not_issuing()
+    {
+        var ca = Seed();
+        var legacy = new EnrollmentTokenEntity { Id = Guid.NewGuid(), SigningProfileId = ca.Signing, CertProfileId = ca.Cert };
+        Assert.False(CaLessEnrollmentTokens.Is(legacy));
+        DisabledParent(ca);
+
+        await RefusedBeforeSpendingAsync(ca, legacy, "not issuing");
+    }
+
+    /// <summary>A token service that finds the token but refuses to spend it, as for a token used up between the two reads.</summary>
+    public class UnspendableToken : DispatchProxy
+    {
+        public EnrollmentTokenEntity? Token { get; set; }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) => targetMethod!.Name switch
+        {
+            nameof(IEnrollmentTokenService.GetByTokenAsync) => Task.FromResult(Token),
+            nameof(IEnrollmentTokenService.ValidateAndConsumeAsync) => Task.FromResult<(bool, string?)>((false, "Invalid, expired, or exhausted enrollment token.")),
+            _ => throw new NotSupportedException(targetMethod.Name),
+        };
+    }
+
+    /// <summary>
+    /// After the first free refusal, a refusal that cannot spend a use of the token says nothing
+    /// about the key: the caller gets the token's own error, so a token that cannot be spent
+    /// cannot be used to ask about keys.
+    /// </summary>
+    [Fact]
+    public async Task A_repeat_on_a_token_that_cannot_be_spent_gets_the_token_error_and_no_verdict_on_the_key()
+    {
+        var ca = Seed();
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        RevokeAsCompromised(ca, key);
+        var token = Named(ca);
+        token.ExpiresAt = DateTime.UtcNow.AddHours(1);
+        var service = DispatchProxy.Create<IEnrollmentTokenService, UnspendableToken>();
+        ((UnspendableToken)(object)service).Token = token;
+        var profiles = new ProfileResolutionService(ca.Db, NullLogger<ProfileResolutionService>.Instance);
+        var controller = (ControllerBase)Activator.CreateInstance(
+            ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Public.PublicEnrollmentController"),
+            service, InstanceCeremonyEndpointTests.Fake<ICertificateIssuanceService>.Create(),
+            new RequestProfileValidationService(ca.Db, profiles), profiles, ca.Db, new RecordingAuditService())!;
+        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+        var csr = new CertificateRequest("CN=device", key, HashAlgorithmName.SHA256).CreateSigningRequestPem();
+
+        var first = Assert.IsType<BadRequestObjectResult>(await SubmitCsrAsync(controller, csr));
+        var second = Assert.IsType<BadRequestObjectResult>(await SubmitCsrAsync(controller, csr));
+
+        Assert.Contains(ModularCA.Shared.Errors.ErrorCodes.KeyRevokedForCompromise, JsonSerializer.Serialize(first.Value));
+        var answer = JsonSerializer.Serialize(second.Value);
+        Assert.DoesNotContain(ModularCA.Shared.Errors.ErrorCodes.KeyRevokedForCompromise, answer);
+        Assert.DoesNotContain("compromised", answer);
+        Assert.Contains("exhausted enrollment token", answer);
+    }
 }

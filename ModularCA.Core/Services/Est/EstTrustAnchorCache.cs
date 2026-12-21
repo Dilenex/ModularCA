@@ -175,12 +175,14 @@ public sealed class EstTrustAnchorCache
             // Every CA certificate is read, then split. The EST-enabled ones authorise; the rest are
             // chain material only, because an EST-enabled CA is often an intermediate whose issuers
             // must be present for the chain to terminate.
-            // CAs out of service (disabled, or in a disabled space) anchor nothing. Disabling a CA is the operator's response to a
-            // compromise, and its EST row may well still say enabled; the CA's own switch wins.
+            // CAs out of service (disabled, in a disabled space, or beneath such a CA) anchor nothing.
+            // Disabling a CA is the operator's response to a compromise, and its EST row may well
+            // still say enabled; the CA's own switch wins.
             // Each CA by its current certificate, then by the head of every key it no longer
             // issues with but keeps in service: a device enrolled before a re-key chains to that.
-            var allCas = CaServiceRule.InService(db, db.CertificateAuthorities.AsNoTracking())
-                .Where(ca => ca.CertificateId != null)
+            var outOfService = CaServiceMap.Load(db).OutOfServiceIds();
+            var allCas = db.CertificateAuthorities.AsNoTracking()
+                .Where(ca => ca.CertificateId != null && !outOfService.Contains(ca.Id))
                 .Select(ca => new { ca.Id, CertificateId = ca.CertificateId!.Value })
                 .ToList();
             allCas.AddRange(ModularCA.Core.Helpers.CaKeyRing.RetainedHeads(db, allCas.Select(ca => ca.Id).ToList())

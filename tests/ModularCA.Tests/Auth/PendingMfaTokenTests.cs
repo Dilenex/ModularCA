@@ -47,6 +47,21 @@ public sealed class PendingMfaTokenTests
         Assert.Equal(certificateFirst, entry.IsCertificateFirst);
     }
 
+    [Fact]
+    public void A_certificate_token_carries_its_credential_and_one_written_before_carries_none()
+    {
+        var (user, credential) = (Guid.NewGuid(), Guid.NewGuid());
+        Assert.True(PendingMfaToken.TryParse(PendingMfaToken.Encode(user, PendingMfaToken.Certificate, credential), out var entry));
+        Assert.Equal(new PendingMfaToken.Entry(user, PendingMfaToken.Certificate, credential), entry);
+
+        Assert.True(PendingMfaToken.TryParse($"certificate:{user}", out var earlier));
+        Assert.True(earlier.IsCertificateFirst);
+        Assert.Null(earlier.CredentialId);
+
+        // A password token never records a credential.
+        Assert.Equal($"password:{user}", PendingMfaToken.Encode(user, PendingMfaToken.Password, credential));
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
@@ -54,6 +69,9 @@ public sealed class PendingMfaTokenTests
     [InlineData("kerberos:5f0c9a3e-0000-0000-0000-000000000000")]
     [InlineData("certificate:not-a-guid")]
     [InlineData(":5f0c9a3e-0000-0000-0000-000000000000")]
+    [InlineData("password:5f0c9a3e-0000-0000-0000-000000000000:5f0c9a3e-0000-0000-0000-000000000001")]
+    [InlineData("certificate:5f0c9a3e-0000-0000-0000-000000000000:not-a-guid")]
+    [InlineData("certificate:5f0c9a3e-0000-0000-0000-000000000000:")]
     public void Unknown_or_malformed_values_are_rejected(string? value)
     {
         Assert.False(PendingMfaToken.TryParse(value, out _));

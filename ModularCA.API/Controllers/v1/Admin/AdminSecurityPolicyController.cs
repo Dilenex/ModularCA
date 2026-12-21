@@ -12,6 +12,7 @@ using ModularCA.Shared.Enums;
 using ModularCA.Shared.Interfaces;
 using ModularCA.Shared.Utils;
 using ModularCA.API.Startup;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace ModularCA.API.Controllers.v1.Admin;
 
@@ -39,6 +40,7 @@ public class AdminSecurityPolicyController(
 {
     /// <summary>Returns the current security policy row. Needs a system administrator.</summary>
     [HttpGet]
+    [ProducesResponseType(typeof(SecurityPolicyEntity), 200)]
     public async Task<IActionResult> Get()
     {
         var policy = await db.SecurityPolicies.AsNoTracking().FirstOrDefaultAsync();
@@ -85,6 +87,7 @@ public class AdminSecurityPolicyController(
     /// </remarks>
     /// <returns>The counts and the judgment.</returns>
     [HttpGet("administrators")]
+    [ProducesResponseType(typeof(SecurityPolicyAdministrators), 200)]
     public async Task<IActionResult> Administrators()
     {
         var policy = await db.SecurityPolicies.AsNoTracking().OrderBy(p => p.Id).FirstOrDefaultAsync() ?? new SecurityPolicyEntity();
@@ -128,7 +131,10 @@ public class AdminSecurityPolicyController(
     /// other than 0 below 5 (the answer names <c>sessionIdleTimeoutMinutes</c> in
     /// <c>parameter</c>; a smaller value stored earlier runs as 5), a changed keystore scrypt cost
     /// (<c>keystoreScryptN</c>, <c>keystoreScryptR</c>, <c>keystoreScryptP</c>) that is out of
-    /// bounds, and a negative <c>maxValidityDays</c>. Values sent back unchanged are not checked.
+    /// bounds, a negative <c>maxValidityDays</c>, and a changed <c>userQuorum</c> above the number of
+    /// accounts that could approve a change to a system administrator today (the system's
+    /// <c>limit</c> in <c>GET /api/v1/admin/user-quorum</c>; the answer names <c>userQuorum</c> in
+    /// <c>parameter</c>). Values sent back unchanged are not checked.
     /// </para>
     /// <para>
     /// A change to <c>userQuorum</c> or <c>allowSystemSuperSelfApproval</c> needs a system
@@ -154,6 +160,8 @@ public class AdminSecurityPolicyController(
     /// <param name="mfaToken">The step-up token, sent as the <c>X-MFA-Token</c> header.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
     [HttpPut]
+    [ProducesResponseType(typeof(SecurityPolicyEntity), 200)]
+    [ProducesResponseType(typeof(SecurityPolicyCeremonyPending), 202)]
     public async Task<IActionResult> Update(
         [FromBody] SecurityPolicyUpdateRequest request,
         [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
@@ -217,6 +225,12 @@ public class AdminSecurityPolicyController(
         if (request.SessionIdleTimeoutMinutes is int idleNew && idleNew >= 0 && idleNew != policy.SessionIdleTimeoutMinutes
             && SessionIdle.CheckMinimum(idleNew) is { } idleError)
             return BadRequest(new { error = idleError, parameter = "sessionIdleTimeoutMinutes" });
+
+        if (request.UserQuorum is int quorumNew && quorumNew >= 1
+            && await QuorumBound.UserQuorumRefusalAsync(db,
+                HttpContext.RequestServices?.GetService<ICeremonyQuorumGuard>() ?? new CeremonyQuorumGuard(db),
+                UserQuorumScope.System, null, quorumNew, policy.UserQuorum) is string quorumTooHigh)
+            return BadRequest(new { error = quorumTooHigh, parameter = "userQuorum" });
 
         Guid? ceremonyId = null;
         if (instanceCeremonyGate)
@@ -439,3 +453,45 @@ public class SecurityPolicyUpdateRequest
         return copy;
     }
 }
+
+/// <summary>
+/// Whether the instance is still set up for a single administrator while it has more than one:
+/// the counts and the judgment of <c>GET /api/v1/admin/security-policy/administrators</c>.
+/// </summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="SystemSuperCount">The active system super-administrators.</param>
+/// <param name="SelfApprovalAllowed">Whether system super-administrators may approve their own requests.</param>
+/// <param name="KeyCeremonyRequired">The instance's own key ceremony switch.</param>
+/// <param name="Outgrown">True when either <c>selfApprovalOutgrown</c> or <c>ceremoniesOutgrown</c> is.</param>
+/// <param name="SelfApprovalOutgrown">True when there are several system super-administrators and self-approval is allowed.</param>
+/// <param name="CeremoniesOutgrown">True when <c>caManagerCount</c> is two or more and some scope has ceremonies off.</param>
+/// <param name="CaManagerCount">The distinct active accounts that could manage a CA in a scope whose ceremony switch is off.</param>
+/// <param name="InstanceCeremoniesOff">True when the instance's key ceremony switch is off.</param>
+/// <param name="SpacesWithCeremoniesOff">Each space (not deleted) whose key ceremony switch is off, with its CA count.</param>
+/// <param name="PrivilegedAdministrators">The active, unlocked accounts other than service accounts that hold the system administrator or system super-administrator tier.</param>
+/// <param name="UserQuorum">The approvals a change to an instance-wide privileged account needs.</param>
+/// <param name="MoreThanOneAdministrator">True when <c>privilegedAdministrators</c> is two or more.</param>
+public sealed record SecurityPolicyAdministrators(
+    int SystemSuperCount,
+    bool SelfApprovalAllowed,
+    bool KeyCeremonyRequired,
+    bool Outgrown,
+    bool SelfApprovalOutgrown,
+    bool CeremoniesOutgrown,
+    int CaManagerCount,
+    bool InstanceCeremoniesOff,
+    IReadOnlyList<SpaceWithCeremoniesOff> SpacesWithCeremoniesOff,
+    int PrivilegedAdministrators,
+    int UserQuorum,
+    bool MoreThanOneAdministrator);
+
+/// <summary>
+/// The 202 answer to a security policy change that opened an instance policy-change ceremony:
+/// the ceremony-gated fields wait for approval, the other fields are saved.
+/// </summary>
+/// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+/// <param name="CeremonyId">The ceremony to approve.</param>
+/// <param name="RequiresCeremony">Always true.</param>
+/// <param name="Message">How to approve the change.</param>
+/// <param name="Policy">The security policy now stored; the ceremony-gated fields keep their earlier values until the ceremony is approved.</param>
+public sealed record SecurityPolicyCeremonyPending(Guid? CeremonyId, bool RequiresCeremony, string Message, SecurityPolicyEntity Policy);

@@ -1555,6 +1555,8 @@ public sealed class ControlledUserBypassEndpointTests
     public async Task A_non_super_quorum_change_opens_a_space_policy_ceremony()
     {
         var w = new ControlledUserWorld();
+        // A third account that could approve a change in space A, so that a quorum of 3 can be met.
+        w.User("space-a-admin", w.SpaceAdminA);
         var policy = new RecordingSpacePolicy();
         var controller = Quorum(w, w.SystemAdmin, policy);
 
@@ -1575,6 +1577,8 @@ public sealed class ControlledUserBypassEndpointTests
     public async Task A_super_quorum_change_applies_directly()
     {
         var w = new ControlledUserWorld();
+        // A third account that could approve a change in space A, so that a quorum of 3 can be met.
+        w.User("space-a-admin", w.SpaceAdminA);
         var policy = new RecordingSpacePolicy();
         var controller = Quorum(w, w.Super, policy);
 

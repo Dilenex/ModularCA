@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
@@ -7,6 +7,9 @@ import {
     type ContentId,
 } from '@docsui/docs/catalog';
 import type { ApiReferenceUnit } from '@docsui/components/apiReference';
+
+// These tests load every part of the API reference, which is over a megabyte of JSON.
+vi.setConfig({ testTimeout: 30_000 });
 
 /**
  * The docs catalog: which content unit is for which audience, and the navigation built from it.
@@ -42,11 +45,14 @@ const partModules: Record<string, () => Promise<{ reference: ApiReferenceUnit }>
     'api-certificate-requests-self': () => import('@docsui/content/api-certificate-requests-self'),
     'api-certificate-requests-admin': () => import('@docsui/content/api-certificate-requests-admin'),
     'api-certificate-requests-admin-administrators': () => import('@docsui/content/api-certificate-requests-admin-administrators'),
+    'api-ca-management-self': () => import('@docsui/content/api-ca-management-self'),
     'api-ca-management': () => import('@docsui/content/api-ca-management'),
     'api-ca-management-administrators': () => import('@docsui/content/api-ca-management-administrators'),
+    'api-ssh-ca-self': () => import('@docsui/content/api-ssh-ca-self'),
     'api-ssh-ca': () => import('@docsui/content/api-ssh-ca'),
     'api-profiles': () => import('@docsui/content/api-profiles'),
     'api-profiles-administrators': () => import('@docsui/content/api-profiles-administrators'),
+    'api-groups-permissions-self': () => import('@docsui/content/api-groups-permissions-self'),
     'api-groups-permissions': () => import('@docsui/content/api-groups-permissions'),
     'api-users-accounts': () => import('@docsui/content/api-users-accounts'),
     'api-audit-compliance': () => import('@docsui/content/api-audit-compliance'),
@@ -54,6 +60,7 @@ const partModules: Record<string, () => Promise<{ reference: ApiReferenceUnit }>
     'api-protocols': () => import('@docsui/content/api-protocols'),
     'api-protocols-administrators': () => import('@docsui/content/api-protocols-administrators'),
     'api-integration': () => import('@docsui/content/api-integration'),
+    'api-system-self': () => import('@docsui/content/api-system-self'),
     'api-system': () => import('@docsui/content/api-system'),
     'api-setup': () => import('@docsui/content/api-setup'),
     'api-public': () => import('@docsui/content/api-public'),
@@ -162,6 +169,31 @@ describe('docs catalog: the API reference is split into parts without losing an 
             expect(mayRead(admin, OPERATOR)).toBe(true);
         }
     });
+
+    it('gives every account the CA management and system reads any signed-in account may make, and nothing more from those pages', async () => {
+        for (const [self, wider] of [['api-ca-management-self', 'api-ca-management'], ['api-system-self', 'api-system']] as const) {
+            const own = await loadPart(self);
+            for (const audiences of [REQUESTER, AUDITOR, OPERATOR, ADMINISTRATOR]) expect(mayRead(self, audiences), self).toBe(true);
+            expect(mayRead(wider, REQUESTER), wider).toBe(false);
+            expect(mayRead(wider, AUDITOR), wider).toBe(false);
+            expect(own.reference.operations.every((e) => e.access?.access === 'signed-in'), self).toBe(true);
+        }
+        expect((await loadPart('api-ca-management-self')).reference.operations.map((e) => `${e.method} ${e.path}`).sort())
+            .toEqual(['GET /api/v1/admin/authorities/key-defaults', 'GET /api/v1/admin/ceremonies']);
+        expect((await loadPart('api-system-self')).reference.operations.map((e) => `${e.method} ${e.path}`).sort())
+            .toEqual(['GET /api/v1/admin/instance-mode', 'GET /api/v1/version']);
+    });
+
+    it('gives a requester the SSH and group operations they may call, and keeps the administrators\' parts from them', async () => {
+        for (const [self, admin] of [['api-ssh-ca-self', 'api-ssh-ca'], ['api-groups-permissions-self', 'api-groups-permissions']] as const) {
+            const own = await loadPart(self);
+            expect(own.reference.operations.every((e) => e.category === 'User'), self).toBe(true);
+            expect(mayRead(self, REQUESTER), self).toBe(true);
+            expect(mayRead(admin, REQUESTER), admin).toBe(false);
+            expect(mayRead(admin, OPERATOR), admin).toBe(false);
+            expect((await loadPart(admin)).reference.operations.some((e) => e.category === 'User'), admin).toBe(false);
+        }
+    });
 });
 
 describe('docs catalog: an administrator\'s part beside a page\'s other parts', () => {
@@ -170,7 +202,7 @@ describe('docs catalog: an administrator\'s part beside a page\'s other parts', 
         // route, operator's parts, auditor's parts, administrator's extra part
         ['/api/certificates', ['api-certificates-self', 'api-certificates-admin'], ['api-certificates-self'], ['api-certificates-admin-administrators']],
         ['/api/certificate-requests', ['api-certificate-requests-self', 'api-certificate-requests-admin'], ['api-certificate-requests-self'], ['api-certificate-requests-admin-administrators']],
-        ['/api/ca-management', ['api-ca-management'], [], ['api-ca-management-administrators']],
+        ['/api/ca-management', ['api-ca-management-self', 'api-ca-management'], ['api-ca-management-self'], ['api-ca-management-administrators']],
         ['/api/profiles', ['api-profiles'], [], ['api-profiles-administrators']],
         ['/api/audit-compliance', [], ['api-audit-compliance'], ['api-audit-compliance-administrators']],
         ['/api/protocols', ['api-protocols'], [], ['api-protocols-administrators']],
@@ -213,7 +245,7 @@ describe('docs catalog: the navigation shows only what the account may read', ()
     it('shows a requester the self-service pages', () => {
         expect(labels(REQUESTER)).toEqual([
             'Overview', 'Quick Start',
-            'Authentication', 'Certificates', 'Certificate Requests',
+            'Authentication', 'Certificates', 'Certificate Requests', 'CA Management', 'SSH CA', 'Groups & Permissions', 'System',
             'Self-Service',
             'Certificate Issuance',
         ]);
@@ -222,7 +254,7 @@ describe('docs catalog: the navigation shows only what the account may read', ()
     it('adds the audit trail, the console guide and the architecture for an auditor', () => {
         expect(labels(AUDITOR)).toEqual([
             'Overview', 'Quick Start',
-            'Authentication', 'Certificates', 'Certificate Requests', 'Audit & Compliance',
+            'Authentication', 'Certificates', 'Certificate Requests', 'CA Management', 'SSH CA', 'Groups & Permissions', 'Audit & Compliance', 'System',
             'Management Console', 'Self-Service',
             'Authentication Flow', 'Certificate Issuance', 'CA Hierarchy', 'Space Model',
         ]);
@@ -231,7 +263,7 @@ describe('docs catalog: the navigation shows only what the account may read', ()
     it('adds the operating pages and the architecture for an operator', () => {
         expect(labels(OPERATOR)).toEqual([
             'Overview', 'Quick Start', 'Quick Start: self-service',
-            'Authentication', 'Certificates', 'Certificate Requests', 'CA Management', 'Profiles', 'Protocols',
+            'Authentication', 'Certificates', 'Certificate Requests', 'CA Management', 'SSH CA', 'Profiles', 'Groups & Permissions', 'Protocols', 'System',
             'Management Console', 'Self-Service', 'Public Pages',
             'Authentication Flow', 'Certificate Issuance', 'CA Hierarchy', 'Space Model',
         ]);
@@ -324,7 +356,7 @@ describe('docs catalog: the Management Console guide, in parts by audience', () 
 
 describe('docs catalog: a page outside the account\'s audiences', () => {
     it('has no readable content, which is what makes its address show "not available"', () => {
-        expect(readableContent(pageAt('/api/system')!, OPERATOR)).toEqual([]);
+        expect(readableContent(pageAt('/api/setup')!, OPERATOR)).toEqual([]);
         expect(readableContent(pageAt('/ui/admin')!, REQUESTER)).toEqual([]);
         expect(readableContent(pageAt('/architecture/config-lifecycle')!, AUDITOR)).toEqual([]);
     });

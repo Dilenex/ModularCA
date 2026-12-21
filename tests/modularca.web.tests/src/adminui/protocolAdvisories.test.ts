@@ -3,8 +3,21 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
     PROTOCOL_CANNOT_RUN, PROTOCOL_MISCONFIGURED, OCSP_RESPONDER_UNUSABLE, SCEP_CLASSICAL_ONLY, advisoriesOf, classicalOnlyNotice, cmpSignerFindings,
-    openEnrollmentNotice, profileNotAllowedFindings, protocolFindings, SCEP_WITHOUT_CHALLENGE,
+    openEnrollmentNotice, profileNotAllowedFindings, protocolFindings, savedAdvisoryNotes, SCEP_WITHOUT_CHALLENGE,
 } from '@adminui/pages/protocolAdvisories';
+
+describe('the advisories a protocol configuration save answers', () => {
+    it('are the messages of reason-and-message objects, as the list gives them', () => {
+        const pqc = { reason: 'PqcOnlyMsaeClassicalKeys', message: 'PQC Only is on for the instance, so Windows clients asking with RSA or ECDSA keys are refused.' };
+        expect(savedAdvisoryNotes({ advisories: [pqc] })).toEqual([pqc.message]);
+    });
+
+    it('keep a plain sentence from an older server and drop anything else', () => {
+        expect(savedAdvisoryNotes({ advisories: ['A sentence.', 42, null, { reason: 'X' }] })).toEqual(['A sentence.']);
+        expect(savedAdvisoryNotes({})).toEqual([]);
+        expect(savedAdvisoryNotes(null)).toEqual([]);
+    });
+});
 
 describe('the classical-only notice', () => {
     it('is on SCEP, in any letter case, and on no other protocol', () => {

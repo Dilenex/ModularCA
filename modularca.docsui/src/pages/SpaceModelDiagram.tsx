@@ -85,7 +85,7 @@ export default function SpaceModelDiagram() {
                     <li>Created by system administrators on the Spaces Policy page, or with POST /api/v1/admin/spaces</li>
                     <li>Own their CA hierarchy, profiles and ceilings; their administrators see only what the space holds</li>
                     <li>Are not counted, limited or licensed: one instance may have any number of spaces</li>
-                    <li>Can be enabled or disabled without affecting other spaces (the CAs of a disabled space stop issuing and the anonymous downloads of their certificates are refused, but they continue responding and revoking through the protocols they have enabled, CRLs and OCSP included)</li>
+                    <li>Can be enabled or disabled without affecting other spaces (the CAs of a disabled space stop issuing, and so do the CAs beneath them in other spaces, but they continue responding and revoking through the protocols they have enabled, CRLs and OCSP included, and their certificates can still be downloaded)</li>
                     <li>Support soft-delete
                         (<code className={code}>IsDeleted</code>), hidden by the soft-delete query filter, which is the only global filter left; it filters no space</li>
                     <li>URL-safe <code className={code}>Slug</code> field, which the console's <code className={code}>?space=</code> scope names</li>
@@ -336,7 +336,7 @@ export default function SpaceModelDiagram() {
                         </tr>
                         <tr>
                             <td className="py-2 pr-4">Max Pending Requests</td>
-                            <td className="py-2">The most requests that may wait for a decision at the CA at one time (set on the CA's admin group). It is stored and shown beside the number waiting but not enforced: nothing refuses a request over it</td>
+                            <td className="py-2">The most requests that may wait for a decision at the CA at one time (set on the CA's admin group). It is shown beside the number waiting, and it is a soft cap: a guide value that ModularCA records but does not enforce</td>
                         </tr>
                     </tbody>
                 </table>

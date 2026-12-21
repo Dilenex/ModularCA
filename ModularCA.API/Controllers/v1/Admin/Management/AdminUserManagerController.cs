@@ -73,6 +73,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         /// </summary>
         [HttpGet]
         [Authorize(Policy = "CaDirectoryViewer")]
+        [ProducesResponseType(typeof(List<UserEntityDto>), 200)]
         public async Task<IActionResult> GetUsers()
         {
             // Needs group.view (CaDirectoryViewer), which auditors, operators and administrators
@@ -95,6 +96,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         /// </summary>
         [HttpGet("deleted")]
         [Authorize(Policy = "SystemUserAdministrator")]
+        [ProducesResponseType(typeof(List<RetainedAccountDto>), 200)]
         public async Task<IActionResult> GetDeletedUsers() => Ok(await _userService.GetRetainedAccounts());
 
         /// <summary>
@@ -125,6 +127,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         /// <param name="id">The account's id.</param>
         [HttpGet("{id:guid}")]
         [Authorize(Policy = "CaDirectoryViewer")]
+        [ProducesResponseType(typeof(UserEntityDto), 200)]
         public async Task<IActionResult> GetUserById(Guid id)
         {
             var user = await ScopeToCallerAsync(await _userService.GetUserById(id));
@@ -148,6 +151,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         /// </summary>
         [HttpGet("{id:guid}/access")]
         [Authorize(Policy = "CaDirectoryViewer")]
+        [ProducesResponseType(typeof(UserAccessDto), 200)]
         public async Task<IActionResult> GetUserAccess(Guid id)
         {
             if (await ScopeToCallerAsync(await _userService.GetUserById(id)) == null)
@@ -241,6 +245,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         /// </summary>
         [HttpGet("by-username/{username}")]
         [Authorize(Policy = "CaDirectoryViewer")]
+        [ProducesResponseType(typeof(UserEntityDto), 200)]
         public async Task<IActionResult> GetUserByUsername(string username)
         {
             var user = await ScopeToCallerAsync(await _userService.GetUserByUsername(username));
@@ -255,6 +260,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         /// </summary>
         [HttpGet("by-email")]
         [Authorize(Policy = "CaDirectoryViewer")]
+        [ProducesResponseType(typeof(UserEntityDto), 200)]
         public async Task<IActionResult> GetUserByEmail([FromQuery] string email)
         {
             var user = await ScopeToCallerAsync(await _userService.GetUserByEmail(email));
@@ -385,6 +391,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpPost]
         [Authorize(Policy = "UserAdministrator")]
+        [ProducesResponseType(typeof(UserManagerCreated), 200)]
         public async Task<IActionResult> CreateUser([FromBody] CreateUserRequest request,
             [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
         {
@@ -469,6 +476,8 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Restriction)]
         [HttpPut("{id:guid}")]
         [Authorize(Policy = "UserAdministrator")]
+        [ProducesResponseType(typeof(UserManagerMessage), 200)]
+        [ProducesResponseType(typeof(UserManagerCeremonyOpened), 202)]
         public async Task<IActionResult> UpdateUser(Guid id, [FromBody] UpdateUserRequest request,
             [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
         {
@@ -586,6 +595,8 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpDelete("{id:guid}")]
         [Authorize(Policy = "UserAdministrator")]
+        [ProducesResponseType(typeof(UserManagerDeleted), 200)]
+        [ProducesResponseType(typeof(UserManagerCeremonyOpened), 202)]
         public async Task<IActionResult> DeleteUser(Guid id,
             [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
         {
@@ -674,6 +685,8 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpPost("{id:guid}/reset-password")]
         [Authorize(Policy = "UserAdministrator")]
+        [ProducesResponseType(typeof(UserManagerPasswordReset), 200)]
+        [ProducesResponseType(typeof(UserManagerCeremonyOpened), 202)]
         public async Task<IActionResult> ResetUserPassword(Guid id,
             [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
         {
@@ -737,6 +750,8 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpPost("{id:guid}/reset-mfa")]
         [Authorize(Policy = "SystemUserAdministrator")]
+        [ProducesResponseType(typeof(UserManagerMfaReset), 200)]
+        [ProducesResponseType(typeof(UserManagerCeremonyOpened), 202)]
         public async Task<IActionResult> ResetUserMfa(Guid id,
             [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
         {
@@ -945,6 +960,8 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpPost("{id:guid}/groups/{groupId:guid}")]
         [Authorize(Policy = "GroupMembershipAdministrator")]
+        [ProducesResponseType(typeof(ModularCA.API.Controllers.v1.Admin.GroupMessage), 200)]
+        [ProducesResponseType(typeof(ModularCA.API.Controllers.v1.Admin.GroupCeremonyOpened), 202)]
         public async Task<IActionResult> AddUserToGroup(Guid id, Guid groupId,
             [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
         {
@@ -985,6 +1002,8 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpDelete("{id:guid}/groups/{groupId:guid}")]
         [Authorize(Policy = "GroupMembershipAdministrator")]
+        [ProducesResponseType(typeof(ModularCA.API.Controllers.v1.Admin.GroupMessage), 200)]
+        [ProducesResponseType(typeof(ModularCA.API.Controllers.v1.Admin.GroupCeremonyOpened), 202)]
         public async Task<IActionResult> RemoveUserFromGroup(Guid id, Guid groupId,
             [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
         {
@@ -1027,6 +1046,7 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpPost("{id:guid}/groups/bulk")]
         [Authorize(Policy = "GroupMembershipAdministrator")]
+        [ProducesResponseType(typeof(UserManagerBulkGroupsResult), 200)]
         public async Task<IActionResult> BulkUpdateUserGroups(Guid id, [FromBody] BulkUserGroupsRequest request,
             [FromHeader(Name = "X-MFA-Token")] string? mfaToken = null)
         {
@@ -1068,4 +1088,73 @@ namespace ModularCA.API.Controllers.v1.Admin.Management
         }
 
     }
+
+    /// <summary>A user account just created.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Message"/>
+    /// <param name="Id">The new account's id.</param>
+    public sealed record UserManagerCreated(string Message, Guid? Id);
+
+    /// <summary>A confirmation message.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    public sealed record UserManagerMessage(string Message);
+
+    /// <summary>The change was not applied: a controlled-user ceremony was opened for it.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="CeremonyId">The ceremony to approve.</param>
+    /// <param name="RequiresCeremony">Always true.</param>
+    /// <param name="Message"/>
+    public sealed record UserManagerCeremonyOpened(Guid CeremonyId, bool RequiresCeremony, string Message);
+
+    /// <summary>A user account deleted, or retained because history still names it.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Message"/>
+    /// <param name="Retained">True when the account made a certificate request or gave an approval: its row stays hidden with its id and username, so history keeps naming it.</param>
+    public sealed record UserManagerDeleted(string Message, bool Retained);
+
+    /// <summary>A user's password, reset to a new temporary one.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Message"/>
+    /// <param name="NewPassword">The temporary password, shown this once.</param>
+    public sealed record UserManagerPasswordReset(string Message, string NewPassword);
+
+    /// <summary>A user's authenticator apps and security keys, removed.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Message"/>
+    /// <param name="TotpSecretsRemoved">Authenticator apps removed.</param>
+    /// <param name="WebAuthnCredentialsRemoved">Security keys removed.</param>
+    /// <param name="MtlsCredentialsKept">Client certificates kept.</param>
+    public sealed record UserManagerMfaReset(
+        string Message,
+        int TotpSecretsRemoved,
+        int WebAuthnCredentialsRemoved,
+        int MtlsCredentialsKept);
+
+    /// <summary>The outcome of adding a user to several groups and removing them from others.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="Added">Groups the user was added to at once.</param>
+    /// <param name="Removed">Groups the user was removed from at once.</param>
+    /// <param name="Ceremonies">Controlled-user ceremonies opened.</param>
+    /// <param name="Skipped">Groups refused or left unchanged.</param>
+    /// <param name="Results">One line per group, adds first.</param>
+    public sealed record UserManagerBulkGroupsResult(
+        int Added,
+        int Removed,
+        int Ceremonies,
+        int Skipped,
+        IReadOnlyList<UserManagerBulkGroupLine> Results);
+
+    /// <summary>One group's line of a batch membership change.</summary>
+    /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
+    /// <param name="GroupId"/>
+    /// <param name="Action"><c>add</c> or <c>remove</c>.</param>
+    /// <param name="Status"><c>added</c> or <c>removed</c>, <c>ceremony</c>, <c>already_member</c>, <c>not_found</c>, <c>denied</c>, <c>last_user</c> or <c>refused</c>.</param>
+    /// <param name="CeremonyId">The controlled-user ceremony opened; null otherwise.</param>
+    /// <param name="Error">Why, when the status is <c>refused</c>; null otherwise.</param>
+    public sealed record UserManagerBulkGroupLine(
+        Guid GroupId,
+        string Action,
+        string Status,
+        Guid? CeremonyId,
+        string? Error);
 }
