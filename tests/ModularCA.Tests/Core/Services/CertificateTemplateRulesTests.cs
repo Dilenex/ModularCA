@@ -212,4 +212,41 @@ public class CertificateTemplateRulesTests
         Assert.Equal(ErrorCodes.TemplateProfileNotForCa, await RefusedAsync(() => w.Service.UpdateAsync(created.Id, Edit(false, w.SigningB.Id))));
         Assert.False((await w.Service.UpdateAsync(created.Id, Edit(false, w.SigningA.Id))).IsEnabled);
     }
+
+    /// <summary>
+    /// A template is held to the pair rule when it is saved, as enrollment holds it (MCA-CFG-022):
+    /// a request profile that does not allow its certificate profile is refused, naming what it
+    /// allows; an allowed pair saves; and one stored mismatched can still be switched off as it is.
+    /// </summary>
+    [Fact]
+    public async Task A_template_whose_request_profile_does_not_allow_its_certificate_profile_is_refused()
+    {
+        var w = new World();
+        var allowed = w.Profile("Workstation Auth");
+        var rule = new RequestProfileEntity
+        {
+            Id = Guid.NewGuid(), Name = "Domain Computers", SubjectDnRules = "[]", SanRules = "{}",
+            DefaultCertProfileId = allowed.Id, AllowedCertProfileIds = $"[\"{allowed.Id}\"]",
+        };
+        w.Db.RequestProfiles.Add(rule);
+        await w.Db.SaveChangesAsync();
+        var request = w.Request();
+        request.RequestProfileId = rule.Id;
+
+        var refused = Assert.IsType<CertificateTemplateRefusedException>(await Record.ExceptionAsync(() => w.Service.CreateAsync(request)));
+        Assert.Equal(ErrorCodes.RequestProfileRefused, refused.Code);
+        Assert.Contains("'Domain Computers' does not permit this request", refused.Message);
+        Assert.Contains("Allowed: Workstation Auth", refused.Message);
+        w.Db.ChangeTracker.Clear();
+
+        request.CertProfileId = allowed.Id;
+        var saved = await w.Service.CreateAsync(request);
+
+        var stored = w.Db.CertificateTemplates.Single(t => t.Id == saved.Id);
+        stored.CertProfileId = w.Leaf.Id;
+        await w.Db.SaveChangesAsync();
+        UpdateCertificateTemplateRequest Edit(bool enabled) => new() { Name = "Workstation", CaId = w.CaA.Id, CertProfileId = w.Leaf.Id, SigningProfileId = w.SigningA.Id, RequestProfileId = rule.Id, IsEnabled = enabled };
+        Assert.Equal(ErrorCodes.RequestProfileRefused, await RefusedAsync(() => w.Service.UpdateAsync(saved.Id, Edit(true))));
+        Assert.False((await w.Service.UpdateAsync(saved.Id, Edit(false))).IsEnabled);
+    }
 }

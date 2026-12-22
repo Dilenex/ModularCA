@@ -64,9 +64,9 @@ const WebTlsCertificate: React.FC<WebTlsCertificateProps> = ({ data, pqcOnly = f
             {/* Info box */}
             <div className="bg-info-soft border border-info/40 rounded-lg p-4 space-y-3">
                 <p className="text-sm text-info">
-                    This certificate is issued when the server first starts after setup, using the Web TLS (Internal) request profile,
-                    the Web TLS Certificate Profile, and {issuingCa ? "the Issuing CA's" : "your root CA's"} signing profile. The fields below will be validated
-                    against the request profile's rules before the certificate is issued. Organization and
+                    This certificate is issued when the server first starts after setup, using
+                    the Web TLS Certificate Profile and {issuingCa ? "the Issuing CA's" : "your root CA's"} signing profile. The fields below are checked
+                    against the rules for this certificate before setup goes on: a common name, and at least one DNS name or IP address. Organization and
                     Organizational Unit are optional — leave them blank if the cert should not carry organizational
                     identity.
                 </p>

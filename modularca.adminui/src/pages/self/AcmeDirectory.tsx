@@ -7,16 +7,10 @@ import { InlineNotice } from '@shared/components/InlineNotice';
 import { DetailField } from '@shared/components/cards/DetailField';
 import { useToast } from '@shared/context/ToastContext';
 import { apiGet } from '../../api/client';
-
-/** One CA that serves ACME, as `GET /api/v1/user/acme` lists it. */
-interface AcmeCa {
-    name: string;
-    label: string;
-    isDefault: boolean;
-    directoryUrl: string;
-    /** Whether an ACME client must register with an external account binding at this CA: the instance-wide setting or the CA's own. */
-    eabRequired: boolean;
-}
+import { FieldHint } from '@shared/components/forms';
+import { CardLayout } from '@shared/components/CardLayout';
+import { acmeClientWarning, type AcmeCa } from './selfAcme';
+import { selfAcmeCards } from './selfServiceLayout';
 
 /** The directory's own answer: endpoint name to URL, plus an optional `meta` object. */
 type AcmeDirectoryDocument = Record<string, unknown>;
@@ -29,7 +23,9 @@ const preClass = 'text-xs text-ink bg-sunken rounded p-3 overflow-x-auto';
  * URL of the chosen one, whether it requires external account binding, the endpoints its
  * directory advertises, and client examples. The list, the URL and the binding requirement come
  * from `/api/v1/user/acme`; the public pages no longer show any of this. The requirement there
- * is the one the CA's directory announces in its `meta` and new-account enforces.
+ * is the one the CA's directory announces in its `meta` and new-account enforces. Where PQC Only
+ * applies to the CA, an amber warning over the client examples says their orders are refused.
+ * The three parts are cards on the Synergy layout, under the heading.
  */
 const AcmeDirectory: React.FC = () => {
     const { showToast } = useToast();
@@ -82,30 +78,9 @@ const AcmeDirectory: React.FC = () => {
         else showToast('error', 'Could not copy');
     };
 
-    return (
-        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <div>
-                <h1 className="text-xl font-semibold text-ink">ACME</h1>
-                <p className="text-sm text-ink-muted mt-1">
-                    Point an ACME client at a CA's directory URL to obtain and renew certificates automatically.
-                </p>
-            </div>
-
-            {loading && <p className="text-sm text-ink-muted">Loading...</p>}
-            {error && <InlineNotice notice={error} />}
-
-            {!loading && !error && cas.length === 0 && (
-                <InlineNotice
-                    severity="info"
-                    notice={{
-                        title: 'No CA offers ACME to you',
-                        detail: 'ACME is switched off on this instance, or no certificate authority you can see has it enabled.',
-                        remediation: 'Ask an administrator to enable ACME for a CA you may request certificates from.',
-                    }}
-                />
-            )}
-
-            {selected && (
+    const clientWarning = acmeClientWarning(selected);
+    const nodes: Record<string, React.ReactNode> = selected ? {
+        directory: (
                 <div className={cardClass}>
                     {cas.length > 1 && (
                         <div>
@@ -150,9 +125,8 @@ const AcmeDirectory: React.FC = () => {
                         />
                     )}
                 </div>
-            )}
-
-            {selected && (
+        ),
+        endpoints: (
                 <div className={cardClass}>
                     <h2 className="text-sm font-semibold text-ink">Endpoints</h2>
                     {directoryLoading && <p className="text-sm text-ink-muted">Loading directory...</p>}
@@ -182,11 +156,11 @@ const AcmeDirectory: React.FC = () => {
                         </div>
                     )}
                 </div>
-            )}
-
-            {selected && (
+        ),
+        clients: (
                 <div className={cardClass}>
                     <h2 className="text-sm font-semibold text-ink">Client Configuration</h2>
+                    {clientWarning && <FieldHint tone="warn">{clientWarning}</FieldHint>}
 
                     <div>
                         <h3 className="text-xs font-semibold text-ink-muted mb-1">certbot</h3>
@@ -222,7 +196,34 @@ const AcmeDirectory: React.FC = () => {
                         in the client's trust store first. Intermediate CA certificates are for building chains and do not need to be installed.
                     </p>
                 </div>
+        ),
+    } : {};
+
+    return (
+        <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
+            <CardLayout header={(<>
+            <div>
+                <h1 className="text-xl font-semibold text-ink">ACME</h1>
+                <p className="text-sm text-ink-muted mt-1">
+                    Point an ACME client at a CA's directory URL to obtain and renew certificates automatically.
+                </p>
+            </div>
+
+            {loading && <p className="text-sm text-ink-muted">Loading...</p>}
+            {error && <InlineNotice notice={error} />}
+
+            {!loading && !error && cas.length === 0 && (
+                <InlineNotice
+                    severity="info"
+                    notice={{
+                        title: 'No CA offers ACME to you',
+                        detail: 'ACME is switched off on this instance, or no certificate authority you can see has it enabled.',
+                        remediation: 'Ask an administrator to enable ACME for a CA you may request certificates from.',
+                    }}
+                />
             )}
+
+            </>)} cards={selfAcmeCards(!!selected).map((c) => ({ ...c, content: nodes[c.id] }))} />
         </div>
     );
 };

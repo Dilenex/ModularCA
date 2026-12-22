@@ -343,6 +343,28 @@ public sealed class MlKemServerKeyTests
         Assert.Null(link.HeldPrivateKey);
     }
 
+    /// <summary>
+    /// A request without a CSR has its subject encoded from text, overrides or none: a reissue
+    /// whose certificate would carry '?' in the country is refused, and the original stays in service.
+    /// </summary>
+    [Fact]
+    public async Task A_reissue_whose_text_subject_would_lose_a_character_is_refused()
+    {
+        var desk = await Desk.CreateAsync(Pq.MlDsa65);
+        var (row, _) = await desk.RequestAndIssueAsync("reissue-lossy");
+        var certificateId = row.IssuedCertificateId!.Value;
+        var stored = desk.W.Db.CertificateRequests.Single(r => r.Id == row.Id);
+        (stored.Subject, stored.SubjectOverrides, stored.SanOverrides) = ("CN=reissue-lossy,C=\u00C9U", null, null);
+        await desk.W.Db.SaveChangesAsync();
+
+        var refused = await Assert.ThrowsAsync<InvalidRequestException>(() => desk.W.Issuance.ReissueCertificateAsync(certificateId, null, null, null, null));
+
+        Assert.Equal(ErrorCodes.SubjectDnOverrideInvalid, refused.Code);
+        using var db = desk.W.World.OpenDb();
+        Assert.False(db.Certificates.Single(c => c.CertificateId == certificateId).IsReissued);
+        Assert.Empty(db.CertificateRequests.Where(r => r.RenewalOfCertificateId == certificateId));
+    }
+
     [Fact]
     public async Task A_bulk_reissue_plans_and_runs_an_ml_kem_certificate_to_another_ca_over_the_same_key()
     {

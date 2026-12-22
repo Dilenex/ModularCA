@@ -19,7 +19,7 @@ namespace ModularCA.Tests.Api;
 /// The Leaf Certificates list marks each row a CA names as its OCSP responder, TSA or CMP signer
 /// (<c>caServiceUse</c>), read for the page in one batch, and only for the rows the caller may
 /// already see: a caller granted one certificate learns nothing about the CA's other service
-/// certificates.
+/// certificates. Each row and the certificate's page also name the CA that issued it.
 /// </summary>
 public sealed class CertificateListServiceUseTests
 {
@@ -55,6 +55,26 @@ public sealed class CertificateListServiceUseTests
         Assert.Equal(ca.OcspResponderCertificateId, only.CertificateId);
         Assert.Equal("ocspResponder", only.CaServiceUse!.Role);
         Assert.DoesNotContain(items, i => i.CertificateId == ca.TsaCertificateId || i.CertificateId == leafId);
+    }
+
+    /// <summary>
+    /// Each row and the certificate's page carry the CA that issued it (<c>caId</c>), on which the
+    /// console asks for cert.revoke before it offers the certificate's actions.
+    /// </summary>
+    [Fact]
+    public async Task Each_row_and_the_page_name_the_issuing_ca()
+    {
+        var (w, ca, leafId) = await WorldAsync();
+        var controller = NewController(w.Db, Guid.NewGuid(), systemView: true);
+
+        var items = await ListAsync(controller);
+        Assert.Equal(ca.Id, items.Single(i => i.CertificateId == leafId).CaId);
+        Assert.Equal(ca.Id, items.Single(i => i.CertificateId == ca.OcspResponderCertificateId).CaId);
+
+        var serial = items.Single(i => i.CertificateId == leafId).SerialNumber;
+        var result = await (Task<ActionResult<CertificateInfoModel>>)controller.GetType().GetMethod("GetCertificateInfo")!.Invoke(controller, [serial])!;
+        var page = Assert.IsType<CertificateInfoModel>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(ca.Id, page.CaId);
     }
 
     private static async Task<(NameConstraintIssuanceTests.IssuanceWorld World, CertificateAuthorityEntity Ca, Guid LeafId)> WorldAsync()

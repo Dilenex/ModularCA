@@ -172,6 +172,16 @@ public class TotpController : ControllerBase
     /// once, so one code cannot confirm two setups at the same time. The setup is audited.
     /// </para>
     /// <para>
+    /// From a session confined to factor setup (<c>mfaSetupRequired</c>), the setup also ends
+    /// every session of the account, this one included, and the answer adds <c>signInAgain</c>:
+    /// show the recovery codes, then sign in again with the new app. The end is audited.
+    /// </para>
+    /// <para>
+    /// 409 <c>MFA_SETUP_INTERRUPTED</c> when the account was written while the setup was being
+    /// saved (its sessions ended, it was locked): nothing was saved and the app is not active.
+    /// Start the setup again.
+    /// </para>
+    /// <para>
     /// The same rule as <c>setup</c> applies, with step-up for <c>totp-verify-setup</c> when the
     /// account has a security key (403 with <c>requiresStepUp</c>), or a session opened with a
     /// password when it has none (403 with <c>requiresPasswordSignIn</c>). 400 when the code is
@@ -247,21 +257,28 @@ public class TotpController : ControllerBase
             });
         }
 
-        await _db.SaveChangesAsync();
-
+        var sessionsEnded = await EnrollmentGate.EndSessionsBeforeSaveAsync(_db, HttpContext, userId.Value);
         await _currentUser.EnsureLoadedAsync();
+        if (await EnrollmentGate.SaveEnrollmentAsync(_db, _audit, HttpContext, userId.Value, _currentUser.User?.Username, SignInFactors.Totp) is { } interrupted)
+            return interrupted;
+
         await _audit.LogAsync(
             Shared.Enums.AuditActionType.UserUpdated,
             userId.Value,
             _currentUser.User?.Username,
             details: new { Action = "TotpEnrolled", DeviceName = totpSecret.DeviceName, RecoveryCodeCount = plaintextCodes.Count },
             sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString());
+        if (sessionsEnded)
+            await EnrollmentGate.AfterSessionsEndedAsync(_cache, _audit, HttpContext, userId.Value, _currentUser.User?.Username, SignInFactors.Totp);
 
         return Ok(new
         {
-            message = "TOTP setup verified successfully. Authenticator app is now active.",
+            message = sessionsEnded
+                ? "TOTP setup verified successfully. " + EnrollmentGate.SignInAgainMessage
+                : "TOTP setup verified successfully. Authenticator app is now active.",
             recoveryCodes = plaintextCodes,
-            recoveryNotice = "Store these recovery codes in a safe place. Each code can be used only once and they will not be shown again."
+            recoveryNotice = "Store these recovery codes in a safe place. Each code can be used only once and they will not be shown again.",
+            signInAgain = sessionsEnded ? true : (bool?)null,
         });
     }
 
@@ -446,8 +463,9 @@ public class TotpController : ControllerBase
     /// </para>
     /// <para>
     /// 400 when the token or code is missing or the account has no authenticator app; 401 when
-    /// the <c>mfaToken</c> is unknown, expired or already used, or the code is wrong or reused;
-    /// 403 when the account is disabled or locked, checked before the code and again before the
+    /// the <c>mfaToken</c> is unknown, expired or already used, or the code is wrong or reused,
+    /// and when the account's sessions were ended after the sign-in began or while it completes
+    /// (the user signs in again); 403 when the account is disabled or locked, checked before the code and again before the
     /// session is issued, and 403 when the first factor was a client certificate that no longer
     /// counts (revoked, expired, or stopped by a CA above it).
     /// </para>
@@ -586,6 +604,19 @@ public class TotpController : ControllerBase
             return StatusCode(403, new { error = AccountStateGate.ClientMessage });
         }
 
+        // A first factor passed before the account's sessions were ended (its stamp has rotated
+        // since) does not open a session after it: the user starts again.
+        if (ModularCA.Auth.Utils.PendingMfaToken.EndedSinceIssued(pending.Value, ModularCA.Auth.Utils.SessionEndTag.Of(user.SessionsNotValidBefore), user.SessionsNotValidBefore, DateTime.UtcNow))
+        {
+            await _audit.LogAsync(
+                Shared.Enums.AuditActionType.UserLoginFailed,
+                user.Id, user.Username,
+                sourceIp: sourceIp,
+                details: new { Reason = "sessions_ended_since_first_factor", Flow = "totp-verify" },
+                success: false);
+            return Unauthorized(new { error = "MFA token is invalid or expired" });
+        }
+
         // A client certificate that was the first factor must still count: it may have been
         // revoked, or a CA above it stopped, while its owner was part-way through.
         if (pending.Value.IsCertificateFirst
@@ -612,7 +643,7 @@ public class TotpController : ControllerBase
         var userAgentHash = ModularCA.Auth.Utils.FingerprintUtil.ComputeUserAgentHash(Request.Headers.UserAgent.ToString());
         var refreshToken = _jwt.GenerateRefreshToken(user.Id, sourceIp, (await _securityPolicy.GetAsync()).MaxSessionLifetimeHours, userAgentHash,
             await HttpContext.RequestServices.GetRequiredService<ModularCA.Auth.Services.IDpopProofService>().GetValidatedJktAsync(HttpContext),
-            factors: factors);
+            factors: factors, sessionEndTag: ModularCA.Auth.Utils.SessionEndTag.Of(user.SessionsNotValidBefore));
         refreshToken.AccessBadgeId = defaultBadge?.Id;
         // Hand the plaintext back to the client; the DB stores the hash.
         var refreshPlaintext = refreshToken.PlaintextTokenForClient ?? refreshToken.Token;
@@ -623,7 +654,22 @@ public class TotpController : ControllerBase
 
         _db.RefreshTokens.Add(refreshToken);
         _db.Users.Update(user);
-        await _db.SaveChangesAsync();
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // The account was written while the sign-in completed (its sessions ended, it was
+            // locked): nothing was saved, so no session exists, and the user starts again.
+            await _audit.LogAsync(
+                Shared.Enums.AuditActionType.UserLoginFailed,
+                user.Id, user.Username,
+                sourceIp: sourceIp,
+                details: new { Reason = "account_changed_during_sign_in", Flow = "totp-verify" },
+                success: false);
+            return Unauthorized(new { error = "MFA token is invalid or expired" });
+        }
 
         // Enforce concurrent session limit
         var secPolicy = await _securityPolicy.GetAsync();
@@ -944,7 +990,8 @@ public sealed record TotpSetupStarted(string Secret, string ProvisioningUri, str
 /// <param name="Message">A confirmation to show the user.</param>
 /// <param name="RecoveryCodes">Ten one-time recovery codes such as <c>ABCDE-FGHIJ</c>; shown only here.</param>
 /// <param name="RecoveryNotice">A reminder to store the codes safely, to show with them.</param>
-public sealed record TotpSetupConfirmed(string Message, IReadOnlyList<string> RecoveryCodes, string RecoveryNotice);
+/// <param name="SignInAgain">True when the setup came from a session confined to factor setup and ended every session of the account: sign in again with the new app.</param>
+public sealed record TotpSetupConfirmed(string Message, IReadOnlyList<string> RecoveryCodes, string RecoveryNotice, bool? SignInAgain);
 
 /// <summary>The answer to an accepted recovery code: the authenticator app is removed.</summary>
 /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>

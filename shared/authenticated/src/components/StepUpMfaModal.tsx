@@ -255,7 +255,7 @@ export const StepUpMfaModal: React.FC<StepUpMfaModalProps> = ({
                 </div>
 
                 <p className="text-xs text-ink-muted text-center">
-                    {describeStepUpOperation(operation)} <span className="font-mono text-[10px] text-ink-muted">({operation})</span>
+                    {describeStepUpOperation(operation, targetId)} <span className="font-mono text-[10px] text-ink-muted">({operation})</span>
                     {Array.isArray(targetId) ? (
                         <>{' '} | {targetId.length} item{targetId.length === 1 ? '' : 's'}</>
                     ) : targetId && (

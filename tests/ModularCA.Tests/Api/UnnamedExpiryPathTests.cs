@@ -19,10 +19,10 @@ namespace ModularCA.Tests.Api;
 
 /// <summary>
 /// The expiry the public enrollment page and cert-manager ask issuance for when the client names
-/// none (<see cref="UnnamedExpiry"/>): with no default validity on the effective profile, the
-/// lesser of its maximum and the stored row's own (a year when blank), which is what these paths
-/// issued before 0.4.7, so an upgrade lengthens no certificate; with a default, none, so issuance
-/// gives the default.
+/// none (<see cref="UnnamedExpiry"/>): none while a default validity is in force (the profile's own,
+/// or 365 days for an end-entity profile whose maximum allows it), so issuance gives it; otherwise
+/// the lesser of the effective maximum and the stored row's own (a year when blank), so an upgrade
+/// lengthens no certificate.
 /// </summary>
 public sealed class UnnamedExpiryPathTests
 {
@@ -31,17 +31,26 @@ public sealed class UnnamedExpiryPathTests
     // ── The rule ────────────────────────────────────────────────────────────────────────────
 
     [Theory]
-    [InlineData(null, "P397D", null, 365)]      // a blank child under Main Certificate Profile: a year, as before
-    [InlineData(null, "P2Y", null, 365)]        // under Device Client: a year, as before
-    [InlineData("P30D", "P30D", null, 30)]      // its own maximum
-    [InlineData("P2Y", "P397D", null, 397)]     // refused before; the effective maximum now
-    [InlineData(null, null, null, 365)]         // no maximum anywhere: a year
-    public void Without_a_default_it_is_the_lesser_of_the_effective_maximum_and_the_rows_own(string? ownMax, string? effectiveMax, string? effectiveDefault, int days)
+    [InlineData("P30D", "P30D", 30)]      // its own maximum, shorter than 365 days
+    [InlineData(null, "P90D", 90)]        // a blank child under a shorter maximum: that maximum
+    public void With_no_default_in_force_it_is_the_lesser_of_the_effective_maximum_and_the_rows_own(string? ownMax, string? effectiveMax, int days)
     {
         var stored = new CertProfileEntity { Name = "Child", ValidityPeriodMax = ownMax };
-        var effective = new EffectiveCertProfile { ValidityPeriodMax = effectiveMax, ValidityPeriodDefault = effectiveDefault };
+        var effective = new EffectiveCertProfile { ValidityPeriodMax = effectiveMax };
 
         Assert.Equal(Start.AddDays(days), UnnamedExpiry.For(stored, effective, Start));
+    }
+
+    /// <summary>An end-entity profile with no default whose maximum allows 365 days names none: issuance gives 365 days.</summary>
+    [Theory]
+    [InlineData(null, "P397D")]
+    [InlineData(null, "P2Y")]
+    [InlineData("P2Y", "P397D")]
+    [InlineData(null, null)]
+    public void With_no_default_and_a_maximum_of_a_year_or_more_it_names_none(string? ownMax, string? effectiveMax)
+    {
+        var stored = new CertProfileEntity { Name = "Child", ValidityPeriodMax = ownMax };
+        Assert.Null(UnnamedExpiry.For(stored, new EffectiveCertProfile { ValidityPeriodMax = effectiveMax }, Start));
     }
 
     [Fact]
@@ -161,21 +170,26 @@ public sealed class UnnamedExpiryPathTests
     [Theory]
     [InlineData("P397D")]
     [InlineData("P2Y")]
-    public async Task The_public_enrollment_page_issues_a_blank_child_what_it_issued_before(string parentMax)
+    public async Task The_public_enrollment_page_leaves_a_blank_childs_365_days_to_issuance(string parentMax)
     {
-        var (notBefore, notAfter) = await PublicEnrollmentAsync(Seed(parentMax, childDefault: null));
-
-        Assert.InRange((notAfter!.Value - notBefore!.Value).TotalDays, 365, 366);
+        Assert.Null((await PublicEnrollmentAsync(Seed(parentMax, childDefault: null))).NotAfter);
     }
 
     [Theory]
     [InlineData("P397D")]
     [InlineData("P2Y")]
-    public async Task Cert_manager_issues_a_blank_child_what_it_issued_before(string parentMax)
+    public async Task Cert_manager_leaves_a_blank_childs_365_days_to_issuance(string parentMax)
     {
-        var (notBefore, notAfter) = await CertManagerAsync(Seed(parentMax, childDefault: null));
+        Assert.Null((await CertManagerAsync(Seed(parentMax, childDefault: null))).NotAfter);
+    }
 
-        Assert.InRange((notAfter!.Value - notBefore!.Value).TotalDays, 365, 366);
+    [Fact]
+    public async Task Both_ask_for_a_shorter_maximum_themselves()
+    {
+        var (notBefore, notAfter) = await PublicEnrollmentAsync(Seed("P90D", childDefault: null));
+        Assert.InRange((notAfter!.Value - notBefore!.Value).TotalDays, 89.9, 90.1);
+        (notBefore, notAfter) = await CertManagerAsync(Seed("P90D", childDefault: null));
+        Assert.InRange((notAfter!.Value - notBefore!.Value).TotalDays, 89.9, 90.1);
     }
 
     [Fact]

@@ -41,6 +41,11 @@ export function requestFormCards(facts: RequestFormFacts): CardSpec[] {
     ];
 }
 
+/** The X.509 tab once a request is made: its result alone, in place of the form, as wide as a step. */
+export function requestResultCards(): CardSpec[] {
+    return [{ id: 'result', ask: REQUEST_ASKS.step }];
+}
+
 /** The SSH tab's cards: the Sign key form once there is a CA key to sign with. */
 export function sshSignCards(form: boolean): CardSpec[] {
     return form ? [{ id: 'ssh-sign', ask: REQUEST_ASKS.sshSign }] : [];

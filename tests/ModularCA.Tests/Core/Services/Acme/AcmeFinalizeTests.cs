@@ -780,10 +780,10 @@ public class AcmeFinalizeTests
         Assert.Equal("FinalizeRefused", Assert.Single(h.Audit.Entries).Operation);
     }
 
-    /// <summary>The seeded "Web Server (ACME)" request profile's subject rules: CN required, O and OU forbidden.</summary>
+    /// <summary>The seeded "Web TLS" request profile's subject rules: CN required, O and OU forbidden.</summary>
     private static RequestProfileEntity SeededAcmeProfile() => new()
     {
-        Id = Guid.NewGuid(), Name = "Web Server (ACME)",
+        Id = Guid.NewGuid(), Name = "Web TLS",
         SubjectDnRules = JsonSerializer.Serialize(new object[]
         {
             new { Field = "CN", Requirement = "Required" },
@@ -925,5 +925,40 @@ public class AcmeFinalizeTests
         await a.SaveChangesAsync();
         await using var read = Open();
         Assert.Equal(nameof(AcmeOrderStatus.Valid), (await read.AcmeOrders.SingleAsync(o => o.Id == orderId)).Status);
+    }
+
+    /// <summary>
+    /// ACME set to a certificate profile its request profile does not allow refuses every
+    /// finalize, so new-order refuses the order before any challenge is worked, answered with the
+    /// problem finalize answers that refusal with; nothing is written. Allowed, the order is placed.
+    /// </summary>
+    [Fact]
+    public async Task New_order_is_refused_for_a_pair_finalize_would_refuse_with_the_same_problem()
+    {
+        var allowedId = Guid.NewGuid();
+        var rule = new RequestProfileEntity
+        {
+            Id = Guid.NewGuid(), Name = "Web TLS", SubjectDnRules = "[]", SanRules = "{}",
+            DefaultCertProfileId = allowedId, AllowedCertProfileIds = $"[\"{allowedId}\"]",
+        };
+        var h = Build(prodRequestProfile: rule);
+        h.Db.CertProfiles.Add(new CertProfileEntity { Id = allowedId, Name = "TLS Server" });
+        await h.Db.SaveChangesAsync();
+        var request = new CreateAcmeOrderRequest { Identifiers = [new AcmeIdentifier { Type = "dns", Value = "device-01.example.com" }] };
+
+        var refused = await Assert.ThrowsAsync<ModularCA.Shared.Errors.ConfigurationValidationException>(
+            () => h.Service.CreateAsync(Guid.NewGuid(), request, "https://ca.example.com", h.ProdCa));
+
+        Assert.Equal(ModularCA.Shared.Errors.ErrorCodes.RequestProfileRefused, refused.Code);
+        Assert.Empty(await h.Db.AcmeOrders.ToListAsync());
+        Assert.Empty(await h.Db.AcmeAuthorizations.ToListAsync());
+        var atNewOrder = AcmeProblems.ForFinalize(refused);
+        var atFinalize = AcmeProblems.ForFinalize(new AcmeFinalizeRefusalException(AcmeFinalizeRefusalKind.Refused,
+            "refused", ModularCA.Shared.Enrollment.EnrollmentRefusalReason.IssuanceRefusedByProfile));
+        Assert.Equal((atFinalize.Status, atFinalize.Type, atFinalize.Detail), (atNewOrder.Status, atNewOrder.Type, atNewOrder.Detail));
+
+        rule.AllowedCertProfileIds = $"[\"{allowedId}\",\"{h.Db.CaProtocolConfigs.Single(c => c.CaId == h.ProdCa.Id).CertProfileId}\"]";
+        await h.Db.SaveChangesAsync();
+        Assert.NotNull(await h.Service.CreateAsync(Guid.NewGuid(), request, "https://ca.example.com", h.ProdCa));
     }
 }

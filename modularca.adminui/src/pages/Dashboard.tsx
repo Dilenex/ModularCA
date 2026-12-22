@@ -21,9 +21,12 @@ import ConfirmModal from '../components/ConfirmModal';
 import { REVOCATION_REASONS, RevocationReasonHint } from './CertificateDetail';
 import { ServiceRevocationSection, useReplaceBeforeRevoke } from '../components/ServiceCertificateRevocation';
 import { replacedAndRevokedText } from './serviceCertRevocation';
+import { mayActOnCertificate } from './certPermissions';
+import { GatedLink } from '../components/GatedLink';
 import { useToast } from '@shared/context/ToastContext';
 import type { NoticeInput, NoticeSeverity } from '@shared/notifications/notice';
-import { StepUpOps } from '@shared/generated';
+import { Capabilities, StepUpOps } from '@shared/generated';
+import { can } from '../authz';
 import type { CertificateLifecycleSummaryModel } from '@shared/generated';
 import {
     attentionTone, capitalize, channelLabel, expiringLink, expiryPhrase, lifecycleHealth, sortAttention,
@@ -38,7 +41,7 @@ import { AUTHORITIES, CA_AUDIT, CA_MANAGE, CA_MANAGE_SPACE, CERT_REQUEST, CERTIF
 import { ENDED_WITHOUT_CA_PATH } from '../components/enrollmentForm';
 import { caServiceState } from './disableWarnings';
 import { fetchHealthReady, useHealthInputs } from '../hooks/useHealthInputs';
-import { HEADLINE_DOT, attentionItems, healthHeadline } from './systemHealthModel';
+import { HEADLINE_DOT, attentionItems, healthHeadline, protocolAttentionItems, type AttentionItem } from './systemHealthModel';
 import { ATTENTION_DOT, ATTENTION_TEXT, dashboardHealthItems, emptyAttention } from './dashboardAttention';
 import { groupTileParts } from './groupScope';
 import {
@@ -49,6 +52,7 @@ import {
 import { CEREMONIES_PATH } from './ceremonyLinks';
 import { actionPlainName } from './auditActionNames';
 import { dnDisplayName } from './listDisplay';
+import { sansToIssueText, showsNamesToIssue, subjectToIssue } from './requestNames';
 import { RESERVED_ROWS, dashboardCards, reservedBodyPx, type DashboardTopId, type TileId } from './dashboardLayout';
 import { CardLayout, type CardLayoutCard } from '@shared/components/CardLayout';
 import { consoleDateTime } from '@shared/consoleDate';
@@ -86,7 +90,7 @@ const Dashboard: React.FC = () => {
     // Every scoped load and card below is keyed on `currentScope`, which changes on every switch
     // (two spaces, a space and "all"); the CA id alone is null for all of those.
     const { scope, caId: scopeCaId, spaceId: scopeSpaceId, inScope, caQuery, allows } = useScope();
-    const { loading: authLoading } = useAuth();
+    const { loading: authLoading, capabilities } = useAuth();
     const { offerOf, loadRecords } = useTour();
     // System Health is for system administrators; whoever may open it sees its lines here too.
     const canSeeHealth = !authLoading && allows(SYSTEM_ADMIN);
@@ -335,8 +339,26 @@ const Dashboard: React.FC = () => {
     const database = databaseLine(readyBody);
     const caItems: CaAttentionItem[] = caLifecycleAttention(readyBody);
 
+    // A CA administrator, who may not open System Health, still sees the protocol advisories of
+    // the CAs it manages in this scope: one read of the CA hierarchy, as the CA page shows them.
+    const readsOwnProtocols = !authLoading && !canSeeHealth && canOpenCa;
+    const [managedProtocolItems, setManagedProtocolItems] = useState<AttentionItem[]>([]);
+    useEffect(() => {
+        setManagedProtocolItems([]);
+        if (!readsOwnProtocols) return;
+        let cancelled = false;
+        apiGet<any[]>('/api/v1/admin/authorities/hierarchy', { toast: false })
+            .then((hierarchy) => {
+                if (cancelled) return;
+                setManagedProtocolItems(protocolAttentionItems(Array.isArray(hierarchy) ? hierarchy : [],
+                    (caId) => inScope(caId) && can(capabilities, Capabilities.CaManage, caId)));
+            })
+            .catch(() => { /* the CA page still shows them */ });
+        return () => { cancelled = true; };
+    }, [readsOwnProtocols, currentScope, inScope, capabilities, summaryKey]);
+
     // What System Health lists, less what the Dashboard lists itself, and its headline.
-    const systemItems = canSeeHealth ? attentionItems(healthInputs) : [];
+    const systemItems = canSeeHealth ? attentionItems(healthInputs) : managedProtocolItems;
     const healthLines = dashboardHealthItems(systemItems, { journal: !!journalItem, cas: caItems });
     const systemHeadline = healthHeadline(healthInputs.health, systemItems);
     const empty = emptyAttention(!canSeeHealth || !healthReady ? 'unchecked' : systemItems.some((i) => i.tone !== 'notice') ? 'elsewhere' : 'clear');
@@ -523,7 +545,7 @@ const Dashboard: React.FC = () => {
                         <div className={`text-sm font-medium ${ATTENTION_TEXT[item.tone]}`}>{item.text}</div>
                         {item.detail && <div className="text-xs text-ink-muted">{item.detail}</div>}
                     </div>
-                    <Link to={item.to} className={actionButton}>{item.linkText}</Link>
+                    <GatedLink to={item.to} className={actionButton} otherwise={null}>{item.linkText}</GatedLink>
                 </>
             ),
         })),
@@ -585,7 +607,8 @@ const Dashboard: React.FC = () => {
                             </div>
                         </div>
                         <div className="flex items-center gap-2 flex-shrink-0">
-                            <Link to={`/certificates/${item.serialNumber}`} className={actionButton} title="Retire it from its page">View</Link>
+                            <Link to={`/certificates/${item.serialNumber}`} className={actionButton} title={mayActOnCertificate(capabilities, item) ? 'Retire it from its page' : undefined}>View</Link>
+                            {mayActOnCertificate(capabilities, item) && (<>
                             <button onClick={() => dismissWarning(item.serialNumber)} disabled={dismissingSerial === item.serialNumber}
                                 title="Silence this warning; the certificate can still be renewed" className={actionButton}>
                                 {dismissingSerial === item.serialNumber ? 'Dismissing…' : 'Dismiss'}
@@ -594,6 +617,7 @@ const Dashboard: React.FC = () => {
                                 className={actionButton}>
                                 {reissueLoadingId === item.serialNumber ? 'Loading...' : 'Reissue'}
                             </button>
+                            </>)}
                         </div>
                     </>
                 ),
@@ -705,7 +729,7 @@ const Dashboard: React.FC = () => {
                     )}
                     {certStatsLoading && shownEntries.length < RESERVED_ROWS.attention && <div className="p-4 text-sm text-ink-muted text-center">Loading...</div>}
                     {!certStatsLoading && summary && entries.length === 0 && (
-                        <div className="px-4 py-6 text-center">
+                        <div className="flex-1 flex flex-col justify-center px-4 py-6 text-center">
                             <div className="text-sm text-ink font-medium">{empty.title}</div>
                             <div className="text-xs text-ink-muted mt-1">{empty.detail}</div>
                         </div>
@@ -821,14 +845,15 @@ const Dashboard: React.FC = () => {
                                 </div>
                             );
                         }}
+                        // Revoke and Reissue only for who holds cert.revoke on the certificate's CA (certPermissions.ts).
                         actions={(cert: any) => [
-                            ...(certStatus(cert) === 'active' ? [{
+                            ...(certStatus(cert) === 'active' && mayActOnCertificate(capabilities, cert) ? [{
                                 label: 'Revoke',
                                 // Opens the reason picker below; the card's own modal closes on click.
                                 onClick: () => { setQuickRevokeReason('Unspecified'); setQuickRevoke(cert); },
                                 variant: 'danger' as const,
                             }] : []),
-                            ...(certStatus(cert) === 'active' ? [{
+                            ...(certStatus(cert) === 'active' && mayActOnCertificate(capabilities, cert) ? [{
                                 label: reissueLoadingId === cert.certificateId ? 'Loading...' : 'Reissue',
                                 onClick: () => openReissueFromCard(cert),
                                 variant: 'primary' as const,
@@ -907,23 +932,23 @@ const Dashboard: React.FC = () => {
                         reserveRows={RESERVED_ROWS.requests}
                         emptyMessage="No pending requests"
                         detailMode="modal"
-                        modalTitle={(csr: any) => csr.subjectName || 'CSR Details'}
+                        modalTitle={(csr: any) => subjectToIssue(csr) || 'CSR Details'}
                         modalFullViewUrl={canSeeRequests ? () => '/certificates/requests' : undefined}
                         renderSummary={(csr: any) => (
                             <div className="flex items-center gap-2">
                                 <StatusBadge status="pending" />
                                 {csr.renewalOfCertificateId && <Tag label="Renewal" />}
-                                <span className="truncate">{csr.subjectName}</span>
+                                <span className="truncate">{subjectToIssue(csr)}</span>
                                 <span className="text-xs text-ink-muted" title={csr.keyAlgorithm || undefined}>{compositeDescription(csr.keyAlgorithm || '')} {csr.keySize}</span>
                             </div>
                         )}
                         renderDetail={(csr: any) => (
                             <div className="space-y-1">
-                                <DetailField label="Subject" value={csr.subjectName} />
+                                <DetailField label={showsNamesToIssue(csr) ? 'Subject to be issued' : 'Subject'} value={subjectToIssue(csr)} />
                                 <DetailField label="Key Algorithm" value={algorithmDisplay(csr.keyAlgorithm)} />
                                 <DetailField label="Key Size" value={csr.keySize} />
                                 <DetailField label="Signature" value={csr.signatureAlgorithm} />
-                                <DetailField label="SANs" value={Array.isArray(csr.subjectAlternativeNames) ? csr.subjectAlternativeNames.join(', ') : csr.subjectAlternativeNames} />
+                                <DetailField label={showsNamesToIssue(csr) ? 'SANs to be issued' : 'SANs'} value={sansToIssueText(csr)} />
                             </div>
                         )}
                     />

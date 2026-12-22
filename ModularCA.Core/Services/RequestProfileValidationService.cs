@@ -52,68 +52,61 @@ namespace ModularCA.Core.Services
         }
 
         /// <summary>
-        /// Resolves the effective cert profile ID using the fallback chain:
-        /// 1. Requester's explicit choice (validated against request profile's AllowedCertProfileIds;
-        ///    a non-empty list also allows the request profile's default, an empty one allows any)
-        /// 2. Protocol config default (CaProtocolConfig.CertProfileId — per CA + protocol)
-        /// 3. Request profile default (RequestProfile.DefaultCertProfileId — catch-all)
-        /// Returns the resolved cert profile ID, or null if nothing resolved.
+        /// Resolves the certificate profile a request is issued under, held to the request profile
+        /// by the one rule the console's saves and submissions use
+        /// (<see cref="Helpers.RequestProfileCertProfiles.WhyNotAllowedAsync"/>, MCA-CFG-022): a
+        /// request profile that designates certificate profiles (its default and its allowed list)
+        /// allows only those, one that designates none allows any.
+        /// 1. The requester's explicit choice, when it is allowed.
+        /// 2. Otherwise the protocol's configured profile (CaProtocolConfig.CertProfileId, or an
+        ///    MSAE template's), when it is allowed.
+        /// 3. Otherwise, when no protocol profile is given, the request profile's default, when it
+        ///    is allowed (a request profile whose allowed list does not read allows none).
+        /// A choice or a configured profile the request profile does not allow is refused
+        /// (<c>NotAllowed</c>, with the MCA-CFG-022 sentence); nothing else is put in its place,
+        /// so a request is never issued under a profile the administrator did not choose. A
+        /// request profile that does not exist bounds nothing.
         /// </summary>
-        public async Task<(Guid? CertProfileId, string? Error)> ResolveCertProfileIdAsync(
+        /// <param name="requesterChoice">The certificate profile the requester asked for, or null.</param>
+        /// <param name="protocolDefaultId">The protocol's configured certificate profile, or <see cref="Guid.Empty"/> for none.</param>
+        /// <param name="requestProfileId">The request profile the request is held to, or null.</param>
+        /// <param name="ca">The CA (and its space) the request is for, when known: a refusal then names only the allowed profiles that CA can use.</param>
+        /// <returns>The profile; or null with why, and whether that is because the request profile does not allow it.</returns>
+        public async Task<(Guid? CertProfileId, string? Error, bool NotAllowed)> ResolveCertProfileIdAsync(
             Guid? requesterChoice,
             Guid protocolDefaultId,
-            Guid? requestProfileId)
+            Guid? requestProfileId,
+            (Guid CaId, Guid? SpaceId)? ca = null)
         {
-            // Load request profile if specified
-            List<Guid>? allowedIds = null;
-            Guid? requestProfileDefault = null;
-            if (requestProfileId != null)
+            var profile = requestProfileId != null ? await LoadEffectiveAsync(requestProfileId.Value) : null;
+
+            // The CA's usable profiles are read only for a refusal, to filter the names it shows.
+            async Task<string?> RefusalAsync(Guid certProfileId)
             {
-                var profile = await LoadEffectiveAsync(requestProfileId.Value);
-                if (profile != null)
-                {
-                    var parsed = JsonSerializer.Deserialize<List<Guid>>(profile.AllowedCertProfileIds ?? "[]");
-                    if (parsed != null && parsed.Count > 0)
-                    {
-                        allowedIds = parsed;
-                        // The default is a profile the request profile designates, as everywhere else.
-                        if (profile.DefaultCertProfileId is Guid designatedDefault && !allowedIds.Contains(designatedDefault))
-                            allowedIds.Add(designatedDefault);
-                    }
-                    requestProfileDefault = profile.DefaultCertProfileId;
-                }
+                if (profile == null || await Helpers.RequestProfileCertProfiles.WhyNotAllowedAsync(
+                        _db, profile.DefaultCertProfileId, profile.AllowedCertProfileIds, certProfileId) == null)
+                    return null;
+                var usable = ca is { } scope
+                    ? await Helpers.RequestProfileCertProfiles.UsableIdsAsync(_db, scope.CaId, scope.SpaceId)
+                    : null;
+                var why = await Helpers.RequestProfileCertProfiles.WhyNotAllowedAsync(
+                    _db, profile.DefaultCertProfileId, profile.AllowedCertProfileIds, certProfileId, usable);
+                return Helpers.RequestProfileCertProfiles.RefusalMessage(profile.Name, why!);
             }
 
-            // 1. Requester's choice — validate against allowed list
+            // 1. Requester's choice
             if (requesterChoice != null)
-            {
-                if (allowedIds != null && !allowedIds.Contains(requesterChoice.Value))
-                    return (null, $"Certificate profile {requesterChoice} is not allowed by the request profile");
-                return (requesterChoice, null);
-            }
+                return await RefusalAsync(requesterChoice.Value) is string refused ? (null, refused, true) : (requesterChoice, null, false);
 
-            // 2. Protocol config default
+            // 2. The protocol's configured profile
             if (protocolDefaultId != Guid.Empty)
-            {
-                if (allowedIds != null && !allowedIds.Contains(protocolDefaultId))
-                {
-                    // Protocol default not in allowed list — fall through to #3
-                }
-                else
-                {
-                    return (protocolDefaultId, null);
-                }
-            }
+                return await RefusalAsync(protocolDefaultId) is string refused ? (null, refused, true) : (protocolDefaultId, null, false);
 
             // 3. Request profile default
-            if (requestProfileDefault != null)
-                return (requestProfileDefault, null);
+            if (profile?.DefaultCertProfileId is Guid requestProfileDefault)
+                return await RefusalAsync(requestProfileDefault) is string refused ? (null, refused, true) : (requestProfileDefault, null, false);
 
-            // Fallback to protocol default even if not in allowed list (better than nothing)
-            if (protocolDefaultId != Guid.Empty)
-                return (protocolDefaultId, null);
-
-            return (null, "No certificate profile could be resolved");
+            return (null, "No certificate profile could be resolved", false);
         }
 
         /// <summary>
@@ -200,10 +193,28 @@ namespace ModularCA.Core.Services
             var profile = await LoadEffectiveAsync(requestProfileId);
             if (profile == null)
                 return (true, null, subjectDn); // No profile = no validation
+            return ValidateAgainstRules(profile.SubjectDnRules, profile.SanRules, subjectDn, sansJson);
+        }
 
+        /// <summary>
+        /// <see cref="ValidateAsync"/>'s check against rules given as stored (subject rules as a JSON
+        /// array of <see cref="SubjectDnFieldRule"/>, SAN rules as a request profile stores them)
+        /// rather than against a request profile: for setup, which holds the names typed for the
+        /// console's own certificate to fixed rules, since no request profile issues it.
+        /// </summary>
+        /// <param name="subjectDnRules">The subject rules, as stored.</param>
+        /// <param name="sanRulesJson">The SAN rules, as stored, or null for none.</param>
+        /// <param name="subjectDn">The subject to check.</param>
+        /// <param name="sansJson">The SANs, a JSON array of <c>TYPE:value</c>, or null.</param>
+        public static (bool IsValid, string? Error, string? ModifiedSubject) ValidateAgainstRules(
+            string? subjectDnRules,
+            string? sanRulesJson,
+            string subjectDn,
+            string? sansJson)
+        {
             // Parse the subject DN into components
             var dnComponents = ParseSubjectDn(subjectDn);
-            var rules = JsonSerializer.Deserialize<List<SubjectDnFieldRule>>(profile.SubjectDnRules, SafeJsonOptions.Stored) ?? new();
+            var rules = JsonSerializer.Deserialize<List<SubjectDnFieldRule>>(string.IsNullOrWhiteSpace(subjectDnRules) ? "[]" : subjectDnRules, SafeJsonOptions.Stored) ?? new();
 
             // Validate each rule
             foreach (var rule in rules)
@@ -249,7 +260,7 @@ namespace ModularCA.Core.Services
 
             // Validate SANs. An empty list is no SAN at all: the pipeline hands "[]" for a
             // request that carries none, which used to skip the required check.
-            var sanRules = ReadSanRules(profile.SanRules);
+            var sanRules = ReadSanRules(sanRulesJson);
             if (sanRules != null)
             {
                 var sans = string.IsNullOrEmpty(sansJson) ? new() : JsonSerializer.Deserialize<List<string>>(sansJson) ?? new();

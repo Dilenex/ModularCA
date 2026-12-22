@@ -151,12 +151,21 @@ export interface ProfileNotAllowedFinding {
     protocol: string;
     /** The server's sentence (MCA-CFG-022), naming the profiles it allows. */
     message: string;
+    /** The stored row, for the notice's words: its profile names and `allowedCertProfileNames`. */
+    config: any;
 }
 
 /**
+ * The reason the server gives for a protocol whose request profile does not allow its certificate
+ * profile: every enrollment is refused. Where the row also carries `certProfileNotAllowed` (the
+ * reader can fix it), profileNotAllowedFindings words it, and protocolFindings leaves it out.
+ */
+export const CERT_PROFILE_NOT_ALLOWED_ADVISORY = 'CertProfileNotAllowedByRequestProfile';
+
+/**
  * Every enabled protocol configuration whose request profile does not allow its certificate
- * profile (`certProfileNotAllowed` in the hierarchy feed): the protocol still issues under it,
- * but the two disagree. Children included, ordered by CA name and protocol.
+ * profile (`certProfileNotAllowed` in the hierarchy feed), so every enrollment is refused.
+ * Children included, ordered by CA name and protocol.
  */
 export function profileNotAllowedFindings(hierarchy: any[]): ProfileNotAllowedFinding[] {
     const found: ProfileNotAllowedFinding[] = [];
@@ -164,7 +173,7 @@ export function profileNotAllowedFindings(hierarchy: any[]): ProfileNotAllowedFi
         for (const ca of cas || []) {
             for (const config of ca?.protocolConfigs || []) {
                 if (!config?.enabled || typeof config?.certProfileNotAllowed !== 'string' || !config.certProfileNotAllowed) continue;
-                found.push({ caId: ca.id, caName: ca.name || ca.label || ca.id, protocol: String(config.protocol).toUpperCase(), message: config.certProfileNotAllowed });
+                found.push({ caId: ca.id, caName: ca.name || ca.label || ca.id, protocol: String(config.protocol).toUpperCase(), message: config.certProfileNotAllowed, config });
             }
             walk(ca?.children);
         }
@@ -184,6 +193,7 @@ const ADVISORY_CATALOG_CODES: Record<string, string> = {
     PqcOnlyCaStopped: 'MCA-POL-003',
     PqcOnlyScepUnavailable: 'MCA-POL-004',
     ProtocolIssuesUnderSystemProfile: 'MCA-CFG-025',
+    [CERT_PROFILE_NOT_ALLOWED_ADVISORY]: 'MCA-CFG-022',
 };
 
 /** The code a notice shows for an advisory: its catalog code, a reason already in that form, or none. */
@@ -259,6 +269,8 @@ export function protocolFindings(hierarchy: any[]): ProtocolFinding[] {
                 if (!config?.enabled) continue;
                 for (const advisory of advisoriesOf(config)) {
                     if (advisory.reason === OCSP_RESPONDER_UNUSABLE || !isBlockingAdvisory(advisory)) continue;
+                    // Worded with its profile names by profileNotAllowedFindings where the row names them.
+                    if (advisory.reason === CERT_PROFILE_NOT_ALLOWED_ADVISORY && config.certProfileNotAllowed) continue;
                     found.push({ caId: ca.id, caName: ca.name || ca.label || ca.id, protocol: config.protocol, advisory });
                 }
             }

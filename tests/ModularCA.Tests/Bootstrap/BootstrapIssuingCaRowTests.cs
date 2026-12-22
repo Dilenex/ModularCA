@@ -372,16 +372,14 @@ public sealed class BootstrapIssuingCaRowTests : IDisposable
         var issuingCertificate = CertificateUtil.ParseFromPem(db.Certificates.Single(c => c.CertificateId == s.Issuing.CertificateId).Pem);
         Assert.Equal(["Example, Inc."], issuingCertificate.SubjectDN.GetValueList(X509Name.O));
 
-        // The Web TLS subject passes the seeded request profile's check, and the text it leaves for
+        // The Web TLS subject passes the console certificate's rules, and the text it leaves for
         // the first start parses back to the organization.
-        var validation = new RequestProfileValidationService(db,
-            new ProfileResolutionService(db, Microsoft.Extensions.Logging.Abstractions.NullLogger<ProfileResolutionService>.Instance));
-        var profile = db.RequestProfiles.Single(r => r.Name == "Web TLS (Internal)");
         var subject = BootstrapService.WebTlsSubjectDn(new ModularCA.Shared.Models.Setup.SetupWebTlsCertificate
         {
             CommonName = "ca.example.test", Organization = "Example, Inc.", Country = "US",
         });
-        var (valid, error, normalized) = await validation.ValidateAsync(profile.Id, subject, "[\"DNS:ca.example.test\"]");
+        var (valid, error, normalized) = RequestProfileValidationService.ValidateAgainstRules(
+            BootstrapProfileSeeder.ConsoleWebTlsSubjectDnRules, BootstrapProfileSeeder.ConsoleWebTlsSanRules, subject, "[\"DNS:ca.example.test\"]");
         Assert.True(valid, error);
         Assert.Equal(["Example, Inc."], new X509Name(normalized ?? subject).GetValueList(X509Name.O));
     }

@@ -11,6 +11,47 @@ namespace ModularCA.Auth.Services;
 public static class RefreshTokenRotation
 {
     /// <summary>
+    /// Whether every session of the token's account was ended after the session of
+    /// <paramref name="token"/> began. First and exact: the presented token carries the end tag of
+    /// an earlier end of the account's sessions (<see cref="ModularCA.Auth.Utils.SessionEndTag"/>),
+    /// which also catches a session opened from the account's row as it was before an end
+    /// committed. Then by time: <see cref="UserEntity.SessionsNotValidBefore"/> is later than the
+    /// family's sign-in, <c>FamilyCreatedAt</c>, or the token's own creation when it has none.
+    /// Such a token must mint nothing: a rotation that committed while the sessions were being
+    /// ended leaves a live successor the revocation could not see. Every place that mints an
+    /// access token from a stored refresh token asks this first, and on true calls
+    /// <see cref="RevokeEndedSessionAsync"/> and answers 401 <c>SESSION_ENDED</c>.
+    /// </summary>
+    /// <param name="token">The stored refresh token presented.</param>
+    /// <param name="presentedToken">The refresh token as the client presented it.</param>
+    /// <param name="sessionsNotValidBefore">
+    /// The account's <see cref="UserEntity.SessionsNotValidBefore"/>, read now. By time, null
+    /// refuses nothing, nor does one further ahead of the clock than
+    /// <see cref="ModularCA.Core.Helpers.UserSessionTermination.FutureMargin"/>; the tag compares it exactly.
+    /// </param>
+    /// <param name="nowUtc">The clock reading to judge it by; now when null.</param>
+    public static bool SessionEndedSinceItBegan(RefreshTokenEntity token, string? presentedToken,
+        DateTime? sessionsNotValidBefore, DateTime? nowUtc = null)
+        => ModularCA.Auth.Utils.SessionEndTag.IssuedBeforeAnEnd(presentedToken, sessionsNotValidBefore)
+           || ModularCA.Core.Helpers.UserSessionTermination.InForce(sessionsNotValidBefore, nowUtc ?? DateTime.UtcNow) is DateTime notValidBefore
+           && (token.FamilyCreatedAt ?? token.CreatedAt) < notValidBefore;
+
+    /// <summary>
+    /// Revokes the session of <paramref name="token"/>, a token
+    /// <see cref="SessionEndedSinceItBegan"/> refused: its whole family and the token itself.
+    /// </summary>
+    /// <param name="db">The context to write through.</param>
+    /// <param name="token">The stored refresh token presented.</param>
+    /// <param name="now">The revocation instant.</param>
+    /// <param name="ct">Cancellation token.</param>
+    public static async Task RevokeEndedSessionAsync(ModularCADbContext db, RefreshTokenEntity token, DateTime now, CancellationToken ct = default)
+    {
+        await RevokeFamilyAsync(db, token.FamilyId, now, ct);
+        await db.RefreshTokens.Where(t => t.Id == token.Id && !t.IsRevoked)
+            .ExecuteUpdateAsync(s => s.SetProperty(t => t.IsRevoked, true).SetProperty(t => t.RevokedAt, now), ct);
+    }
+
+    /// <summary>
     /// Revokes the presented token with a conditional UPDATE that only matches while it is still
     /// live, and inserts <paramref name="successor"/> in the same transaction. When the UPDATE
     /// matches nothing, another request already rotated or revoked the token: nothing is written

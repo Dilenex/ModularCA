@@ -116,12 +116,17 @@ public class AdminProtocolConfigController(
     /// <para>
     /// It also has <c>advisories</c>, the sentences naming every reason the protocol cannot serve
     /// a request on this CA (for example SCEP on a CA whose key is not RSA, a CA that is disabled,
-    /// in a disabled space or beneath a disabled CA, a revoked or expired CA certificate, a missing profile, EST or MSAE with no authentication method on, PQC Only),
+    /// in a disabled space or beneath a disabled CA, a revoked or expired CA certificate, a missing profile, a certificate profile the request profile does not allow, EST or MSAE with no authentication method on, PQC Only),
     /// empty when nothing is known to stop it; <c>certProfileInfrastructure</c>, true when the
     /// certificate profile is one the system keeps for its own certificates;
     /// <c>certProfileNotAllowed</c>, for ACME, EST, SCEP and CMP, the <c>MCA-CFG-022</c> sentence
     /// when the request profile does not allow the certificate profile, naming the allowed ones
-    /// this CA can use (advice only: the protocol still issues under it), null otherwise;
+    /// this CA can use, null otherwise. Every enrollment under such a pair is refused, and
+    /// <c>advisories</c> carries <c>CertProfileNotAllowedByRequestProfile</c> for it, as MSAE's
+    /// does when every enabled Windows template's request profile does not allow its certificate
+    /// profile. With it comes
+    /// <c>allowedCertProfileNames</c>, the allowed ones this CA can use, default first; null
+    /// otherwise;
     /// <c>clientAddress</c>, the absolute address to give clients, null when there is none; and
     /// <c>capabilities</c>, what the protocol declares it can do (such as <c>Enroll</c>,
     /// <c>ReEnroll</c>, <c>Poll</c>), null for a protocol that declares nothing.
@@ -173,16 +178,20 @@ public class AdminProtocolConfigController(
         var fence = ModularCA.Auth.Authorization.SpaceFence.From(HttpContext ?? new DefaultHttpContext(), ModularCA.Shared.Authorization.Capabilities.CertView);
         var notIssuing = (await ModularCA.Core.Services.CaServiceMap.LoadAsync(_db)).SentenceFor(ca, fence.Allows);
         var addresses = await AddressBasesAsync(ca);
-        var notAllowed = new Dictionary<Guid, string>();
+        var notAllowed = new Dictionary<Guid, ModularCA.Core.Helpers.ProtocolPairAdvice>();
         var leading = rows.Where(c => ModularCA.Core.Services.ProtocolDefaults.RequestProfileLeads(c.Protocol)
             && c.CertProfileId != null && c.RequestProfileId != null).ToList();
         if (leading.Count > 0)
         {
             var usable = await ModularCA.Core.Helpers.RequestProfileCertProfiles.UsableIdsAsync(_db, ca.Id, ca.SpaceId);
             foreach (var row in leading)
-                if ((await ModularCA.Core.Helpers.RequestProfileCertProfiles.CheckAsync(_db, row.RequestProfileId!.Value, row.CertProfileId!.Value, usable)).Refusal is string refusal)
-                    notAllowed[row.Id] = refusal;
+                if (await ModularCA.Core.Helpers.RequestProfileCertProfiles.AdviceAsync(_db, row.RequestProfileId!.Value, row.CertProfileId!.Value, usable) is { } advice)
+                    notAllowed[row.Id] = advice;
         }
+        // MSAE issues under its templates' pairs, not the row's: it cannot run when every enabled template's is refused.
+        var templatesRefused = rows.Any(c => c.Protocol == "MSAE")
+            && (await ModularCA.Core.Helpers.RequestProfileCertProfiles.TemplatesNotAllowedAsync(_db, [ca.Id])).TryGetValue(ca.Id, out var templates)
+            && templates.Refused.Count == templates.Enabled;
 
         // What each protocol can do, from the protocol itself; see CapabilitiesOf.
         return Ok(rows.Select(c => new
@@ -198,7 +207,8 @@ public class AdminProtocolConfigController(
                 CertProfileInfrastructure = c.CertProfileId is Guid profileId && infrastructure.Contains(profileId),
                 c.RequestProfileId,
                 RequestProfileName = c.RequestProfile?.Name,
-                CertProfileNotAllowed = notAllowed.GetValueOrDefault(c.Id),
+                CertProfileNotAllowed = notAllowed.GetValueOrDefault(c.Id)?.Refusal,
+                AllowedCertProfileNames = notAllowed.GetValueOrDefault(c.Id)?.AllowedCertProfileNames,
                 ClientAddress = addresses is { } bases
                     ? ModularCA.Core.Services.ProtocolClientAddress.For(c.Protocol, ca.Label, bases.Https, bases.EstHost, c.EstRequireClientCert, bases.CaPublic)
                     : null,
@@ -221,7 +231,11 @@ public class AdminProtocolConfigController(
                 Capabilities = CapabilitiesOf(c.Protocol),
                 Advisories = ProtocolRunnability.Blockers(
                     ProtocolRunFacts.Of(ca, c, c.SigningProfile?.IssuerId, servedInstanceWide: true, keyAlgorithm, caValidity,
-                        c.Protocol == "OCSP" ? ocspProblem : null, notIssuing) with { PqcOnlyScope = pqcOnlyScope, PqcOnlyCaStops = pqcOnlyCaStops }, now),
+                        c.Protocol == "OCSP" ? ocspProblem : null, notIssuing) with
+                    {
+                        PqcOnlyScope = pqcOnlyScope, PqcOnlyCaStops = pqcOnlyCaStops, CertProfileNotAllowed = notAllowed.ContainsKey(c.Id),
+                        EveryTemplateNotAllowed = templatesRefused,
+                    }, now),
             }));
     }
 
@@ -641,6 +655,7 @@ public sealed record ProtocolConfigEnabledProtocols(IReadOnlyList<string> Enable
 /// <param name="RequestProfileId">The request profile that holds the protocol's requests to its rules; null for none.</param>
 /// <param name="RequestProfileName">That request profile's name; null for none.</param>
 /// <param name="CertProfileNotAllowed">For ACME, EST, SCEP and CMP, the sentence saying the request profile does not allow the certificate profile; null otherwise.</param>
+/// <param name="AllowedCertProfileNames">With <paramref name="CertProfileNotAllowed"/>: the profiles the request profile allows that this CA can use, default first; null otherwise.</param>
 /// <param name="ClientAddress">The absolute address to give clients; null when there is none.</param>
 /// <param name="EstRequireClientCert">EST: whether a client certificate (mTLS) is required.</param>
 /// <param name="EstHttpAuthEnabled">EST: whether HTTP authentication is accepted.</param>
@@ -667,6 +682,7 @@ public sealed record ProtocolConfigListItem(
     Guid? RequestProfileId,
     string? RequestProfileName,
     string? CertProfileNotAllowed,
+    IReadOnlyList<string>? AllowedCertProfileNames,
     string? ClientAddress,
     bool EstRequireClientCert,
     bool EstHttpAuthEnabled,

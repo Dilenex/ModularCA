@@ -113,6 +113,14 @@ public class CertRequestEntity
     public Guid? RenewalOfCertificateId { get; set; }
 
     /// <summary>
+    /// The certificate this request replaces when it is issued: set on a console reissue under new
+    /// names that waits for an approver. Issuing the request marks that certificate reissued and,
+    /// unless the operator chooses to keep it valid, revokes it as superseded. Null for every other
+    /// request, which replaces nothing when issued. Not a foreign key.
+    /// </summary>
+    public Guid? SupersedesCertificateId { get; set; }
+
+    /// <summary>
     /// The enrollment token or CMP shared-secret credential this request was made with: the row
     /// id, never the token. Null for a request made any other way, and for every request made
     /// before 0.4.7. Not a foreign key: a token is deleted with the account that made it, and the

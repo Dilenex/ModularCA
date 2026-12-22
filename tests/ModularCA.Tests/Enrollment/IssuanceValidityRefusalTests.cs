@@ -309,6 +309,69 @@ public sealed class IssuanceValidityRefusalTests
         Assert.Equal("Rejected", world.W.Db.CertificateRequests.AsNoTracking().Single(r => r.Subject.Contains("plc-01")).Status);
     }
 
+    /// <summary>
+    /// A CMP subject is encoded again from its text, so a country the template holds as a
+    /// UTF8String outside ASCII would be issued as '?'. With no request profile and no overrides it
+    /// is rejected, the row closed and the refusal audited once.
+    /// </summary>
+    [Fact]
+    public async Task Cmp_rejects_a_subject_its_certificate_would_not_carry_and_closes_the_row()
+    {
+        var world = await World.CreateAsync();
+        var tokens = new EnrollmentTokenService(world.W.Db, world.W.Signer);
+        var audit = DispatchProxy.Create<IProtocolAuditService, RecordingCmpAudit>();
+        var cmp = new CmpService(world.W.Db,
+            InstanceCeremonyEndpointTests.Fake<ICertificateRevocationService>.Create(), world.Resolver,
+            audit, world.Pipeline, tokens, NullLogger<CmpService>.Instance, world.W.Signer);
+        var (_, secret) = await tokens.GenerateCmpSharedSecretAsync(Guid.NewGuid(), "device-ref", TimeSpan.FromHours(1), 0, world.Ca.Id, world.Ca.SpaceId);
+        var before = world.W.Db.Certificates.Count();
+
+        async Task<CertResponse> SendAsync(string country)
+        {
+            var answer = PkiMessage.GetInstance(Asn1Object.FromByteArray(await cmp.ProcessRequestAsync(
+                InitializationRequest(KeyAlgorithmPolicy.GenerateKeyPair("ECDSA", "P-256"), "CN=plc-02.acme.test",
+                    world.CaCertificate.SubjectDN.ToString(), System.Text.Encoding.UTF8.GetBytes(secret), "device-ref",
+                    Utf8Name("plc-02.acme.test", country)),
+                world.Ca.Label, "10.0.0.5")));
+            return Assert.Single(CertRepMessage.GetInstance(answer.Body.Content).GetResponse());
+        }
+
+        var reply = await SendAsync("\u00C9U");
+        Assert.Equal(2, reply.Status.Status.IntValueExact);
+        Assert.Null(reply.CertifiedKeyPair);
+        Assert.Equal(before, world.W.Db.Certificates.AsNoTracking().Count());
+        var row = Assert.Single(((RecordingCmpAudit)(object)audit).Rows, r => !r.Success);
+        Assert.Contains("'C'", row.Error);
+        Assert.Equal("Rejected", world.W.Db.CertificateRequests.AsNoTracking().Single(r => r.Subject.Contains("plc-02")).Status);
+
+        // The same subject with an ASCII country is issued.
+        Assert.NotNull((await SendAsync("US")).CertifiedKeyPair);
+    }
+
+    /// <summary>EST builds the subject from the CSR's own encoding, so a UTF8String country outside ASCII is issued as it is.</summary>
+    [Fact]
+    public async Task Est_issues_a_csrs_utf8_country_as_the_csr_holds_it()
+    {
+        var world = await World.CreateAsync();
+        var profiles = new ProfileResolutionService(world.W.Db, NullLogger<ProfileResolutionService>.Instance);
+        var est = new EstService(world.W.Db, world.W.World.Keystore, world.Resolver, InstanceCeremonyEndpointTests.Fake<IProtocolAuditService>.Create(),
+            new RequestProfileValidationService(world.W.Db, profiles), new StubSecurityPolicyService(new SecurityPolicyEntity()),
+            world.Pipeline, NullLogger<EstService>.Instance);
+        var csr = Csr(KeyAlgorithmPolicy.GenerateKeyPair("ECDSA", "P-256"), "sensor-03.acme.test", Utf8Name("sensor-03.acme.test", "\u00C9U"));
+
+        await est.SimpleEnrollAsync(Convert.ToBase64String(csr.GetDerEncoded()), world.Ca.Label, "10.0.0.5",
+            clientCert: null, isAuthenticated: true, callerUsername: "sensor-03.acme.test");
+
+        var issued = world.W.Db.CertificateRequests.AsNoTracking().Include(r => r.IssuedCertificate).Single(r => r.Subject.Contains("sensor-03"));
+        Assert.Contains(SubjectDnText.EncodedValues(CertificateUtil.ParseFromPem(issued.IssuedCertificate!.Pem).SubjectDN),
+            a => a.Key.Equals(X509Name.C) && a.Value == "\u00C9U");
+    }
+
+    /// <summary>A common name and a country, each a UTF8String.</summary>
+    private static X509Name Utf8Name(string commonName, string country) => X509Name.GetInstance(new DerSequence(
+        new DerSet(new DerSequence(X509Name.CN, new DerUtf8String(commonName))),
+        new DerSet(new DerSequence(X509Name.C, new DerUtf8String(country)))));
+
     private static byte[] Random(int n)
     {
         var bytes = new byte[n];
@@ -317,10 +380,10 @@ public sealed class IssuanceValidityRefusalTests
     }
 
     /// <summary>An ir for one certificate over <paramref name="keys"/>, protected by a MAC from the shared secret.</summary>
-    private static byte[] InitializationRequest(AsymmetricCipherKeyPair keys, string subject, string caSubject, byte[] secret, string reference)
+    private static byte[] InitializationRequest(AsymmetricCipherKeyPair keys, string subject, string caSubject, byte[] secret, string reference, X509Name? templateSubject = null)
     {
         var template = new CertTemplateBuilder()
-            .SetSubject(new X509Name(subject))
+            .SetSubject(templateSubject ?? new X509Name(subject))
             .SetSubjectPublicKeyInfo(SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(keys.Public))
             .Build();
         var certRequest = new CertRequest(DerInteger.ValueOf(0), template, null);
@@ -353,14 +416,14 @@ public sealed class IssuanceValidityRefusalTests
         return new PkiMessage(header, body, new DerBitString(tag)).GetDerEncoded();
     }
 
-    private static Pkcs10CertificationRequest Csr(AsymmetricCipherKeyPair keys, string dnsName)
+    private static Pkcs10CertificationRequest Csr(AsymmetricCipherKeyPair keys, string dnsName, X509Name? subject = null)
     {
         var extensions = new X509ExtensionsGenerator();
         extensions.AddExtension(X509Extensions.SubjectAlternativeName, false, new GeneralNames(new GeneralName(GeneralName.DnsName, dnsName)));
         var attributes = new DerSet(new AttributePkcs(PkcsObjectIdentifiers.Pkcs9AtExtensionRequest, new DerSet(extensions.Generate())));
         return new Pkcs10CertificationRequest(
             new Asn1SignatureFactory(KeyAlgorithmPolicy.ResolveSignatureAlgorithmForKey(keys.Public), keys.Private, new SecureRandom()),
-            new X509Name($"CN={dnsName}"), keys.Public, attributes);
+            subject ?? new X509Name($"CN={dnsName}"), keys.Public, attributes);
     }
 
     // ── ACME: finalize answers 400 malformed ───────────────────────────────────────────────────

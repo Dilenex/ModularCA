@@ -1,4 +1,4 @@
-import { SYSTEM_ADMIN, SYSTEM_OPERATOR, CA_MANAGE, CEREMONIES, CA_AUDIT, CERT_VIEW, AUTHORITIES, CERTIFICATES, CERTIFICATE_REQUEST, GROUP_MANAGE, USER_MANAGE, ENROLLMENT_CREDENTIALS, type Gate } from './gates';
+import { SYSTEM_ADMIN, SYSTEM_OPERATOR, CA_MANAGE, CEREMONIES, COMPLIANCE, CA_AUDIT, CERT_VIEW, AUTHORITIES, CERTIFICATES, CERTIFICATE_REQUEST, GROUP_MANAGE, USER_MANAGE, ENROLLMENT_CREDENTIALS, SELF_REQUEST, type Gate } from './gates';
 import { PORTAL } from './portal';
 
 /**
@@ -25,6 +25,9 @@ export interface NavSection {
     items: NavItem[];
 }
 
+/** The heading of the section that holds Ceremonies, for everyone who has it. */
+export const APPROVALS_SECTION_TITLE = 'Approvals';
+
 // Management console navigation, shown under /admin.
 export const adminNavSections: NavSection[] = [
     {
@@ -42,7 +45,7 @@ export const adminNavSections: NavSection[] = [
             { name: 'Request Certificate', path: '/certificates/request', icon: '+', gate: CERTIFICATE_REQUEST, keywords: ['issue', 'csr', 'new certificate', 'ssh', 'sign key'] },
             { name: 'Certificate Requests', path: '/certificates/requests', icon: '✉', gate: CERT_VIEW, keywords: ['csr', 'approve', 'approval', 'pending requests'] },
             { name: 'Certificate Inventory', path: '/intel/inventory', icon: '⚐', gate: CERT_VIEW, keywords: ['health summary'] },
-            { name: 'Compliance', path: '/intel/compliance', icon: '☑', gate: CA_MANAGE, keywords: ['findings', 'vulnerabilities'] },
+            { name: 'Compliance', path: '/intel/compliance', icon: '☑', gate: COMPLIANCE, keywords: ['findings', 'vulnerabilities'] },
             { name: 'Post-Quantum Readiness', path: '/intel/post-quantum', icon: '⚛', gate: CERT_VIEW, keywords: ['pqc', 'quantum', 'classical', 'ml-dsa', 'composite', 'sunset', 'readiness report'] },
             { name: 'Expiry Calendar', path: '/certificates/expiry', icon: '☒', gate: CERT_VIEW, keywords: ['renewal', 'expiring'] },
         ]
@@ -69,13 +72,18 @@ export const adminNavSections: NavSection[] = [
         ]
     },
     {
+        // Ceremonies covers both key ceremonies (CA key ops) and controlled-user approvals
+        // (promote/demote/delete of privileged users). It has a section of its own, so it sits
+        // under the same heading for everyone who has it: an operator, who approves there, and an
+        // administrator, who also starts ceremonies there.
+        title: APPROVALS_SECTION_TITLE,
+        items: [
+            { name: 'Ceremonies', path: '/ceremonies', icon: '☸', gate: CEREMONIES, keywords: ['quorum', 'approvals', 'key ceremony'] },
+        ]
+    },
+    {
         title: 'Administration',
         items: [
-            // Ceremonies covers both key ceremonies (CA key ops) and controlled-user approvals
-            // (promote/demote/delete of privileged users), so it lives with governance/oversight
-            // here rather than CA Management; its quorum config is on Spaces Policy, also Administration.
-            // Placed at the top of this group as it's used more often than the rest.
-            { name: 'Ceremonies', path: '/ceremonies', icon: '☸', gate: CEREMONIES, keywords: ['quorum', 'approvals', 'key ceremony'] },
             { name: 'Spaces Policy', path: '/spaces', icon: '☖', gate: SYSTEM_ADMIN, keywords: ['space', 'quota', 'quotas', 'delegation', 'key ceremony', 'user quorum', 'validity ceiling', 'kerberos'] },
             { name: 'Settings', path: '/settings', icon: '⚙', gate: SYSTEM_ADMIN, keywords: ['configuration', 'security policy', 'password policy', 'feature flags'] },
             { name: 'Audit Logs', path: '/audit', icon: '≣', gate: CA_AUDIT, keywords: ['audit trail', 'events', 'history'] },
@@ -89,8 +97,10 @@ export const adminNavSections: NavSection[] = [
     }
 ];
 
-// Self-service navigation, shown under /user. Every entry is reachable by any authenticated
-// user; the pages behind them call the /api/v1/user/* endpoints, which scope to the caller.
+// Self-service navigation, shown under /user. The pages behind it call the /api/v1/user/*
+// endpoints, which scope to the caller; the three about the reader's own requests and
+// certificates are listed only for an account that holds a requester role somewhere (SELF_REQUEST),
+// and say so to anyone else who opens them by address.
 export const userNavSections: NavSection[] = [
     {
         title: 'Overview',
@@ -101,9 +111,9 @@ export const userNavSections: NavSection[] = [
     {
         title: 'Certificates',
         items: [
-            { name: 'Request Certificate', path: '/request', icon: '+', keywords: ['csr', 'new certificate', 'ssh'] },
-            { name: 'My Certificates', path: '/certificates', icon: '⎇', keywords: ['certs', 'download', 'renew', 'ssh certificates'] },
-            { name: 'Request Status', path: '/requests', icon: '✉', keywords: ['pending', 'approval'] },
+            { name: 'Request Certificate', path: '/request', icon: '+', gate: SELF_REQUEST, keywords: ['csr', 'new certificate', 'ssh'] },
+            { name: 'My Certificates', path: '/certificates', icon: '⎇', gate: SELF_REQUEST, keywords: ['certs', 'download', 'renew', 'ssh certificates'] },
+            { name: 'My Requests', path: '/requests', icon: '✉', gate: SELF_REQUEST, keywords: ['pending', 'approval', 'request status'] },
         ]
     },
     {
@@ -121,22 +131,14 @@ export const accountNavItems: NavItem[] = [
     { name: 'My Account', path: '/account', icon: '☺', keywords: ['profile', 'security', 'mfa', 'badges', 'password'] },
 ];
 
-/** What the Administration section is titled when Ceremonies is the only entry the viewer has in it. */
-export const APPROVALS_SECTION_TITLE = 'Approvals';
-
 /**
  * The sections as one viewer sees them: each holding only the entries `shows` admits, empty
- * sections left out. The Administration section holding only Ceremonies is titled Approvals,
- * since for that viewer (an operator) Ceremonies is where they approve; with any other entry
- * it stays Administration. Entries never move between sections.
+ * sections left out. Entries never move between sections and sections are never renamed, so a
+ * page is under the same heading for everyone who has it.
  */
 export function visibleNavSections(sections: NavSection[], shows: (item: NavItem) => boolean): NavSection[] {
     return sections
-        .map((section) => {
-            const items = section.items.filter(shows);
-            const onlyCeremonies = section.title === 'Administration' && items.length === 1 && items[0].path === '/ceremonies';
-            return { ...section, title: onlyCeremonies ? APPROVALS_SECTION_TITLE : section.title, items };
-        })
+        .map((section) => ({ ...section, items: section.items.filter(shows) }))
         .filter((section) => section.items.length > 0);
 }
 

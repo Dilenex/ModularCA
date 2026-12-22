@@ -198,7 +198,7 @@ describe('the defaults card', () => {
     const page = read('modularca.adminui/src/pages/ProtocolConfig.tsx');
 
     it('opens from its own button, for the scope the top bar names', () => {
-        expect(page).toContain('{showDefaults && (');
+        expect(page).toContain('{showDefaults && mayEditDefaults && (');
         expect(page).toContain('const defaults = defaultsSpace({ caId: scopeCaId, spaceId: scopeSpaceId }, tableCas);');
         expect(page).toContain('spaceId={defaults.spaceId}');
         expect(card).toContain('<button type="button" onClick={onClose} className={actionButton}>Close</button>');

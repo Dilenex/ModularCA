@@ -20,6 +20,13 @@
         public bool? MtlsOnlyWarning { get; set; }
 
         /// <summary>
+        /// True, with <see cref="MfaSetupRequired"/>, when the account's only second factor is a
+        /// client certificate that a CA above it has stopped: the session is confined to setting
+        /// up another factor in its place.
+        /// </summary>
+        public bool? CertificateFactorStopped { get; set; }
+
+        /// <summary>
         /// The idle timeout in force, in minutes (0 = none), so the console can run the idle timer
         /// and sign out at the set time. Sent with every sign-in and every refresh, so a change to
         /// the setting reaches a console within one access-token renewal.

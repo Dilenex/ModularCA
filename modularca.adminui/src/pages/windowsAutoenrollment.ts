@@ -6,6 +6,8 @@
  */
 import type { MsaeReadiness, MsaeReadinessStep } from '@shared/generated';
 import { explainMsaeFailure, type MsaeAuditRow } from './msaeRefusals';
+import type { Gate } from '../gates';
+import { mayOpenPath } from '../linkGates';
 
 // ── Readiness steps ───────────────────────────────────────────────────────────
 
@@ -140,12 +142,12 @@ export function actionBody(action: StepAction): { enabled: true } | { msaeAllowK
 }
 
 /**
- * Whether the viewer can open a fix's page: Settings and the instance's Spaces Policy are for a
- * system administrator, so anyone else is told who does it instead of being sent to a refusal.
+ * Whether the viewer can open a fix's page, by the gate the console guards that page with
+ * (linkGates.ts): Settings, Spaces Policy and a space's page are for a system administrator, so
+ * anyone else is told who does it instead of being sent to a refusal.
  */
-export function fixReachable(path: string, isSystemAdmin: boolean): boolean {
-    if (isSystemAdmin) return true;
-    return !path.startsWith('/settings') && !/^\/spaces(?:[?#]|$)/.test(path);
+export function fixReachable(path: string, allows: (gate: Gate | undefined) => boolean): boolean {
+    return mayOpenPath(allows, path);
 }
 
 // ── Client details ────────────────────────────────────────────────────────────

@@ -15,6 +15,7 @@ import {
 } from '@shared/notifications/notice';
 import { readDiagnostics } from '@shared-auth/api/problem';
 import { diagnosticNotices, errorNotices } from '@shared-auth/api/notices';
+import { CHANGED_NAMES_NOTICE, reissuedText, subjectEdited } from './reissueNames';
 
 /**
  * The names each control answers to.
@@ -128,7 +129,9 @@ function formatRefDate(d: string | undefined | null): string {
 
 /// Modal that lets an admin reissue a certificate. The current cert is
 /// revoked (Superseded) and a new one is issued using the same signing
-/// profile. All overrides are optional — blank means "keep current".
+/// profile. All overrides are optional — blank means "keep current". Changed
+/// names under a profile that needs an approver are stored as a request
+/// awaiting approval instead, and the current cert stays valid.
 const CertificateReissueModal: React.FC<CertificateReissueModalProps> = ({ open, onClose, onSuccess, cert }) => {
     const { requireStepUp } = useStepUp();
     const [form, setForm] = useState<ReissueForm>(EMPTY_FORM);
@@ -138,7 +141,10 @@ const CertificateReissueModal: React.FC<CertificateReissueModalProps> = ({ open,
     // Valid To box instead of only in a toast the operator has to look away from the form to read.
     const [notices, setNotices] = useState<Notice[]>([]);
 
-    // Pre-fill the form whenever the modal opens with a new cert
+    // Pre-fill the form when the modal opens or is given another certificate. Keyed on the serial,
+    // not the object: the page reloads its certificate after a refusal, and a new object for the
+    // same certificate must not discard what was typed.
+    const certSerial = cert?.serialNumber;
     useEffect(() => {
         if (!open || !cert) return;
         const parts = parseSubjectDn(cert.subjectDN);
@@ -150,7 +156,8 @@ const CertificateReissueModal: React.FC<CertificateReissueModalProps> = ({ open,
         });
         setNotices([]);
         setSubmitting(false);
-    }, [open, cert]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [open, certSerial]);
 
     if (!open || !cert) return null;
 
@@ -177,6 +184,7 @@ const CertificateReissueModal: React.FC<CertificateReissueModalProps> = ({ open,
     const sansInvalid = sansChanged && hasTypedEntryProblems(form.sans, SAN_TYPES);
     // An empty list reissues with no SANs, which the server refuses for a TLS server certificate.
     const clearsAllSans = sansChanged && editedSans.length === 0;
+    const subjectChanged = subjectEdited(parseSubjectDn(cert.subjectDN), form, ['CN', 'O', 'OU', 'L', 'ST', 'C']);
 
     const handleClose = () => {
         if (submitting) return;
@@ -186,10 +194,12 @@ const CertificateReissueModal: React.FC<CertificateReissueModalProps> = ({ open,
     // Both overrides are optional, but when both are given the window must run forwards; the
     // server refuses an inverted one, so refuse it here before the step-up prompt is spent on it.
     const validityInverted = !!(form.notBefore && form.notAfter && form.notBefore >= form.notAfter);
+    // The server refuses a country that is not two ASCII characters; say so before step-up.
+    const countryInvalid = form.C.trim() !== '' && !/^[\x21-\x7E]{2}$/.test(form.C.trim());
 
     const handleSubmit = async () => {
         if (!cert) return;
-        if (validityInverted || sansInvalid) return;
+        if (validityInverted || sansInvalid || countryInvalid) return;
         setSubmitting(true);
         setNotices([]);
         try {
@@ -208,8 +218,14 @@ const CertificateReissueModal: React.FC<CertificateReissueModalProps> = ({ open,
                 StepUpOps.ReissueCert,
                 cert.serialNumber,
             );
+            // New names that need an approver come back as a request awaiting approval, not a certificate.
+            if (result?.awaitsApproval) {
+                onSuccess(result.message, 'info');
+                onClose();
+                return;
+            }
             const advisories = diagnosticNotices(readDiagnostics(result));
-            const headline = result?.message || `Reissued — new serial ${result?.newSerialNumber ?? 'unknown'}`;
+            const headline = reissuedText(result);
             // The certificate exists either way, so the modal closes either way — but a diagnostic
             // decides the severity, and its code travels with it so the toast can offer it for
             // copying instead of burying it in a sentence.
@@ -241,7 +257,7 @@ const CertificateReissueModal: React.FC<CertificateReissueModalProps> = ({ open,
 
     return (
         <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-scrim"
+            className="fixed inset-0 z-50 flex items-start justify-center pt-[5vh] bg-scrim"
             onClick={handleClose}
         >
             <div
@@ -290,7 +306,7 @@ const CertificateReissueModal: React.FC<CertificateReissueModalProps> = ({ open,
                     {/* Info banner */}
                     <div className="px-3 py-2 bg-info-soft border border-info/40 rounded text-xs text-info">
                         Reissue marks the current certificate as revoked (reason: Superseded) and issues a new
-                        certificate using the same signing profile. Subject DN and SAN changes are validated
+                        certificate over the same key, using the same signing profile. Subject DN and SAN changes are validated
                         against the resolved request profile before signing.
                     </div>
 
@@ -363,8 +379,12 @@ const CertificateReissueModal: React.FC<CertificateReissueModalProps> = ({ open,
                                 onChange={(e) => updateField('C', e.target.value.toUpperCase())}
                                 disabled={submitting}
                                 maxLength={2}
-                                className={inputClass}
+                                aria-invalid={countryInvalid}
+                                className={inputClass + (countryInvalid ? ' border-crit' : '')}
                             />
+                            {countryInvalid && (
+                                <FieldHint tone="warn">Use the two-letter country code in plain letters, such as US or DE. A certificate cannot hold other characters here.</FieldHint>
+                            )}
                         </div>
                     </div>
 
@@ -400,6 +420,11 @@ const CertificateReissueModal: React.FC<CertificateReissueModalProps> = ({ open,
                                 <span className="font-semibold">{cnValue}</span> is not listed as a DNS SAN.
                                 Clients ignore the Common Name for hostname verification, so this
                                 certificate would not validate for that name.
+                            </p>
+                        )}
+                        {(subjectChanged || sansChanged) && (
+                            <p className="px-3 py-2 mt-2 bg-info-soft border border-info/40 rounded text-xs text-info">
+                                {CHANGED_NAMES_NOTICE}
                             </p>
                         )}
                         {clearsAllSans && (
@@ -489,8 +514,8 @@ const CertificateReissueModal: React.FC<CertificateReissueModalProps> = ({ open,
                     </button>
                     <button
                         onClick={handleSubmit}
-                        disabled={submitting || validityInverted || sansInvalid}
-                        title={validityInverted ? 'Valid To must be later than Valid From' : sansInvalid ? 'Fix the Subject Alternative Names marked above' : undefined}
+                        disabled={submitting || validityInverted || sansInvalid || countryInvalid}
+                        title={validityInverted ? 'Valid To must be later than Valid From' : countryInvalid ? 'Fix the Country field marked above' : sansInvalid ? 'Fix the Subject Alternative Names marked above' : undefined}
                         className="px-4 py-2 text-sm bg-accent text-on-accent rounded hover:bg-accent-hover transition-colors disabled:opacity-50 flex items-center gap-2"
                     >
                         {submitting && (

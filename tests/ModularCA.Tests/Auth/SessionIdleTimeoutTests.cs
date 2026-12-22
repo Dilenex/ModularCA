@@ -90,11 +90,15 @@ public sealed class SessionIdleTimeoutTests
 
         public void Dispose() => _connection.Dispose();
 
-        /// <summary>A sign-in now: its refresh token as every sign-in path issues it, bound to <paramref name="cnfJkt"/> when given.</summary>
-        public string SignedIn(string? cnfJkt = null)
+        /// <summary>
+        /// A sign-in now: its refresh token as every sign-in path issues it, bound to
+        /// <paramref name="cnfJkt"/> when given and carrying the session-end tag <paramref name="endTag"/> when given.
+        /// </summary>
+        public string SignedIn(string? cnfJkt = null, string? endTag = null)
         {
             using var db = Db();
-            var rt = new JwtTokenService(Config).GenerateRefreshToken(UserId, "127.0.0.1", Policy.MaxSessionLifetimeHours, cnfJkt: cnfJkt);
+            var rt = new JwtTokenService(Config).GenerateRefreshToken(UserId, "127.0.0.1", Policy.MaxSessionLifetimeHours, cnfJkt: cnfJkt,
+                sessionEndTag: endTag);
             db.RefreshTokens.Add(rt);
             db.SaveChanges();
             return rt.PlaintextTokenForClient!;
@@ -365,6 +369,58 @@ public sealed class SessionIdleTimeoutTests
         w.Pass(TimeSpan.FromMinutes(4));
 
         Refreshed(await w.RefreshAsync(token, Ms(TimeSpan.FromMinutes(4))));
+    }
+
+    /// <summary>
+    /// A badge switch mints an access token from a stored refresh token, so it refuses one whose
+    /// session began before every session of the account was last ended, as a refresh does: 401
+    /// <c>SESSION_ENDED</c>, and the session revoked.
+    /// </summary>
+    [Fact]
+    public async Task A_badge_switch_refuses_a_session_begun_before_every_session_was_ended()
+    {
+        using var w = new World();
+        var token = w.SignedIn();
+        w.Pass(TimeSpan.FromMinutes(1));
+        using (var db = w.Db())
+        {
+            db.Users.Single(u => u.Id == w.UserId).SessionsNotValidBefore = DateTime.UtcNow;
+            db.SaveChanges();
+        }
+
+        var refused = Assert.IsType<UnauthorizedObjectResult>(await w.SwitchBadgeAsync(token));
+        Assert.Contains("SESSION_ENDED", System.Text.Json.JsonSerializer.Serialize(refused.Value));
+        Assert.False(w.AnyLive());
+    }
+
+    /// <summary>
+    /// A badge switch refuses a session opened before the account's sessions were last ended by
+    /// its session-end tag, even when the end's instant is older than the session (a sign-in that
+    /// read the account before the end committed): 401 <c>SESSION_ENDED</c>, and the session
+    /// revoked. A stamp rotated by a rename or a group change does not refuse it.
+    /// </summary>
+    [Fact]
+    public async Task A_badge_switch_refuses_a_session_opened_before_an_end_by_its_tag()
+    {
+        using var w = new World();
+        var token = w.SignedIn(endTag: ModularCA.Auth.Utils.SessionEndTag.Of(null));
+        using (var db = w.Db())
+        {
+            db.Users.Single(u => u.Id == w.UserId).SecurityStamp = "rotated by a group change";
+            db.SaveChanges();
+        }
+        Assert.IsType<OkObjectResult>(await w.SwitchBadgeAsync(token));
+
+        token = w.SignedIn(endTag: ModularCA.Auth.Utils.SessionEndTag.Of(null));
+        using (var db = w.Db())
+        {
+            db.Users.Single(u => u.Id == w.UserId).SessionsNotValidBefore = DateTime.UtcNow.AddHours(-1);
+            db.SaveChanges();
+        }
+
+        var refused = Assert.IsType<UnauthorizedObjectResult>(await w.SwitchBadgeAsync(token));
+        Assert.Contains("SESSION_ENDED", System.Text.Json.JsonSerializer.Serialize(refused.Value));
+        Assert.True(w.Row(token).IsRevoked);
     }
 
     [Fact]

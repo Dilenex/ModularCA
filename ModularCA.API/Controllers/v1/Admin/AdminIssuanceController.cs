@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Distributed;
+using Microsoft.Extensions.DependencyInjection;
 using ModularCA.API.Controllers.v1.Auth;
 using ModularCA.Auth.Interfaces;
 using ModularCA.Core.Services;
@@ -41,7 +42,6 @@ namespace ModularCA.API.Controllers.v1.Admin
         ICertificateIssuanceService certificateIssuanceService,
         ICurrentUserService currentUser,
         ICertificateStore certificateStore,
-        ICertificateAccessService certificateAccessService,
         IAuditService auditService,
         ICsrService csrService,
         IDistributedCache cache,
@@ -53,13 +53,15 @@ namespace ModularCA.API.Controllers.v1.Admin
         private readonly ICertificateIssuanceService _certificateIssuanceService = certificateIssuanceService;
         private readonly ICurrentUserService _currentUser = currentUser;
         private readonly ICertificateStore _certificateStore = certificateStore;
-        private readonly ICertificateAccessService _certificateAccessService = certificateAccessService;
         private readonly IAuditService _audit = auditService;
         private readonly ICsrService _csrService = csrService;
         private readonly IDistributedCache _cache = cache;
         private readonly ICaGroupAuthorizationService _authService = authService;
         private readonly IValidityCeilingService _validityCeiling = validityCeiling;
         private readonly IHeldKeyService _heldKeys = heldKeys;
+
+        /// <summary>The issue route's checks and issuance, shared with the one-step submission.</summary>
+        private ConsoleIssuance Issuance() => ActivatorUtilities.CreateInstance<ConsoleIssuance>(HttpContext.RequestServices);
 
         /// <summary>
         /// Resolve the CA via CSR → SigningProfile → IssuerId → CA, then
@@ -251,6 +253,11 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// </summary>
         /// <remarks>
         /// <para>
+        /// A request whose request profile requires approval is issued only once it is
+        /// <c>Approved</c> (400 <c>MCA-CFG-022</c> before then); a <c>Pending</c> request under a
+        /// profile that requires none is issued as it stands.
+        /// </para>
+        /// <para>
         /// The body names the request (<c>csrId</c>) and optionally the validity
         /// (<c>notBefore</c>, <c>notAfter</c>); a date left out is the one recorded when the
         /// request was submitted, and with neither the certificate profile's default applies. A
@@ -277,10 +284,22 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// certificate as a <c>.cer</c> file, labeled with the type asked for; <c>application/x-pem-file</c> returns a <c>.pem</c>
         /// file with the chain; anything else returns JSON with <c>pem</c>, <c>serialNumber</c>,
         /// <c>certificateId</c>, <c>warnings</c> and <c>diagnostics</c>. The caller is given access
-        /// to the new certificate, and a <c>CertificateIssued</c> audit entry is written.
+        /// to the new certificate, and the issuance is audited: <c>CsrIssuedByRequester</c> when the
+        /// caller made the request, <c>CertificateIssued</c> otherwise.
+        /// </para>
+        /// <para>
+        /// A request that replaces a certificate (<c>supersedesCertificateId</c>, a reissue under
+        /// new names that waited for approval) marks that certificate reissued, and revokes it as
+        /// <c>Superseded</c> once the replacement is stored, with the caller as the revoker, unless
+        /// <c>revokeReplaced</c> is false: then it stays valid alongside the replacement and a
+        /// <c>ReplacedCertificateKeptValid</c> entry is audited. One already revoked as superseded
+        /// or for cessation of operation, or expired, is not revoked again. 409 <c>MCA-RES-004</c>
+        /// when the certificate was already replaced by another reissue. A revocation that fails
+        /// leaves the replacement issued and is reported as a warning. <c>revokeReplaced</c> is
+        /// ignored for every other request.
         /// </para>
         /// </remarks>
-        /// <param name="req">The request to issue, and optionally its validity.</param>
+        /// <param name="req">The request to issue, optionally its validity, and for a replacement whether the certificate it replaces is revoked.</param>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
         [HttpPost("issue")]
         [Authorize]
@@ -296,54 +315,16 @@ namespace ModularCA.API.Controllers.v1.Admin
             if (fenceResult != null)
                 return fenceResult;
 
-            // Fall back to the window recorded when the request was submitted. An issuer who
-            // passes an explicit window still wins; this only fills in what was asked for.
-            var requested = await _dbContext.CertificateRequests
-                .AsNoTracking()
-                .Where(c => c.Id == req.CsrId)
-                .Select(c => new { c.RequestedNotBefore, c.RequestedNotAfter, c.CertProfileId, c.IsInfrastructureCert })
-                .FirstOrDefaultAsync();
-            if (requested?.IsInfrastructureCert == true)
-                throw CaServiceCertificates.ServiceRequestRefusal();
-
-            // Enforce profile.use capability on both the cert profile and signing profile
-            var profileCheck = await EnforceProfileUseForCsrAsync(_currentUser.User.Id, req.CsrId);
-            if (profileCheck != null)
-                return profileCheck;
-
-            if (requested != null)
-                await InfrastructureCertProfiles.EnsureRequestableAsync(_dbContext, requested.CertProfileId, HttpContext.RequestAborted);
-
-            // HonourSpacePolicy: this is the interactive admin path, so a space configured to
-            // refuse over-long validity refuses here rather than handing back a certificate quietly
-            // shorter than the operator asked for. They can see the ceiling (the pre-flight endpoint
-            // below tells them before they submit) and they can act on the refusal — neither of
-            // which is true of ACME, EST, SCEP, CMP or the renewal jobs, which always shorten.
-            var result = await _certificateIssuanceService.IssueCertificateAsync(
-                req.CsrId,
-                req.NotBefore ?? requested?.RequestedNotBefore,
-                req.NotAfter ?? requested?.RequestedNotAfter,
-                ValidityCeilingEnforcement.HonourSpacePolicy);
+            var (refusal, issued) = await Issuance().IssueAsync(this, _currentUser.User, req.CsrId, req.NotBefore, req.NotAfter, oneStep: false, req.RevokeReplaced);
+            if (refusal != null)
+                return refusal;
+            var result = issued!.Result;
+            var certEntry = issued.Certificate;
             var cert = result.Pem;
             var certDer = CertificateUtil.ParseFromPem(cert);
             var certName = CertificateUtil.ParseCnFromPem(cert);
             var accept = Request.Headers.Accept.ToString().ToLowerInvariant();
             var certSerial = CertificateUtil.FormatSerialNumber(certDer.SerialNumber);
-            var certEntry = await _dbContext.Certificates.ResolveBySerialOrNullAsync(certSerial);
-
-            if (certEntry == null)
-            {
-                return NotFound("Newly generated certificate not found in the database.");
-            }
-
-            await _certificateAccessService.SetPermissionsOnNewCertificate(certEntry.CertificateId, _currentUser.User.Id);
-
-            var caInfo = await ResolveCaFromSigningProfileAsync(certEntry.SigningProfileId);
-            await _audit.LogAsync(AuditActionType.CertificateIssued, _currentUser.User.Id, _currentUser.User.Username,
-                "Certificate", certEntry.SerialNumber,
-                new { CsrId = req.CsrId, SubjectDN = certEntry.SubjectDN },
-                HttpContext.Connection.RemoteIpAddress?.ToString(),
-                certificateAuthorityId: caInfo?.CaId, spaceId: caInfo?.SpaceId);
 
             if (accept.Contains("application/x-x509-cert") || accept.Contains("application/pkix-cert") || accept.Contains("application/octet-stream") || accept.Contains(".der") || accept.Contains(".cer"))
             {
@@ -379,7 +360,8 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// Submits a certificate request for a key pair the server generates and holds.
+        /// Submits a certificate request for a key pair the server generates and holds, and with
+        /// <c>issue=true</c> issues its certificate in the same step.
         /// </summary>
         /// <remarks>
         /// <para>
@@ -388,7 +370,21 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// private key is not in the answer: it is held, encrypted, on the request. Approve and
         /// issue the request from the Requests page, then download the certificate and key
         /// together as PKCS#12 with <c>POST /api/v1/admin/requests/{id}/pkcs12</c>, which deletes
-        /// the held key. An ML-KEM key (<c>ML-KEM-512</c>, <c>ML-KEM-768</c>, <c>ML-KEM-1024</c>)
+        /// the held key.
+        /// </para>
+        /// <para>
+        /// With the query parameter <c>issue=true</c> the certificate is issued in the same call,
+        /// with the checks and the audit of <c>POST /api/v1/admin/certificates/issue</c>
+        /// (<c>CsrIssuedByRequester</c>), and the answer carries <c>certificateIssued: true</c>,
+        /// <c>certificateId</c>, <c>serialNumber</c> and <c>warnings</c>. Only under a request
+        /// profile that requires no approval: one that requires approval is refused with 400
+        /// <c>MCA-CFG-022</c> before any key is generated or anything stored, and so are a locked
+        /// signer (503), a CA outside the caller's spaces (404) and a missing <c>profile.use</c> on
+        /// either profile (403). Exactly the request this call stores is issued. When the issuance
+        /// is refused or fails, the request is canceled (its held key discarded, the cancellation
+        /// audited) and the refusal is answered as the issue route answers it, so nothing is left
+        /// waiting; an error answer of 400-499 means nothing was issued. A certificate issued before
+        /// a later step failed is answered 200 with a warning. An ML-KEM key (<c>ML-KEM-512</c>, <c>ML-KEM-768</c>, <c>ML-KEM-1024</c>)
         /// cannot sign, so no PKCS#10 request is made for it: the request holds its public key
         /// instead, and <c>csr</c> is null.
         /// </para>
@@ -410,13 +406,14 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// </para>
         /// </remarks>
         /// <param name="req">The subject, names, key, profiles and validity of the request.</param>
-        /// <returns>The request's id (<c>requestId</c>), the PKCS#10 request (<c>csr</c>), <c>keyHeld: true</c>, <c>certificateIssued: false</c> and a <c>message</c>.</returns>
+        /// <param name="issue">Issue the certificate in the same step; only under a request profile that requires no approval.</param>
+        /// <returns>The request's id (<c>requestId</c>), the PKCS#10 request (<c>csr</c>), <c>keyHeld: true</c>, <c>certificateIssued</c> and a <c>message</c>; with the certificate's id and serial when it was issued.</returns>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
         [HttpPost("issue-with-key")]
         [Authorize]
         [RequireCaCapability(Capabilities.CertRevoke, CaTarget.SigningProfile, "req.SigningProfileId")]
-        [ProducesResponseType(typeof(ModularCA.API.Controllers.v1.User.CsrServerKeyAnswer), 200)]
-        public async Task<IActionResult> IssueWithServerKey([FromBody] IssueWithKeyRequest req)
+        [ProducesResponseType(typeof(ConsoleSubmissionAnswer), 200)]
+        public async Task<IActionResult> IssueWithServerKey([FromBody] IssueWithKeyRequest req, [FromQuery] bool issue = false)
         {
             await _currentUser.EnsureLoadedAsync();
             if (!_currentUser.IsAuthenticated || _currentUser.User == null)
@@ -443,6 +440,11 @@ namespace ModularCA.API.Controllers.v1.Admin
 
             if (req.RequestProfileId is not Guid requestProfileId)
                 return BadRequest(new { error = "A request profile is required: name the one this request is made under as requestProfileId." });
+            // One step: the checks the upload route makes before anything is stored, the locked signer
+            // among them, so no key is generated and no request stored when the certificate cannot follow.
+            if (issue && await Issuance().OneStepRefusalAsync(this, _currentUser.User.Id,
+                    req.SigningProfileId, req.CertProfileId, requestProfileId) is IActionResult oneStepRefused)
+                return oneStepRefused;
             req.Subject = await new RequestProfileEnforcement(_dbContext, HttpContext.RequestServices.GetRequiredService<IProfileResolutionService>())
                 .SettleKeyRequestAsync(requestProfileId, req.CertProfileId, req.SigningProfileId, selfService: false, req.Subject, req.Sans);
 
@@ -458,6 +460,8 @@ namespace ModularCA.API.Controllers.v1.Admin
                     "CertificateRequest", kemRequestId.ToString(),
                     new { Source = "ServerKeyGen", KeyAlgorithm = req.KeyAlgorithm, KeySize = (string?)null, KeyHeld = true },
                     HttpContext.Connection.RemoteIpAddress?.ToString());
+                if (issue)
+                    return await Issuance().IssueSubmittedAsync(this, _currentUser.User, kemRequestId, keyHeld: true, csr: null);
                 return Ok(new
                 {
                     requestId = kemRequestId,
@@ -526,12 +530,12 @@ namespace ModularCA.API.Controllers.v1.Admin
                 .ToList();
 
             // Upload the CSR through the standard pipeline (validates against profiles, encrypts key, stores entity)
-            await _csrService.UploadCsrAsync(
+            var storedId = await _csrService.UploadCsrForIdAsync(
                 csrPem,
                 req.CertProfileId,
                 req.SigningProfileId,
                 _currentUser.User.Id,
-                req.Subject,
+                RequestProfileEnforcement.StoredSubjectOverrides(req.Subject, refuseEmpty: false),
                 sanOverrides,
                 // Carry the requested validity window onto the request. Issuance happens later
                 // from the Requests page, so without persisting these the operator's Not Before
@@ -540,11 +544,8 @@ namespace ModularCA.API.Controllers.v1.Admin
                 req.NotAfter,
                 requestProfileId);
 
-            // Find the CSR entity that was just created
-            var csrEntity = await _dbContext.CertificateRequests
-                .Where(c => c.CSR == csrPem && c.RequestorUserId == _currentUser.User.Id)
-                .OrderByDescending(c => c.SubmittedAt)
-                .FirstOrDefaultAsync();
+            // The request just stored, by its id.
+            var csrEntity = await _dbContext.CertificateRequests.FirstOrDefaultAsync(c => c.Id == storedId);
 
             if (csrEntity == null)
                 return StatusCode(500, new { error = "Failed to locate the uploaded CSR entity." });
@@ -553,11 +554,12 @@ namespace ModularCA.API.Controllers.v1.Admin
             // PKCS#12 is downloaded. It is not in this response.
             await _heldKeys.HoldAsync(csrEntity.Id, keyPair.Private, req.KeyAlgorithm);
 
-            // Do NOT issue immediately — the request stays pending for approval/issuance
             await _audit.LogAsync(AuditActionType.CsrSubmitted, _currentUser.User.Id, _currentUser.User.Username,
                 "CertificateRequest", csrEntity.Id.ToString(),
                 new { Source = "ServerKeyGen", KeyAlgorithm = req.KeyAlgorithm, KeySize = req.KeySize, KeyHeld = true },
                 HttpContext.Connection.RemoteIpAddress?.ToString());
+            if (issue)
+                return await Issuance().IssueSubmittedAsync(this, _currentUser.User, csrEntity.Id, keyHeld: true, csr: csrPem);
 
             return Ok(new
             {
@@ -609,7 +611,8 @@ namespace ModularCA.API.Controllers.v1.Admin
 
         /// <summary>
         /// The request for an ML-KEM key that <paramref name="req"/> describes: the subject as
-        /// <paramref name="subjectDn"/> with the fields kept as overrides, and the names as
+        /// <paramref name="subjectDn"/> with the fields kept as overrides in stored form
+        /// (<see cref="RequestProfileEnforcement.StoredSubjectOverrides"/>), and the names as
         /// <c>TYPE:value</c> entries kept as overrides too, as the request with a CSR keeps them.
         /// </summary>
         internal static KeyEstablishmentRequest KeyEstablishmentRequestOf(IssueWithKeyRequest req, string subjectDn, Guid requestProfileId, bool withValidity)
@@ -619,7 +622,7 @@ namespace ModularCA.API.Controllers.v1.Admin
             {
                 SubjectDn = subjectDn,
                 SubjectAlternativeNames = sans.Select(s => ModularCA.Core.Helpers.SanOverrideJson.Format(s.Type ?? string.Empty, s.Value)).ToList(),
-                SubjectOverrides = req.Subject,
+                SubjectOverrides = RequestProfileEnforcement.StoredSubjectOverrides(req.Subject, refuseEmpty: false),
                 SanOverrides = sans.Select(s => new SanOverride { Type = s.Type, Value = s.Value }).ToList(),
                 KeyAlgorithm = req.KeyAlgorithm,
                 CertProfileId = req.CertProfileId,
@@ -664,41 +667,21 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// Escapes DN special characters in a value per RFC 4514.
-        /// </summary>
-        private static string EscapeDnValue(string value)
-        {
-            return value
-                .Replace("\\", "\\\\")
-                .Replace(",", "\\,")
-                .Replace("+", "\\+")
-                .Replace("\"", "\\\"")
-                .Replace("<", "\\<")
-                .Replace(">", "\\>")
-                .Replace(";", "\\;");
-        }
-
-        /// <summary>
-        /// Builds a distinguished name string from a dictionary of subject DN field values.
-        /// Values are escaped per RFC 4514 to prevent DN injection.
+        /// Builds a distinguished name string from a dictionary of subject DN field values, through
+        /// <see cref="RequestProfileEnforcement.SubjectDnOf"/>: a field name it does not know is
+        /// refused and every value is escaped, so neither can add a field.
         /// </summary>
         private static string BuildSubjectDn(Dictionary<string, string> fields)
         {
-            var parts = new List<string>();
-            // Process in standard order
+            // Standard fields first, then the others as given; each named field must be one a
+            // request can name (RequestProfileEnforcement.SubjectNameOf refuses any other).
             var orderedKeys = new[] { "CN", "O", "OU", "L", "ST", "C" };
+            var ordered = new List<KeyValuePair<string, string>>();
             foreach (var key in orderedKeys)
-            {
-                if (fields.TryGetValue(key, out var value) && !string.IsNullOrWhiteSpace(value))
-                    parts.Add($"{key}={EscapeDnValue(value)}");
-            }
-            // Include any additional fields not in the standard set
-            foreach (var kvp in fields)
-            {
-                if (!orderedKeys.Contains(kvp.Key, StringComparer.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(kvp.Value))
-                    parts.Add($"{kvp.Key}={EscapeDnValue(kvp.Value)}");
-            }
-            return string.Join(",", parts);
+                if (fields.TryGetValue(key, out var value))
+                    ordered.Add(new(key, value));
+            ordered.AddRange(fields.Where(kvp => !orderedKeys.Contains(kvp.Key, StringComparer.OrdinalIgnoreCase)));
+            return RequestProfileEnforcement.SubjectDnOf(ordered);
         }
 
         /// <summary>
@@ -736,8 +719,25 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// full or restricted mode.
         /// </para>
         /// <para>
+        /// New names that differ from the original's (compared as names, not as text: order, the
+        /// case of a DNS name and the spelling of an IP address do not count) are not issued when
+        /// a request made by hand under the request's profiles needs an approver: the request
+        /// profile requires approval, EST, SCEP or CMP uses it, or, with no request profile, one
+        /// such profile designates the certificate profile. After every check, the reissue is
+        /// stored as a new request in <c>PendingApproval</c>, made by the caller over the same key
+        /// and naming the original as the certificate it supersedes; the answer is 202 with
+        /// <c>requestId</c>, <c>status</c>, <c>awaitsApproval: true</c>, <c>replacesCertificateId</c>
+        /// and <c>message</c>, and a <c>CertificateReissueAwaitingApproval</c> audit entry is
+        /// written. Someone other than the caller approves it (or the caller, a system administrator
+        /// where the security policy lets one approve their own requests) and an operator issues it; the
+        /// original stays valid until then, and issuing the request revokes it as superseded
+        /// unless the operator keeps it. 409 <c>MCA-RES-029</c> when the original is already
+        /// revoked or expired, and <c>MCA-RES-028</c> while another such reissue of it waits.
+        /// </para>
+        /// <para>
         /// The answer follows the <c>Accept</c> header as on issuance: a <c>.cer</c> or <c>.pem</c>
-        /// file, or JSON with <c>pem</c>, <c>warnings</c> and <c>diagnostics</c>. Writes a
+        /// file, or JSON with <c>pem</c>, <c>serialNumber</c> and <c>certificateId</c> of the
+        /// replacement, <c>warnings</c> and <c>diagnostics</c>. Writes a
         /// <c>CertificateReissued</c> audit entry.
         /// </para>
         /// </remarks>
@@ -778,16 +778,18 @@ namespace ModularCA.API.Controllers.v1.Admin
 
             // Interactive admin reissue: same reasoning as the issue path above — an operator who
             // can see the space ceiling is refused by it rather than handed a shorter certificate.
-            var reissueResult = await _certificateIssuanceService.ReissueCertificateAsync(
-                request.CertificateId,
-                null,
-                null,
-                request.NotBefore,
-                request.NotAfter,
-                request.NewSubjectDn,
-                request.NewSans,
-                ValidityCeilingEnforcement.HonourSpacePolicy);
-            var newCertPem = reissueResult.Pem;
+            var (reissueResult, held) = await ReissueByHandAsync(new ReissueByHand
+            {
+                CertificateId = request.CertificateId,
+                NotBefore = request.NotBefore,
+                NotAfter = request.NotAfter,
+                NewSubjectDn = request.NewSubjectDn,
+                NewSans = request.NewSans,
+                RequesterUserId = _currentUser.User.Id,
+            });
+            if (held != null)
+                return held;
+            var newCertPem = reissueResult!.Pem;
 
             var certDer = CertificateUtil.ParseFromPem(newCertPem);
             var certName = CertificateUtil.ParseCnFromPem(newCertPem);
@@ -834,11 +836,12 @@ namespace ModularCA.API.Controllers.v1.Admin
                 // One shape, chosen by content negotiation rather than by whether this
                 // particular issuance happened to raise a diagnostic. The previous split —
                 // JSON when warnings existed, a bare PEM file otherwise — meant the client
-                // could not know what it was about to parse, so callers read .newSerialNumber
-                // off a string on the common path and silently reported "serial unknown".
+                // could not know what it was about to parse.
                 return Ok(new
                 {
                     pem = newCertPem,
+                    serialNumber = certEntry.SerialNumber,
+                    certificateId = certEntry.CertificateId,
                     warnings = reissueResult.Warnings,
                     diagnostics = reissueResult.Diagnostics,
                 });
@@ -892,16 +895,18 @@ namespace ModularCA.API.Controllers.v1.Admin
                 return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
             // Interactive admin reissue; see ReissueCertId.
-            var reissueResult = await _certificateIssuanceService.ReissueCertificateAsync(
-                null,
-                request.SerialNumber,
-                null,
-                request.NotBefore,
-                request.NotAfter,
-                request.NewSubjectDn,
-                request.NewSans,
-                ValidityCeilingEnforcement.HonourSpacePolicy);
-            var newCertPem = reissueResult.Pem;
+            var (reissueResult, held) = await ReissueByHandAsync(new ReissueByHand
+            {
+                SerialNumber = request.SerialNumber,
+                NotBefore = request.NotBefore,
+                NotAfter = request.NotAfter,
+                NewSubjectDn = request.NewSubjectDn,
+                NewSans = request.NewSans,
+                RequesterUserId = _currentUser.User.Id,
+            });
+            if (held != null)
+                return held;
+            var newCertPem = reissueResult!.Pem;
             var certDer = CertificateUtil.ParseFromPem(newCertPem);
             var certName = CertificateUtil.ParseCnFromPem(newCertPem);
             var certEntry = await _dbContext.Certificates.ResolveBySerialOrNullAsync(CertificateUtil.FormatSerialNumber(certDer.SerialNumber));
@@ -948,11 +953,12 @@ namespace ModularCA.API.Controllers.v1.Admin
                 // One shape, chosen by content negotiation rather than by whether this
                 // particular issuance happened to raise a diagnostic. The previous split —
                 // JSON when warnings existed, a bare PEM file otherwise — meant the client
-                // could not know what it was about to parse, so callers read .newSerialNumber
-                // off a string on the common path and silently reported "serial unknown".
+                // could not know what it was about to parse.
                 return Ok(new
                 {
                     pem = newCertPem,
+                    serialNumber = certEntry.SerialNumber,
+                    certificateId = certEntry.CertificateId,
                     warnings = reissueResult.Warnings,
                     diagnostics = reissueResult.Diagnostics,
                 });
@@ -965,7 +971,9 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// <c>CertificateRequest</c>) after the new cert is persisted. Enforces space fence,
         /// profile.use capability, and step-up MFA before delegating to the issuance service.
         /// A body <c>CsrId</c> must be empty or match the route, which is what the CA-scoped
-        /// policy authorized.
+        /// policy authorized. New names that need an approver are stored as a request awaiting
+        /// approval and answered with 202, as reissuing by id describes; an issued replacement is
+        /// answered as there too.
         /// </summary>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
         [HttpPost("csr/{csrId:guid}/reissue")]
@@ -997,16 +1005,18 @@ namespace ModularCA.API.Controllers.v1.Admin
                 return StatusCode(403, new { error = "MFA re-verification required. " + ModularCA.API.Filters.StepUpRefusal.Instruction, requiresStepUp = true });
 
             // Interactive admin reissue; see ReissueCertId.
-            var reissueResult = await _certificateIssuanceService.ReissueCertificateAsync(
-                null,
-                null,
-                request.CsrId,
-                request.NotBefore,
-                request.NotAfter,
-                request.NewSubjectDn,
-                request.NewSans,
-                ValidityCeilingEnforcement.HonourSpacePolicy);
-            var newCertPem = reissueResult.Pem;
+            var (reissueResult, held) = await ReissueByHandAsync(new ReissueByHand
+            {
+                RequestId = request.CsrId,
+                NotBefore = request.NotBefore,
+                NotAfter = request.NotAfter,
+                NewSubjectDn = request.NewSubjectDn,
+                NewSans = request.NewSans,
+                RequesterUserId = _currentUser.User.Id,
+            });
+            if (held != null)
+                return held;
+            var newCertPem = reissueResult!.Pem;
             var certDer = CertificateUtil.ParseFromPem(newCertPem);
             var certName = CertificateUtil.ParseCnFromPem(newCertPem);
             var certEntry = await _dbContext.Certificates.ResolveBySerialOrNullAsync(CertificateUtil.FormatSerialNumber(certDer.SerialNumber));
@@ -1056,16 +1066,68 @@ namespace ModularCA.API.Controllers.v1.Admin
                 // One shape, chosen by content negotiation rather than by whether this
                 // particular issuance happened to raise a diagnostic. The previous split —
                 // JSON when warnings existed, a bare PEM file otherwise — meant the client
-                // could not know what it was about to parse, so callers read .newSerialNumber
-                // off a string on the common path and silently reported "serial unknown".
+                // could not know what it was about to parse.
                 return Ok(new
                 {
                     pem = newCertPem,
+                    serialNumber = certEntry.SerialNumber,
+                    certificateId = certEntry.CertificateId,
                     warnings = reissueResult.Warnings,
                     diagnostics = reissueResult.Diagnostics,
                 });
             }
         }
+
+        /// <summary>
+        /// Reissues by hand (<see cref="ICertificateReissueService.ReissueByHandAsync"/>): the
+        /// issued replacement, or, for a reissue whose new names need an approver, the 202 answer
+        /// naming the request stored in its place, after a <c>CertificateReissueAwaitingApproval</c>
+        /// audit entry. The space's validity ceiling refuses rather than shortens, as on issuance.
+        /// </summary>
+        /// <param name="reissue">The certificate, the new validity and names, and the caller as requester.</param>
+        private async Task<(ModularCA.Shared.Models.IssuanceResult? Issued, IActionResult? Held)> ReissueByHandAsync(ReissueByHand reissue)
+        {
+            var outcome = await HttpContext.RequestServices.GetRequiredService<ICertificateReissueService>()
+                .ReissueByHandAsync(reissue with { CeilingEnforcement = ValidityCeilingEnforcement.HonourSpacePolicy }, HttpContext.RequestAborted);
+            if (outcome.HeldForApprovalRequestId is not Guid requestId)
+                return (outcome.Issuance, null);
+
+            var heldRow = await _dbContext.CertificateRequests.AsNoTracking()
+                .Where(r => r.Id == requestId)
+                .Select(r => new { r.SigningProfileId, r.RenewalOfCertificateId })
+                .FirstAsync();
+            var replaces = await _dbContext.Certificates.AsNoTracking()
+                .Where(c => c.CertificateId == heldRow.RenewalOfCertificateId)
+                .Select(c => new { c.CertificateId, c.SerialNumber, c.SubjectDN })
+                .FirstOrDefaultAsync();
+            var ca = await ResolveCaFromSigningProfileAsync(heldRow.SigningProfileId);
+            await _audit.LogAsync(AuditActionType.CertificateReissueAwaitingApproval, _currentUser.User!.Id, _currentUser.User.Username,
+                "CertificateRequest", requestId.ToString(),
+                new
+                {
+                    ReplacesCertificateId = replaces?.CertificateId,
+                    ReplacesSerial = replaces?.SerialNumber,
+                    ReplacesSubjectDN = replaces?.SubjectDN,
+                    reissue.NewSubjectDn,
+                    reissue.NewSans,
+                },
+                HttpContext.Connection.RemoteIpAddress?.ToString(),
+                certificateAuthorityId: ca?.CaId, spaceId: ca?.SpaceId);
+
+            return (null, Accepted(new
+            {
+                requestId,
+                status = "PendingApproval",
+                awaitsApproval = true,
+                replacesCertificateId = replaces?.CertificateId,
+                message = ReissueAwaitsApprovalMessage,
+            }));
+        }
+
+        /// <summary>The answer to a reissue stored as a request awaiting approval.</summary>
+        internal const string ReissueAwaitsApprovalMessage =
+            "The new names need approval, so nothing was issued yet. The request waits for approval, "
+            + "then an operator issues it. The current certificate stays valid until then; issuing the replacement revokes it as superseded.";
 
         /// <summary>
         /// Enforces profile.use capability on both the CertProfile and SigningProfile

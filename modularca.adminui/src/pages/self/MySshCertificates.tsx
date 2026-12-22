@@ -11,6 +11,10 @@ import { Link, useNavigate } from 'react-router-dom';
 import { selfSshCertificatePath, type SshSignedHandOver } from '../sshPlaces';
 import { FieldHint, inputClass, inputClassNarrow, labelClass } from '@shared/components/forms';
 import { actionButton, actionButtonPrimary } from '@shared/components/actionButtons';
+import { CardLayout } from '@shared/components/CardLayout';
+import type { CardSpec } from '@shared/cardLayout';
+import { sshSignCards } from '../requestCertificateLayout';
+import { MY_SSH_COLUMN_SIZES, mySshCards } from './selfServiceLayout';
 import { LoginNameGrounds, LoginNameTicks } from '../../components/SshCertificateParts';
 import {
     certProfileChoices, certificateBadge, certificateStatus, chosenCombination, dayTimeText, defaultValidity, issuedByText, jsonList,
@@ -239,10 +243,10 @@ const RequestForm: React.FC<{
 
 /// <summary>
 /// The SSH tab of the self-service Request Certificate page: the form to request an SSH
-/// certificate. A new certificate opens on its own page, which hands it over with copy and
-/// download and where to save it.
+/// certificate, one card on the card layout under the page's heading and tabs (`header`). A new
+/// certificate opens on its own page, which hands it over with copy and download and where to save it.
 /// </summary>
-export const MySshRequestTab: React.FC = () => {
+export const MySshRequestTab: React.FC<{ header?: React.ReactNode; blockSets?: readonly CardSpec[][] }> = ({ header, blockSets }) => {
     const navigate = useNavigate();
     const [options, setOptions] = useState<SshRequestOptions | null>(null);
     const [loading, setLoading] = useState(true);
@@ -264,15 +268,25 @@ export const MySshRequestTab: React.FC = () => {
         navigate(selfSshCertificatePath(result.id), { state: { signed } });
     };
 
+    const form = options && (
+        <RequestForm key={formRound} options={options}
+            onSigned={openSigned}
+            onCancel={() => setFormRound((r) => r + 1)} />
+    );
+    if (header !== undefined) {
+        return (
+            <CardLayout header={(<>
+                {header}
+                {loading && <p className="text-sm text-ink-muted">Loading…</p>}
+                <InlineNotice notice={error} />
+            </>)} blockSets={blockSets} cards={sshSignCards(!!options).map((c) => ({ ...c, content: form }))} />
+        );
+    }
     return (
         <div className="space-y-4 sm:space-y-6">
             {loading && <p className="text-sm text-ink-muted">Loading…</p>}
             <InlineNotice notice={error} />
-            {options && (
-                <RequestForm key={formRound} options={options}
-                    onSigned={openSigned}
-                    onCancel={() => setFormRound((r) => r + 1)} />
-            )}
+            {form}
         </div>
     );
 };
@@ -307,9 +321,10 @@ export const MySshCertificateFields: React.FC<{ cert: SshCertificateView }> = ({
 
 /// <summary>
 /// The SSH tab of the self-service My Certificates page: the SSH certificates issued for the
-/// reader, whoever asked for them, each downloadable and with a page of its own.
+/// reader, whoever asked for them, each downloadable and with a page of its own. One table card
+/// under the page's heading and tabs (`header`), the create button in the table's header.
 /// </summary>
-export const MySshCertificatesTab: React.FC = () => {
+export const MySshCertificatesTab: React.FC<{ header: React.ReactNode; blockSets: readonly CardSpec[][]; newAction: React.ReactNode }> = ({ header, blockSets, newAction }) => {
     const { showToast } = useToast();
     const [certificates, setCertificates] = useState<SshCertificateView[]>([]);
     const [loading, setLoading] = useState(true);
@@ -343,19 +358,19 @@ export const MySshCertificatesTab: React.FC = () => {
 
     const columns: DataTableColumn<SshCertificateView>[] = [
         {
-            key: 'status', header: 'Status', defaultWidth: 110, truncate: false,
+            key: 'status', header: 'Status', ...MY_SSH_COLUMN_SIZES.status, truncate: false,
             exportValue: (c) => certificateBadge(statusOf(c)).label,
             render: (c) => <StatusBadge {...certificateBadge(statusOf(c))} />,
         },
-        { key: 'serial', header: 'Serial', defaultWidth: 110, exportValue: (c) => String(c.serialNumber), render: (c) => <span className="data-mono text-ink">{String(c.serialNumber)}</span> },
-        { key: 'sshCa', header: 'SSH CA', defaultWidth: 180, exportValue: (c) => c.sshCaKey?.name || '', render: (c) => <span className="text-ink">{c.sshCaKey?.name || '-'}</span> },
+        { key: 'serial', header: 'Serial', ...MY_SSH_COLUMN_SIZES.serial, exportValue: (c) => String(c.serialNumber), render: (c) => <span className="data-mono text-ink">{String(c.serialNumber)}</span> },
+        { key: 'sshCa', header: 'SSH CA', ...MY_SSH_COLUMN_SIZES.sshCa, exportValue: (c) => c.sshCaKey?.name || '', render: (c) => <span className="text-ink">{c.sshCaKey?.name || '-'}</span> },
         {
-            key: 'loginNames', header: 'Login names', defaultWidth: 240,
+            key: 'loginNames', header: 'Login names', ...MY_SSH_COLUMN_SIZES.loginNames,
             headerTitle: 'The accounts the certificate lets you log in as.',
             exportValue: namesOf, render: (c) => <span className="data-mono text-ink-muted">{namesOf(c)}</span>,
         },
         {
-            key: 'validBefore', header: 'Valid until', dateTime: true, defaultWidth: 200, truncate: false,
+            key: 'validBefore', header: 'Valid until', ...MY_SSH_COLUMN_SIZES.validBefore, truncate: false,
             exportValue: (c) => dayTimeText(c.validBefore),
             render: (c) => <span className="text-xs text-ink-muted whitespace-nowrap tabular-nums">{dayTimeText(c.validBefore)}</span>,
         },
@@ -371,12 +386,15 @@ export const MySshCertificatesTab: React.FC = () => {
         </div>
     );
 
-    return endpointUnavailable ? (
+    return (
+        <CardLayout header={header} blockSets={blockSets} cards={mySshCards().map((c) => ({ ...c, content: endpointUnavailable ? (
         <div className="bg-raised border border-line rounded-lg p-8 text-center">
             <p className="text-ink-muted">SSH certificates will appear here once issued.</p>
         </div>
     ) : (
         <DataTable<SshCertificateView>
+            width="full"
+            toolbarAction={newAction}
             tableId="my-ssh-certificates"
             renamedColumns={RENAMED_COLUMNS}
             title="SSH Certificates"
@@ -389,5 +407,6 @@ export const MySshCertificatesTab: React.FC = () => {
             exportFileName="my-ssh-certificates"
             renderExpanded={renderExpanded}
         />
+    ) }))} />
     );
 };

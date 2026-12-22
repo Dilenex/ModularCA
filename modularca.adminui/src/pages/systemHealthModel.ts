@@ -8,6 +8,7 @@
  */
 import type { CertificateLifecycleSummaryModel, InstanceModeStatus, ProtocolActivityModel } from '@shared/generated';
 import { listDate } from './listDisplay';
+import { configRunState, pairNoticeWords, pairStateOf } from './protocolSettingsForm';
 import { ocspRefusingText, ocspRows } from './ocspReadiness';
 import {
     PROTOCOL_CANNOT_RUN, PROTOCOL_MISCONFIGURED, cmpSignerFindings, profileNotAllowedFindings, protocolAdvisoryTitle, protocolFindings, systemProfileFindings,
@@ -99,6 +100,9 @@ const CARD_INPUTS: Record<HealthCardId, (keyof HealthInputs)[]> = {
     certificates: ['certificates'],
     schedules: ['crlSchedules', 'features'],
 };
+
+/** The heading of the finding for profiles whose stored values stop issuance (`checks.profileValues`); the server writes its detail. */
+export const PROFILE_VALUES_TEXT = 'Some profiles hold values that stop issuance';
 
 /**
  * The finding for a certificate policy that is switched off (`checks.certificatePolicy.enabled`
@@ -213,6 +217,8 @@ function readinessItems(health: any): AttentionItem[] {
 
     if (checks.certificatePolicy?.enabled === false)
         items.push({ key: 'certificate-policy-off', tone: 'warn', card: 'checks', ...CERTIFICATE_POLICY_OFF });
+    if (checks.profileValues?.status === 'warning')
+        items.push({ key: 'profile-values', tone: 'warn', card: 'checks', text: PROFILE_VALUES_TEXT, detail: checks.profileValues.message, to: '/profiles', linkText: 'Profiles' });
     if (checks.certificateSignIn?.enabled === true && checks.certificateSignIn.publicDomainSet === false)
         items.push({ key: 'certificate-sign-in-no-domain', tone: 'warn', card: 'checks', ...CERTIFICATE_SIGN_IN_NO_DOMAIN });
 
@@ -227,6 +233,36 @@ function readinessItems(health: any): AttentionItem[] {
     if ((status === 'unhealthy' || status === 'degraded') && !items.some((i) => i.tone === 'crit' || i.tone === 'warn'))
         items.push({ key: 'readiness', tone: status === 'unhealthy' ? 'crit' : 'warn', text: `The readiness check reports ${status}`, ...card });
     return items;
+}
+
+/**
+ * The "Needs attention" lines for the protocol advisories of the CA hierarchy: a protocol that
+ * cannot run, one that issues under a system profile or a profile its request profile does not
+ * allow, and CMP with no signing certificate. With `includeCa`, only the CAs it admits: the
+ * Dashboard of a CA administrator lists those of the CAs the account manages.
+ */
+export function protocolAttentionItems(hierarchy: any[], includeCa: (caId: string) => boolean = () => true): AttentionItem[] {
+    const items: AttentionItem[] = [];
+    for (const f of protocolFindings(hierarchy).filter((x) => includeCa(x.caId)))
+        items.push({ key: `protocol-${f.caId}-${f.protocol}-${f.advisory.reason}`, tone: PROTOCOL_CANNOT_RUN.tone, card: 'protocols', text: protocolAdvisoryTitle(f.protocol, f.advisory, f.caName), detail: f.advisory.message || undefined, to: '/authorities/protocols', linkText: 'Protocol Configuration' });
+    for (const f of systemProfileFindings(hierarchy).filter((x) => includeCa(x.caId)))
+        items.push({ key: `system-profile-${f.caId}-${f.protocol}`, tone: PROTOCOL_MISCONFIGURED.tone, card: 'protocols', text: `${f.protocol} on ${f.caName} issues under a system profile`, to: '/authorities/protocols', linkText: 'Protocol Configuration' });
+    for (const f of cmpSignerFindings(hierarchy).filter((x) => includeCa(x.caId)))
+        items.push({ key: `cmp-signer-${f.caId}`, tone: PROTOCOL_MISCONFIGURED.tone, card: 'protocols', text: `CMP on ${f.caName} has no CMP signing certificate`, detail: CMP_SIGNER_DETAIL, to: '/authorities/protocols', linkText: 'Protocol Configuration' });
+    for (const f of profileNotAllowedFindings(hierarchy).filter((x) => includeCa(x.caId))) {
+        // The Protocol Configuration panel's words for the same pair.
+        const words = f.config?.requestProfileName
+            ? pairNoticeWords({
+                protocol: f.protocol, where: f.caName, current: f.config.certProfileName ?? null, requestProfileName: f.config.requestProfileName,
+                lead: f.config.allowedCertProfileNames?.[0] ?? null, state: pairStateOf(configRunState(f.config)), whereInTitle: true,
+            })
+            : { title: `${f.protocol} on ${f.caName} is set to a profile its request profile does not allow`, detail: f.message };
+        items.push({ key: `profile-not-allowed-${f.caId}-${f.protocol}`, tone: PROTOCOL_MISCONFIGURED.tone, card: 'protocols', text: words.title, detail: words.detail, to: '/authorities/protocols', linkText: 'Protocol Configuration' });
+    }
+    return items
+        .map((item, index) => ({ item, index }))
+        .sort((a, b) => TONE_ORDER[a.item.tone] - TONE_ORDER[b.item.tone] || a.index - b.index)
+        .map(({ item }) => item);
 }
 
 /** Every line of "Needs attention", critical first, then warnings, unknowns and notices. */
@@ -250,14 +286,7 @@ export function attentionItems(inputs: HealthInputs): AttentionItem[] {
         const hierarchy = inputs.hierarchy.value;
         for (const r of ocspRows(hierarchy).filter((row) => row.problem))
             items.push({ key: `ocsp-${r.id}`, tone: 'crit', card: 'ocsp', text: ocspRefusingText(r), to: `/authorities/manage/${encodeURIComponent(r.id)}`, linkText: 'CA page' });
-        for (const f of protocolFindings(hierarchy))
-            items.push({ key: `protocol-${f.caId}-${f.protocol}-${f.advisory.reason}`, tone: PROTOCOL_CANNOT_RUN.tone, card: 'protocols', text: protocolAdvisoryTitle(f.protocol, f.advisory, f.caName), detail: f.advisory.message || undefined, to: '/authorities/protocols', linkText: 'Protocol Configuration' });
-        for (const f of systemProfileFindings(hierarchy))
-            items.push({ key: `system-profile-${f.caId}-${f.protocol}`, tone: PROTOCOL_MISCONFIGURED.tone, card: 'protocols', text: `${f.protocol} on ${f.caName} issues under a system profile`, to: '/authorities/protocols', linkText: 'Protocol Configuration' });
-        for (const f of cmpSignerFindings(hierarchy))
-            items.push({ key: `cmp-signer-${f.caId}`, tone: PROTOCOL_MISCONFIGURED.tone, card: 'protocols', text: `CMP on ${f.caName} has no CMP signing certificate`, detail: CMP_SIGNER_DETAIL, to: '/authorities/protocols', linkText: 'Protocol Configuration' });
-        for (const f of profileNotAllowedFindings(hierarchy))
-            items.push({ key: `profile-not-allowed-${f.caId}-${f.protocol}`, tone: PROTOCOL_MISCONFIGURED.tone, card: 'protocols', text: `${f.protocol} on ${f.caName} issues under a profile its request profile does not allow`, detail: f.message, to: '/authorities/protocols', linkText: 'Protocol Configuration' });
+        items.push(...protocolAttentionItems(hierarchy));
         for (const f of caKeyFindings(hierarchy, inputs.sshKeys?.ok ? inputs.sshKeys.value : [])) {
             const tone = advisoryTone(f.advisory);
             items.push({ key: `ca-key-${f.link}-${f.advisory.reason}`, tone, card: 'baseline', text: `${f.caName}: ${advisoryTitle(f.advisory)}`, to: f.link, linkText: 'CA page' });

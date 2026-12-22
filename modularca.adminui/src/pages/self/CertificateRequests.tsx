@@ -5,8 +5,13 @@ import { errorNotice } from '@shared-auth/api/notices';
 import { apiGet } from '../../api/client';
 import { StatusBadge } from '@shared/components/cards/StatusBadge';
 import { DataTable, type DataTableColumn } from '@shared/components/DataTable';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { HeldKeyDownload } from '../../components/HeldKeyDownload';
+import { RequesterOnly } from '../../components/RequesterOnly';
+import { NewButton } from '@shared/components/NewButton';
+import { TablePage } from '@shared/components/TablePage';
+import { myRequestStatusLabel } from '../requestOutcome';
+import { MY_REQUEST_COLUMN_SIZES, SELF_TABLE_ASK } from './selfServiceLayout';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -35,6 +40,8 @@ interface CertRequest {
     keyHeld: boolean;
     /** When that key was delivered as a .pfx, if it was. */
     heldKeyDeliveredAt: string | null;
+    /** Whether the request profile requires approval: false for one an operator issues as it stands. */
+    requiresApproval?: boolean;
 }
 
 function subjectCn(subjectDN: string | null): string {
@@ -42,7 +49,13 @@ function subjectCn(subjectDN: string | null): string {
     return (m?.[1] || subjectDN || 'certificate').trim();
 }
 
+/**
+ * The self-service My Requests page: the reader's certificate requests with their status in
+ * plain words (approval named only where the request profile requires it), the issued serial and
+ * a held key's one-time download, as one table card on the Synergy layout with "+ New" in its header.
+ */
 const CertificateRequests: React.FC = () => {
+    const navigate = useNavigate();
     const [requests, setRequests] = useState<CertRequest[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<NoticeInput | null>(null);
@@ -57,24 +70,24 @@ const CertificateRequests: React.FC = () => {
 
     const columns: DataTableColumn<CertRequest>[] = [
         {
-            key: 'status', header: 'Status', card: 'status', defaultWidth: 110, truncate: false,
-            exportValue: (r) => r.status,
-            render: (r) => <StatusBadge status={statusType(r.status)} label={r.status} />,
+            key: 'status', header: 'Status', card: 'status', ...MY_REQUEST_COLUMN_SIZES.status, truncate: false,
+            exportValue: (r) => myRequestStatusLabel(r.status, r.requiresApproval),
+            render: (r) => <StatusBadge status={statusType(r.status)} label={myRequestStatusLabel(r.status, r.requiresApproval)} />,
         },
         {
-            key: 'subject', header: 'Subject', card: 'title', defaultWidth: 280,
+            key: 'subject', header: 'Subject', card: 'title', ...MY_REQUEST_COLUMN_SIZES.subject,
             exportValue: (r) => r.subjectDN || '(no subject)',
             render: (r) => <span className="text-sm text-ink truncate">{r.subjectDN || '(no subject)'}</span>,
         },
         {
-            key: 'issued', header: 'Issued Serial', card: 'fact', defaultWidth: 180,
+            key: 'issued', header: 'Issued Serial', card: 'fact', ...MY_REQUEST_COLUMN_SIZES.issued,
             exportValue: (r) => r.issuedCertificateSerial || '',
             render: (r) => r.issuedCertificateSerial
                 ? <span className="data-mono text-ok truncate">{displaySerial(r.issuedCertificateSerial)}</span>
                 : <span className="text-xs text-ink-muted">-</span>,
         },
         {
-            key: 'key', header: 'Private Key', defaultWidth: 150, truncate: false,
+            key: 'key', header: 'Private Key', ...MY_REQUEST_COLUMN_SIZES.key, truncate: false,
             exportValue: (r) => r.heldKeyDeliveredAt ? 'Delivered' : r.keyHeld ? (r.issuedCertificateSerial ? 'Ready to download' : 'Held by the CA') : '',
             render: (r) => r.heldKeyDeliveredAt
                 ? <span className="text-xs text-ink-muted">Delivered</span>
@@ -85,7 +98,7 @@ const CertificateRequests: React.FC = () => {
                     : <span className="text-xs text-ink-muted">-</span>,
         },
         {
-            key: 'submitted', header: 'Submitted', dateTime: true, card: 'fact', defaultWidth: 200, truncate: false,
+            key: 'submitted', header: 'Submitted', card: 'fact', ...MY_REQUEST_COLUMN_SIZES.submitted, truncate: false,
             exportValue: (r) => formatDate(r.submittedAt),
             render: (r) => <span className="text-xs text-ink-muted whitespace-nowrap">{formatDate(r.submittedAt)}</span>,
         },
@@ -104,7 +117,7 @@ const CertificateRequests: React.FC = () => {
                 </div>
                 <div>
                     <span className="text-xs text-ink-muted">Status</span>
-                    <p className="text-xs text-ink">{req.status}</p>
+                    <p className="text-xs text-ink">{myRequestStatusLabel(req.status, req.requiresApproval)}</p>
                 </div>
                 <div>
                     <span className="text-xs text-ink-muted">Submitted</span>
@@ -125,7 +138,7 @@ const CertificateRequests: React.FC = () => {
                     <span className="text-xs text-ink-muted">Private Key</span>
                     {req.keyHeld && !req.issuedCertificateSerial && (
                         <p className="text-xs text-warn">
-                            Your private key is held by the CA until the certificate is issued. The .pfx download appears here once it is approved.
+                            Your private key is held by the CA until the certificate is issued. The .pfx download appears here once it is.
                         </p>
                     )}
                     <HeldKeyDownload
@@ -151,14 +164,10 @@ const CertificateRequests: React.FC = () => {
 
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <div className="flex items-center justify-between">
-                <h1 className="text-xl font-semibold text-ink">My Requests</h1>
-                <Link to="/request" className="px-4 py-2 text-sm font-medium bg-accent text-on-accent rounded hover:bg-accent-hover transition-colors">
-                    New Request
-                </Link>
-            </div>
-
+            <TablePage ask={SELF_TABLE_ASK} header={<h1 className="text-xl font-semibold text-ink">My Requests</h1>}>
             <DataTable<CertRequest>
+                width="full"
+                toolbarAction={<NewButton what="certificate request" onClick={() => navigate('/request')} />}
                 tableId="my-requests"
                 title="Requests"
                 rows={requests}
@@ -170,8 +179,12 @@ const CertificateRequests: React.FC = () => {
                 exportFileName="my-requests"
                 renderExpanded={renderExpanded}
             />
+            </TablePage>
         </div>
     );
 };
 
-export default CertificateRequests;
+/** The page, for an account that holds a requester role anywhere; any other account reads a notice (RequesterOnly). */
+const CertificateRequestsPage: React.FC = () => <RequesterOnly title="My Requests"><CertificateRequests /></RequesterOnly>;
+
+export default CertificateRequestsPage;

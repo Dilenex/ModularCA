@@ -76,6 +76,14 @@ namespace ModularCA.Shared.Entities
         public string SecurityStamp { get; set; } = Guid.NewGuid().ToString();
 
         /// <summary>
+        /// When every session of the account was last ended (UTC), set with the rotated stamp by
+        /// <c>UserSessionTermination</c>; null when that has not happened since the column was
+        /// added. <c>/auth/refresh</c> refuses a refresh token whose session began before it, so a
+        /// rotation that commits while the sessions are being ended does not outlive the end.
+        /// </summary>
+        public DateTime? SessionsNotValidBefore { get; set; }
+
+        /// <summary>
         /// Timestamp when the user first enrolled an MFA method (TOTP or WebAuthn).
         /// Null means MFA has never been configured — the user will be forced to set it up.
         /// </summary>

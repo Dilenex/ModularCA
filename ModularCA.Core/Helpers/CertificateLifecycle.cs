@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using ModularCA.Core.Services;
 using ModularCA.Database;
 using ModularCA.Shared.Entities;
 using ModularCA.Shared.Utils;
@@ -231,7 +232,9 @@ public static class CertificateLifecycle
 
     /// <summary>
     /// The certificates among <paramref name="ids"/> with a renewal request still in flight: one
-    /// that names them, has issued nothing yet, and was not rejected, cancelled or failed.
+    /// that names them, has issued nothing yet, and was not rejected, cancelled or failed. A
+    /// reissue under new names does not count until it is issued
+    /// (<see cref="CertificateRequestLineage.CountsAsRenewal"/>), so it never shows here.
     /// </summary>
     public static async Task<HashSet<Guid>> PendingRenewalsAsync(ModularCADbContext db, IReadOnlyCollection<Guid> ids,
         CancellationToken ct = default)
@@ -240,6 +243,7 @@ public static class CertificateLifecycle
             return [];
         var list = ids.ToList();
         var pending = await db.CertificateRequests.AsNoTracking()
+            .Where(CertificateRequestLineage.CountsAsRenewal)
             .Where(r => r.RenewalOfCertificateId != null && list.Contains(r.RenewalOfCertificateId.Value)
                         && r.IssuedCertificateId == null
                         && r.Status != "Rejected" && r.Status != "Cancelled" && r.Status != "Failed")

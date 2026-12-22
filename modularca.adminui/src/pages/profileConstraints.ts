@@ -1,4 +1,5 @@
 import type { NamedUsage, ProfilePairConstraints, ServerKeyOption } from '@shared/generated';
+import { BY_HAND_APPROVAL_SENTENCE, NO_APPROVAL_SENTENCE } from './requestOutcome';
 import { periodRangeText, periodText } from '@shared/periodText';
 import { DEFAULT_EKU_ALIASES } from './profiles/profileFormCore';
 import { DEFAULT_EKU_LABELS, KEY_USAGE_LABELS } from './profiles/usageLabels';
@@ -47,6 +48,8 @@ export interface RequestProfileRules {
     subjectDnRules: SubjectRule[];
     sanRules: SanRuleSet;
     requireApproval: boolean;
+    /** Whether a request made by hand needs an approver though the profile itself requires none (EST, SCEP or CMP uses it). */
+    requiresApprovalByHand?: boolean;
     requiredApprovalCount?: number;
 }
 
@@ -103,7 +106,7 @@ export function namesGroup(profile: RequestProfileRules): ConstraintGroup {
         label: 'Approval',
         value: profile.requireApproval
             ? (profile.requiredApprovalCount && profile.requiredApprovalCount > 1 ? `Required, ${profile.requiredApprovalCount} approvals` : 'Required')
-            : 'Not required by this profile',
+            : profile.requiresApprovalByHand ? BY_HAND_APPROVAL_SENTENCE : NO_APPROVAL_SENTENCE,
     });
     return { title: 'Names', from: profile.name, lines };
 }

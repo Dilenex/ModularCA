@@ -20,10 +20,11 @@ namespace ModularCA.Tests.Core.Services;
 
 /// <summary>
 /// A certificate profile's default validity (<c>ValidityPeriodDefault</c>): the validity a request
-/// that names none gets. Empty means the maximum, so a profile an upgrade leaves alone issues as
-/// before; a default never makes a certificate longer than the maximum; CA certificates and the
-/// system's own certificates take the maximum; a child's default is bounded by its own effective
-/// limits; and a default outside them is refused when saved (<see cref="ErrorCodes.ValidityDefaultInvalid"/>).
+/// that names none gets. Empty on an end-entity profile means 365 days held to the maximum, so a
+/// profile an upgrade left without one issues as a new install's built-in profile does; a default
+/// never makes a certificate longer than the maximum; CA certificates and the system's own
+/// certificates take the maximum; a child's default is bounded by its own effective limits; and a
+/// default outside them is refused when saved (<see cref="ErrorCodes.ValidityDefaultInvalid"/>).
 /// </summary>
 public sealed class DefaultValidityTests
 {
@@ -34,16 +35,38 @@ public sealed class DefaultValidityTests
 
     // ── The default expiry ──────────────────────────────────────────────────────────────────
 
+    /// <summary>
+    /// An end-entity profile with no default gives 365 days when its maximum allows it, the maximum
+    /// when that is shorter, and the maximum for a profile the system keeps for its own certificates.
+    /// </summary>
     [Fact]
-    public void A_profile_with_no_default_gives_its_maximum_as_before()
+    public void A_profile_with_no_default_gives_365_days_held_to_its_maximum()
     {
-        var profile = new EffectiveCertProfile { ValidityPeriodMax = "P397D" };
+        var profile = new EffectiveCertProfile { Name = "TLS Server", ValidityPeriodMax = "P397D" };
 
-        Assert.Equal(Start.AddDays(397), Validation().DefaultNotAfter(Start, profile));
-        Assert.Equal(Validation().MaximumNotAfter(Start, profile), Validation().DefaultNotAfter(Start, profile));
-        // No maximum either: a year, as every issuance path applies.
-        Assert.Equal(Start.AddYears(1), Validation().DefaultNotAfter(Start, new EffectiveCertProfile()));
+        Assert.Equal(Start.AddDays(365), Validation().DefaultNotAfter(Start, profile));
+        // No maximum either: a year, which allows 365 days.
+        Assert.Equal(Start.AddDays(365), Validation().DefaultNotAfter(Start, new EffectiveCertProfile()));
+        // A shorter maximum: the maximum.
+        Assert.Equal(Start.AddDays(90), Validation().DefaultNotAfter(Start, new EffectiveCertProfile { ValidityPeriodMax = "P90D" }));
+        // A minimum past 365 days raises it.
+        Assert.Equal(Start.AddDays(400), Validation().DefaultNotAfter(Start, new EffectiveCertProfile { ValidityPeriodMin = "P400D", ValidityPeriodMax = "P2Y" }));
+        // The system's own certificates and a CA take the maximum.
+        Assert.Equal(Start.AddDays(397), Validation().DefaultNotAfter(Start, new EffectiveCertProfile { Name = SystemCertProfiles.WebTls, ValidityPeriodMax = "P397D" }));
+        Assert.Equal(Start.AddYears(10), Validation().DefaultNotAfter(Start, new EffectiveCertProfile { IsCaProfile = true, ValidityPeriodMax = "P10Y" }));
     }
+
+    /// <summary>The default in force is what the request form and the pre-flight are told.</summary>
+    [Theory]
+    [InlineData(null, "TLS Server", false, "P397D", "P365D")]
+    [InlineData("", "TLS Server", false, null, "P365D")]
+    [InlineData("P90D", "TLS Server", false, "P397D", "P90D")]
+    [InlineData(null, "TLS Server", false, "P90D", null)]
+    [InlineData(null, "Main CA Certificate Profile", true, "P25Y", null)]
+    [InlineData("P30D", "Main CA Certificate Profile", true, "P25Y", null)]
+    [InlineData(null, "not a duration", false, "ninety days", null)]
+    public void The_default_in_force_is_the_profiles_own_or_365_days_where_the_maximum_allows(string? stored, string name, bool isCa, string? max, string? expected)
+        => Assert.Equal(expected, ValidityDefaultRule.InForce(stored, name, isCa, max));
 
     [Fact]
     public void A_default_is_measured_from_the_start()
@@ -122,7 +145,7 @@ public sealed class DefaultValidityTests
         Assert.Contains("CA profile", ValidityDefaultRule.Problem("P365D", "Main CA Certificate Profile", isCaProfile: true, null, "P25Y"));
         foreach (var name in SystemCertProfiles.Names.Where(n => n != SystemCertProfiles.MainCa))
             Assert.Contains("always takes the longest validity", ValidityDefaultRule.Problem("P30D", name, isCaProfile: false, null, "P10Y"));
-        // An empty default is fine on both: it means the maximum.
+        // An empty default is fine on both: they take the maximum.
         Assert.Null(ValidityDefaultRule.Problem(null, SystemCertProfiles.WebTls, isCaProfile: false, null, "P397D"));
         Assert.Null(ValidityDefaultRule.Problem("", "CA", isCaProfile: true, null, "P25Y"));
     }
@@ -380,12 +403,25 @@ public sealed class DefaultValidityTests
         Assert.Equal(90, DaysFromNow(await IssueWithNoWindowAsync(w, root)));
     }
 
+    /// <summary>
+    /// A built-in profile an upgrade left without a default (the column arrived empty) issues a
+    /// request that names no validity for 365 days, as a new install's does, not its 397-day maximum.
+    /// </summary>
     [Fact]
-    public async Task A_profile_an_upgrade_left_without_a_default_issues_its_maximum_as_before()
+    public async Task A_profile_an_upgrade_left_without_a_default_issues_365_days()
     {
         var (w, root) = await WorldAsync(null);
 
-        Assert.Equal(397, DaysFromNow(await IssueWithNoWindowAsync(w, root)));
+        Assert.Equal(365, DaysFromNow(await IssueWithNoWindowAsync(w, root)));
+    }
+
+    /// <summary>A profile left without a default whose maximum is shorter than 365 days issues for its maximum.</summary>
+    [Fact]
+    public async Task A_profile_without_a_default_and_a_shorter_maximum_issues_its_maximum()
+    {
+        var (w, root) = await WorldAsync(null, max: "P90D");
+
+        Assert.Equal(90, DaysFromNow(await IssueWithNoWindowAsync(w, root)));
     }
 
     [Fact]
@@ -409,7 +445,7 @@ public sealed class DefaultValidityTests
     {
         var (w, root) = await WorldAsync(null);
         var first = await IssueWithNoWindowAsync(w, root);
-        Assert.Equal(397, DaysFromNow(first));
+        Assert.Equal(365, DaysFromNow(first));
         var leaf = w.Db.CertProfiles.Single(p => p.Id == w.LeafProfileId);
         leaf.ValidityPeriodDefault = "P30D";
         w.Db.SaveChanges();

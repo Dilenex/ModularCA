@@ -175,7 +175,7 @@ public class ComplianceScanJob : SingletonCronJob
         // Load renewal request certificate IDs for expiring-without-renewal check
         var renewalCertIds = await _db.CertificateRequests
             .AsNoTracking()
-            .Where(r => r.RenewalOfCertificateId != null && r.Status != "Rejected")
+            .Where(CertificateRequestLineage.CountsAsRenewal)
             .Select(r => r.RenewalOfCertificateId!.Value)
             .Distinct()
             .ToListAsync(cancellationToken);

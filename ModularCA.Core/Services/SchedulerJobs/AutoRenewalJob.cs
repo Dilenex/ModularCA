@@ -168,11 +168,10 @@ public class AutoRenewalJob : SingletonCronJob, ISignerDependentJob
             return;
         expiringCertIds = expiringCerts.Select(c => c.CertificateId).ToList();
 
-        // Collect certificate IDs that already have a pending or completed (non-rejected) renewal request
+        // Collect certificate IDs that already have a renewal request (CertificateRequestLineage.CountsAsRenewal)
         var existingRenewalCertIds = await _db.CertificateRequests
-            .Where(r => r.RenewalOfCertificateId != null
-                         && expiringCertIds.Contains(r.RenewalOfCertificateId.Value)
-                         && r.Status != "Rejected")
+            .Where(CertificateRequestLineage.CountsAsRenewal)
+            .Where(r => expiringCertIds.Contains(r.RenewalOfCertificateId!.Value))
             .Select(r => r.RenewalOfCertificateId!.Value)
             .Distinct()
             .ToListAsync(cancellationToken);

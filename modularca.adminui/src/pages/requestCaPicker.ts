@@ -153,3 +153,40 @@ export function certProfilesOf<T extends ScopedCertProfile>(certProfiles: T[], c
 export function selectionsForCa(caId: string, signingProfiles: SigningProfileRow[]): ProfileSelections {
     return { caId, requestProfileId: '', signingProfileId: defaultSigningProfileId(signingProfiles, caId), certProfileId: '' };
 }
+
+/**
+ * Self-service: the request profiles that go with the CA split into those a request can be made
+ * under there, which name at least one certificate profile the CA admits, and those it cannot,
+ * which the server refuses on submission. None either way while no CA is chosen.
+ */
+export function splitUsableRequestProfiles<T extends RequestProfileRow & { certProfiles?: ScopedCertProfile[] }>(
+    profiles: T[], ca: RequestCa | null | undefined): { usable: T[]; unusable: T[] } {
+    if (!ca) return { usable: [], unusable: [] };
+    const usable: T[] = [];
+    const unusable: T[] = [];
+    for (const p of profiles) (certProfilesOf(p.certProfiles ?? [], ca).length > 0 ? usable : unusable).push(p);
+    return { usable, unusable };
+}
+
+/**
+ * The management console's form: the request profiles that go with the CA split as self-service
+ * splits them (splitUsableRequestProfiles), by the server's rule for a request by hand. One that
+ * designates certificate profiles (`designatedCertProfileIds`, inheritance applied) takes only
+ * those, so it can be used on the CA only when one of them is among `issuable`, the profiles the
+ * CA may issue under; one that designates none takes any profile from an operator. Everything is
+ * usable while the certificate profile list is not known (`issuable` null). None either way while
+ * no CA is chosen.
+ */
+export function splitDesignatedRequestProfiles<T extends RequestProfileRow & { designatedCertProfileIds?: string[] | null }>(
+    profiles: T[], ca: RequestCa | null | undefined, issuable: readonly { id: string }[] | null): { usable: T[]; unusable: T[] } {
+    if (!ca) return { usable: [], unusable: [] };
+    if (!issuable) return { usable: [...profiles], unusable: [] };
+    const ids = new Set(issuable.map((p) => p.id));
+    const usable: T[] = [];
+    const unusable: T[] = [];
+    for (const p of profiles) {
+        const designated = p.designatedCertProfileIds ?? [];
+        (designated.length === 0 || designated.some((id) => ids.has(id)) ? usable : unusable).push(p);
+    }
+    return { usable, unusable };
+}

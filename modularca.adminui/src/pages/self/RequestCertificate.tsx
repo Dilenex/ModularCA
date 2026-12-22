@@ -5,6 +5,8 @@ import { KindTabStrip, useKindTabs } from '../../components/KindTabs';
 import { useAuth } from '../../context/AuthContext';
 import { canUseSshTab } from '../../authz';
 import { MySshRequestTab } from './MySshCertificates';
+import { RequesterOnly } from '../../components/RequesterOnly';
+import { requestCertificateBlockSets } from '../requestCertificateLayout';
 
 /**
  * The user portal's Request Certificate page: the shared request form against the user API.
@@ -39,14 +41,23 @@ const USER_ENDPOINTS: CertificateRequestEndpoints = {
 const RequestCertificate: React.FC = () => {
     const { capabilities } = useAuth();
     const { tabs, active, setActive } = useKindTabs({ x509: true, ssh: canUseSshTab(capabilities, 'selfRequest') });
+    // One block for both tabs, so the heading and tabs keep their place when the tab changes; the
+    // heading and tabs move with the cards of the tab shown (requestCertificateLayout.ts).
+    const blockSets = requestCertificateBlockSets({ x509: tabs.includes('X.509'), ssh: tabs.includes('SSH') });
+    const header = (<>
+        <TourHeading title="Request Certificate" tourId={active === 'X.509' ? 'self-request' : null} />
+        <KindTabStrip tabs={tabs} active={active} onChange={setActive} />
+    </>);
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <TourHeading title="Request Certificate" tourId={active === 'X.509' ? 'self-request' : null} />
-            <KindTabStrip tabs={tabs} active={active} onChange={setActive} />
-            {active === 'X.509' && <CertificateRequestForm mode="user" endpoints={USER_ENDPOINTS} requestsPath="/requests" embedded />}
-            {active === 'SSH' && <MySshRequestTab />}
+            {active === 'X.509' && <CertificateRequestForm mode="user" endpoints={USER_ENDPOINTS} requestsPath="/requests" embedded header={header} blockSets={blockSets} />}
+            {active === 'SSH' && <MySshRequestTab header={header} blockSets={blockSets} />}
+            {active === null && header}
         </div>
     );
 };
 
-export default RequestCertificate;
+/** The page, for an account that holds a requester role anywhere; any other account reads a notice (RequesterOnly). */
+const RequestCertificatePage: React.FC = () => <RequesterOnly title="Request Certificate"><RequestCertificate /></RequesterOnly>;
+
+export default RequestCertificatePage;

@@ -4,6 +4,7 @@ import { isAuthenticated, isMfaSetupRequired } from './auth';
 import { useAuth } from '../context/AuthContext';
 import { useScope } from '../context/ScopeContext';
 import type { Gate } from '../gates';
+import { accessDeniedText } from '../accessDenied';
 import { BASENAME, MFA_SETUP_PATH, goToLogin } from '../portal';
 
 type Props = {
@@ -11,7 +12,8 @@ type Props = {
     /**
      * The capability the page needs (see gates.ts), checked at system scope or, for a scoped
      * gate, against the selected CA scope. Missing means "any authenticated user". Failing
-     * the check renders an inline 403 panel instead of redirecting to login.
+     * the check renders an inline 403 panel, which says in plain words who may open the page
+     * (accessDenied.ts), instead of redirecting to login.
      */
     requires?: Gate['requires'];
     /** Whether `requires` is checked against the CA scope rather than at system scope. */
@@ -83,13 +85,8 @@ const ProtectedRoute: React.FC<Props> = ({ children, requires, scoped, spaceWide
                 />
             );
         }
-        if (!allows({ requires, scoped, spaceWide, ssh, orRequires })) {
-            const where = scoped
-                ? (scope.kind === 'ca' ? ` on ${scope.label}` : ' on a CA in the selected scope')
-                : ' at system scope';
-            const orSsh = ssh ? ' Its SSH tab needs a right on an SSH CA.' : '';
-            return <ForbiddenPanel message={`This page requires the ${requires} capability${where}.${orSsh}`} />;
-        }
+        const gate: Gate = { requires, scoped, spaceWide, ssh, orRequires };
+        if (!allows(gate)) return <ForbiddenPanel message={accessDeniedText(gate, scope)} />;
     }
 
     return <>{children}</>;

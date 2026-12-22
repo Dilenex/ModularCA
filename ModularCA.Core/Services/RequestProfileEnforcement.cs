@@ -71,7 +71,8 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
     /// certificate profile the system keeps for its own certificates is refused to everyone
     /// (<see cref="InfrastructureCertProfiles.EnsureRequestableAsync"/>,
     /// <see cref="ErrorCodes.InfrastructureProfileAsDefault"/>): only person-submitted requests
-    /// come through here.
+    /// come through here. A value the profile supplies that a certificate cannot carry
+    /// (<see cref="NotCarriedError(string, string)"/>) refuses the request too.
     /// </summary>
     /// <param name="requestProfileId">The request profile the request is made under.</param>
     /// <param name="certProfileId">The certificate profile the request names.</param>
@@ -92,6 +93,7 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
         Guid requestProfileId, Guid certProfileId, Guid signingProfileId, bool selfService,
         IReadOnlyList<KeyValuePair<string, string>> subject, IReadOnlyList<string> sans)
     {
+        EnsureAsciiWhereIa5(subject, sans);
         var profile = await LoadAsync(requestProfileId)
             ?? throw new ConfigurationValidationException("The request profile does not exist.", ErrorCodes.RequestProfileRefused);
 
@@ -116,12 +118,15 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
         var designated = RequestProfileCertProfiles.DesignatedIds(profile.DefaultCertProfileId, profile.AllowedCertProfileIds);
         if (designated.Count == 0 && selfService)
             throw Refused(profile, "it names no certificate profile, so it cannot be used for a self-service request until an administrator sets one");
-        if (designated.Count > 0 && !designated.Contains(certProfileId)
+        if (designated.Count > 0
             && await RequestProfileCertProfiles.WhyNotAllowedAsync(db, profile.DefaultCertProfileId, profile.AllowedCertProfileIds, certProfileId,
                 await UsableForSigningProfileAsync(signingProfileId)) is string notAllowed)
             throw Refused(profile, notAllowed);
 
         var (settled, supplied) = Settle(profile, subject);
+        foreach (var (field, value) in supplied)
+            if (NotCarriedError(field, value) is string notCarried)
+                throw Refused(profile, $"the value it supplies for '{field}' cannot be issued: {notCarried.TrimEnd('.')}");
         if (WhyNamesRefused(profile, settled, sans) is string why)
             throw Refused(profile, why);
         return supplied;
@@ -129,15 +134,19 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
 
     /// <summary>
     /// <see cref="SettleSubmissionAsync"/> for a request whose key the CA generates: the subject
-    /// is the fields the caller typed. Returns the subject to build the CSR from, with the
-    /// profile's own values in place.
+    /// is the fields the caller typed, each named as a rule names one (any other name is refused,
+    /// <see cref="SubjectNameOf"/>, and so is a value the certificate would not carry as typed), and
+    /// the checks run on the name they build. Returns the
+    /// subject to build the CSR from (<see cref="SubjectDnOf"/>), with the profile's own values in place.
     /// </summary>
     public async Task<Dictionary<string, string>> SettleKeyRequestAsync(
         Guid requestProfileId, Guid certProfileId, Guid signingProfileId, bool selfService,
         IReadOnlyDictionary<string, string> subject, IEnumerable<SanOverride>? sans)
     {
+        // The rules are asked of the name the fields build, so a field named any other way than a
+        // rule names it cannot pass one by.
         var supplied = await SettleSubmissionAsync(requestProfileId, certProfileId, signingProfileId, selfService,
-            subject.ToList(), SanStrings(sans));
+            FieldsOf(SubjectNameOf(subject)), SanStrings(sans));
         var settled = new Dictionary<string, string>(subject, StringComparer.OrdinalIgnoreCase);
         foreach (var (field, value) in supplied)
         {
@@ -150,8 +159,11 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
 
     /// <summary>
     /// <see cref="SettleSubmissionAsync"/> for an uploaded CSR: the names are the CSR's with the
-    /// caller's overrides applied, as issuance will apply them. Returns the subject overrides
-    /// to store: the caller's, with the profile's own values added. A CSR that cannot be read is
+    /// caller's overrides applied, as issuance will apply them. The caller's overrides are first
+    /// held to the by-hand rules and put in stored form (<see cref="StoredSubjectOverrides"/>).
+    /// The subject issuance would build must carry each of its values as given
+    /// (<see cref="EnsureCarried"/>), the CSR's own among them: overrides encode those again.
+    /// Returns the subject overrides to store: the caller's, with the profile's own values added. A CSR that cannot be read is
     /// left to the upload, which refuses it; a certificate profile the system keeps for its own
     /// certificates is refused first, whatever the CSR.
     /// </summary>
@@ -160,7 +172,9 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
         string csrPem, Dictionary<string, string>? subjectOverrides, List<SanOverride>? sanOverrides)
     {
         await InfrastructureCertProfiles.EnsureRequestableAsync(db, certProfileId);
-        X509Name subject;
+        // The caller's overrides, held to the by-hand rules and stored as text.
+        subjectOverrides = subjectOverrides is { Count: > 0 } ? StoredSubjectOverrides(subjectOverrides, refuseEmpty: true) : subjectOverrides;
+        X509Name csrSubject;
         List<string> csrSans;
         try
         {
@@ -169,9 +183,7 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
                 return subjectOverrides;
             csrSans = CertificateUtil.ParseCsr(csrPem).SubjectAlternativeNames ?? [];
             var asStored = new CertRequestEntity { SubjectAlternativeNames = JsonSerializer.Serialize(csrSans) };
-            subject = CertificateIssuanceService.ApplySubjectOverrides(
-                CertificateBuilderService.SubjectOf(csr, asStored),
-                subjectOverrides is { Count: > 0 } ? JsonSerializer.Serialize(subjectOverrides) : null);
+            csrSubject = CertificateBuilderService.SubjectOf(csr, asStored);
         }
         catch (Exception e) when (e is IOException or FormatException or ArgumentException or InvalidOperationException
             or Org.BouncyCastle.Security.GeneralSecurityException or Org.BouncyCastle.Security.SecurityUtilityException)
@@ -179,6 +191,8 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
             // A key that does not decode (InvalidKeyException for a Composite ML-DSA key) is a CSR that cannot be read.
             return subjectOverrides;
         }
+        // Outside the catch: an override issuance would refuse is refused here, never taken for a CSR that cannot be read.
+        var subject = CarriedSubject(csrSubject, subjectOverrides);
 
         var sans = sanOverrides is { Count: > 0 } ? SanStrings(sanOverrides) : csrSans;
         var supplied = await SettleCheckedAsync(requestProfileId, certProfileId, signingProfileId, selfService, FieldsOf(subject), sans);
@@ -189,14 +203,20 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
         {
             foreach (var key in overrides.Keys.Where(k => Canonical(k) == field).ToList())
                 overrides.Remove(key);
-            overrides[field] = value;
+            // Overrides hold the value converter's input form, so a profile's value is text.
+            overrides[field] = SubjectDnText.AsConverterInput(value);
         }
+        CarriedSubject(csrSubject, overrides);
         return overrides;
     }
 
     /// <summary>
-    /// <see cref="SettleSubmissionAsync"/> for a request made from a subject DN string. Returns
-    /// the subject DN to build the CSR from, with the profile's own values in place.
+    /// <see cref="SettleSubmissionAsync"/> for a request made from a subject DN string. The string
+    /// is held to plain fields: each attribute one a rule names, one to a relative name, and each
+    /// value text as written (none hex-encoded with '#', none beginning with '#') that a
+    /// certificate can carry (<see cref="EnsureCarried"/>), so the checks
+    /// read what the certificate will carry. Returns the
+    /// subject DN to build the CSR from, with the profile's own values in place.
     /// </summary>
     public async Task<string> SettleSubjectNameAsync(
         Guid requestProfileId, Guid certProfileId, Guid signingProfileId, bool selfService,
@@ -207,14 +227,167 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
         {
             subject = new X509Name(subjectName);
         }
-        catch (Exception e) when (e is ArgumentException or InvalidOperationException or FormatException)
+        catch (Exception e) when (SubjectDnText.IsNameRefusal(e))
         {
             throw new InvalidRequestException($"The subject '{subjectName}' is not a distinguished name.");
         }
+        EnsureCarried(subject);
+        EnsureWrittenAsFields(subject);
         var supplied = await SettleSubmissionAsync(requestProfileId, certProfileId, signingProfileId, selfService, FieldsOf(subject), sans ?? []);
-        return supplied.Count == 0
-            ? subjectName
-            : CertificateIssuanceService.ApplySubjectOverrides(subject, JsonSerializer.Serialize(supplied)).ToString();
+        if (supplied.Count == 0)
+            return ReadingBackAs(subjectName, subject);
+        var settled = CertificateIssuanceService.ApplySubjectOverrides(subject,
+            JsonSerializer.Serialize(supplied.ToDictionary(f => f.Key, f => SubjectDnText.AsConverterInput(f.Value))));
+        return ReadingBackAs(settled.ToString(), settled);
+    }
+
+    /// <summary>
+    /// <paramref name="text"/>, once it is known to parse to the attributes of
+    /// <paramref name="name"/>, the name that was checked: the CSR is built by parsing the text
+    /// again, and BouncyCastle's parser trims a value and reads one that then begins with '#' as
+    /// encoded bytes, so a string that reads back differently is refused with
+    /// <see cref="InvalidRequestException"/> rather than built.
+    /// </summary>
+    /// <param name="text">The distinguished name string to be returned.</param>
+    /// <param name="name">The name the checks ran on.</param>
+    private static string ReadingBackAs(string text, X509Name name)
+    {
+        List<KeyValuePair<DerObjectIdentifier, string>> readBack;
+        try
+        {
+            readBack = SubjectDnText.EncodedValues(new X509Name(text));
+        }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException or FormatException)
+        {
+            readBack = [];
+        }
+        if (!SubjectDnText.EncodedValues(name).SequenceEqual(readBack))
+            throw new InvalidRequestException(
+                "A subject value does not read back as given once written as a distinguished name. Remove leading or trailing spaces and special characters.",
+                ErrorCodes.RequestInvalid);
+        return text;
+    }
+
+    /// <summary>
+    /// Refuses a request made by hand whose email address, DNS name or URI (a subject alternative
+    /// name, or the subject's E or DC) is outside ASCII (<see cref="SanShapeValidator.NotAsciiError"/>):
+    /// the certificate carries each as IA5 text and would name something else. Throws
+    /// <see cref="InvalidRequestException"/> (<see cref="ErrorCodes.SubjectDnOverrideInvalid"/> for
+    /// the subject, <see cref="ErrorCodes.SanOverrideInvalid"/> for a name).
+    /// </summary>
+    internal static void EnsureAsciiWhereIa5(IReadOnlyList<KeyValuePair<string, string>> subject, IReadOnlyList<string> sans)
+    {
+        foreach (var (field, value) in subject)
+            if (SanShapeValidator.SubjectFieldShape(field, value) is string subjectError)
+                throw new InvalidRequestException(subjectError, ErrorCodes.SubjectDnOverrideInvalid);
+        foreach (var san in sans)
+        {
+            var colon = san.IndexOf(':');
+            if (colon <= 0) continue;
+            var type = san[..colon].Trim().ToUpperInvariant();
+            if (type is "DNS" or "EMAIL" or "RFC822" or "URI" && SanShapeValidator.NotAsciiError(type, san[(colon + 1)..].Trim()) is string sanError)
+                throw new InvalidRequestException(sanError, ErrorCodes.SanOverrideInvalid);
+        }
+    }
+
+    /// <summary>
+    /// Refuses, with <see cref="InvalidRequestException"/>
+    /// (<see cref="ErrorCodes.SubjectDnOverrideInvalid"/>), a subject with a value its certificate
+    /// would not carry as given (<see cref="NotCarriedError(X509Name)"/>), or one that cannot be
+    /// encoded at all. A name read from its encoding, as a CSR's is, always passes.
+    /// </summary>
+    /// <param name="subject">The subject as it would be encoded.</param>
+    internal static void EnsureCarried(X509Name subject)
+    {
+        string? error;
+        try
+        {
+            error = NotCarriedError(subject);
+        }
+        catch (Exception e) when (SubjectDnText.IsNameRefusal(e))
+        {
+            error = $"The subject cannot be issued: {e.Message}";
+        }
+        if (error != null)
+            throw new InvalidRequestException(error, ErrorCodes.SubjectDnOverrideInvalid);
+    }
+
+    /// <summary>
+    /// Why <paramref name="subject"/> would not be carried as given, naming the first field whose
+    /// characters its string type cannot hold (<see cref="SubjectDnText.NotCarried"/>), or null.
+    /// </summary>
+    /// <param name="subject">The subject as it would be encoded.</param>
+    internal static string? NotCarriedError(X509Name subject)
+    {
+        foreach (var (oid, text) in SubjectDnText.NotCarried(subject))
+        {
+            var field = FieldNameOf(oid);
+            return SanShapeValidator.SubjectFieldShape(field, text)
+                ?? $"The subject field '{field}' cannot hold '{text}': a certificate carries it as ASCII text only. Give it without other characters.";
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// <see cref="NotCarriedError(X509Name)"/> for one field, named as a rule names it, and its
+    /// text; also why the field cannot be encoded with it at all (a country that is not two
+    /// characters, a common name over 64). Null for a field no rule names. BouncyCastle refuses such
+    /// text with an <see cref="ArgumentException"/>, broken surrogate pairs included.
+    /// </summary>
+    /// <param name="field">The field.</param>
+    /// <param name="value">Its text.</param>
+    internal static string? NotCarriedError(string field, string value)
+    {
+        if (!FieldOids.TryGetValue(Canonical(field), out var oid))
+            return null;
+        try
+        {
+            return NotCarriedError(new X509Name([oid], [SubjectDnText.AsConverterInput(value)]));
+        }
+        catch (ArgumentException e)
+        {
+            return $"The subject field '{Canonical(field)}' cannot hold '{value}': {e.Message}";
+        }
+    }
+
+    /// <summary>
+    /// Why a request profile with <paramref name="rules"/> cannot be saved: the first fixed or
+    /// default value the certificate cannot carry (<see cref="NotCarriedError(string, string)"/>),
+    /// naming its rule and field; null when there is none. Every request the value is supplied to
+    /// would be refused.
+    /// </summary>
+    /// <param name="rules">The profile's subject rules, or null.</param>
+    public static string? SuppliedValueError(IReadOnlyList<SubjectDnFieldRule>? rules)
+    {
+        for (var i = 0; i < (rules?.Count ?? 0); i++)
+        {
+            foreach (var (name, value) in new[] { ("fixedValue", rules![i]?.FixedValue), ("defaultValue", rules[i]?.DefaultValue) })
+                if (!string.IsNullOrEmpty(value) && NotCarriedError(rules[i].Field, value) is string error)
+                    return $"subjectDnRules[{i}] ({Canonical(rules[i].Field)}): {name}: {error}";
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// <paramref name="csrSubject"/> with <paramref name="overrides"/> applied as issuance applies
+    /// them, once it is known to carry each value as given (<see cref="EnsureCarried"/>). A subject
+    /// that cannot be built is refused with <see cref="InvalidRequestException"/>.
+    /// </summary>
+    /// <param name="csrSubject">The CSR's subject.</param>
+    /// <param name="overrides">The overrides as they would be stored, or null.</param>
+    private static X509Name CarriedSubject(X509Name csrSubject, Dictionary<string, string>? overrides)
+    {
+        try
+        {
+            var subject = CertificateIssuanceService.ApplySubjectOverrides(
+                csrSubject, overrides is { Count: > 0 } ? JsonSerializer.Serialize(overrides) : null);
+            EnsureCarried(subject);
+            return subject;
+        }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException)
+        {
+            throw new InvalidRequestException($"The subject cannot be issued: {e.Message}", ErrorCodes.RequestInvalid);
+        }
     }
 
     private static List<string> SanStrings(IEnumerable<SanOverride>? sans)
@@ -255,8 +428,10 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
 
         var (settled, supplied) = Settle(profile, fields);
         if (!string.IsNullOrEmpty(commonName) && !settled.Any(f => Canonical(f.Key) == "CN"))
-            supplied["CN"] = SubjectDnText.AsConverterInput(commonName);
-        return supplied.Count == 0 ? null : JsonSerializer.Serialize(supplied);
+            supplied["CN"] = commonName;
+        // Overrides hold the value converter's input form, so each value is text.
+        return supplied.Count == 0 ? null
+            : JsonSerializer.Serialize(supplied.ToDictionary(f => f.Key, f => SubjectDnText.AsConverterInput(f.Value)));
     }
 
     /// <summary>
@@ -265,7 +440,8 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
     /// <see cref="CertificateIssuanceService.ReplaceSubjectKey"/> so issuance drops the CSR's
     /// components instead of keeping those the overrides do not name. Used when a protocol settled
     /// the subject itself (<see cref="ModularCA.Shared.Enrollment.EnrollmentRequestMaterial.SubjectReplacesCsr"/>).
-    /// A field that appears more than once keeps its last value.
+    /// A field that appears more than once keeps its last value. A value its field cannot carry
+    /// (<see cref="SubjectDnText.NotCarried"/>) is kept as given, so issuance refuses it.
     /// </summary>
     /// <param name="settledSubject">The subject as the request row records it.</param>
     /// <returns>The overrides, as the request row stores them.</returns>
@@ -275,8 +451,23 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
         {
             [CertificateIssuanceService.ReplaceSubjectKey] = "replace",
         };
-        foreach (var (field, value) in FieldsOf(new X509Name(settledSubject ?? string.Empty)))
-            overrides[field] = value;
+        // Each value in the converter's input form: a text value as text, a leading '#' included,
+        // and any other value as the hex of its DER, so the subject is carried as settled.
+        var subject = new X509Name(settledSubject ?? string.Empty);
+        foreach (var rdn in Asn1Sequence.GetInstance(subject.ToAsn1Object()))
+        {
+            foreach (var element in Asn1Set.GetInstance(rdn))
+            {
+                var attribute = Asn1Sequence.GetInstance(element);
+                var oid = DerObjectIdentifier.GetInstance(attribute[0]);
+                var value = attribute[1].ToAsn1Object();
+                overrides[FieldNameOf(oid)] = value is IAsn1String text && value is not DerUniversalString
+                    ? SubjectDnText.AsConverterInput(text.GetString())
+                    : "#" + Org.BouncyCastle.Utilities.Encoders.Hex.ToHexString(value.GetEncoded());
+            }
+        }
+        foreach (var (oid, text) in SubjectDnText.NotCarried(subject))
+            overrides[FieldNameOf(oid)] = SubjectDnText.AsConverterInput(text);
         return JsonSerializer.Serialize(overrides);
     }
 
@@ -287,7 +478,8 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
     /// Why the stored request <paramref name="request"/> no longer satisfies the request profile
     /// it was made under, or null when it does, when it was made under none, or when its names
     /// cannot be read here (issuance reads them again and decides). The names are the ones the
-    /// certificate would carry: the request's own with its overrides applied.
+    /// certificate would carry: the request's own with its overrides applied. A value the
+    /// certificate would not carry as given (<see cref="NotCarriedError(X509Name)"/>) is a refusal.
     /// </summary>
     public async Task<string?> WhyRefusedAsync(CertRequestEntity request)
     {
@@ -345,21 +537,73 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
     }
 
     /// <summary>
-    /// Whether a certificate that would be renewed or reissued without a person asking for it
-    /// has to wait for approval instead: its request was made under a request profile that
-    /// requires approval, or, when it was made under none, some request profile that requires
-    /// approval names its certificate profile as the default. The scheduled renewal and the bulk
-    /// reissue both ask here, so neither issues what a person would have had to approve.
+    /// Whether a certificate issued, renewed or reissued without a person asking for it has to
+    /// wait for approval instead: its request was made under a request profile that requires
+    /// approval, or, when it was made under none, a request profile that requires approval
+    /// designates its certificate profile (<see cref="ApprovalByDesignationAsync"/>). The
+    /// scheduled renewal and the bulk reissue ask here and hold such a certificate for approval;
+    /// cert-manager and a protocol whose CA configuration names no request profile ask here and
+    /// refuse the request before a row is written.
     /// </summary>
     /// <param name="requestProfileId">The request profile the certificate's request was made under, if any.</param>
     /// <param name="certProfileId">The certificate profile it was issued under.</param>
     /// <param name="cancellationToken">Cancellation.</param>
-    public async Task<bool> UnattendedIssuanceNeedsApprovalAsync(Guid? requestProfileId, Guid certProfileId, CancellationToken cancellationToken = default)
+    /// <param name="caId">
+    /// The CA that would issue, when the caller knows it: a request profile whose allowed list
+    /// cannot be read then counts only when it is unbound or bound to that CA. Null counts every one.
+    /// </param>
+    public async Task<bool> UnattendedIssuanceNeedsApprovalAsync(Guid? requestProfileId, Guid certProfileId,
+        CancellationToken cancellationToken = default, Guid? caId = null)
     {
         if (requestProfileId != null)
             return await InitialStatusAsync(requestProfileId) != PendingStatus;
-        return await db.RequestProfiles.AsNoTracking()
-            .AnyAsync(rp => rp.DefaultCertProfileId == certProfileId && rp.RequireApproval, cancellationToken);
+        return await ApprovalByDesignationAsync(certProfileId, byHand: false, caId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Whether a request made under no request profile needs approval for its certificate
+    /// profile: some request profile designates <paramref name="certProfileId"/>, as its default
+    /// or among the profiles it allows (<see cref="RequestProfileCertProfiles.DesignatedIds"/>),
+    /// that with inheritance applied requires approval, or, for a request made by hand
+    /// (<paramref name="byHand"/>), that EST, SCEP or CMP uses (<see cref="ProtocolProfileIdsAsync"/>).
+    /// A profile whose inheritance cannot be resolved is read from its own row. Such a profile
+    /// whose allowed list cannot be read is taken to designate every certificate profile, so the
+    /// answer is that approval is needed, when it could serve <paramref name="caId"/> (unbound, or
+    /// bound to that CA) or no CA is given.
+    /// </summary>
+    /// <param name="certProfileId">The request's certificate profile.</param>
+    /// <param name="byHand">Whether the request is made by hand, in the console or through the request API.</param>
+    /// <param name="caId">The CA that would issue, when known.</param>
+    /// <param name="cancellationToken">Cancellation.</param>
+    private async Task<bool> ApprovalByDesignationAsync(Guid certProfileId, bool byHand, Guid? caId = null, CancellationToken cancellationToken = default)
+    {
+        var rows = await db.RequestProfiles.AsNoTracking()
+            .Select(rp => new { rp.Id, rp.RequireApproval, rp.DefaultCertProfileId, rp.AllowedCertProfileIds, rp.CertificateAuthorityId })
+            .ToListAsync(cancellationToken);
+        var protocolUsed = byHand ? await ProtocolProfileIdsAsync(cancellationToken) : [];
+        foreach (var row in rows)
+        {
+            bool requires;
+            Guid? defaultId;
+            string? allowed;
+            try
+            {
+                var effective = await profiles.ResolveRequestProfileAsync(row.Id);
+                requires = effective.RequireApproval;
+                (defaultId, allowed) = (effective.DefaultCertProfileId, effective.AllowedCertProfileIds);
+            }
+            catch (InvalidOperationException)
+            {
+                requires = row.RequireApproval;
+                (defaultId, allowed) = (row.DefaultCertProfileId, row.AllowedCertProfileIds);
+            }
+            var servesCa = caId == null || row.CertificateAuthorityId == null || row.CertificateAuthorityId == caId;
+            if ((requires || protocolUsed.Contains(row.Id))
+                && ((servesCa && RequestProfileCertProfiles.AllowedListUnreadable(allowed))
+                    || RequestProfileCertProfiles.DesignatedIds(defaultId, allowed).Contains(certProfileId)))
+                return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -372,10 +616,41 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
         => requestProfileId is Guid id && await LoadAsync(id) is { RequireApproval: true } ? PendingApprovalStatus : PendingStatus;
 
     /// <summary>
+    /// Whether open requests made under each of <paramref name="requestProfileIds"/> need approval
+    /// before they are issued: true for a profile whose effective rules require approval, false for
+    /// one that requires none or no longer exists (<see cref="InitialStatusAsync"/>).
+    /// </summary>
+    /// <param name="requestProfileIds">The request profiles, each once.</param>
+    public async Task<Dictionary<Guid, bool>> RequireApprovalAsync(IEnumerable<Guid> requestProfileIds)
+    {
+        var answer = new Dictionary<Guid, bool>();
+        foreach (var id in requestProfileIds.Distinct())
+            answer[id] = await InitialStatusAsync(id) != PendingStatus;
+        return answer;
+    }
+
+    /// <summary>
+    /// Whether a request in <paramref name="status"/> waits for approval before it can be issued:
+    /// <c>PendingApproval</c> and <c>PartiallyApproved</c> always (a request made by hand that
+    /// needed approval was stored so, <see cref="InitialStatusByHandAsync"/>), and <c>Pending</c>
+    /// when its request profile now requires approval (issuance refuses it until it is approved,
+    /// <see cref="EnsureApprovedAsync"/>). A <c>Pending</c> request under a profile that requires
+    /// none waits only to be issued.
+    /// </summary>
+    /// <param name="status">The request's status.</param>
+    /// <param name="requestProfileId">The request profile it was made under, or null.</param>
+    /// <param name="profileRequiresApproval">The answer of <see cref="RequireApprovalAsync"/> for the request profiles in question.</param>
+    public static bool AwaitsApproval(string status, Guid? requestProfileId, IReadOnlyDictionary<Guid, bool> profileRequiresApproval)
+        => status is "PendingApproval" or "PartiallyApproved"
+            || (status == PendingStatus && requestProfileId is Guid id && profileRequiresApproval.TryGetValue(id, out var requires) && requires);
+
+    /// <summary>
     /// Refuses to issue <paramref name="request"/> while its request profile requires approval
     /// and the request has not been approved, whichever route it arrived by and whatever status
     /// it was stored with. Throws <see cref="ConfigurationValidationException"/>
-    /// (<see cref="ErrorCodes.RequestProfileRefused"/>).
+    /// (<see cref="ErrorCodes.RequestProfileRefused"/>). A request made by hand that needs
+    /// approval for another reason (<see cref="ByHandNeedsApprovalAsync"/>) is stored as
+    /// <c>PendingApproval</c>, which issuance does not take until it is approved.
     /// </summary>
     /// <param name="request">The request about to be issued.</param>
     public async Task EnsureApprovedAsync(CertRequestEntity request)
@@ -387,6 +662,97 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
                 $"The request profile '{profile.Name}' requires approval, and this request has not been approved.", ErrorCodes.RequestProfileRefused);
     }
 
+    /// <summary>
+    /// The protocols whose own check stands in for an approver: a client credential (EST's
+    /// authentication, SCEP's challenge password, CMP's message protection) that a request made by
+    /// hand under the same request profile does not pass. ACME is not one of them: its request
+    /// profile, the generic Web TLS, needs no approval by hand either.
+    /// </summary>
+    public static readonly IReadOnlyList<string> ProtocolsStandingInForApproval = ["EST", "SCEP", "CMP"];
+
+    /// <summary>
+    /// The request profiles a protocol of <see cref="ProtocolsStandingInForApproval"/> uses: named
+    /// by a CA's configuration of that protocol (switched on or not) or by a default for new CAs,
+    /// together with every ancestor and every descendant of a named profile along its inheritance
+    /// links, so a request made by hand under a parent or a child of the profile a protocol names
+    /// is held as one under that profile is.
+    /// </summary>
+    public async Task<HashSet<Guid>> ProtocolProfileIdsAsync(CancellationToken cancellationToken = default)
+    {
+        var named = await NamedByProtocolAsync(cancellationToken);
+        if (named.Count == 0)
+            return named;
+        var links = await db.RequestProfiles.AsNoTracking()
+            .Select(rp => new { rp.Id, rp.InheritsFromId })
+            .ToListAsync(cancellationToken);
+        var parentOf = links.Where(l => l.InheritsFromId != null).ToDictionary(l => l.Id, l => l.InheritsFromId!.Value);
+        var childrenOf = links.Where(l => l.InheritsFromId != null).ToLookup(l => l.InheritsFromId!.Value, l => l.Id);
+        var used = new HashSet<Guid>(named);
+        foreach (var id in named)
+        {
+            // Up the chain; the set stops a cycle.
+            for (var at = id; parentOf.TryGetValue(at, out var parent) && used.Add(parent);)
+                at = parent;
+            var below = new Queue<Guid>([id]);
+            while (below.Count > 0)
+                foreach (var child in childrenOf[below.Dequeue()])
+                    if (used.Add(child))
+                        below.Enqueue(child);
+        }
+        return used;
+    }
+
+    /// <summary>
+    /// The request profiles a CA's configuration of a protocol of
+    /// <see cref="ProtocolsStandingInForApproval"/> (switched on or not) or a default for new CAs names.
+    /// </summary>
+    private async Task<HashSet<Guid>> NamedByProtocolAsync(CancellationToken cancellationToken)
+    {
+        var protocols = ProtocolsStandingInForApproval.ToList();
+        var configured = await db.CaProtocolConfigs.AsNoTracking()
+            .Where(c => c.RequestProfileId != null && protocols.Contains(c.Protocol.ToUpper()))
+            .Select(c => c.RequestProfileId!.Value)
+            .ToListAsync(cancellationToken);
+        var defaults = await db.ProtocolDefaults.AsNoTracking()
+            .Where(d => d.RequestProfileId != null && protocols.Contains(d.Protocol.ToUpper()))
+            .Select(d => d.RequestProfileId!.Value)
+            .ToListAsync(cancellationToken);
+        return [.. configured, .. defaults];
+    }
+
+    /// <summary>
+    /// Whether a request made by hand (in the console, or through the management or self-service
+    /// request API) needs an approver other than the requester: its request profile requires
+    /// approval; or a protocol whose own check stands in for an approver uses that profile
+    /// (<see cref="ProtocolProfileIdsAsync"/>), a check a request made by hand skips; or, made
+    /// under no request profile, a request profile that requires approval or that such a protocol
+    /// uses designates its certificate profile (<see cref="ApprovalByDesignationAsync"/>). The answer is recorded as
+    /// the request's status when it is stored (<see cref="InitialStatusByHandAsync"/>), so only the
+    /// places a person submits through ask here. Nothing
+    /// a protocol, the scheduled renewal, the bulk reissue, the integration API, cert-manager or
+    /// the public enrollment page submits is asked here.
+    /// </summary>
+    /// <param name="requestProfileId">The request profile it is made under, or null.</param>
+    /// <param name="certProfileId">Its certificate profile, or null.</param>
+    /// <param name="cancellationToken">Cancellation.</param>
+    public async Task<bool> ByHandNeedsApprovalAsync(Guid? requestProfileId, Guid? certProfileId, CancellationToken cancellationToken = default)
+    {
+        if (requestProfileId is Guid id)
+            return await InitialStatusAsync(id) != PendingStatus
+                || (await ProtocolProfileIdsAsync(cancellationToken)).Contains(id);
+        return certProfileId is Guid cp && await ApprovalByDesignationAsync(cp, byHand: true, cancellationToken: cancellationToken);
+    }
+
+    /// <summary>
+    /// The status a request made by hand starts in: <c>PendingApproval</c> when it needs an
+    /// approver (<see cref="ByHandNeedsApprovalAsync"/>), <c>Pending</c> otherwise. Issuance takes
+    /// a <c>PendingApproval</c> request only once it is approved, so the status records the rule.
+    /// </summary>
+    /// <param name="requestProfileId">The request profile it is made under, or null.</param>
+    /// <param name="certProfileId">Its certificate profile, or null.</param>
+    public async Task<string> InitialStatusByHandAsync(Guid? requestProfileId, Guid? certProfileId)
+        => await ByHandNeedsApprovalAsync(requestProfileId, certProfileId) ? PendingApprovalStatus : PendingStatus;
+
     private const string PendingStatus = "Pending";
     private const string PendingApprovalStatus = "PendingApproval";
     private const string ApprovedStatus = "Approved";
@@ -396,6 +762,8 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
         var profile = await LoadAsync(profileId);
         if (profile == null)
             return "The request profile this request was made under no longer exists.";
+        if (NotCarriedError(subject) is string notCarried)
+            return Message(profile, notCarried.TrimEnd('.'));
         return WhyNamesRefused(profile, FieldsOf(subject), ReadSans(sansJson)) is string why
             ? Message(profile, why)
             : null;
@@ -448,19 +816,166 @@ public sealed class RequestProfileEnforcement(ModularCADbContext db, IProfileRes
         return new X509Name(request.Subject ?? string.Empty);
     }
 
-    /// <summary>The fields of <paramref name="subject"/> in order, each named as a request profile rule names it; a field with no such name is named by its OID.</summary>
-    public static List<KeyValuePair<string, string>> FieldsOf(X509Name subject)
+    /// <summary>
+    /// The subject name built from <paramref name="fields"/>, in their order, a field with a blank
+    /// value left out. Each field must be named as a request profile rule names one
+    /// (<see cref="RequestProfileRules.SubjectFields"/>; emailAddress and EMAIL for E, in any case);
+    /// any other name, an OID among them, is refused with <see cref="InvalidRequestException"/>, and
+    /// so is a value its field cannot carry as given (<see cref="NotCarriedError(string, string)"/>).
+    /// The values are taken trimmed, never parsed as part of a name, and encode as that text, a
+    /// leading '#' or backslash included; the name's string escapes them, so it reads back the same.
+    /// </summary>
+    /// <param name="fields">The subject fields, each a name and a value.</param>
+    public static X509Name SubjectNameOf(IEnumerable<KeyValuePair<string, string>> fields)
     {
-        var oids = subject.GetOidList();
-        var values = subject.GetValueList();
-        var fields = new List<KeyValuePair<string, string>>(oids.Count);
-        for (var i = 0; i < oids.Count; i++)
+        var oids = new List<DerObjectIdentifier>();
+        var values = new List<string>();
+        foreach (var (key, value) in fields)
         {
-            var name = FieldOids.FirstOrDefault(f => f.Value.Equals(oids[i])).Key ?? oids[i].Id;
-            fields.Add(new(name, values[i] ?? string.Empty));
+            if (!FieldOids.TryGetValue(Canonical(key), out var oid))
+                throw new InvalidRequestException(
+                    $"The subject field '{key}' is not one a certificate request can name. Use one of: {string.Join(", ", RequestProfileRules.SubjectFields)}.",
+                    ErrorCodes.RequestInvalid);
+            if (string.IsNullOrWhiteSpace(value)) continue;
+            // Taken trimmed, as a name parsed from its string is: a value with a leading tab or
+            // no-break space would otherwise read back as something else from SubjectDnOf.
+            var text = value.Trim();
+            if (NotCarriedError(key, text) is string notCarried)
+                throw new InvalidRequestException(notCarried, ErrorCodes.SubjectDnOverrideInvalid);
+            oids.Add(oid);
+            // In the converter's input form, so a leading '#' or backslash is text.
+            values.Add(SubjectDnText.AsConverterInput(text));
         }
-        return fields;
+        return new X509Name(oids, values);
     }
+
+    /// <summary>
+    /// Refuses, with <see cref="InvalidRequestException"/>, a subject parsed from a string that is
+    /// not plain fields: an attribute no rule names (an OID among them), more than one attribute
+    /// in a relative name, an empty value, a value with blank characters at either end, a value
+    /// that is not the text written for it (one hex-encoded with '#', or one that begins with a
+    /// backslash), or one that begins with '#', which a string reads as encoded bytes unless escaped.
+    /// </summary>
+    /// <param name="subject">The subject as parsed.</param>
+    private static void EnsureWrittenAsFields(X509Name subject)
+    {
+        var written = subject.GetValueList();
+        var encoded = SubjectDnText.EncodedValues(subject);
+        foreach (var rdn in Asn1Sequence.GetInstance(subject.ToAsn1Object()))
+            if (Asn1Set.GetInstance(rdn).Count != 1)
+                throw new InvalidRequestException(
+                    "The subject puts more than one attribute in one relative name ('+'). Give each field on its own.",
+                    ErrorCodes.RequestInvalid);
+        for (var i = 0; i < encoded.Count; i++)
+        {
+            var (oid, value) = encoded[i];
+            if (!FieldOids.ContainsValue(oid))
+                throw new InvalidRequestException(
+                    $"The subject attribute '{oid.Id}' is not one a certificate request can name. Use one of: {string.Join(", ", RequestProfileRules.SubjectFields)}.",
+                    ErrorCodes.RequestInvalid);
+            if (value.Length == 0)
+                throw new InvalidRequestException(
+                    "A field in the subject has no value. Give it a value or leave the field out.",
+                    ErrorCodes.RequestInvalid);
+            // Quoted or escaped, a value can keep leading or trailing whitespace through one parse
+            // and lose it in the next, which then reads a leading '#' as encoded bytes.
+            if (!string.Equals(value.Trim(), value, StringComparison.Ordinal))
+                throw new InvalidRequestException(
+                    "A value in the subject begins or ends with a space or other blank character. Remove it.",
+                    ErrorCodes.RequestInvalid);
+            if (value.StartsWith('#') || !string.Equals(value, written[i], StringComparison.Ordinal))
+                throw new InvalidRequestException(
+                    "A value in the subject begins with '#' or is written as encoded bytes. Give each value as plain text.",
+                    ErrorCodes.RequestInvalid);
+        }
+    }
+
+    /// <summary>
+    /// The distinguished name string of <see cref="SubjectNameOf"/>, each value escaped, for a
+    /// request built from subject fields; empty when no field has a value. A value the certificate
+    /// would not carry as given is refused, as there.
+    /// </summary>
+    /// <param name="fields">The subject fields, each a name and a value.</param>
+    public static string SubjectDnOf(IEnumerable<KeyValuePair<string, string>> fields)
+    {
+        var name = SubjectNameOf(fields);
+        if (name.GetOidList().Count == 0)
+            return string.Empty;
+        // The string is parsed again to build the CSR, so it must read back as the name checked.
+        return ReadingBackAs(name.ToString(), name);
+    }
+
+    /// <summary>
+    /// Subject fields a person gave, as a request row stores them for issuance to apply
+    /// (<see cref="CertificateIssuanceService.ApplySubjectOverrides"/>): each named as a rule names
+    /// it, any other name refused; each value trimmed, held to what issuance's
+    /// <see cref="DnComponentSanitizer"/> accepts, and in the value converter's input form, so
+    /// it is text and a leading '#' is never read as encoded bytes; an email address or domain
+    /// component outside ASCII refused (<see cref="EnsureAsciiWhereIa5"/>), and so is any other
+    /// value its field cannot carry as given, a country or a serial number (<see cref="EnsureCarried"/>). Throws
+    /// <see cref="InvalidRequestException"/>.
+    /// </summary>
+    /// <param name="fields">The fields as given.</param>
+    /// <param name="refuseEmpty">
+    /// Whether a field with no value is refused (an override, which would blank the field) or
+    /// left out (a subject typed field by field, where a blank field is one not filled in).
+    /// </param>
+    public static Dictionary<string, string> StoredSubjectOverrides(IEnumerable<KeyValuePair<string, string>> fields, bool refuseEmpty)
+    {
+        var stored = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var text = new List<KeyValuePair<string, string>>();
+        foreach (var (key, value) in fields)
+        {
+            var field = Canonical(key);
+            if (!FieldOids.ContainsKey(field))
+                throw new InvalidRequestException(
+                    $"The subject field '{key}' is not one a certificate request can name. Use one of: {string.Join(", ", RequestProfileRules.SubjectFields)}.",
+                    ErrorCodes.RequestInvalid);
+            var trimmed = (value ?? string.Empty).Trim();
+            if (trimmed.Length == 0)
+            {
+                if (refuseEmpty)
+                    throw new InvalidRequestException(
+                        $"The subject field '{key}' has no value. Give it a value or leave the field out.", ErrorCodes.RequestInvalid);
+                continue;
+            }
+            // What issuance's sanitizer would refuse (length, control and BIDI characters), refused now.
+            try
+            {
+                DnComponentSanitizer.Sanitize(field, trimmed, DnComponentSanitizer.GetMaxLength(field));
+            }
+            catch (InvalidOperationException e)
+            {
+                throw new InvalidRequestException(e.Message, ErrorCodes.RequestInvalid);
+            }
+            if (!stored.TryAdd(field, SubjectDnText.AsConverterInput(trimmed)))
+                throw new InvalidRequestException(
+                    $"The subject field '{field}' is given more than once. Give each field once.", ErrorCodes.RequestInvalid);
+            text.Add(new(field, trimmed));
+        }
+        EnsureAsciiWhereIa5(text, []);
+        foreach (var (field, value) in text)
+            if (NotCarriedError(field, value) is string error)
+                throw new InvalidRequestException(error, ErrorCodes.SubjectDnOverrideInvalid);
+        return stored;
+    }
+
+    /// <summary>
+    /// The fields of <paramref name="subject"/> in order, each named as a request profile rule
+    /// names it (a field with no such name is named by its OID), with its value as the
+    /// certificate carries it (<see cref="SubjectDnText.EncodedValues"/>): the text of a string
+    /// value, '#' and the hex of the DER of any other. Every rule reads these values. Each
+    /// attribute of a relative name with more than one is a field of its own. A
+    /// character an ASCII-only string type cannot hold reads as '?' here;
+    /// <see cref="EnsureCarried"/> and <see cref="NotCarriedError(X509Name)"/> refuse such a subject.
+    /// </summary>
+    public static List<KeyValuePair<string, string>> FieldsOf(X509Name subject)
+        => SubjectDnText.EncodedValues(subject).Select(a => new KeyValuePair<string, string>(FieldNameOf(a.Key), a.Value)).ToList();
+
+    /// <summary>The name a rule uses for the attribute <paramref name="oid"/>, or the OID when no rule names it.</summary>
+    /// <param name="oid">The attribute type.</param>
+    private static string FieldNameOf(DerObjectIdentifier oid)
+        => FieldOids.FirstOrDefault(f => f.Value.Equals(oid)).Key ?? oid.Id;
 
     /// <summary>The field name a rule or a request uses, as rules are stored: upper case, emailAddress as E.</summary>
     private static string Canonical(string? field)

@@ -15,21 +15,23 @@ import { HeldKeyDownload } from '../components/HeldKeyDownload';
 import { FieldHint } from '@shared/components/forms';
 import {
     type ApprovalRecord, csrId, csrStatus, csrStatusLabel, decisionBadgeStatus,
-    parseJsonSafe, canIssue, canCancel,
+    canCancel,
 } from './CertificateRequests';
-import { mayDecide, mayIssueOrCancel } from './requestQueue';
+import { NO_APPROVAL_DETAIL_NOTICE, awaitsIssue, mayDecide, mayIssue as mayIssueRequest, mayIssueOrCancel } from './requestQueue';
 import { useAuth } from '../context/AuthContext';
 import { useScope } from '../context/ScopeContext';
 import { CA_MANAGE } from '../gates';
 import type { ValidityCeilingPreflight } from '@shared/generated';
 import { describeValidUntilLimit, toDateInputValue, validityCeilingUrl, validUntilLimit, validUntilNotAfter } from './validUntil';
-import { readDiagnostics } from '@shared-auth/api/problem';
-import { diagnosticNotices } from '@shared-auth/api/notices';
-import { mergeNotices, worstSeverity } from '@shared/notifications/notice';
 import { actionButtonDanger } from '@shared/components/actionButtons';
 import { StepUpOps } from '@shared/generated';
+import { periodText } from '@shared/periodText';
 import { serialFromPem } from '@shared/serial';
 import { useStepUp } from '../components/StepUpMfaContext';
+import { issueBody, issueReport, replacedCertificateLine, replacesCertificate } from './replacedCertificate';
+import { RevokeReplacedChoice } from '../components/RevokeReplacedChoice';
+import { NamesToIssue } from '../components/NamesToIssue';
+import { namesUnreadable, sansToIssueText, showsNamesToIssue, subjectToIssue } from './requestNames';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -93,6 +95,8 @@ const CertificateRequestDetail: React.FC = () => {
     // validUntil.ts); the server still refuses anything past it and enforces the minimum.
     const [issueOpen, setIssueOpen] = useState(false);
     const [issueValidUntil, setIssueValidUntil] = useState('');
+    // For a request that replaces a certificate: whether issuing it revokes that certificate.
+    const [revokeReplaced, setRevokeReplaced] = useState(true);
     const [certProfile, setCertProfile] = useState<any | null>(null);
     const [ceiling, setCeiling] = useState<ValidityCeilingPreflight | null>(null);
     const today = toDateInputValue(new Date());
@@ -200,20 +204,9 @@ const CertificateRequestDetail: React.FC = () => {
             // explicit "valid until" from the confirm shortens it the same way the bulk path does:
             // the end of the chosen local day, or the ceiling when that falls earlier on it.
             const notAfter = validUntilNotAfter(issueValidUntil, ceiling);
-            const result = await apiPost<any>('/api/v1/admin/certificates/issue', {
-                csrId: id,
-                ...(notAfter ? { notAfter } : {}),
-            });
-            const advisories = diagnosticNotices(readDiagnostics(result));
-            // Severity from the diagnostics themselves rather than from whether there are any: an
-            // informational diagnostic is not a warning, and a toast that cries wolf teaches the
-            // operator to dismiss the one that is not crying wolf. The notice keeps the code in its
-            // own slot so it survives long enough to be copied into a ticket — this toast no longer
-            // auto-dismisses when a diagnostic makes it a warning.
-            showToast(
-                worstSeverity(advisories, 'success'),
-                mergeNotices(`Certificate issued for ${csr.subjectName || csr.subject}`, advisories),
-            );
+            const result = await apiPost<any>('/api/v1/admin/certificates/issue', issueBody(id!, notAfter, csr, revokeReplaced));
+            const report = issueReport(subjectToIssue(csr), result);
+            showToast(report.severity, report.notice, report.duration);
             setIssueOpen(false);
             // The response carries the PEM, not the serial; read the serial out of it and land on
             // the new certificate rather than the bare list.
@@ -232,7 +225,7 @@ const CertificateRequestDetail: React.FC = () => {
         setBusy('reject');
         try {
             await apiPostWithMfa(`/api/v1/admin/requests/${id}/reject`, { reason }, requireStepUp, StepUpOps.RejectRequest, id);
-            showToast('success', `Request rejected: ${csr.subjectName || csr.subject}`);
+            showToast('success', `Request rejected: ${subjectToIssue(csr)}`);
             navigate('/certificates/requests');
         } catch (err: any) {
             showToast('error', err.message || 'Failed to reject request');
@@ -248,7 +241,7 @@ const CertificateRequestDetail: React.FC = () => {
         setBusy('cancel');
         try {
             await apiPost(`/api/v1/admin/requests/${id}/cancel`, { reason });
-            showToast('success', `Request canceled: ${csr.subjectName || csr.subject}`);
+            showToast('success', `Request canceled: ${subjectToIssue(csr)}`);
             navigate('/certificates/requests');
         } catch (err: any) {
             showToast('error', err.message || 'Failed to cancel request');
@@ -270,13 +263,15 @@ const CertificateRequestDetail: React.FC = () => {
     const s = (csr.status || '').toLowerCase();
     const busyAny = busy !== null;
     const mayApprove = mayDecide(capabilities, csr);
-    const mayIssue = canIssue(csr) && mayIssueOrCancel(capabilities, csr);
+    const mayIssue = mayIssueRequest(capabilities, csr);
     const mayCancel = canCancel(csr) && mayIssueOrCancel(capabilities, csr);
     const profilesLinked = allows(CA_MANAGE);
     const requiredCount: number | undefined = outlook?.requiredCount ?? csr.requiredCount ?? undefined;
     const isSelfApproval = (a: ApprovalRecord) =>
         a.decision?.toLowerCase() === 'approved' && !!a.approverId && a.approverId === csr.requestorUserId;
-    const title = csr.subjectName || csr.subject || 'Certificate Request';
+    // The names it will be issued under, overrides applied, wherever the request is named.
+    const title = subjectToIssue(csr) || 'Certificate Request';
+    const namesShown = showsNamesToIssue(csr);
 
     return (
         <DetailPage
@@ -326,19 +321,30 @@ const CertificateRequestDetail: React.FC = () => {
                         <span className="text-xs text-ok ml-2">— Ready for certificate issuance</span>
                     </div>
                 )}
+                {s === 'pending' && awaitsIssue(csr) && (
+                    <div className="bg-info-soft border border-info/40 rounded px-3 py-2">
+                        <span className="text-xs text-info">{NO_APPROVAL_DETAIL_NOTICE}</span>
+                    </div>
+                )}
+                {namesShown && (
+                    <div className="bg-raised border border-line rounded px-3 py-3">
+                        <NamesToIssue request={csr} />
+                    </div>
+                )}
                 </>),
                 cards: detailCards(certificateRequestCards({ privateKey: !!(csr.keyHeld || csr.heldKeyDeliveredAt) }), {
                 request: (
                 <DetailSection title="Request">
-                    <DetailField label="Subject" value={csr.subjectName || csr.subject} />
+                    <DetailField label={namesShown ? 'Subject to be issued' : 'Subject'} value={namesUnreadable(csr) ? 'Cannot be read' : subjectToIssue(csr)} />
                     <DetailField label="Status" value={csrStatusLabel(csr)} />
                     <DetailField label="Key Algorithm" value={algorithmDisplay(csr.keyAlgorithm)} />
                     <DetailField label="Key Size" value={csr.keySize} />
                     <DetailField label="Signature Algorithm" value={csr.signatureAlgorithm} />
-                    <DetailField label="SANs" value={parseJsonSafe(csr.subjectAlternativeNames)} />
+                    <DetailField label={namesShown ? 'SANs to be issued' : 'SANs'} value={namesUnreadable(csr) ? 'Cannot be read' : sansToIssueText(csr)} />
                     <DetailField label="Submitted" value={formatDate(csr.submittedAt)} />
                     {csr.requestorUsername && <DetailField label="Requested by" value={csr.requestorUsername} />}
-                    {csr.renewalOfCertificateId && <DetailField label="Renews certificate" value={csr.renewalOfCertificateId} mono />}
+                    {csr.renewalOfCertificateId && !replacesCertificate(csr) && <DetailField label="Renews certificate" value={csr.renewalOfCertificateId} mono />}
+                    {replacesCertificate(csr) && <DetailField label="Replaces certificate" value={replacedCertificateLine(csr)} />}
                     <DetailField label="Certificate Authority" value={csr.certificateAuthorityName} />
                     {csr.requestProfileId && <DetailField label="Request Profile" value={<ProfileLink kind="request" id={csr.requestProfileId} name={profileNames[csr.requestProfileId]} linked={profilesLinked} />} />}
                     {(csr.certificateProfileId || csr.certProfileId) && <DetailField label="Certificate Profile" value={<ProfileLink kind="cert" id={csr.certificateProfileId || csr.certProfileId} name={certProfile?.name} linked={profilesLinked} />} />}
@@ -360,7 +366,7 @@ const CertificateRequestDetail: React.FC = () => {
                             cmsEndpoint={`/api/v1/admin/requests/${encodeURIComponent(csrId(csr))}/key-cms`}
                             recipientsEndpoint="/api/v1/admin/requests/kem-recipients"
                             requestId={csrId(csr)}
-                            fileName={(csr.subjectName || csr.subject || 'certificate').replace(/^CN=/i, '').split(',')[0]}
+                            fileName={(subjectToIssue(csr) || 'certificate').replace(/^CN=/i, '').split(',')[0]}
                             keyHeld={!!csr.keyHeld}
                             deliveredAt={csr.heldKeyDeliveredAt}
                             issued={!!csr.issuedCertificateId}
@@ -370,19 +376,20 @@ const CertificateRequestDetail: React.FC = () => {
                 ),
                 history: (
                 <DetailSection title="Action History">
-                    {/* Workflow actions live here: approve (+comment) / reject when pending, issue when approved. */}
+                    {/* Workflow actions live here: approve (+comment) / reject while it waits for approval, issue once it waits only to be issued. */}
                     {(mayApprove || mayIssue) && (
                         <div className="max-w-xl mb-4 pb-4 border-b border-line space-y-2">
                             {mayApprove && (<>
+                                {namesShown && <div className="pb-2"><NamesToIssue request={csr} /></div>}
                                 <label className="block text-xs font-semibold text-ink-muted">Approval comment (optional)</label>
                                 <input type="text" value={approveComment} onChange={(e) => setApproveComment(e.target.value)} placeholder="Add a comment..." className="w-full px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink placeholder-ink-faint focus:outline-none focus:border-ok" />
                                 <div className="flex gap-2 flex-wrap">
-                                    <button onClick={handleApprove} disabled={busyAny} className="px-4 py-2 text-sm font-semibold bg-ok text-on-accent rounded hover:bg-ok-hover disabled:opacity-50">{busy === 'approve' ? 'Approving…' : 'Approve'}</button>
+                                    <button onClick={handleApprove} disabled={busyAny} className="px-4 py-2 text-sm font-semibold bg-accent text-on-accent rounded hover:bg-accent-hover disabled:opacity-50 transition-colors">{busy === 'approve' ? 'Approving…' : 'Approve'}</button>
                                     <button onClick={() => { setRejectReason(''); setRejectCustom(''); setRejectOpen(true); }} disabled={busyAny} className="px-4 py-2 text-sm bg-crit-soft text-crit border border-crit/40 rounded hover:bg-crit/15 disabled:opacity-50 transition-colors">Reject</button>
                                 </div>
                             </>)}
                             {mayIssue && (
-                                <button onClick={() => { setIssueValidUntil(''); setIssueOpen(true); }} disabled={busyAny} className="px-4 py-2 text-sm font-semibold bg-accent text-on-accent rounded hover:bg-accent-hover disabled:opacity-50 transition-colors">{busy === 'issue' ? 'Issuing…' : 'Issue Certificate'}</button>
+                                <button onClick={() => { setIssueValidUntil(''); setRevokeReplaced(true); setIssueOpen(true); }} disabled={busyAny} className="px-4 py-2 text-sm font-semibold bg-accent text-on-accent rounded hover:bg-accent-hover disabled:opacity-50 transition-colors">{busy === 'issue' ? 'Issuing…' : 'Issue Certificate'}</button>
                             )}
                         </div>
                     )}
@@ -415,19 +422,19 @@ const CertificateRequestDetail: React.FC = () => {
                     onCancel={() => setIssueOpen(false)}
                     message={(
                         <div className="space-y-3 text-left">
-                            <p className="text-xs">This signs the approved request and publishes a certificate immediately; it can only be undone by revoking it.</p>
+                            <p className="text-xs">This signs the request and publishes a certificate immediately; it can only be undone by revoking it.</p>
                             <div className="text-xs space-y-0.5">
-                                <div className="break-all"><span className="font-semibold text-ink">Subject:</span> {csr.subjectName || csr.subject}</div>
-                                {parseJsonSafe(csr.subjectAlternativeNames) && <div className="break-all"><span className="font-semibold text-ink">SANs:</span> {parseJsonSafe(csr.subjectAlternativeNames)}</div>}
+                                <NamesToIssue request={csr} />
                                 {csr.keyAlgorithm && <div><span className="font-semibold text-ink">Key:</span> {algorithmDisplay(csr.keyAlgorithm, csr.keySize)}</div>}
-                                {certProfile && <div><span className="font-semibold text-ink">Profile:</span> {certProfile.name}{certProfile.validityPeriodMax ? ` (max validity ${certProfile.validityPeriodMax})` : ''}</div>}
+                                {certProfile && <div><span className="font-semibold text-ink">Profile:</span> {certProfile.name}{certProfile.validityPeriodMax ? ` (max validity ${periodText(certProfile.validityPeriodMax)})` : ''}</div>}
                             </div>
+                            <RevokeReplacedChoice request={csr} checked={revokeReplaced} onChange={setRevokeReplaced} disabled={busy === 'issue'} />
                             <div>
                                 <label htmlFor="issue-valid-until" className="block text-xs font-semibold text-ink-muted mb-1">Valid until (optional)</label>
                                 <input id="issue-valid-until" type="date" value={issueValidUntil} min={today} max={issueLimit?.maxDate}
                                     onChange={(e) => setIssueValidUntil(e.target.value)} disabled={busy === 'issue'}
                                     className="w-full px-2 py-1 text-xs bg-raised border border-line-strong rounded text-ink focus:outline-none focus:border-accent disabled:opacity-50" />
-                                <FieldHint>Blank uses the profile default. {issueLimit ? `${describeValidUntilLimit(issueLimit)} ` : ''}The server checks the dates again at issuance and rejects anything below the profile minimum.</FieldHint>
+                                <FieldHint>Blank gives the validity the request asked for, or else the certificate profile's default validity. {issueLimit ? `${describeValidUntilLimit(issueLimit)} ` : ''}The server checks the dates again at issuance and rejects anything below the profile minimum.</FieldHint>
                             </div>
                         </div>
                     )}
@@ -439,7 +446,7 @@ const CertificateRequestDetail: React.FC = () => {
                         <div className="dialog-panel bg-raised border border-line rounded-lg shadow-2xl w-full max-w-md mx-4" onClick={(e) => e.stopPropagation()}>
                             <div className="px-5 py-4 border-b border-line"><h3 className="text-sm font-semibold text-ink">Reject Certificate Request</h3></div>
                             <div className="px-5 py-4 space-y-4">
-                                <div className="text-xs text-ink-muted">Rejecting request for <span className="text-ink font-medium">{csr.subjectName || csr.subject}</span></div>
+                                <div className="text-xs text-ink-muted">Rejecting request for <span className="text-ink font-medium">{subjectToIssue(csr)}</span></div>
                                 <div>
                                     <label className="block text-xs font-semibold text-ink-muted mb-1">Reason *</label>
                                     <select value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} className="w-full px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink focus:outline-none focus:border-accent">
@@ -468,7 +475,7 @@ const CertificateRequestDetail: React.FC = () => {
                         <div className="dialog-panel bg-raised border border-line rounded-lg shadow-2xl w-full max-w-md mx-4" onClick={(e) => e.stopPropagation()}>
                             <div className="px-5 py-4 border-b border-line"><h3 className="text-sm font-semibold text-ink">Cancel Certificate Request</h3></div>
                             <div className="px-5 py-4 space-y-4">
-                                <div className="text-xs text-ink-muted">Canceling request for <span className="text-ink font-medium">{csr.subjectName || csr.subject}</span></div>
+                                <div className="text-xs text-ink-muted">Canceling request for <span className="text-ink font-medium">{subjectToIssue(csr)}</span></div>
                                 <div>
                                     <label className="block text-xs font-semibold text-ink-muted mb-1">Reason *</label>
                                     <select value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} className="w-full px-3 py-2 bg-raised border border-line-strong rounded text-sm text-ink focus:outline-none focus:border-accent">

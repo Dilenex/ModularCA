@@ -64,6 +64,17 @@ export default function WhatsNew() {
                     <Ui>A DPoP proof is accepted for 60 seconds,</Ui> not 300: keep client clocks in step.
                 </li>
                 <li>
+                    <Ui>A protocol set to a certificate profile its request profile does not allow refuses every
+                    enrollment</Ui> until an allowed certificate profile is chosen for it under Protocol Config; System
+                    Health names each one. A Windows template is held to the same rule when it is saved, and the
+                    Windows readiness checklist names each stored template that breaks it.
+                </li>
+                <li>
+                    <Ui>A request whose key the server generates names its subject fields as request profile rules do</Ui> (CN, O,
+                    OU, L, ST, C, DC, E, SERIALNUMBER, UID, T, STREET); any other name, an OID among them, is refused.
+                    A URI outside ASCII is refused: give it percent-encoded, with an A-label host.
+                </li>
+                <li>
                     <Ui>Step-up.</Ui> A 403 that asks for step-up names{' '}
                     <Code>/api/v1/auth/mfa/verify-stepup/totp</Code>, or <Code>.../webauthn-options</Code> and then{' '}
                     <Code>.../webauthn</Code>. A client certificate never satisfies step-up.
@@ -227,6 +238,28 @@ export default function WhatsNew() {
                 </li>
                 <li>
                     All Certificates is now <Ui>Leaf Certificates</Ui>, and Pending Requests is Certificate Requests.
+                </li>
+                <li>
+                    <Ui>The built-in request profiles of a new install:</Ui> one &ldquo;Web TLS&rdquo; profile, for
+                    websites and services over ACME or by hand, takes the place of Web Server (ACME) and Web TLS
+                    (Internal) and needs no approval, by hand or over ACME. Code Signing and Encryption Key (ML-KEM)
+                    wait for an approver other than the requester. An upgraded install keeps its request profiles as
+                    they are. See{' '}
+                    <DocLink to="/quick-start">Quick Start</DocLink>.
+                </li>
+                <li>
+                    <Ui>A request made by hand under a protocol&apos;s request profile needs an approver.</Ui> In the
+                    console or through the request API, a request under a profile EST, SCEP or CMP uses waits for an
+                    approver other than the requester and cannot be issued in one step; over the protocol it still
+                    issues unattended. Web TLS needs none. See{' '}
+                    Protocol Config in the <DocLink to="/ui/admin">Management Console guide</DocLink>.
+                </li>
+                <li>
+                    <Ui>A reissue that changes a certificate&apos;s names needs an approver</Ui> where a request made by
+                    hand would: it becomes a request awaiting approval, and the certificate it replaces stays valid until
+                    the request is issued, which revokes it as superseded unless the operator keeps it. One such request
+                    waits per certificate. The same names, or a profile that needs no approval, still reissue at once. See{' '}
+                    Leaf Certificates in the <DocLink to="/ui/admin">Management Console guide</DocLink>.
                 </li>
             </Group>
 

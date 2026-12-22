@@ -19,6 +19,7 @@ import {
     type SshCertificateView,
 } from './sshLoginNames';
 import { SSH_CERTIFICATES_PATH, SSH_SIGN_PATH, signedHandOver, sshCaKeyPath } from './sshPlaces';
+import { GatedLink } from '../components/GatedLink';
 
 function downloadText(content: string, filename: string) {
     const blob = new Blob([content], { type: 'text/plain' });
@@ -154,7 +155,7 @@ const SshCertDetail: React.FC = () => {
                 <DetailSection title="Certificate">
                     <div className="grid grid-cols-1 @[48rem]:grid-cols-2 gap-x-8">
                         <DetailField label="Issued to" value={subject?.kind === 'user' && subject.userId
-                            ? <><Link to={`/users/${subject.userId}`} className="text-accent-ink hover:underline">{subject.username || cert.keyId}</Link>, a user of this console</>
+                            ? <><GatedLink to={`/users/${subject.userId}`} className="text-accent-ink hover:underline">{subject.username || cert.keyId}</GatedLink>, a user of this console</>
                             : issuedToDetail(cert)} />
                         <DetailField label="Issued by" value={issuedByDetail(cert)} />
                         <DetailField label="Name in host logs" value={cert.keyId} mono />

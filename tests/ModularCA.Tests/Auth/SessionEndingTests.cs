@@ -124,11 +124,14 @@ public sealed class SessionEndingTests
 
         public void Dispose() => _connection.Dispose();
 
-        /// <summary>Issues a first-login refresh token for an account and returns its plaintext.</summary>
+        /// <summary>
+        /// Issues a first-login refresh token for an account, recording a password and an
+        /// authenticator app as its factors as a sign-in does, and returns its plaintext.
+        /// </summary>
         public string Login(Guid userId)
         {
             using var db = Db();
-            var rt = new JwtTokenService(Config).GenerateRefreshToken(userId, "127.0.0.1", 0, null, null);
+            var rt = new JwtTokenService(Config).GenerateRefreshToken(userId, "127.0.0.1", 0, null, null, factors: "password+totp");
             db.RefreshTokens.Add(rt);
             db.SaveChanges();
             return rt.PlaintextTokenForClient!;

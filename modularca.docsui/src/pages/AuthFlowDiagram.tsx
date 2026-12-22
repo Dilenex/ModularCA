@@ -151,7 +151,7 @@ export default function AuthFlowDiagram() {
                     <li><strong>Step-up</strong> (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/auth/mfa/verify-stepup/totp</code>) tolerates 15 seconds either way: the current code, and the previous one in the first 15 seconds of a step or the next one in its last 15 seconds. It never accepts more than two codes at a time</li>
                     <li>Changing the password, removing the authenticator app or a security key, and removing a client certificate check no code of their own. They need a step-up, so the 15-second rule is the one that applies to them</li>
                     <li>A code is good once. A code that was used, or an older one, is refused in all three places, so a code used to sign in cannot be used again for a step-up</li>
-                    <li>Five wrong codes within five minutes at sign-in answer 429, and the sign-in has to start again. Wrong TOTP codes do not count toward account lockout</li>
+                    <li>Five wrong codes within five minutes at sign-in answer 429, and the sign-in has to start again. A wrong or replayed code also counts toward account lockout</li>
                 </ul>
                 <div className="bg-sunken rounded p-4 data-mono mb-4">
                     POST /auth/totp/setup&nbsp;&nbsp;(returns QR code + secret)<br />

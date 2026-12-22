@@ -29,6 +29,11 @@ export interface Gate {
     ssh?: SshTabPlace;
     /** A second capability that admits on the same terms as `requires`, scope and space-wide included. */
     orRequires?: Capability;
+    /**
+     * Checked at any scope, whatever the console's scope: at system scope or on any CA. For the
+     * self-service pages, whose lists the server admits for a holder of the capability anywhere.
+     */
+    anywhere?: boolean;
 }
 
 /** Installation-wide administration: settings, backup, spaces, roles, schedules, TLS. */
@@ -54,6 +59,13 @@ export const CA_MANAGE_SPACE: Gate = { requires: Capabilities.CaManage, scoped: 
  */
 export const CEREMONIES: Gate = { requires: Capabilities.CaApprove, orRequires: Capabilities.CaManage, scoped: true, spaceWide: true };
 
+/**
+ * The Compliance page. Its endpoints list every finding of the instance, unfiltered by the
+ * reader's CAs, so they ask for audit.view at system scope (SystemAuditor on the server); accepting
+ * and reopening a finding also ask for ca.manage at system scope.
+ */
+export const COMPLIANCE: Gate = { requires: Capabilities.AuditView };
+
 /** Reading the audit trail within the scope. */
 export const CA_AUDIT: Gate = { requires: Capabilities.AuditView, scoped: true };
 
@@ -62,6 +74,12 @@ export const CERT_VIEW: Gate = { requires: Capabilities.CertView, scoped: true }
 
 /** Submitting a certificate request within the scope. */
 export const CERT_REQUEST: Gate = { requires: Capabilities.CertRequest, scoped: true };
+
+/**
+ * The self-service pages that list or make the reader's own requests and certificates: their
+ * endpoints ask for cert.request at system scope or on some CA (CaUser on the server).
+ */
+export const SELF_REQUEST: Gate = { requires: Capabilities.CertRequest, anywhere: true };
 
 /** Managing groups within the scope. */
 export const GROUP_MANAGE: Gate = { requires: Capabilities.GroupManage, scoped: true };

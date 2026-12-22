@@ -47,6 +47,18 @@ public sealed record ProtocolRunFacts
     /// <summary>The certificate profile the configuration names, or null.</summary>
     public Guid? CertProfileId { get; init; }
 
+    /// <summary>
+    /// For ACME, EST, SCEP and CMP: the configuration's request profile does not allow its
+    /// certificate profile (MCA-CFG-022), so every enrollment is refused.
+    /// </summary>
+    public bool CertProfileNotAllowed { get; init; }
+
+    /// <summary>
+    /// For MSAE: the CA has enabled Windows templates and the request profile of every one of them
+    /// does not allow its certificate profile (MCA-CFG-022), so every enrollment is refused.
+    /// </summary>
+    public bool EveryTemplateNotAllowed { get; init; }
+
     /// <summary>EST: a client certificate is required.</summary>
     public bool EstRequireClientCert { get; init; }
 
@@ -119,8 +131,9 @@ public sealed record ProtocolRunFacts
 /// instance-wide (503), a disabled CA, a CA certificate that is revoked or outside its validity
 /// (<c>IssuingCaGuard</c>), a configuration without both profiles or with a signing profile of
 /// another certificate (<c>CaResolverService</c>), EST or MSAE with no authentication method,
-/// a key the protocol cannot use (<see cref="ProtocolCompatibility"/>), and an OCSP responder
-/// that cannot sign (<c>OcspResponderReadiness</c>). The MSAE readiness checklist goes further
+/// a key the protocol cannot use (<see cref="ProtocolCompatibility"/>), a certificate profile
+/// the request profile does not allow (<c>EnrollmentPipeline</c>), and an OCSP responder that
+/// cannot sign (<c>OcspResponderReadiness</c>). The MSAE readiness checklist goes further
 /// (the signer, realms, templates); it is not repeated here.
 /// </remarks>
 public static class ProtocolRunnability
@@ -142,6 +155,9 @@ public static class ProtocolRunnability
 
     /// <summary>The reason code for a signing profile that does not issue from the CA's current certificate.</summary>
     public const string SigningProfileNotThisCa = "SigningProfileNotThisCa";
+
+    /// <summary>The reason code for a configuration whose request profile does not allow its certificate profile.</summary>
+    public const string CertProfileNotAllowedByRequestProfile = "CertProfileNotAllowedByRequestProfile";
 
     /// <summary>The reason code for EST with neither authentication method on.</summary>
     public const string EstNoAuthentication = "EstNoAuthentication";
@@ -247,6 +263,10 @@ public static class ProtocolRunnability
             {
                 found.Add(new(SigningProfileNotThisCa, $"The signing profile {protocol} names does not issue from this CA's current certificate, so every request is refused. Choose one of the CA's own signing profiles."));
             }
+            if (facts.CertProfileNotAllowed)
+                found.Add(new(CertProfileNotAllowedByRequestProfile, $"{protocol} on this CA is set to a certificate profile its request profile does not allow, so every enrollment is refused. Choose an allowed certificate profile, then save."));
+            else if (facts.EveryTemplateNotAllowed && string.Equals(protocol, "MSAE", StringComparison.OrdinalIgnoreCase))
+                found.Add(new(CertProfileNotAllowedByRequestProfile, "Every enabled Windows template on this CA is set to a certificate profile its request profile does not allow, so every enrollment is refused. Choose an allowed certificate profile on each template."));
         }
 
         if (protocol == "EST" && !EstHasAuthentication(facts.EstRequireClientCert, facts.EstHttpAuthEnabled))

@@ -391,7 +391,7 @@ export const TOURS: Tour[] = [
             {
                 target: null,
                 title: 'Where to go next',
-                text: 'That was the crash course. Request Status in the sidebar shows how far each of your requests has come. The Quick Start in the documentation is the next step, and Crash course on the dashboard repeats this.',
+                text: 'That was the crash course. My Requests in the sidebar shows how far each of your requests has come. The Quick Start in the documentation is the next step, and Crash course on the dashboard repeats this.',
                 link: { href: QUICK_START_HREF, label: 'Open the Quick Start' },
             },
         ],
@@ -414,8 +414,8 @@ export const TOURS: Tour[] = [
             },
             {
                 target: 'my-certificates-request-new',
-                title: 'Request New',
-                text: 'Request New, at the top right, leads to the Request Certificate page, where a new certificate is asked for. A renewal is asked for from the row of the certificate it replaces instead.',
+                title: 'New',
+                text: '+ New, in the table\'s header, leads to the Request Certificate page, where a new certificate is asked for. A renewal is asked for from the row of the certificate it replaces instead.',
             },
         ],
     },
@@ -445,7 +445,7 @@ export const TOURS: Tour[] = [
             {
                 target: 'request-submit',
                 title: 'Submitting',
-                text: 'The Request Certificate button at the bottom submits the request; nothing is sent before it is pressed. Some requests wait for an administrator to approve them, and Request Status shows how far each has come.',
+                text: 'The Request Certificate button at the bottom submits the request; nothing is sent before it is pressed. Some requests wait for an administrator to approve them, and My Requests shows how far each has come.',
             },
         ],
     },

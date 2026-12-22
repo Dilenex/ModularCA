@@ -540,7 +540,10 @@ public class AdminConfigController(
     /// system super (403 otherwise); anyone else may turn LDAP sign-in off and switch group sync.
     /// Sending any bind password other than the placeholder counts as changing it, whether or not
     /// it matches the stored one. Changing the host, port or <c>useSsl</c> while a bind password is stored needs the
-    /// password re-entered (400), so the stored password never goes to a server just chosen. A
+    /// password re-entered (400), so the stored password never goes to a server just chosen (a host
+    /// that differs only in case or surrounding spaces is the same server, saved trimmed); while
+    /// the bind password comes from an environment variable none of the three can be changed here
+    /// (400): change them with it on the host and restart. A
     /// new or changed mapping to a system group or to a group that confers privileged access is
     /// refused with 400, as is a mapping document that is not a JSON object of strings. A save by
     /// a system super rewrites a mapping target that names a space group by its old
@@ -580,7 +583,7 @@ public class AdminConfigController(
             return BadRequest(new { error = $"\"{update.BindPassword}\" cannot be used as a bind password: it stands for the stored password. Choose another password." });
         var newBindPassword = update.BindPassword != null && !IsRedactionSentinel(update.BindPassword)
                               && !(update.BindPassword.Length == 0 && string.IsNullOrEmpty(cur.BindPassword));
-        var endpointChanged = (!string.IsNullOrEmpty(update.Host) && !string.Equals(update.Host, cur.Host, StringComparison.OrdinalIgnoreCase))
+        var endpointChanged = (!string.IsNullOrWhiteSpace(update.Host) && !string.Equals(HostKey(update.Host), HostKey(cur.Host), StringComparison.Ordinal))
                               || (update.Port is int port && port != cur.Port)
                               || (update.UseSsl is bool useSsl && useSsl != cur.UseSsl);
         var identityChanged = endpointChanged
@@ -595,6 +598,8 @@ public class AdminConfigController(
                               || (update.GroupToRoleMappings != null && update.GroupToRoleMappings != cur.GroupToRoleMappings);
         if (identityChanged && await RequireSuperAsync(controlledUsers, LdapIdentitySuperOnly) is { } denied)
             return denied;
+        if (endpointChanged && _envOverlay?.EnvSourcedPaths.Contains("LdapAuth.BindPassword") == true)
+            return BadRequest(new { error = PinnedByEnvironment("bind password", "directory server's address and security") });
         if (endpointChanged && !newBindPassword && !string.IsNullOrEmpty(cur.BindPassword))
             return BadRequest(new { error = "Re-enter the bind password when changing the server." });
 
@@ -607,7 +612,7 @@ public class AdminConfigController(
             mappings = await ldapSync.RewriteRenamedSpaceGroupsAsync(mappings);
 
         if (update.Enabled is bool enabled) _config.LdapAuth.Enabled = enabled;
-        if (!string.IsNullOrEmpty(update.Host)) _config.LdapAuth.Host = update.Host;
+        if (!string.IsNullOrWhiteSpace(update.Host)) _config.LdapAuth.Host = update.Host.Trim();
         if (update.Port is int newPort) _config.LdapAuth.Port = newPort;
         if (update.UseSsl is bool newUseSsl) _config.LdapAuth.UseSsl = newUseSsl;
         if (!string.IsNullOrEmpty(update.SearchBaseDn)) _config.LdapAuth.SearchBaseDn = update.SearchBaseDn;
@@ -628,9 +633,15 @@ public class AdminConfigController(
 
     /// <summary>
     /// Updates the outbound email configuration. Changing the SMTP host or port, or turning TLS off,
-    /// while a password is stored, or the OAuth2 token URL while a client secret is stored, needs that
-    /// secret re-entered (400), so a stored secret is never delivered to a server the caller just
-    /// chose or sent in the clear. Admin Recipients must each parse as a mail address (400). A field
+    /// needs every secret stored for the SMTP server re-entered (400): the password, the OAuth2
+    /// access token, and the OAuth2 client secret, whose token goes to the SMTP server too. Changing
+    /// the OAuth2 token URL while a client secret is stored needs the client secret re-entered (400).
+    /// While any of those secrets comes from an environment variable, none of these four can be
+    /// changed here at all (400): a value entered here would be replaced by the environment's at the
+    /// next start, which would then go to the new server. Change both where the secret is set and
+    /// restart. A stored secret is so never delivered to a server the caller just chose or sent in
+    /// the clear; an empty value removes it instead. A host that differs only in case or surrounding
+    /// spaces is the same server. Admin Recipients must each parse as a mail address (400). A field
     /// left out of the body keeps its current value. Requires step-up MFA (<c>update-config</c>).
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
@@ -641,15 +652,17 @@ public class AdminConfigController(
     {
         await using var settingsChange = await BeginSettingsChangeAsync();
         if (settingsChange.Busy is { } busy) return busy;
-        var smtpChanged = (!string.IsNullOrEmpty(update.SmtpHost) && !string.Equals(update.SmtpHost, _config.Email.SmtpHost, StringComparison.OrdinalIgnoreCase))
+        var smtpChanged = (!string.IsNullOrWhiteSpace(update.SmtpHost) && !string.Equals(HostKey(update.SmtpHost), HostKey(_config.Email.SmtpHost), StringComparison.Ordinal))
                           || (update.SmtpPort > 0 && update.SmtpPort != _config.Email.SmtpPort);
-        var passwordMissing = !string.IsNullOrEmpty(_config.Email.Password)
-                              && (update.Password == null || IsRedactionSentinel(update.Password));
-        if (smtpChanged && passwordMissing)
-            return BadRequest(new { error = "Re-enter the password when changing the server." });
-        if (_config.Email.UseTls && update.UseTls == false && passwordMissing)
-            return BadRequest(new { error = "Re-enter the password when changing the server's security." });
+        var tlsTurnedOff = _config.Email.UseTls && update.UseTls == false;
         var tokenUrlChanged = update.OAuth2TokenUrl != null && update.OAuth2TokenUrl != _config.Email.OAuth2TokenUrl;
+        if ((smtpChanged || tlsTurnedOff || tokenUrlChanged) && SmtpSecretsFromEnvironment() is { } fromEnvironment)
+            return BadRequest(new { error = PinnedByEnvironment(fromEnvironment, "SMTP server's address, its security and the OAuth2 token URL") });
+        var smtpSecretsKept = SmtpSecretsNotReentered(_config.Email, update);
+        if (smtpChanged && smtpSecretsKept != null)
+            return BadRequest(new { error = $"Re-enter the {smtpSecretsKept} when changing the server." });
+        if (tlsTurnedOff && smtpSecretsKept != null)
+            return BadRequest(new { error = $"Re-enter the {smtpSecretsKept} when changing the server's security." });
         if (tokenUrlChanged && !string.IsNullOrEmpty(_config.Email.OAuth2ClientSecret)
             && (update.OAuth2ClientSecret == null || IsRedactionSentinel(update.OAuth2ClientSecret)))
             return BadRequest(new { error = "Re-enter the OAuth2 client secret when changing the token URL." });
@@ -657,7 +670,7 @@ public class AdminConfigController(
             return BadRequest(new { error = recipientsError });
 
         if (update.Enabled is { } enabled) _config.Email.Enabled = enabled;
-        if (!string.IsNullOrEmpty(update.SmtpHost)) _config.Email.SmtpHost = update.SmtpHost;
+        if (!string.IsNullOrWhiteSpace(update.SmtpHost)) _config.Email.SmtpHost = update.SmtpHost.Trim();
         if (update.SmtpPort > 0) _config.Email.SmtpPort = update.SmtpPort;
         if (update.UseTls is { } useTls) _config.Email.UseTls = useTls;
         if (!string.IsNullOrEmpty(update.AuthMethod)) _config.Email.AuthMethod = update.AuthMethod;
@@ -674,6 +687,65 @@ public class AdminConfigController(
         if (await settingsChange.SaveAsync() is { } __persistErr) return __persistErr;
         await AuditConfigChange("Email", new { _config.Email.Enabled, update.SmtpHost, update.SmtpPort, update.AuthMethod });
         return Ok(new { message = "Email config updated", enabled = _config.Email.Enabled });
+    }
+
+    /// <summary>A host name as compared for a change: trimmed and in lower case.</summary>
+    /// <param name="host">The host name, or null.</param>
+    internal static string HostKey(string? host) => (host ?? string.Empty).Trim().ToLowerInvariant();
+
+    /// <summary>
+    /// The SMTP secrets (password, OAuth2 access token, OAuth2 client secret) set from an
+    /// environment variable on this host, in words ("password and OAuth2 client secret"), or null
+    /// when none is.
+    /// </summary>
+    private string? SmtpSecretsFromEnvironment()
+    {
+        var paths = _envOverlay?.EnvSourcedPaths;
+        if (paths == null)
+            return null;
+        var named = new List<string>();
+        if (paths.Contains("Email.Password")) named.Add("password");
+        if (paths.Contains("Email.OAuth2AccessToken")) named.Add("OAuth2 access token");
+        if (paths.Contains("Email.OAuth2ClientSecret")) named.Add("OAuth2 client secret");
+        return Words(named);
+    }
+
+    /// <summary>
+    /// The refusal of a change to where a secret set from an environment variable is sent: the
+    /// environment's value replaces anything entered here at the next start, and would then go to
+    /// the server just chosen.
+    /// </summary>
+    /// <param name="secret">The secret, in words.</param>
+    /// <param name="what">What is pinned, in words.</param>
+    private static string PinnedByEnvironment(string secret, string what)
+        => $"The {what} cannot be changed here while the {secret} comes from an environment variable: at the next start the environment's value would be sent to the new server. "
+           + "Change both in the environment or the configuration file on the host, and restart.";
+
+    /// <summary>Names joined for a sentence ("a", "a and b", "a, b and c"), or null for none.</summary>
+    /// <param name="names">The names.</param>
+    private static string? Words(List<string> names) => names.Count switch
+    {
+        0 => null,
+        1 => names[0],
+        _ => string.Join(", ", names.Take(names.Count - 1)) + " and " + names[^1],
+    };
+
+    /// <summary>
+    /// The secrets stored for the SMTP server that <paramref name="update"/> does not re-enter (left
+    /// out, or sent as a placeholder), in words for a refusal ("password and OAuth2 client secret"),
+    /// or null when it re-enters every stored one. The password and the OAuth2 access token go to
+    /// the SMTP server, and so does the token the OAuth2 client secret obtains.
+    /// </summary>
+    /// <param name="current">The stored email settings.</param>
+    /// <param name="update">The request body.</param>
+    internal static string? SmtpSecretsNotReentered(ModularCA.Shared.Models.Config.EmailConfig current, EmailConfigUpdateRequest update)
+    {
+        static bool Kept(string stored, string? sent) => !string.IsNullOrEmpty(stored) && (sent == null || IsRedactionSentinel(sent));
+        var kept = new List<string>();
+        if (Kept(current.Password, update.Password)) kept.Add("password");
+        if (Kept(current.OAuth2AccessToken, update.OAuth2AccessToken)) kept.Add("OAuth2 access token");
+        if (Kept(current.OAuth2ClientSecret, update.OAuth2ClientSecret)) kept.Add("OAuth2 client secret");
+        return Words(kept);
     }
 
     /// <summary>
@@ -1946,11 +2018,11 @@ public class EmailConfigUpdateRequest
     public string? Username { get; set; }
     /// <summary>SMTP password for the <c>Password</c> method. Must be re-entered when the host or port changes or TLS is turned off.</summary>
     public string? Password { get; set; }
-    /// <summary>Pre-obtained OAuth2 access token for the <c>OAuth2Token</c> method.</summary>
+    /// <summary>Pre-obtained OAuth2 access token for the <c>OAuth2Token</c> method. Must be re-entered when the host or port changes or TLS is turned off.</summary>
     public string? OAuth2AccessToken { get; set; }
     /// <summary>OAuth2 client id for the <c>OAuth2ClientCredentials</c> method; null keeps the current one.</summary>
     public string? OAuth2ClientId { get; set; }
-    /// <summary>OAuth2 client secret for the <c>OAuth2ClientCredentials</c> method. Must be re-entered when the token URL changes.</summary>
+    /// <summary>OAuth2 client secret for the <c>OAuth2ClientCredentials</c> method. Must be re-entered when the token URL or the SMTP host or port changes, or TLS is turned off.</summary>
     public string? OAuth2ClientSecret { get; set; }
     /// <summary>OAuth2 token endpoint URL; null keeps the current one.</summary>
     public string? OAuth2TokenUrl { get; set; }

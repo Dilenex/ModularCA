@@ -207,7 +207,7 @@ public sealed partial class CaRekeyService
                 ca.Name, ca.Id, generation, validBelow, acknowledgedValidBelow);
         }
         // Step 2: what the key issued that is still valid is revoked, each certificate alone; its links are withdrawn.
-        var revoked = await RevokeStillValidAsync(ca, row, stillValid, now, ct);
+        var revoked = await RevokeStillValidAsync(ca, row, stillValid, now, actor, ct);
         var withdrawnOldWithNew = await WithdrawLinksOfAsync(ca, row, now, ct);
         foreach (var otherRootCrl in await WithdrawCrossesOfAsync(ca, row, now, ct))
         {
@@ -662,38 +662,84 @@ public sealed partial class CaRekeyService
     /// <summary>
     /// Step 2: revokes each certificate of <paramref name="stillValid"/>, alone, in locked batches;
     /// each is judged again under its row lock, and one revoked for good meanwhile keeps its reason
-    /// and date. Ends the sessions an mTLS sign-in certificate among them carried. Returns how many
-    /// it revoked.
+    /// and date. Ends, in each batch's save, the sessions of the holders of an mTLS sign-in
+    /// certificate among them, and of the holders of a client certificate that stops signing in
+    /// once a child CA certificate among them is revoked
+    /// (<see cref="MtlsIssuerSignOut.EndForRevocationAsync"/>), as a revocation through
+    /// <see cref="CertificateRevocationService"/> does; after each commit their cached stamps are
+    /// dropped and the ended sessions audited. Returns how many it revoked.
     /// </summary>
-    private async Task<int> RevokeStillValidAsync(CertificateAuthorityEntity ca, CaKeyGenerationEntity row, IReadOnlyList<CaKeyRetirementCertificate> stillValid, DateTime now, CancellationToken ct)
+    /// <param name="ca">The CA whose key retires.</param>
+    /// <param name="row">The key generation that retires.</param>
+    /// <param name="stillValid">What the key issued that is still valid.</param>
+    /// <param name="now">The revocation instant of the certificates. Sessions ended in a batch are ended at that batch's own instant, and the account records when its save is made.</param>
+    /// <param name="actor">Who retires the key, for the audit rows of ended sessions.</param>
+    /// <param name="ct">Cancels the work.</param>
+    private async Task<int> RevokeStillValidAsync(CertificateAuthorityEntity ca, CaKeyGenerationEntity row, IReadOnlyList<CaKeyRetirementCertificate> stillValid, DateTime now, string? actor, CancellationToken ct)
     {
         if (stillValid.Count == 0)
             return 0;
         var revoked = 0;
         foreach (var batch in stillValid.Chunk(RevocationBatch))
         {
-            await using var tx = await CertificateRowLock.BeginAsync(db, ct);
-            foreach (var certificate in await LockedCertificatesAsync(batch.Select(p => p.CertificateId).ToList(), ct))
+            var leafEnded = new List<EndedSessions>();
+            var leafHolders = new List<Guid>();
+            var revokedLeaves = new List<Guid>();
+            var revokedChildCas = new List<Guid>();
+            MtlsIssuerSignOut? beneath = null;
+            var endedAt = DateTime.UtcNow;
+            await using (var tx = await CertificateRowLock.BeginAsync(db, ct))
             {
-                if (RevocationStatus.IsPermanentlyRevoked(certificate.Revoked, certificate.RevocationReason))
-                    continue;
-                var entry = batch.First(p => p.CertificateId == certificate.CertificateId);
-                Revoke(certificate, now, entry.Reason);
-                revoked++;
-                if (entry.Kind == RetiredLeaf)
+                foreach (var certificate in await LockedCertificatesAsync(batch.Select(p => p.CertificateId).ToList(), ct))
                 {
-                    var holders = await MtlsCredentialStatus.HoldersOfCertificateAsync(db, certificate.CertificateId, ct);
-                    await UserSessionTermination.EndAllSessionsAsync(db, holders, now, ct);
-                    await MtlsCredentialStatus.MarkRevokedForCertificateAsync(db, certificate.CertificateId, now, ct);
+                    if (RevocationStatus.IsPermanentlyRevoked(certificate.Revoked, certificate.RevocationReason))
+                        continue;
+                    var entry = batch.First(p => p.CertificateId == certificate.CertificateId);
+                    Revoke(certificate, now, entry.Reason);
+                    revoked++;
+                    if (entry.Kind == RetiredLeaf)
+                    {
+                        var holders = await MtlsCredentialStatus.HoldersOfCertificateAsync(db, certificate.CertificateId, ct);
+                        leafEnded.AddRange(await UserSessionTermination.EndAllSessionsAsync(db, holders.Where(h => !leafHolders.Contains(h)).ToList(), endedAt, ct));
+                        leafHolders.AddRange(holders);
+                        if (holders.Count > 0)
+                            revokedLeaves.Add(certificate.CertificateId);
+                        await MtlsCredentialStatus.MarkRevokedForCertificateAsync(db, certificate.CertificateId, endedAt, ct);
+                    }
+                    else if (entry.Kind == RetiredChildCa)
+                    {
+                        revokedChildCas.Add(certificate.CertificateId);
+                    }
                 }
+                if (revokedChildCas.Count > 0)
+                    beneath = await MtlsIssuerSignOut.EndForRevocationAsync(db, revokedChildCas, "mtls_issuer_revoked", endedAt, leafHolders.Distinct().ToList(), ct);
+                await UserSessionTermination.SaveChangesAsync(db, endedAt, ct: ct);
+                if (tx != null)
+                    await tx.CommitAsync(ct);
             }
-            await db.SaveChangesAsync(ct);
-            if (tx != null)
-                await tx.CommitAsync(ct);
             db.ChangeTracker.Clear();
+            if (leafEnded.Count > 0 || beneath?.Ended.Count > 0)
+                WarnIfUnrecorded();
+            if (leafEnded.Count > 0)
+                await new MtlsIssuerSignOut(leafEnded, "mtls_certificate_revoked", null, null, revokedLeaves).RecordAsync(stampCache, audit, null, actor);
+            if (beneath != null)
+                await beneath.RecordAsync(stampCache, audit, null, actor);
         }
         logger.LogWarning("CA '{Name}': retiring key generation {Generation} revoked {Count} certificate(s) it issued that were still valid.", ca.Name, row.Generation, revoked);
         return revoked;
+    }
+
+    /// <summary>
+    /// Logs a warning when sessions were ended but this service was built without the stamp cache
+    /// or the audit service: the cached stamps then lapse on their own, or the ended sessions are
+    /// not in the audit trail. Both are optional only so tests can build the service without them.
+    /// </summary>
+    private void WarnIfUnrecorded()
+    {
+        if (stampCache == null)
+            logger.LogWarning("Sessions were ended, but no stamp cache was given: old access tokens are refused only once their cached stamp lapses.");
+        if (audit == null)
+            logger.LogWarning("Sessions were ended, but no audit service was given: the ended sessions are not in the audit trail.");
     }
 
     /// <summary>

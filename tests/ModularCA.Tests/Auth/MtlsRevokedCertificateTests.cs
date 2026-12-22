@@ -37,10 +37,11 @@ namespace ModularCA.Tests.Auth;
 /// revoked, held, disabled or deleted is refused, and a redirect sign-in's session is bound to the
 /// DPoP key that proves possession at the code exchange. Revoking or holding the certificate, or
 /// revoking the credential from the account page, ends every session of its holder. An account
-/// outside the system groups whose only second factor is a certificate a CA above it stopped
-/// (revoked, held, disabled, deleted or in a disabled space) is refused a password sign-in (<c>MTLS_FACTOR_UNUSABLE</c>) rather than given factor setup, and
-/// its refresh ends every session rather than turning into factor setup; revoking or holding the
-/// issuing CA's certificate ends the holder's sessions too. Real
+/// whose only second factor is a certificate a CA above it stopped (revoked, held, disabled,
+/// deleted or in a disabled space) signs in with its password into a session confined to factor
+/// setup, audited as such, in a system group or not; outside the system groups a session the
+/// certificate opened ends at its refresh rather than turning into factor setup; revoking or
+/// holding the issuing CA's certificate ends the holder's sessions too. Real
 /// certificates and chain validation, SQLite, and the real controllers.
 /// </summary>
 public sealed class MtlsRevokedCertificateTests
@@ -79,6 +80,35 @@ public sealed class MtlsRevokedCertificateTests
         public Task EnsureLoadedAsync() => Task.CompletedTask;
     }
 
+    /// <summary>
+    /// IFido2 whose registration verification accepts any answer, standing in for an authenticator:
+    /// what is under test is what the controller does once a key's answer verifies.
+    /// </summary>
+    private sealed class RegisteringFido2 : Fido2NetLib.IFido2
+    {
+        private readonly Fido2NetLib.Fido2 _real = new(new Fido2NetLib.Fido2Configuration
+        {
+            ServerDomain = "ca.example.test",
+            ServerName = "ModularCA",
+            Origins = new HashSet<string> { "https://ca.example.test" },
+        });
+
+        public Fido2NetLib.AssertionOptions GetAssertionOptions(Fido2NetLib.GetAssertionOptionsParams getAssertionOptionsParams) => _real.GetAssertionOptions(getAssertionOptionsParams);
+
+        public Task<Fido2NetLib.Objects.VerifyAssertionResult> MakeAssertionAsync(Fido2NetLib.MakeAssertionParams makeAssertionParams, CancellationToken cancellationToken = default)
+            => _real.MakeAssertionAsync(makeAssertionParams, cancellationToken);
+
+        public Task<Fido2NetLib.Objects.RegisteredPublicKeyCredential> MakeNewCredentialAsync(Fido2NetLib.MakeNewCredentialParams makeNewCredentialParams, CancellationToken cancellationToken = default)
+            => Task.FromResult(new Fido2NetLib.Objects.RegisteredPublicKeyCredential
+            {
+                Id = Microsoft.AspNetCore.WebUtilities.WebEncoders.Base64UrlDecode(makeNewCredentialParams.AttestationResponse.Id),
+                PublicKey = [1, 2, 3],
+                SignCount = 0,
+            });
+
+        public Fido2NetLib.CredentialCreateOptions RequestNewCredential(Fido2NetLib.RequestNewCredentialParams requestNewCredentialParams) => _real.RequestNewCredential(requestNewCredentialParams);
+    }
+
     /// <summary>Records the CA certificates a CRL is regenerated for.</summary>
     private sealed class RecordingCrls : ICrlService
     {
@@ -103,6 +133,30 @@ public sealed class MtlsRevokedCertificateTests
         {
             Revoked.Add(serial);
             return Task.CompletedTask;
+        }
+    }
+
+    /// <summary>Records when the first database read after <see cref="Reset"/> was made.</summary>
+    private sealed class FirstQueryClock : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        public DateTime? At { get; private set; }
+
+        public void Reset() => At = null;
+
+        public override Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader> ReaderExecuting(
+            System.Data.Common.DbCommand command, Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader> result)
+        {
+            At ??= DateTime.UtcNow;
+            return result;
+        }
+
+        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader>> ReaderExecutingAsync(
+            System.Data.Common.DbCommand command, Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            At ??= DateTime.UtcNow;
+            return ValueTask.FromResult(result);
         }
     }
 
@@ -238,7 +292,13 @@ public sealed class MtlsRevokedCertificateTests
         };
 
         public ModularCADbContext Db() =>
-            new(new DbContextOptionsBuilder<ModularCADbContext>().UseSqlite(_connection).Options);
+            new(new DbContextOptionsBuilder<ModularCADbContext>().UseSqlite(_connection).AddInterceptors(FirstQuery, Conflict).Options);
+
+        /// <summary>Fails a completion's save when armed, as an account written meanwhile does.</summary>
+        public SessionSaveConflict Conflict { get; } = new();
+
+        /// <summary>When the first database read after its last reset was made.</summary>
+        public FirstQueryClock FirstQuery { get; } = new();
 
         public void Dispose()
         {
@@ -339,6 +399,13 @@ public sealed class MtlsRevokedCertificateTests
             return db.Users.AsNoTracking().Single(u => u.Id == userId).SecurityStamp;
         }
 
+        /// <summary>The session-end tag of <paramref name="userId"/> as it stands, as a sign-in records it.</summary>
+        public string EndTag(Guid userId)
+        {
+            using var db = Db();
+            return SessionEndTag.Of(db.Users.AsNoTracking().Single(u => u.Id == userId).SessionsNotValidBefore);
+        }
+
         public bool StampCached => Cache.GetString(UserSessionTermination.StampCacheKey(UserId)) != null;
 
         public List<RefreshTokenEntity> RefreshTokensOf(Guid userId)
@@ -360,22 +427,76 @@ public sealed class MtlsRevokedCertificateTests
             db.SaveChanges();
         }
 
+        /// <summary>The data protection every call shares, so what one call protects the next can read.</summary>
+        public IDataProtectionProvider DataProtection { get; } = new EphemeralDataProtectionProvider();
+
+        /// <summary>The FIDO2 service the controllers get; none unless a test sets it.</summary>
+        public Fido2NetLib.IFido2? Fido2 { get; set; }
+
+        /// <summary>The raw body the next calls carry; none unless a test sets it.</summary>
+        public string? RequestBody { get; set; }
+
+        /// <summary>
+        /// A refresh token for the holder as a build that recorded no factors issued it, its
+        /// session begun at <paramref name="startedAt"/>. Returns its plaintext.
+        /// </summary>
+        public string LegacySession(DateTime startedAt)
+        {
+            using var db = Db();
+            var rt = new JwtTokenService(Config).GenerateRefreshToken(UserId, "127.0.0.1", 0);
+            rt.CreatedAt = startedAt;
+            rt.FamilyCreatedAt = startedAt;
+            rt.LastActivityAt = DateTime.UtcNow;
+            db.RefreshTokens.Add(rt);
+            db.SaveChanges();
+            Assert.Null(SignInFactors.FromRefreshToken(rt.PlaintextTokenForClient));
+            return rt.PlaintextTokenForClient!;
+        }
+
+        /// <summary>Gives the holder a verified authenticator app registered at <paramref name="registeredAt"/>.</summary>
+        public void AddVerifiedTotp(DateTime registeredAt)
+        {
+            using var db = Db();
+            db.TotpSecrets.Add(new TotpSecretEntity { UserId = UserId, EncryptedSecretKey = "x", IsVerified = true, RegisteredAt = registeredAt });
+            db.SaveChanges();
+        }
+
+        /// <summary>Registers a security key through the real controller (options, then the browser's answer) from the session in <see cref="SessionClaims"/>.</summary>
+        public async Task<IActionResult> RegisterSecurityKeyAsync()
+        {
+            const string webAuthn = "ModularCA.API.Controllers.v1.Auth.WebAuthnController";
+            Fido2 ??= new RegisteringFido2();
+            Assert.IsType<ContentResult>(await InvokeAsync(webAuthn, "RegisterOptions"));
+            var id = Microsoft.AspNetCore.WebUtilities.WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(16));
+            RequestBody = JsonSerializer.Serialize(new
+            {
+                id, rawId = id, type = "public-key",
+                response = new { attestationObject = "AA", clientDataJSON = "AA" },
+                clientExtensionResults = new { },
+            });
+            try { return await InvokeAsync(webAuthn, "Register", null, null); }
+            finally { RequestBody = null; }
+        }
+
+        /// <summary>Claims of the session the next calls come from, as its access token carries them; none unless a test sets them.</summary>
+        public Claim[] SessionClaims { get; set; } = [];
+
         /// <summary>Invokes <paramref name="action"/> on a fresh controller with the client certificate on the connection.</summary>
         public async Task<IActionResult> InvokeAsync(string controllerName, string action, params object?[] args)
         {
             using var db = Db();
             var type = ApiAssembly.TypeNamed(controllerName);
             var ctor = type.GetConstructors().OrderByDescending(c => c.GetParameters().Length).First();
-            var available = new object[]
+            var available = new object?[]
             {
                 db, new JwtTokenService(Config), Audit, Config, new FixedPolicy(), Cache, NewRevocationService(db),
-                new CurrentUserStub(UserId), new EphemeralDataProtectionProvider(), new ModularCA.Auth.Services.InProcessReplayGuard(),
-                new NoLdap(), new PasswordPolicyService(db), Notifications,
+                new CurrentUserStub(UserId), DataProtection, new ModularCA.Auth.Services.InProcessReplayGuard(),
+                new NoLdap(), new PasswordPolicyService(db), Notifications, Fido2,
                 Activator.CreateInstance(ApiAssembly.TypeNamed("ModularCA.API.Validation.Users.LoginRequestValidator"))!,
                 Activator.CreateInstance(ApiAssembly.TypeNamed("ModularCA.API.Validation.Users.PreJwtChangePasswordRequestValidator"))!,
             };
             var controller = ctor.Invoke(ctor.GetParameters()
-                .Select(p => available.FirstOrDefault(a => p.ParameterType.IsInstanceOfType(a)))
+                .Select(p => available.FirstOrDefault(a => a != null && p.ParameterType.IsInstanceOfType(a)))
                 .ToArray());
 
             var services = new ServiceCollection()
@@ -385,11 +506,12 @@ public sealed class MtlsRevokedCertificateTests
             var http = new DefaultHttpContext
             {
                 RequestServices = services,
-                User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("sub", UserId.ToString()) }, "test")),
+                User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("sub", UserId.ToString()) }.Concat(SessionClaims), "test")),
             };
             if (Cookies.Count > 0)
                 http.Request.Headers.Cookie = string.Join("; ", Cookies.Select(c => $"{c.Key}={c.Value}"));
             http.Connection.ClientCertificate = Leaf;
+            if (RequestBody != null) http.Request.Body = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(RequestBody));
             http.Request.Host = new HostString("ca.example.test");
             type.GetProperty("ControllerContext", BindingFlags.Instance | BindingFlags.Public)!
                 .SetValue(controller, new ControllerContext { HttpContext = http });
@@ -430,8 +552,8 @@ public sealed class MtlsRevokedCertificateTests
 
         public async Task<IActionResult> MtlsVerifyAsync()
         {
-            var token = Guid.NewGuid().ToString("N");
-            await PendingMfaToken.StoreAsync(Cache, token, UserId, PendingMfaToken.Password, TimeSpan.FromMinutes(5));
+            var token = PendingMfaToken.NewToken();
+            await PendingMfaToken.StoreAsync(Cache, token, UserId, PendingMfaToken.Password, TimeSpan.FromMinutes(5), EndTag(UserId));
             return await InvokeAsync(MtlsControllerName, "Verify", Request(MtlsControllerName, "Verify", ("MfaToken", token)));
         }
 
@@ -442,8 +564,8 @@ public sealed class MtlsRevokedCertificateTests
         /// </summary>
         public async Task<IActionResult> VerifyRedirectAsync()
         {
-            var token = Guid.NewGuid().ToString("N");
-            await PendingMfaToken.StoreAsync(Cache, token, UserId, PendingMfaToken.Password, TimeSpan.FromMinutes(5));
+            var token = PendingMfaToken.NewToken();
+            await PendingMfaToken.StoreAsync(Cache, token, UserId, PendingMfaToken.Password, TimeSpan.FromMinutes(5), EndTag(UserId));
             Assert.IsType<OkObjectResult>(await InvokeAsync(MtlsControllerName, "PrepareRedirect",
                 Request(MtlsControllerName, "PrepareRedirect", ("MfaToken", token))));
             return await InvokeAsync(MtlsControllerName, "VerifyRedirect");
@@ -495,6 +617,73 @@ public sealed class MtlsRevokedCertificateTests
         {
             using var db = Db();
             return db.MtlsCredentials.AsNoTracking().Single(c => c.Id == CredentialId);
+        }
+
+        /// <summary>
+        /// Sets up an authenticator app through the real controller from the session in
+        /// <see cref="SessionClaims"/>: <c>setup</c>, then <c>verify-setup</c> with the app's
+        /// current code. Returns the confirmation.
+        /// </summary>
+        public async Task<IActionResult> SetUpTotpAsync()
+        {
+            const string totp = "ModularCA.API.Controllers.v1.Auth.TotpController";
+            var started = Json(Assert.IsType<OkObjectResult>(await InvokeAsync(totp, "Setup", Request(totp, "Setup", 2), null)));
+            var code = Request(totp, "VerifySetup", 2, ("Code", TotpCode(started.GetProperty("secret").GetString()!)));
+            return await InvokeAsync(totp, "VerifySetup", code, null);
+        }
+
+        /// <summary>The RFC 6238 code for a base32 <paramref name="secret"/> at the current time step.</summary>
+        private static string TotpCode(string secret)
+        {
+            const string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+            var key = new byte[secret.Length * 5 / 8];
+            int buffer = 0, bits = 0, index = 0;
+            foreach (var c in secret)
+            {
+                buffer = (buffer << 5) | alphabet.IndexOf(c);
+                bits += 5;
+                if (bits >= 8) { bits -= 8; key[index++] = (byte)(buffer >> bits); }
+            }
+            var step = BitConverter.GetBytes(DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 30);
+            if (BitConverter.IsLittleEndian) Array.Reverse(step);
+            var hash = HMACSHA1.HashData(key, step);
+            var offset = hash[^1] & 0x0F;
+            var value = ((hash[offset] & 0x7F) << 24 | hash[offset + 1] << 16 | hash[offset + 2] << 8 | hash[offset + 3]) % 1_000_000;
+            return value.ToString("D6");
+        }
+
+        /// <summary>Every client-certificate credential of the holder.</summary>
+        public List<MtlsCredentialEntity> Credentials()
+        {
+            using var db = Db();
+            return db.MtlsCredentials.AsNoTracking().Where(c => c.UserId == UserId).ToList();
+        }
+
+        /// <summary>Whether a successful sign-in of the holder was audited as factor setup after a stopped certificate.</summary>
+        public bool AuditedFactorSetupSignIn()
+            => Audit.Scoped.Any(e => e.Action == AuditActionType.UserLogin && e.ActorUserId == UserId
+                && JsonSerializer.Serialize(e.Details).Contains("\"factor_setup_after_stopped_certificate\""));
+
+        /// <summary>The principal an access token makes, read without validation, as the authentication handler would leave it.</summary>
+        public static ClaimsPrincipal ClaimsOf(string accessToken)
+            => new(new ClaimsIdentity(new System.IdentityModel.Tokens.Jwt.JwtSecurityTokenHandler().ReadJwtToken(accessToken).Claims, "test"));
+
+        /// <summary>
+        /// The status a <paramref name="method"/> request to <paramref name="path"/> by
+        /// <paramref name="user"/> leaves the MFA enrollment gate with: 200 when the gate passes it
+        /// on, the gate's refusal otherwise.
+        /// </summary>
+        public static async Task<int> ThroughEnrollmentGateAsync(ClaimsPrincipal user, string path, string method = "POST")
+        {
+            var passed = false;
+            RequestDelegate next = _ => { passed = true; return Task.CompletedTask; };
+            var gate = Activator.CreateInstance(ApiAssembly.TypeNamed("ModularCA.API.Middleware.MfaEnrollmentMiddleware"), next)!;
+            var http = new DefaultHttpContext { User = user };
+            http.Request.Method = method;
+            http.Request.Path = path;
+            http.Response.Body = new MemoryStream();
+            await (Task)gate.GetType().GetMethod("InvokeAsync")!.Invoke(gate, [http])!;
+            return passed ? 200 : http.Response.StatusCode;
         }
 
         /// <summary>Whether the holder's credential counts as an active MFA factor (<see cref="MtlsCredentialStatus.UsableAsync"/>).</summary>
@@ -718,8 +907,8 @@ public sealed class MtlsRevokedCertificateTests
     public async Task The_certificate_host_sends_a_browser_without_the_binding_cookie_back()
     {
         using var w = new World();
-        var token = Guid.NewGuid().ToString("N");
-        await PendingMfaToken.StoreAsync(w.Cache, token, w.UserId, PendingMfaToken.Password, TimeSpan.FromMinutes(5));
+        var token = PendingMfaToken.NewToken();
+        await PendingMfaToken.StoreAsync(w.Cache, token, w.UserId, PendingMfaToken.Password, TimeSpan.FromMinutes(5), w.EndTag(w.UserId));
         w.Cookies["MfaMtlsHandoff"] = token;
 
         Assert.Contains("error=browser_mismatch", Location(await w.InvokeAsync(MtlsControllerName, "VerifyRedirect")));
@@ -1094,17 +1283,23 @@ public sealed class MtlsRevokedCertificateTests
         Assert.Equal(4, w.AuditedRefusals("mtls_issuer_disabled"));
     }
 
-    // ---- a certificate stopped by a CA out of service is a factor present but unusable ----------
+    // ---- a certificate stopped by a CA out of service leaves a password to factor setup ---------
 
-    /// <summary>Asserts a password sign-in was refused with <c>MTLS_FACTOR_UNUSABLE</c>, no session opened, and audited.</summary>
-    private static async Task AssertPasswordRefusedAsUnusableAsync(World w)
+    /// <summary>
+    /// Asserts a password sign-in opened a session confined to factor setup (the access token
+    /// carries <c>mfa_setup_required</c>), said why, and was audited as a sign-in to factor setup
+    /// after a stopped certificate; returns the sign-in's answer.
+    /// </summary>
+    private static async Task<ModularCA.Auth.Models.LoginResponse> AssertPasswordOpensFactorSetupAsync(World w)
     {
-        var refused = Assert.IsType<ObjectResult>(await w.PasswordLoginAsync());
-        Assert.Equal(403, refused.StatusCode);
-        Assert.Equal("MTLS_FACTOR_UNUSABLE", Json(refused).GetProperty("code").GetString());
-        Assert.DoesNotContain("revoked", Json(refused).GetProperty("error").GetString());
-        Assert.Empty(w.RefreshTokens());
-        Assert.True(w.AuditedRefusal("mtls_factor_unusable"));
+        var login = Assert.IsType<ModularCA.Auth.Models.LoginResponse>(Assert.IsType<OkObjectResult>(await w.PasswordLoginAsync()).Value);
+        Assert.True(login.MfaSetupRequired);
+        Assert.True(login.CertificateFactorStopped);
+        Assert.Equal("true", World.ClaimsOf(login.Token).FindFirst("mfa_setup_required")?.Value);
+        Assert.Single(w.RefreshTokens(), t => !t.IsRevoked);
+        Assert.True(w.AuditedFactorSetupSignIn());
+        Assert.False(w.AuditedRefusal("mtls_factor_unusable"));
+        return login;
     }
 
     [Theory]
@@ -1115,7 +1310,7 @@ public sealed class MtlsRevokedCertificateTests
     [InlineData("root in a disabled space")]
     [InlineData("issuer revoked")]
     [InlineData("issuer held")]
-    public async Task A_password_alone_opens_no_factor_setup_when_the_only_factor_is_a_certificate_a_CA_above_it_stopped(string state)
+    public async Task A_password_opens_only_factor_setup_when_the_only_factor_is_a_certificate_a_CA_above_it_stopped(string state)
     {
         using var w = new World(withRoot: state.StartsWith("root"));
         switch (state)
@@ -1129,7 +1324,7 @@ public sealed class MtlsRevokedCertificateTests
             default: w.PutInOffSpace(w.RootCaId, deleted: false); break;
         }
 
-        await AssertPasswordRefusedAsUnusableAsync(w);
+        await AssertPasswordOpensFactorSetupAsync(w);
     }
 
     [Fact]
@@ -1137,7 +1332,7 @@ public sealed class MtlsRevokedCertificateTests
     {
         using var w = new World();
         w.SetCaState(w.CaId, disabled: true, deleted: false);
-        await AssertPasswordRefusedAsUnusableAsync(w);
+        await AssertPasswordOpensFactorSetupAsync(w);
 
         w.SetCaState(w.CaId, disabled: false, deleted: false);
 
@@ -1166,7 +1361,7 @@ public sealed class MtlsRevokedCertificateTests
     {
         using var w = new World();
         await w.HoldCaCertificateAsync(w.CaCertificateId, hold: true);
-        await AssertPasswordRefusedAsUnusableAsync(w);
+        await AssertPasswordOpensFactorSetupAsync(w);
 
         await w.HoldCaCertificateAsync(w.CaCertificateId, hold: false);
 
@@ -1221,7 +1416,8 @@ public sealed class MtlsRevokedCertificateTests
         var login = Assert.IsType<ModularCA.Auth.Models.LoginResponse>(Assert.IsType<OkObjectResult>(await w.PasswordLoginAsync()).Value);
 
         Assert.True(login.MfaSetupRequired);
-        Assert.False(w.AuditedRefusal("mtls_factor_unusable"));
+        Assert.Null(login.CertificateFactorStopped);
+        Assert.False(w.AuditedFactorSetupSignIn());
     }
 
     /// <summary>
@@ -1235,9 +1431,273 @@ public sealed class MtlsRevokedCertificateTests
         w.JoinGroup("administrators", systemGroup: true);
         w.SetCaState(w.CaId, disabled: true, deleted: false);
 
-        var login = Assert.IsType<ModularCA.Auth.Models.LoginResponse>(Assert.IsType<OkObjectResult>(await w.PasswordLoginAsync()).Value);
+        await AssertPasswordOpensFactorSetupAsync(w);
+    }
 
+    /// <summary>
+    /// The session a password opens for an ordinary account whose only factor a CA above it
+    /// stopped reaches factor setup and sign-out and nothing else: the enrollment gate refuses
+    /// every other API path, and it cannot enroll a client certificate (which needs an
+    /// authenticator app or security key first, and the CA is not issuing). The stopped
+    /// certificate still signs no one in.
+    /// </summary>
+    [Fact]
+    public async Task An_ordinary_accounts_factor_setup_session_reaches_nothing_but_factor_setup()
+    {
+        using var w = new World();
+        w.SetCaState(w.CaId, disabled: true, deleted: false);
+        var login = await AssertPasswordOpensFactorSetupAsync(w);
+        var claims = World.ClaimsOf(login.Token);
+
+        foreach (var path in new[] { "/api/v1/certificates", "/api/v1/users", "/api/v1/auth/me/sessions", "/api/v1/admin/config", "/api/v1/integration/infra/certificates" })
+            Assert.Equal(403, await World.ThroughEnrollmentGateAsync(claims, path));
+        foreach (var path in new[] { "/api/v1/auth/totp/setup", "/api/v1/auth/webauthn/register-options", "/api/v1/auth/logout", "/api/v1/auth/refresh" })
+            Assert.Equal(200, await World.ThroughEnrollmentGateAsync(claims, path));
+
+        var request = World.Request(MtlsControllerName, "Enroll", 2, ("CaId", w.CaId));
+        var enroll = Assert.IsType<ObjectResult>(await w.InvokeAsync(MtlsControllerName, "Enroll", request, null));
+        Assert.Equal(403, enroll.StatusCode);
+        Assert.Contains("authenticator app or security key first", Json(enroll).GetProperty("error").GetString());
+        Assert.DoesNotContain(w.Credentials(), c => c.Id != w.CredentialId);
+
+        Assert.IsNotType<OkObjectResult>(await w.CertLoginAsync());
+        Assert.IsNotType<OkObjectResult>(await w.MtlsVerifyAsync());
+    }
+
+    /// <summary>
+    /// The confined session a password opened refreshes and stays confined; a session the stopped
+    /// certificate opened still ends every session at its refresh.
+    /// </summary>
+    [Fact]
+    public async Task A_factor_setup_session_refreshes_still_confined()
+    {
+        using var w = new World();
+        w.SetCaState(w.CaId, disabled: true, deleted: false);
+        var login = await AssertPasswordOpensFactorSetupAsync(w);
+
+        var refreshed = Assert.IsType<ModularCA.Auth.Models.LoginResponse>(Assert.IsType<OkObjectResult>(await w.RefreshAsync(login.RefreshToken)).Value);
+
+        Assert.True(refreshed.MfaSetupRequired);
+        Assert.Equal("true", World.ClaimsOf(refreshed.Token).FindFirst("mfa_setup_required")?.Value);
+        Assert.False(w.AuditedSessionsEnded("mtls_factor_unusable"));
+    }
+
+    /// <summary>
+    /// Confinement belongs to the session: a factor-setup session the password opened is not
+    /// widened when an administrator enables the CA again. Its refresh is refused with 401
+    /// <c>SESSION_ENDED</c>, the session revoked and the refusal audited; a sign-in with the
+    /// certificate is needed.
+    /// </summary>
+    [Fact]
+    public async Task A_factor_setup_session_is_not_widened_when_the_CA_is_enabled_again()
+    {
+        using var w = new World();
+        w.SetCaState(w.CaId, disabled: true, deleted: false);
+        var login = await AssertPasswordOpensFactorSetupAsync(w);
+
+        w.SetCaState(w.CaId, disabled: false, deleted: false);
+        var refused = Assert.IsType<UnauthorizedObjectResult>(await w.RefreshAsync(login.RefreshToken));
+
+        Assert.Equal("SESSION_ENDED", Json(refused).GetProperty("code").GetString());
+        Assert.All(w.RefreshTokens(), t => Assert.True(t.IsRevoked));
+        Assert.True(w.AuditedRefusal("factor_setup_session_not_widened"));
+    }
+
+    /// <summary>
+    /// A system-group member's session opened with a password and a client certificate is
+    /// confined (the certificate does not count for it); once the account has an authenticator
+    /// app, the refresh ends that session instead of widening it.
+    /// </summary>
+    [Fact]
+    public async Task A_system_group_members_confined_session_is_not_widened_by_a_new_authenticator()
+    {
+        using var w = new World();
+        w.JoinGroup("administrators", systemGroup: true);
+        var login = Assert.IsType<ModularCA.Auth.Models.LoginResponse>(Assert.IsType<OkObjectResult>(await w.MtlsVerifyAsync()).Value);
         Assert.True(login.MfaSetupRequired);
+
+        w.AddVerifiedTotp();
+
+        Assert.IsType<UnauthorizedObjectResult>(await w.RefreshAsync(login.RefreshToken));
+        Assert.True(w.AuditedRefusal("factor_setup_session_not_widened"));
+    }
+
+    /// <summary>
+    /// Setting up an authenticator app from a session confined to factor setup ends every session
+    /// of the account, that one included: the answer says to sign in again, the stamp rotates, every
+    /// refresh token is revoked, the end is audited, and the confined session's refresh token is
+    /// refused. The same holds for an account with no factor at all (a new account).
+    /// </summary>
+    [Theory]
+    [InlineData("stopped certificate")]
+    [InlineData("no factor")]
+    public async Task Setting_up_an_authenticator_from_a_factor_setup_session_ends_every_session(string start)
+    {
+        using var w = new World();
+        if (start == "no factor")
+            await w.RevokeAsync();
+        else
+            w.SetCaState(w.CaId, disabled: true, deleted: false);
+        var login = Assert.IsType<ModularCA.Auth.Models.LoginResponse>(Assert.IsType<OkObjectResult>(await w.PasswordLoginAsync()).Value);
+        Assert.True(login.MfaSetupRequired);
+        var stamp = w.Stamp(w.UserId);
+        w.SessionClaims = World.ClaimsOf(login.Token).Claims.ToArray();
+
+        var confirmed = Json(Assert.IsType<OkObjectResult>(await w.SetUpTotpAsync()));
+
+        Assert.True(confirmed.GetProperty("signInAgain").GetBoolean());
+        Assert.Contains("Sign in again with your new authenticator", confirmed.GetProperty("message").GetString());
+        Assert.Equal(10, confirmed.GetProperty("recoveryCodes").GetArrayLength());
+        Assert.NotEqual(stamp, w.Stamp(w.UserId));
+        Assert.All(w.RefreshTokens(), t => Assert.True(t.IsRevoked));
+        Assert.True(w.AuditedSessionsEnded("factor_setup_completed"));
+        Assert.IsType<UnauthorizedObjectResult>(await w.RefreshAsync(login.RefreshToken));
+    }
+
+    /// <summary>
+    /// A session from a build that recorded no factors, begun when the account had none of the
+    /// factors it has now (so it was confined to factor setup), is not widened at refresh once
+    /// the account has one: 401 <c>SESSION_ENDED</c>, revoked, and audited like the session that
+    /// records its factors.
+    /// </summary>
+    [Theory]
+    [InlineData("no factor")]
+    [InlineData("system group")]
+    public async Task A_session_that_recorded_no_factors_and_began_before_every_factor_is_not_widened(string account)
+    {
+        using var w = new World();
+        if (account == "no factor")
+            await w.RevokeAsync();
+        else
+            w.JoinGroup("administrators", systemGroup: true);
+        var token = w.LegacySession(DateTime.UtcNow);
+        w.AddVerifiedTotp(DateTime.UtcNow.AddSeconds(1));
+
+        var refused = Assert.IsType<UnauthorizedObjectResult>(await w.RefreshAsync(token));
+
+        Assert.Equal("SESSION_ENDED", Json(refused).GetProperty("code").GetString());
+        Assert.True(w.RefreshTokens().Single(t => t.Token == JwtTokenService.HashRefreshToken(token)).IsRevoked);
+        Assert.True(w.AuditedRefusal("factor_setup_session_not_widened"));
+    }
+
+    /// <summary>
+    /// A session that recorded no factors but began after a factor the account still has (an
+    /// authenticator app, or for an ordinary account its client certificate) refreshes as before.
+    /// </summary>
+    [Theory]
+    [InlineData("authenticator")]
+    [InlineData("certificate")]
+    public async Task A_session_that_recorded_no_factors_and_began_after_a_factor_refreshes(string factor)
+    {
+        using var w = new World();
+        if (factor == "authenticator")
+            w.AddVerifiedTotp(DateTime.UtcNow.AddMinutes(-20));
+        using (var db = w.Db())
+        {
+            db.MtlsCredentials.Single(c => c.Id == w.CredentialId).IssuedAt = DateTime.UtcNow.AddMinutes(-30);
+            db.SaveChanges();
+        }
+        var token = w.LegacySession(DateTime.UtcNow.AddMinutes(-10));
+
+        var refreshed = Assert.IsType<ModularCA.Auth.Models.LoginResponse>(Assert.IsType<OkObjectResult>(await w.RefreshAsync(token)).Value);
+
+        Assert.Null(refreshed.MfaSetupRequired);
+        Assert.False(w.AuditedRefusal("factor_setup_session_not_widened"));
+    }
+
+    /// <summary>
+    /// A first authenticator app or security key whose save loses to a concurrent write to the
+    /// account (its sessions ended, it was locked) is answered 409 <c>MFA_SETUP_INTERRUPTED</c>,
+    /// not a server error: nothing is saved (the app stays unconfirmed, no key is added, no session
+    /// ends), and the attempt is audited.
+    /// </summary>
+    [Theory]
+    [InlineData("authenticator")]
+    [InlineData("security key")]
+    public async Task A_first_enrollment_that_loses_to_an_account_write_saves_nothing_and_says_start_again(string factor)
+    {
+        using var w = new World();
+        w.SetCaState(w.CaId, disabled: true, deleted: false);
+        var login = await AssertPasswordOpensFactorSetupAsync(w);
+        w.SessionClaims = World.ClaimsOf(login.Token).Claims.ToArray();
+        var stamp = w.Stamp(w.UserId);
+        w.Conflict.When = db => db.ChangeTracker.Entries<UserEntity>().Any(e => e.State == EntityState.Modified);
+        w.Conflict.Armed = true;
+
+        var result = factor == "authenticator" ? await w.SetUpTotpAsync() : await w.RegisterSecurityKeyAsync();
+
+        var refused = Assert.IsType<ConflictObjectResult>(result);
+        Assert.Equal("MFA_SETUP_INTERRUPTED", Json(refused).GetProperty("code").GetString());
+        Assert.Contains("Start the setup again", Json(refused).GetProperty("error").GetString());
+        Assert.Equal(1, w.Conflict.Conflicts);
+        using (var db = w.Db())
+        {
+            Assert.False(db.TotpSecrets.Any(t => t.UserId == w.UserId && t.IsVerified));
+            Assert.False(db.Fido2Credentials.Any(c => c.UserId == w.UserId));
+        }
+        Assert.Equal(stamp, w.Stamp(w.UserId));
+        Assert.Contains(w.RefreshTokens(), t => !t.IsRevoked);
+        Assert.Contains(w.Audit.Entries, e => e.Action == AuditActionType.UserUpdated
+            && JsonSerializer.Serialize(e.Details).Contains("account_changed_during_setup"));
+    }
+
+    /// <summary>A first security key registered from a session confined to factor setup ends every session, as an authenticator app does.</summary>
+    [Fact]
+    public async Task Registering_a_security_key_from_a_factor_setup_session_ends_every_session()
+    {
+        using var w = new World();
+        w.SetCaState(w.CaId, disabled: true, deleted: false);
+        var login = await AssertPasswordOpensFactorSetupAsync(w);
+        w.SessionClaims = World.ClaimsOf(login.Token).Claims.ToArray();
+
+        var registered = Json(Assert.IsType<OkObjectResult>(await w.RegisterSecurityKeyAsync()));
+
+        Assert.True(registered.GetProperty("signInAgain").GetBoolean());
+        Assert.All(w.RefreshTokens(), t => Assert.True(t.IsRevoked));
+        Assert.True(w.AuditedSessionsEnded("factor_setup_completed"));
+    }
+
+    /// <summary>An authenticator app set up from a session that is not confined to factor setup ends no session.</summary>
+    [Fact]
+    public async Task Setting_up_an_authenticator_from_an_ordinary_session_ends_no_session()
+    {
+        using var w = new World();
+        var login = Assert.IsType<ModularCA.Auth.Models.LoginResponse>(Assert.IsType<OkObjectResult>(await w.MtlsVerifyAsync()).Value);
+        Assert.Null(login.MfaSetupRequired);
+        var stamp = w.Stamp(w.UserId);
+        w.SessionClaims = World.ClaimsOf(login.Token).Claims.Where(c => c.Type != "mfa_setup_required").ToArray();
+
+        var confirmed = Json(Assert.IsType<OkObjectResult>(await w.SetUpTotpAsync()));
+
+        Assert.Equal(JsonValueKind.Null, confirmed.GetProperty("signInAgain").ValueKind);
+        Assert.Equal(stamp, w.Stamp(w.UserId));
+        Assert.Contains(w.RefreshTokens(), t => !t.IsRevoked);
+    }
+
+    /// <summary>
+    /// A session confined to factor setup cannot step up, enroll a client certificate or remove
+    /// a client certificate or security key, even with a factor enrolled in it; it can still read
+    /// its certificates and set up an authenticator app or security key.
+    /// </summary>
+    [Fact]
+    public async Task A_factor_setup_session_cannot_step_up_or_change_certificates()
+    {
+        using var w = new World();
+        w.SetCaState(w.CaId, disabled: true, deleted: false);
+        var claims = World.ClaimsOf((await AssertPasswordOpensFactorSetupAsync(w)).Token);
+
+        foreach (var prefix in new[] { "/api/v1/auth", "/auth" })
+        {
+            Assert.Equal(403, await World.ThroughEnrollmentGateAsync(claims, $"{prefix}/mfa/verify-stepup/totp"));
+            Assert.Equal(403, await World.ThroughEnrollmentGateAsync(claims, $"{prefix}/mfa/verify-stepup/webauthn"));
+            Assert.Equal(403, await World.ThroughEnrollmentGateAsync(claims, $"{prefix}/mtls/enroll"));
+            Assert.Equal(403, await World.ThroughEnrollmentGateAsync(claims, $"{prefix}/mtls/credentials/{w.CredentialId}", "DELETE"));
+            Assert.Equal(403, await World.ThroughEnrollmentGateAsync(claims, $"{prefix}/webauthn/credentials/{Guid.NewGuid()}", "DELETE"));
+            Assert.Equal(200, await World.ThroughEnrollmentGateAsync(claims, $"{prefix}/mtls/credentials", "GET"));
+            Assert.Equal(200, await World.ThroughEnrollmentGateAsync(claims, $"{prefix}/mtls/allowed-cas", "GET"));
+            Assert.Equal(200, await World.ThroughEnrollmentGateAsync(claims, $"{prefix}/totp/verify-setup"));
+            Assert.Equal(200, await World.ThroughEnrollmentGateAsync(claims, $"{prefix}/webauthn/register"));
+        }
     }
 
     [Fact]
@@ -1270,5 +1730,64 @@ public sealed class MtlsRevokedCertificateTests
         var refreshed = Assert.IsType<ModularCA.Auth.Models.LoginResponse>(Assert.IsType<OkObjectResult>(await w.RefreshAsync(login.RefreshToken)).Value);
 
         Assert.Null(refreshed.MfaSetupRequired);
+    }
+
+    /// <summary>
+    /// A pending sign-in's issue time is read before its first factor is checked (the account or
+    /// credential lookup is the first read), so an end of every session made while the check runs
+    /// still refuses the second factor.
+    /// </summary>
+    [Theory]
+    [InlineData("password")]
+    [InlineData("certificate")]
+    [InlineData("redirect")]
+    public async Task The_issue_time_is_read_before_the_first_factor_is_checked(string path)
+    {
+        using var w = new World();
+        w.AddVerifiedTotp();
+        w.FirstQuery.Reset();
+
+        var token = path switch
+        {
+            "password" => Json(Assert.IsType<OkObjectResult>(await w.PasswordLoginAsync())).GetProperty("mfaToken").GetString(),
+            "certificate" => Json(Assert.IsType<OkObjectResult>(await w.CertLoginAsync())).GetProperty("mfaToken").GetString(),
+            _ => await RedirectTokenAsync(w),
+        };
+        var firstRead = w.FirstQuery.At!.Value;
+
+        var pending = await PendingMfaToken.PeekAsync(w.Cache, token!);
+        Assert.True(pending!.Value.IssuedAt <= firstRead, $"issued {pending.Value.IssuedAt:O}, first read {firstRead:O}");
+
+        static async Task<string?> RedirectTokenAsync(World w)
+        {
+            var redirect = await w.LoginRedirectAsync();
+            var at = w.FirstQuery.At;
+            var exchanged = Json(Assert.IsType<OkObjectResult>(await w.ExchangeAsync(CodeOf(redirect))));
+            Assert.Equal(at, w.FirstQuery.At);
+            return exchanged.GetProperty("mfaToken").GetString();
+        }
+    }
+
+    /// <summary>
+    /// A certificate completion (the direct verify and the redirect) whose save meets the account
+    /// written meanwhile answers as an expired pending sign-in, not a 500, and issues no session.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_certificate_completion_racing_an_end_of_the_accounts_sessions_issues_nothing(bool redirect)
+    {
+        using var w = new World();
+        w.Conflict.Armed = true;
+
+        var result = redirect ? await w.VerifyRedirectAsync() : await w.MtlsVerifyAsync();
+
+        Assert.Equal(1, w.Conflict.Conflicts);
+        if (redirect)
+            Assert.Contains("error=mfa_expired", Location(result));
+        else
+            Assert.Contains("invalid or expired", JsonSerializer.Serialize(Assert.IsType<UnauthorizedObjectResult>(result).Value));
+        Assert.Empty(w.RefreshTokens());
+        Assert.True(w.AuditedRefusal("account_changed_during_sign_in"));
     }
 }

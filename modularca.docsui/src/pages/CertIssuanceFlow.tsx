@@ -10,7 +10,7 @@ export default function CertIssuanceFlow() {
                 A certificate is issued along one of several paths: a request made in the management console or
                 in self-service that an operator approves where required and issues; enrollment through a
                 protocol (ACME, EST, SCEP, CMP, Windows autoenrollment); the public enrollment page with an
-                enrollment credential; cert-manager and the integration API; and reissue, one at a time or in
+                enrollment credential; cert-manager; and reissue, one at a time or in
                 bulk. Every path goes through the same profile checks and the same signer.
             </p>
 
@@ -67,7 +67,7 @@ export default function CertIssuanceFlow() {
                     <li><strong>Windows autoenrollment:</strong> a domain-joined machine or user enrolls through a certificate template, which names the profiles</li>
                     <li><strong>Public enrollment page:</strong> an enrollment credential&apos;s link or QR code opens a page for pasting a CSR (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">POST /api/v1/public/enroll/&#123;token&#125;</code>); it issues under the profiles the credential names</li>
                     <li><strong>cert-manager:</strong> with an API key, at POST /api/v1/integration/cert-manager/sign</li>
-                    <li><strong>Integration API:</strong> with an API key, at POST /api/v1/integration/infra/certificates</li>
+                    <li><strong>Integration API:</strong> reads, renews and revokes certificates with an API key. It does not issue a new certificate in this release</li>
                     <li><strong>Reissue and bulk reissue:</strong> a new certificate over the same key, for one certificate from its page, or for many from a CA&apos;s Issued Certificates tab</li>
                 </ul>
 
@@ -99,7 +99,7 @@ export default function CertIssuanceFlow() {
                     <li>The certificate profile must be in the issuing CA&apos;s scope (unbound, the CA&apos;s space&apos;s, or bound to the CA)
                         via <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">CertProfileScope</code></li>
                     <li>A profile marked as a CA profile is refused for an end-entity certificate</li>
-                    <li>A request that names no validity gets the certificate profile&apos;s Default validity, held within its shortest and longest; an empty default means the longest. A new install sets 365 days on each built-in end-entity profile whose longest allows it</li>
+                    <li>A request that names no validity gets the certificate profile&apos;s Default validity, held within its shortest and longest. On an end-entity profile an empty default means 365 days, capped by the profile&apos;s longest. A new install sets 365 days on each built-in end-entity profile whose longest allows it</li>
                     <li>The requested validity must not be over the certificate profile&apos;s maximum (one year when the profile sets none), nor under its minimum</li>
                     <li>The validity is then shortened to the ceiling of the space or the instance, and to end five minutes before the issuing CA&apos;s certificate does, with a warning. A validity shortened that way is checked against the profile&apos;s minimum again</li>
                     <li>Subject and SAN overrides are validated again, and the final names are held to the request profile&apos;s rules</li>
@@ -148,7 +148,7 @@ export default function CertIssuanceFlow() {
 
                 <h3 className="text-lg font-semibold text-ink mb-2">6. Reissuance</h3>
                 <p className="text-ink leading-relaxed mb-3">
-                    Certificate reissuance creates a new certificate with the same subject and SANs (or overrides)
+                    Certificate reissuance creates a new certificate over the same key with the same subject and SANs (or overrides)
                     while revoking the previous certificate with reason <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">Superseded</code>.
                     The revocation uses the full revocation pipeline (CRL trigger, audit, notifications). Reissuance
                     requires step-up MFA

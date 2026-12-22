@@ -128,6 +128,9 @@ public class AdminAcmeController(
             var pqcOnlyScope = await PqcOnlyScopeAsync(ca.SpaceId);
             var pqcOnlyCaStops = pqcOnlyScope != null
                 && (ca.Certificate == null || await pqcOnly.ChainFindingAsync(ca.Certificate, HttpContext.RequestAborted) is not null);
+            // Finalize refuses every order while the request profile does not allow the certificate profile.
+            var certProfileNotAllowed = row is { RequestProfileId: Guid pairRequest, CertProfileId: Guid pairCert }
+                && (await ModularCA.Core.Helpers.RequestProfileCertProfiles.CheckAsync(db, pairRequest, pairCert, ct: HttpContext.RequestAborted)).Refusal != null;
             string state;
             IReadOnlyList<string> reasons;
             var notIssuing = false;
@@ -143,7 +146,7 @@ public class AdminAcmeController(
             }
             else if (row != null && ProtocolRunnability.Blockers(
                          ProtocolRunFacts.Of(ca, row, row.SigningProfile?.IssuerId, servedInstanceWide, ProtocolCompatibility.KeyAlgorithmOf(ca.Certificate),
-                             ProtocolRunnability.ValidityOf(ca.Certificate), null) with { PqcOnlyScope = pqcOnlyScope, PqcOnlyCaStops = pqcOnlyCaStops }, now)
+                             ProtocolRunnability.ValidityOf(ca.Certificate), null) with { PqcOnlyScope = pqcOnlyScope, PqcOnlyCaStops = pqcOnlyCaStops, CertProfileNotAllowed = certProfileNotAllowed }, now)
                          is { Count: > 0 } blockers)
             {
                 state = "cannotRun";
@@ -184,9 +187,10 @@ public class AdminAcmeController(
 
     /// <summary>
     /// The effective certificate profile ACME issues under at a CA, resolved as finalize resolves
-    /// it (<c>EnrollmentPipeline</c>: the configuration's certificate profile, bounded by its request
-    /// profile, then merged with its parents); null when the configuration names none or it cannot
-    /// be resolved, which the caller does not read as a refusal.
+    /// it (<c>EnrollmentPipeline</c>: the configuration's certificate profile when its request
+    /// profile allows it, then merged with its parents); null when the configuration names none,
+    /// its request profile does not allow it (finalize refuses, as the directory's state says),
+    /// or it cannot be resolved.
     /// </summary>
     private static async Task<ModularCA.Core.Models.EffectiveCertProfile?> AcmeProfileAsync(CaProtocolConfigEntity? row,
         RequestProfileValidationService requestProfiles, ProfileResolutionService profiles)
@@ -195,7 +199,7 @@ public class AdminAcmeController(
             return null;
         try
         {
-            var (certProfileId, _) = await requestProfiles.ResolveCertProfileIdAsync(null, configured, row.RequestProfileId);
+            var (certProfileId, _, _) = await requestProfiles.ResolveCertProfileIdAsync(null, configured, row.RequestProfileId);
             return certProfileId is Guid id ? await profiles.ResolveCertProfileAsync(id) : null;
         }
         catch (InvalidOperationException)

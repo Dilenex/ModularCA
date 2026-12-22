@@ -253,7 +253,7 @@ describe('docs catalog: the navigation shows only what the account may read', ()
 
     it('adds the audit trail, the console guide and the architecture for an auditor', () => {
         expect(labels(AUDITOR)).toEqual([
-            'Overview', 'Quick Start',
+            'Overview', 'Quick Start', 'Quick Start: self-service',
             'Authentication', 'Certificates', 'Certificate Requests', 'CA Management', 'SSH CA', 'Groups & Permissions', 'Audit & Compliance', 'System',
             'Management Console', 'Self-Service',
             'Authentication Flow', 'Certificate Issuance', 'CA Hierarchy', 'Space Model',
@@ -301,7 +301,7 @@ describe('docs catalog: the navigation shows only what the account may read', ()
     });
 });
 
-describe('docs catalog: one address for the three Quick Starts', () => {
+describe('docs catalog: one address for the four Quick Starts', () => {
     const quickStart = pageAt('/quick-start')!;
 
     it('shows the administrator\'s Quick Start to an administrator alone', () => {
@@ -314,15 +314,31 @@ describe('docs catalog: one address for the three Quick Starts', () => {
         expect(readableContent(quickStart, ['operator', 'auditor', 'requester'])).toEqual(['quick-start-operator']);
     });
 
+    it('shows the auditor\'s Quick Start to an auditor, gated as the operator\'s is', () => {
+        expect(readableContent(quickStart, AUDITOR)).toEqual(['quick-start-auditor']);
+        expect([...CONTENT_AUDIENCES['quick-start-auditor']]).toEqual(['administrator', 'auditor']);
+        expect(readableContent(pageAt('/quick-start/auditor')!, REQUESTER)).toEqual([]);
+        expect(readableContent(pageAt('/quick-start/auditor')!, OPERATOR)).toEqual([]);
+    });
+
     it('shows the self-service one to every other account', () => {
         expect(readableContent(quickStart, REQUESTER)).toEqual(['quick-start-self']);
-        expect(readableContent(quickStart, AUDITOR)).toEqual(['quick-start-self']);
+    });
+
+    it('has a content unit of its own for the auditor\'s, not text in the reader', () => {
+        const unit = readFileSync(resolve(DOCS, 'src/content/quick-start-auditor.tsx'), 'utf8');
+        expect(unit).toContain("from '../pages/QuickStartAuditor'");
+        const page = readFileSync(resolve(DOCS, 'src/pages/QuickStartAuditor.tsx'), 'utf8');
+        expect(page).toContain('Quick Start: auditor');
+        expect(page).toContain('Audit Logs');
     });
 
     it('lists the others separately only beside a different Quick Start', () => {
         expect(labels(REQUESTER).filter((l) => l.startsWith('Quick Start'))).toEqual(['Quick Start']);
         expect(labels(OPERATOR).filter((l) => l.startsWith('Quick Start'))).toEqual(['Quick Start', 'Quick Start: self-service']);
-        expect(labels(ADMINISTRATOR).filter((l) => l.startsWith('Quick Start'))).toEqual(['Quick Start', 'Quick Start: operator', 'Quick Start: self-service']);
+        expect(labels(AUDITOR).filter((l) => l.startsWith('Quick Start'))).toEqual(['Quick Start', 'Quick Start: self-service']);
+        expect(labels(ADMINISTRATOR).filter((l) => l.startsWith('Quick Start'))).toEqual(['Quick Start', 'Quick Start: operator', 'Quick Start: auditor', 'Quick Start: self-service']);
+        expect(readableContent(pageAt('/quick-start/auditor')!, ADMINISTRATOR)).toEqual(['quick-start-auditor']);
         expect(readableContent(pageAt('/quick-start/self-service')!, ADMINISTRATOR)).toEqual(['quick-start-self']);
         expect(readableContent(pageAt('/quick-start/operator')!, ADMINISTRATOR)).toEqual(['quick-start-operator']);
     });

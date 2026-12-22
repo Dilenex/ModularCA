@@ -127,4 +127,55 @@ public sealed class RequestProfileUpgradeCheckTests
             ProfileResolutionService.ForLoadedRows(Microsoft.Extensions.Logging.Abstractions.NullLogger<ProfileResolutionService>.Instance).ResolveLoaded(profile, null),
             issued[^1]));
     }
+
+    /// <summary>
+    /// A recorded subject with more than one attribute in a relative name is judged attribute by
+    /// attribute, one that does not parse or holds a value its field cannot carry is reported, and
+    /// the rest of the note is written.
+    /// </summary>
+    [Fact]
+    public void Subjects_with_multi_valued_relative_names_are_judged_or_reported()
+    {
+        var profile = Profile("Devices", SeededSanRules(["DNS"], required: false), CommonNameRequired,
+            new SubjectDnFieldRule { Field = "C", Requirement = "Required", Regex = "^[A-Z]{2}$" });
+
+        var note = RequestProfileUpgradeCheck.Note([profile],
+        [
+            Issuance("EST", profile, "CN=good,O=Z\u00FCrich+C=US"),
+            Issuance("EST", profile, "CN=wrong,O=US+C=us"),
+            Issuance("EST", profile, "CN=broken+garbage,C=US"),
+            Issuance("CMP", profile, "CN=lossy,O=Acme+C=\u00C9U"),
+        ])!;
+
+        Assert.Contains("4 certificate(s) issued", note);
+        Assert.Contains("3 would be refused", note);
+        Assert.DoesNotContain("CN=good", note);
+        Assert.Contains("'CN=wrong,O=US+C=us': subject field 'C' value 'us' does not match", note);
+        Assert.Contains("'CN=broken+garbage,C=US': its recorded names cannot be read", note);
+        Assert.Contains("its recorded subject holds a value a certificate cannot carry: The subject field 'C'", note);
+        Assert.Contains("1 of these could not be checked because the recorded subject has characters outside ASCII", note);
+    }
+
+    /// <summary>A hex value that is no DER is reported, not thrown; and the count of lost values is left out when there is none.</summary>
+    [Fact]
+    public void A_recorded_subject_with_broken_hex_is_reported()
+    {
+        var profile = Profile("Devices", SeededSanRules(["DNS"], required: false), CommonNameRequired);
+
+        var note = RequestProfileUpgradeCheck.Note([profile], [Issuance("EST", profile, "CN=x,SERIALNUMBER=#zz")])!;
+
+        Assert.Contains("its recorded names cannot be read", note);
+        Assert.DoesNotContain("outside ASCII", note);
+    }
+
+    /// <summary>A value the profile supplies that a certificate cannot carry is what issuance would refuse, so it is reported.</summary>
+    [Fact]
+    public void A_supplied_value_no_certificate_carries_is_reported()
+    {
+        var profile = Profile("Devices", SeededSanRules(["DNS"], required: false), CommonNameRequired,
+            new SubjectDnFieldRule { Field = "C", Requirement = "Optional", FixedValue = "\u00C9U" });
+
+        Assert.Contains("the value the request profile supplies for 'C' cannot be issued",
+            RequestProfileUpgradeCheck.Note([profile], [Issuance("EST", profile, "CN=x")]));
+    }
 }

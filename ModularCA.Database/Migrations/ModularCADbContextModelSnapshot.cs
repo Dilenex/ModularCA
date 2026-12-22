@@ -1345,6 +1345,9 @@ namespace ModularCA.Database.Migrations
                     b.Property<DateTime>("SubmittedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("SupersedesCertificateId")
+                        .HasColumnType("uuid");
+
                     b.Property<uint>("xmin")
                         .IsConcurrencyToken()
                         .ValueGeneratedOnAddOrUpdate()
@@ -1372,6 +1375,8 @@ namespace ModularCA.Database.Migrations
                     b.HasIndex("SigningProfileId");
 
                     b.HasIndex("SubmittedAt");
+
+                    b.HasIndex("SupersedesCertificateId");
 
                     b.ToTable("CertificateRequests");
                 });
@@ -1613,6 +1618,9 @@ namespace ModularCA.Database.Migrations
 
                     b.Property<long?>("JournalRestoredSeq")
                         .HasColumnType("bigint");
+
+                    b.Property<bool>("KeptValidAfterReissue")
+                        .HasColumnType("boolean");
 
                     b.Property<string>("KeyUsagesJson")
                         .IsRequired()
@@ -4726,6 +4734,9 @@ namespace ModularCA.Database.Migrations
 
                     b.Property<Guid?>("ServiceScopeSpaceId")
                         .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("SessionsNotValidBefore")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("Username")
                         .IsRequired()

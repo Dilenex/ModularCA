@@ -583,8 +583,9 @@ export default function SetupUiGuide() {
                 </ul>
                 <div className="border-l-4 border-info bg-info-soft p-4 rounded-r">
                     <p className="text-ink text-sm">
-                        <span className="font-semibold">Note:</span> Setup validates the subject and the names
-                        against the Web TLS (Internal) request profile. The certificate is issued at the first
+                        <span className="font-semibold">Note:</span> Setup checks the subject and the names
+                        against the rules for the console&apos;s certificate: a common name, organization fields if
+                        you want them, and at least one DNS name or IP address. The certificate is issued at the first
                         start, under the Web TLS Certificate Profile and the Issuing CA&apos;s signing profile, or
                         the root CA&apos;s when setup made no Issuing CA.
                     </p>

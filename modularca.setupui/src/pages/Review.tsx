@@ -7,6 +7,7 @@ import { EST_AFTER_SETUP_NOTE, cmpAfterSetupNote } from './protocolNotes';
 import type { NetworkData } from './NetworkAdvanced';
 import type { WebTlsCertificateData } from './WebTlsCertificate';
 import { getCsrfToken } from '../utils/csrf';
+import { fetchWithCsrfRetry } from '@shared/csrf';
 import { COMPOSITE_CA_WARNING } from '@shared/compositeMlDsa';
 import { POST_QUANTUM_ROOT_CONSOLE_WARNING, defaultKeyFamilyOf } from '@shared/keyFamily';
 import { defaultKeyFamilySummary, qualifyPqcAlgorithm, rootKeyRequest, rootKeySummary, showsConsoleCertificateWarning } from './rootKey';
@@ -164,7 +165,7 @@ const Review: React.FC<ReviewProps> = ({ database, organization, rootCa, issuing
             webTlsCertificate: {
                 commonName: webTlsCertificate.commonName.trim(),
                 // O and OU are operator-supplied via the Web TLS step. Empty strings flow
-                // through; the backend's "Web TLS (Internal)" request profile treats them as
+                // through; the backend's rules for the console certificate treat them as
                 // Optional and skips emitting empty RDNs into the issued cert. This replaces
                 // the previous DTO-default workaround where omission silently inserted
                 // "ModularCA" / "IT" into every operator's cert.
@@ -193,19 +194,16 @@ const Review: React.FC<ReviewProps> = ({ database, organization, rootCa, issuing
         };
 
         try {
-            const csrfToken = getCsrfToken();
-            const headers: Record<string, string> = {
-                'Content-Type': 'application/json',
-                'X-CSRF-Token': csrfToken,
-            };
-            // KC-11: include the one-time setup token
-            if (setupToken) {
-                headers['X-Setup-Token'] = setupToken;
-            }
-            const res = await fetch('/api/v1/setup/initialize', {
-                method: 'POST',
-                headers,
-                body: JSON.stringify(payload),
+            const res = await fetchWithCsrfRetry('/api/v1/setup/initialize', () => {
+                const headers: Record<string, string> = {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-Token': getCsrfToken(),
+                };
+                // KC-11: include the one-time setup token
+                if (setupToken) {
+                    headers['X-Setup-Token'] = setupToken;
+                }
+                return { method: 'POST', headers, body: JSON.stringify(payload) };
             });
 
             if (!res.ok) {

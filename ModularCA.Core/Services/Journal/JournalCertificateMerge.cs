@@ -718,6 +718,8 @@ public sealed class JournalCertificateMerge(
                 .FirstOrDefaultAsync(c => forms.Contains(c.SerialNumber) && c.IssuerCertificateId != null && issuers.Contains(c.IssuerCertificateId.Value), cancellationToken);
             if (replaced != null && !replaced.IsReissued)
             {
+                // KeptValidAfterReissue stays false: the journal does not say the operator kept
+                // it, so it is not renewable.
                 replaced.IsReissued = true;
                 restore.Linked.Add($"replaces certificate {replaced.CertificateId:D}, marked as reissued");
             }

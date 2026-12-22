@@ -174,6 +174,28 @@ public class XcepPolicyServiceTests
         Assert.Equal(["RsaDevice"], policy.Templates.Select(t => t.Name));
     }
 
+    /// <summary>A template whose certificate profile's usage lists cannot be read is skipped as issuance would refuse it, and the others are offered.</summary>
+    [Theory]
+    [InlineData("null", "[]")]
+    [InlineData("[]", "null")]
+    [InlineData("[]", "{bad")]
+    public async Task A_template_whose_usage_lists_cannot_be_read_is_skipped_not_advertised(string keyUsages, string extendedKeyUsages)
+    {
+        var h = Build();
+        var broken = new CertProfileEntity
+        {
+            Id = Guid.NewGuid(), Name = "Broken", AllowedKeyAlgorithms = """["RSA"]""", KeyUsages = keyUsages, ExtendedKeyUsages = extendedKeyUsages,
+        };
+        h.Db.CertProfiles.Add(broken);
+        h.Db.SaveChanges();
+        h.AddTemplate("Broken", broken, "2.25.80");
+        h.AddTemplate("RsaDevice", h.DeviceProfile, "2.25.81");
+
+        var policy = await h.Service.GetPoliciesAsync("lab", "svc-enroll");
+
+        Assert.Equal(["RsaDevice"], policy.Templates.Select(t => t.Name));
+    }
+
     [Fact]
     public async Task Template_attributes_come_from_the_certificate_profile()
     {

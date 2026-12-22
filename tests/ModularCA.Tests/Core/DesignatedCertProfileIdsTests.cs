@@ -30,11 +30,24 @@ public class DesignatedCertProfileIdsTests
     [InlineData(null)]
     [InlineData("")]
     [InlineData("[]")]
-    [InlineData("not json")]
-    [InlineData("[\"not-a-guid\"]")]
-    public void An_empty_or_unreadable_list_leaves_only_the_default(string? allowed)
+    public void An_empty_list_leaves_only_the_default(string? allowed)
     {
         Assert.Equal([A], RequestProfileCertProfiles.DesignatedIds(A, allowed));
         Assert.Empty(RequestProfileCertProfiles.DesignatedIds(null, allowed));
+    }
+
+    /// <summary>
+    /// A list that does not read designates the empty id, which no profile has: the designation is
+    /// never empty, which would allow any profile, and allows no real one beyond the default (the
+    /// pair check refuses the default too, see <see cref="RequestProfileCertProfiles.WhyNotAllowedAsync"/>).
+    /// </summary>
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("[\"not-a-guid\"]")]
+    public void An_unreadable_list_designates_nothing_real_and_is_never_empty(string allowed)
+    {
+        Assert.Equal([A, Guid.Empty], RequestProfileCertProfiles.DesignatedIds(A, allowed));
+        Assert.Equal([Guid.Empty], RequestProfileCertProfiles.DesignatedIds(null, allowed));
+        Assert.True(RequestProfileCertProfiles.AllowedListUnreadable(allowed));
     }
 }

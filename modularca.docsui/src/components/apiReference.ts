@@ -3,6 +3,7 @@
  * scripts/generate-api-reference.mjs from the API's OpenAPI document), and the pure helpers the
  * page uses to show and search it. Holds no reference data itself.
  */
+import { POLICY_ROLE_WORDS, POLICY_SCOPE_WORDS } from '@shared/accessWords';
 
 /** A schema reduced to what the page shows. `ref` names a schema of the unit's `schemas`. */
 export interface ApiSchema {
@@ -126,13 +127,6 @@ export function firstSentence(text: string | undefined): string {
     const end = paragraph.search(/\.(\s|$)/);
     return end >= 0 ? paragraph.slice(0, end + 1) : paragraph;
 }
-
-/** The policies whose holders the console calls by a role's name; the rest are said as a capability and where it is held. */
-const POLICY_ROLE_WORDS: Record<string, string> = {
-    SystemAdmin: 'System administrator',
-};
-
-const POLICY_SCOPE_WORDS: Record<string, string> = { system: 'at system scope', ca: 'on the CA', some: 'at some scope' };
 
 /** Where a capability checked in code is held, by what the check is made against. */
 const CAPABILITY_TARGET_WORDS: Record<string, string> = {

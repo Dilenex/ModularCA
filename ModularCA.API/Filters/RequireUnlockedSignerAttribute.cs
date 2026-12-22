@@ -31,14 +31,25 @@ public sealed class RequireUnlockedSignerAttribute : ActionFilterAttribute
     /// <inheritdoc />
     public override async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
-        var signer = context.HttpContext.RequestServices.GetRequiredService<ISigningService>();
-        var health = await signer.HealthAsync(context.HttpContext.RequestAborted);
-        if (!health.Unlocked)
+        if (await RefusalAsync(context.HttpContext) is ObjectResult refused)
         {
-            context.Result = Unavailable(context.HttpContext, new { error = MessageFor(health), signer = new { unlocked = false, backend = health.Backend } }, retry: true);
+            context.Result = refused;
             return;
         }
         await next();
+    }
+
+    /// <summary>
+    /// The 503 this filter answers while the signer is locked or unreachable, or null when it can
+    /// sign; for an action that signs only on some calls and so cannot carry the filter.
+    /// </summary>
+    /// <param name="http">The request being answered.</param>
+    public static async Task<ObjectResult?> RefusalAsync(HttpContext http)
+    {
+        var signer = http.RequestServices.GetRequiredService<ISigningService>();
+        var health = await signer.HealthAsync(http.RequestAborted);
+        return health.Unlocked ? null
+            : Unavailable(http, new { error = MessageFor(health), signer = new { unlocked = false, backend = health.Backend } }, retry: true);
     }
 
     /// <summary>

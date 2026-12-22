@@ -1,7 +1,7 @@
 import React, { useId, useState } from 'react';
-import { Link } from 'react-router-dom';
 import type { CapabilityHoldingDto, GroupAccessDto } from '@shared/generated';
 import { Chevron } from '@shared/components/Chevron';
+import { GatedLink } from './GatedLink';
 import {
     CAPABILITY_LIST_CLASS, CAPABILITY_ROW_CLASS, capabilityCountText, holdingsByArea, scopeText, sourceText,
 } from '../pages/accessText';
@@ -44,7 +44,7 @@ export const GroupAccessSection: React.FC<{ group: GroupAccessDto }> = ({ group 
         <div className="space-y-2">
             <div className="flex items-center gap-x-3 gap-y-1 flex-wrap">
                 <h4 className="text-sm font-semibold text-ink">
-                    Through <Link to={`/groups/${group.groupId}`} className="text-accent-ink hover:underline">{group.displayName}</Link>
+                    Through <GatedLink to={`/groups/${group.groupId}`} className="text-accent-ink hover:underline">{group.displayName}</GatedLink>
                 </h4>
                 <span className="text-xs text-ink-muted">{scopeText(group.appliesTo)} · Base role {group.baseRole?.name ?? 'none'}</span>
                 <button type="button" aria-expanded={open} aria-controls={listId} onClick={() => setOpen((o) => !o)}

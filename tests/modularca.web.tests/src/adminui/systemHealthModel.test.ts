@@ -6,6 +6,7 @@ import {
     hoursAgo, keystoreFacts, type Fetched, type HealthInputs,
 } from '@adminui/pages/systemHealthModel';
 import { INSTANCE_MODE_PATH } from '@adminui/pages/instanceMode';
+import { pairNoticeWords } from '@adminui/pages/protocolSettingsForm';
 
 const source = (file: string) => readFileSync(fileURLToPath(new URL(`../../../../modularca.adminui/src/${file}`, import.meta.url)), 'utf8');
 const ok = <T,>(value: T): Fetched<T> => ({ ok: true, value });
@@ -98,6 +99,24 @@ describe('the headline of System Health', () => {
         expect(items[1].detail).toContain('Allowed: TLS Server.');
     });
 
+    it('words a profile its request profile does not allow as the Protocol Configuration panel does: every enrollment is refused', () => {
+        const est = {
+            protocol: 'EST', enabled: true, certProfileName: 'Main Certificate Profile', requestProfileName: 'Enterprise Server (EST)',
+            advisories: [{ reason: 'CertProfileNotAllowedByRequestProfile', message: 'EST on this CA is set to a certificate profile its request profile does not allow, so every enrollment is refused.' }],
+            certProfileNotAllowed: "The request profile 'Enterprise Server (EST)' does not permit this request: the certificate profile is not one it allows. Allowed: TLS Server.",
+            allowedCertProfileNames: ['TLS Server'],
+        };
+        const items = attentionItems(calm({ hierarchy: ok([{ id: 'r', name: 'Root', isEnabled: true, cmpSigningCertificateId: 'x', protocolConfigs: [est] }]) }));
+        // One item for the pair, not a second one for its advisory.
+        expect(items.filter((i) => i.card === 'protocols').map((i) => i.key)).toEqual(['profile-not-allowed-r-EST']);
+        const item = items.find((i) => i.key === 'profile-not-allowed-r-EST')!;
+        const panel = pairNoticeWords({ protocol: 'EST', where: 'Root', current: 'Main Certificate Profile', requestProfileName: 'Enterprise Server (EST)', lead: 'TLS Server', state: 'cannotRun' });
+        expect(item.text).toBe('EST on Root is set to a profile its request profile does not allow');
+        expect(item.detail).toBe(panel.detail);
+        expect(item.detail).toContain('Every enrollment is refused until the certificate profile is changed.');
+        expect(item.detail).not.toContain('does not permit this request');
+    });
+
     it('leaves "Healthy" out beside an amber dot too', () => {
         const inputs = calm({ backups: ok({ drReadiness: 'Warning', lastBackupTimestamp: '2026-12-10T02:00:00Z', backupCount: 1, latestBackupValid: true }) });
         const items = attentionItems(inputs);
@@ -185,6 +204,18 @@ describe('the Needs attention list', () => {
             ['warn', 'SSH CA key Users waits to be imported into the signer'],
         ]);
         expect(items.find((i) => i.text.startsWith("The console's TLS"))!.to).toBe('/webtls');
+    });
+
+    it('lists profiles whose stored values stop issuance, with the sentence the server wrote and a link to Profiles', () => {
+        const message = "Requests can be refused under certificate profile 'A' (unreadable usage list). Open each on the Profiles page, correct it and save.";
+        const warned = ok({ ...healthyReady, checks: { ...healthyReady.checks, profileValues: { status: 'warning', message } } });
+        expect(attentionItems(calm({ health: warned }))).toEqual([
+            { key: 'profile-values', tone: 'warn', card: 'checks', text: 'Some profiles hold values that stop issuance', detail: message, to: '/profiles', linkText: 'Profiles' },
+        ]);
+        const fine = ok({ ...healthyReady, checks: { ...healthyReady.checks, profileValues: { status: 'ok' } } });
+        expect(attentionItems(calm({ health: fine }))).toEqual([]);
+        const unknown = ok({ ...healthyReady, checks: { ...healthyReady.checks, profileValues: { status: 'unknown', message: 'x' } } });
+        expect(attentionItems(calm({ health: unknown }))).toEqual([]);
     });
 
     it('warns in amber that the certificate policy is switched off, says what is not enforced in 20 to 40 words, and links to its Settings card', () => {

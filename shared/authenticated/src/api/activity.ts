@@ -61,12 +61,15 @@ function insideIdleWarning(target: unknown): boolean {
 
 /**
  * Why the last session ended, as the sign-in page shows it: `idle`, with the idle timeout in
- * minutes (null when the server did not say), or `reuse`, when the server refused a refresh
- * because its token had already been rotated and ended every session of the account.
+ * minutes (null when the server did not say), `reuse`, when the server refused a refresh
+ * because its token had already been rotated and ended every session of the account, or
+ * `factor_setup`, when a first authenticator set up from a session confined to factor setup
+ * ended every session of the account.
  */
 export type SignedOutNotice =
     | { reason: 'idle'; minutes: number | null }
-    | { reason: 'reuse' };
+    | { reason: 'reuse' }
+    | { reason: 'factor_setup' };
 
 /** localStorage, or null where there is none (a test, a locked-down browser). */
 export function browserStorage(): ActivityStorage | null {
@@ -175,8 +178,16 @@ export function markSignedOutReuse(storage: ActivityStorage | null, at: number =
     } catch { /* the sign-in page then shows no reason */ }
 }
 
+/** Leaves the marker that setting up a first authenticator ended every session of the account. */
+export function markSignedOutFactorSetup(storage: ActivityStorage | null, at: number = Date.now()): void {
+    try {
+        storage?.setItem(SIGNED_OUT_KEY, JSON.stringify({ reason: 'factor_setup', at }));
+    } catch { /* the sign-in page then shows no reason */ }
+}
+
 /**
- * The marker left by {@link markSignedOutIdle} or {@link markSignedOutReuse}, or null when there
+ * The marker left by {@link markSignedOutIdle}, {@link markSignedOutReuse} or
+ * {@link markSignedOutFactorSetup}, or null when there
  * is none, it is malformed, or it is older than {@link SIGNED_OUT_NOTICE_MAX_AGE_MS} at `now`.
  */
 export function readSignedOut(storage: ActivityStorage | null = browserStorage(), now: number = Date.now()): SignedOutNotice | null {
@@ -184,9 +195,10 @@ export function readSignedOut(storage: ActivityStorage | null = browserStorage()
         const raw = storage?.getItem(SIGNED_OUT_KEY);
         if (!raw) return null;
         const parsed = JSON.parse(raw) as { reason?: unknown; minutes?: unknown; at?: unknown };
-        if (parsed?.reason !== 'idle' && parsed?.reason !== 'reuse') return null;
+        if (parsed?.reason !== 'idle' && parsed?.reason !== 'reuse' && parsed?.reason !== 'factor_setup') return null;
         if (typeof parsed.at !== 'number' || now - parsed.at > SIGNED_OUT_NOTICE_MAX_AGE_MS) return null;
         if (parsed.reason === 'reuse') return { reason: 'reuse' };
+        if (parsed.reason === 'factor_setup') return { reason: 'factor_setup' };
         const minutes = typeof parsed.minutes === 'number' && Number.isFinite(parsed.minutes) && parsed.minutes > 0
             ? Math.round(parsed.minutes)
             : null;
@@ -208,9 +220,15 @@ export const REUSE_SIGNED_OUT_MESSAGE =
     'Your session was ended on every device because its renewal token was presented twice. '
     + 'Signing in again is safe. If this keeps happening without reloading pages, change your password.';
 
+/** The sign-in page's notice after a first authenticator was set up (20 to 40 words). */
+export const FACTOR_SETUP_SIGNED_OUT_MESSAGE =
+    'Your new authenticator is set up, and every earlier session of your account has ended. '
+    + 'Sign in again with your new authenticator to continue.';
+
 /** The sign-in page's line for why the last session ended. */
 export function signedOutMessage(notice: SignedOutNotice): string {
     if (notice.reason === 'reuse') return REUSE_SIGNED_OUT_MESSAGE;
+    if (notice.reason === 'factor_setup') return FACTOR_SETUP_SIGNED_OUT_MESSAGE;
     const span = notice.minutes === null
         ? 'a period'
         : `${notice.minutes} ${notice.minutes === 1 ? 'minute' : 'minutes'}`;

@@ -524,8 +524,8 @@ update helper.
 
 #### The migrations
 
-The application database gets 25 migrations, the first five from the first part. The audit
-database gets none. Nine change data on an upgraded install; the rest add tables, columns or
+The application database gets 28 migrations, the first five from the first part. The audit
+database gets none. Ten change data on an upgraded install; the rest add tables, columns or
 indexes, and a new column is empty or holds its default.
 
 | Migration | What it does to existing data |
@@ -543,6 +543,9 @@ indexes, and a new column is empty or holds its default.
 | `OperatorApprovesWithoutManaging` | Gives `cert.approve` wherever `cert.revoke` is held, deletes a `cert.approve` held without it, gives `ca.approve` wherever `ca.manage` is held, then takes `ca.manage` from the built-in Operator role and from every group made from the Operator template (note 1 of the second part's list). |
 | `BuiltInGroupsHoldTheirRole` | Gives each built-in group whose grants are exactly its template role's capabilities that role, as a role assignment. Nothing is taken from a group. |
 | `TlsServerAndClientAndDefaultValidity` | Adds the certificate profile TLS Server and Client, unless a profile of that name exists, and a default-validity column that is empty on every profile (note 11 of the second part's list). |
+| `CertificateKeyFingerprints` | Adds to certificates the fingerprint of their key, a table of the fingerprints of a composite key's two parts, and to compliance findings the revoked certificate that raised one, all empty, with an index on each. Building the index on certificates reads the table once and holds back writes to it, not reads, while it does. Each start then fills the fingerprints in the background; until a certificate's is filled, the compromised-key check reads the certificate itself. |
+| `SessionsNotValidBefore` | Adds to accounts the time all their sessions were last ended, empty on every account. An empty value refuses nothing; from now on, ending every session of an account refuses a refresh token from a session that began before then. |
+| `RequestSupersedesCertificate` | Adds to requests the certificate a reissue waiting for approval replaces, empty, and to certificates a mark that a reissue kept the certificate valid. The mark is set on every certificate already marked reissued and not revoked, so each can still be renewed as before the upgrade; every other certificate reads false. From now on a reissued certificate is renewed only when its reissue kept it valid. |
 
 Going back to 0.4.5 means restoring the 0.4.5 backup taken before the upgrade ("Going back to
 0.4.5", below).
@@ -669,17 +672,25 @@ Going back to 0.4.5 means restoring the 0.4.5 backup taken before the upgrade ("
    in by mTLS, steps up or counts as a sign-in factor. Disabling a CA or a space also ends every
    session of each account whose client certificate it stops, as revoking the certificate does;
    so does revoking or holding a CA certificate above it. Enabling the CA or space again, or
-   releasing the hold, lets the certificate sign in again and restores no session. Outside the
-   system groups, an account whose only second factor is such a certificate cannot sign in with
-   a password alone (403 `MTLS_FACTOR_UNUSABLE`) and is not offered factor setup. To let it in,
-   enable the CA or space again (or release the hold), or revoke the account's certificate, after
-   which the account sets up a new factor at its next sign-in; Reset MFA keeps client certificates
-   and is not enough. This takes effect at the upgrade for certificates beneath a CA that was
-   already disabled, deleted or revoked: such an account is refused at its first sign-in after
-   the upgrade, and the same steps let it in. A sign-in half done with a client certificate also
-   fails at its second factor if the certificate stopped in between. Before disabling a
+   releasing the hold, lets the certificate sign in again and restores no session. An account
+   whose only second factor is such a certificate, in a system group or not, signs in with its
+   password into a session confined to setting up an authenticator app or a security key; it
+   reaches nothing else, cannot step up, and cannot enroll or remove a client certificate or
+   remove a security key. Setting up the new factor ends every session of the account, and the
+   account signs in again with it; a refresh never widens the confined session, even after the
+   CA is enabled again. Each such sign-in is audited as a sign-in with reason
+   `factor_setup_after_stopped_certificate`, and the new factor's enrollment and the end of the
+   sessions are audited too: check them when you disable a CA that signs client certificates.
+   This means anyone who holds only the password of such an account can enroll a factor of their
+   own, so treat its password as its only factor until it has a new one. The stopped certificate
+   signs no one in. This takes effect at the upgrade for certificates beneath a CA that was already disabled,
+   deleted or revoked. A sign-in half done with a client certificate also fails at its second
+   factor if the certificate stopped in between. Before disabling a
    space, check that no administrator relies on a client certificate from its CAs, above all where
    `Mtls.RequiredPaths` requires one.
+19. **A protocol whose request profile does not allow its certificate profile refuses every
+   enrollment.** An upgraded install with such a pair (ACME, EST, SCEP or CMP) must choose an
+   allowed certificate profile for it under Protocol Config; System Health names each one.
 
 The changelog lists the rest.
 

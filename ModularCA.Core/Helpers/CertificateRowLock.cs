@@ -28,9 +28,10 @@ internal static class CertificateRowLock
             : null;
 
     /// <summary>
-    /// Locks the rows of <paramref name="rows"/> for update in one statement ordered by id, so two
-    /// callers locking overlapping sets take them in the same order, then reloads each tracked row
-    /// from the database. Does nothing off PostgreSQL or outside a transaction.
+    /// Locks the rows of <paramref name="rows"/> for update in one statement, CA certificates
+    /// first and then by id, so two callers locking overlapping sets take them in the same order,
+    /// a CA certificate before the leaves with it; then reloads each tracked row from the database.
+    /// Does nothing off PostgreSQL or outside a transaction.
     /// </summary>
     public static async Task LockAsync(ModularCADbContext db, IEnumerable<CertificateEntity> rows, CancellationToken ct = default)
     {
@@ -41,7 +42,7 @@ internal static class CertificateRowLock
             return;
         var ids = distinct.Select(r => r.CertificateId).ToArray();
         await db.Database.ExecuteSqlAsync(
-            $"""SELECT 1 FROM "Certificates" WHERE "CertificateId" = ANY({ids}) ORDER BY "CertificateId" FOR UPDATE""", ct);
+            $"""SELECT 1 FROM "Certificates" WHERE "CertificateId" = ANY({ids}) ORDER BY "IsCA" DESC, "CertificateId" FOR UPDATE""", ct);
         foreach (var row in distinct)
         {
             var entry = db.Entry(row);

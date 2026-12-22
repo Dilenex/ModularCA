@@ -47,6 +47,7 @@ import {
 import { TablePage } from '@shared/components/TablePage';
 import { tableAskWidth } from '@shared/tableTracks';
 import { SSH_CA_KEY_COLUMN_SIZES } from './listPageLayout';
+import { GatedLink } from '../components/GatedLink';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -551,7 +552,7 @@ const SshCertificateList: React.FC<{ header?: React.ReactNode; blockSets?: reado
             headerTitle: 'Who the certificate is for: a user of this console, a service identity (svc: and its label) or a host.',
             exportValue: (c) => issuedToText(c),
             render: (c) => c.subject?.kind === 'user' && c.subject.userId
-                ? <Link to={`/users/${c.subject.userId}`} className="text-accent-ink hover:underline">{issuedToText(c)}</Link>
+                ? <GatedLink to={`/users/${c.subject.userId}`} className="text-accent-ink hover:underline" otherwise={<span className="text-ink">{issuedToText(c)}</span>}>{issuedToText(c)}</GatedLink>
                 : <span className={c.subject?.kind === 'unknown' ? 'text-ink-muted' : 'text-ink'}>{issuedToText(c)}</span>,
         },
         {

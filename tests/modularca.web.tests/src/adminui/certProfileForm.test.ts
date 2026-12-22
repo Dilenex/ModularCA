@@ -199,7 +199,7 @@ describe('certificate profile form: default validity', () => {
     const leaf = { ...emptyForm(), name: 'P', validityPeriodMin: 'P1D', validityPeriodMax: 'P397D' };
     const now = new Date(Date.UTC(2026, 11, 18));
 
-    it('round-trips the default and saves a blank one as null, the longest validity', () => {
+    it('round-trips the default and saves a blank one as null', () => {
         const form = formFromProfile({ id: 'x', name: 'Leaf', validityPeriodDefault: 'P365D' });
         expect(form.validityPeriodDefault).toBe('P365D');
         expect(formToUpdateBody(form).validityPeriodDefault).toBe('P365D');
@@ -231,8 +231,9 @@ describe('certificate profile form: default validity', () => {
         expect(validityDefaultProblems({ ...open, inheritanceEnabled: true, inheritsFromId: 'parent', validityPeriodDefault: 'P400D' }, now)).toEqual([]);
     });
 
-    it('says the longest validity applies when a profile names no default', () => {
-        expect(validityDefaultText(null)).toBe('The longest validity');
+    it('says 365 days, held to the longest, applies when an end-entity profile names no default, and the longest for a CA profile', () => {
+        expect(validityDefaultText(null)).toBe('365 days, or the longest validity when that is shorter');
+        expect(validityDefaultText(null, true)).toBe('The longest validity');
         expect(validityDefaultText('P365D')).toBe('365 days');
     });
 });

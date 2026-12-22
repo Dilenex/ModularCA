@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using ModularCA.Core.Helpers;
 using ModularCA.Core.Services;
 using ModularCA.Database;
 using ModularCA.Shared.Enums;
@@ -268,7 +269,7 @@ public class PublicEnrollmentController(
             var legacy = await LegacyProfilesAsync(entity, subject);
             if (legacy.Refusal != null)
                 return legacy.Refusal;
-            (signingProfileId, certProfileId, requestProfileId) = (legacy.SigningProfileId, legacy.CertProfileId, entity.RequestProfileId);
+            (signingProfileId, certProfileId, requestProfileId) = (legacy.SigningProfileId, legacy.CertProfileId, entity.RequestProfileId ?? legacy.RequestProfileId);
         }
 
         var signingProfile = await db.SigningProfiles.FindAsync(signingProfileId);
@@ -303,6 +304,18 @@ public class PublicEnrollmentController(
                 : await CaServiceRule.StatusAsync(db, issuingCa) is { OutOfService: true } legacyCaState
                     ? $"The CA that would issue is not issuing. {legacyCaState.Sentence()}"
                     : null;
+        // A token made before 0.4.7 takes its certificate profile from the CA's protocol
+        // configuration; it is held to the token's request profile, or when it names none the
+        // configuration's, as every other path is (MCA-CFG-022), and nothing else is chosen in its
+        // place. Under neither, a certificate profile behind an approval is refused: nothing would
+        // hold the request for an approver.
+        if (unusable == null && !entity.NamedTarget && requestProfileId is Guid pairRequestProfile
+            && (await RequestProfileCertProfiles.CheckAsync(db, pairRequestProfile, certProfile.Id,
+                await RequestProfileCertProfiles.UsableIdsAsync(db, issuingCa.Id, issuingCa.SpaceId))).Refusal is string pairRefusal)
+            unusable = pairRefusal;
+        if (unusable == null && !entity.NamedTarget && requestProfileId == null
+            && await new RequestProfileEnforcement(db, profileResolution).UnattendedIssuanceNeedsApprovalAsync(null, certProfile.Id, caId: issuingCa.Id))
+            unusable = $"The certificate profile '{certProfile.Name}' is one a request profile that requires approval uses, and neither the token nor the CA's protocol configuration names a request profile, so nothing would hold the request for an approver.";
         // A token made before 0.4.7, or one whose profile became one the system keeps for its own
         // certificates since, is refused before it is spent or any row is written.
         unusable ??= await InfrastructureCertProfiles.WhyInfrastructureAsync(db, certProfile);
@@ -502,14 +515,15 @@ public class PublicEnrollmentController(
     /// <param name="SigningProfileId">The signing profile.</param>
     /// <param name="CertProfileId">The certificate profile.</param>
     /// <param name="Refusal">The answer to give instead, already audited; null when the profiles were found.</param>
-    private sealed record LegacyProfiles(Guid SigningProfileId, Guid CertProfileId, IActionResult? Refusal);
+    /// <param name="RequestProfileId">The request profile of the protocol configuration used, if one was and it names one.</param>
+    private sealed record LegacyProfiles(Guid SigningProfileId, Guid CertProfileId, IActionResult? Refusal, Guid? RequestProfileId = null);
 
     /// <summary>
     /// The resolution a token made before 0.4.7 (<see cref="EnrollmentTokenEntity.NamedTarget"/>
     /// false) keeps until it expires, is used up or is revoked: the token's own signing and
     /// certificate profiles when it names both; otherwise an enabled protocol configuration with
     /// both profiles, EST first, of the CA the token names, with the token's own profile taking the
-    /// place of either one it names. That CA must be in service (<see cref="CaServiceRule"/>). A
+    /// place of either one it names, and that configuration's request profile with them. That CA must be in service (<see cref="CaServiceRule"/>). A
     /// token that names neither a CA nor both profiles is expired
     /// (<see cref="CaLessEnrollmentTokens"/>) and is refused before this; no other CA is ever
     /// chosen for it. A token made since never reaches this.
@@ -551,7 +565,7 @@ public class PublicEnrollmentController(
         }
 
         return new LegacyProfiles(entity.SigningProfileId ?? protocolConfig.SigningProfileId.Value,
-            entity.CertProfileId ?? protocolConfig.CertProfileId.Value, null);
+            entity.CertProfileId ?? protocolConfig.CertProfileId.Value, null, protocolConfig.RequestProfileId);
     }
 
     /// <summary>

@@ -273,7 +273,7 @@ describe('the console after the move', () => {
 
     it('says when the chosen CA requires external account binding, from the endpoint field, in 20 to 40 words', () => {
         const page = read('modularca.adminui/src/pages/self/AcmeDirectory.tsx');
-        expect(page).toContain('eabRequired: boolean;');
+        expect(read('modularca.adminui/src/pages/self/selfAcme.ts')).toContain('eabRequired: boolean;');
         const start = page.indexOf('{selected.eabRequired && (');
         expect(start).toBeGreaterThan(-1);
         const block = page.slice(start, page.indexOf('/>', start));

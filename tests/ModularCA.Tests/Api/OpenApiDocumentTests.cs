@@ -59,7 +59,7 @@ public class OpenApiDocumentTests
     /// through the library's own JSON, and the like. The documentation's API reference says so on
     /// each such card. It may only go down.
     /// </summary>
-    private const int OperationsWithoutSuccessShapeBaseline = 54;
+    private const int OperationsWithoutSuccessShapeBaseline = 53;
 
     /// <summary>
     /// A ratchet on response shapes: an action added without a declared success response shape

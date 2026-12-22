@@ -87,7 +87,8 @@ public class AdminCertificateTemplateController(
     /// otherwise). It is offered to Windows as soon as it is enabled. Refused with 400 when the
     /// signing profile does not issue from the CA, the certificate profile is outside the CA's
     /// scope, a CA profile or an infrastructure profile, the request profile is bound to another
-    /// CA, the OID is unusable, or <c>offerToWindows</c> is false on an enabled template
+    /// CA or does not allow the certificate profile (<c>MCA-CFG-022</c>, naming the ones it
+    /// allows, as enrollment under the template would be refused), the OID is unusable, or <c>offerToWindows</c> is false on an enabled template
     /// (<c>MCA-CFG-038</c>). Requires step-up MFA via the X-MFA-Token header.
     /// </summary>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
@@ -131,7 +132,8 @@ public class AdminCertificateTemplateController(
     /// </para>
     /// <para>
     /// 400, with the error code in <c>code</c>, as on create: the CA, signing profile, certificate
-    /// profile or request profile does not fit (checked when the template is enabled or what it
+    /// profile or request profile does not fit, or the request profile does not allow the
+    /// certificate profile (<c>MCA-CFG-022</c>) (checked when the template is enabled or what it
     /// issues from changes, so one that stopped fitting can still be switched off), the OID is not
     /// one Windows can use, <c>offerToWindows</c> is false on an enabled template
     /// (<c>MCA-CFG-038</c>), the name or OID is taken by another template (<c>MCA-RES-003</c>),

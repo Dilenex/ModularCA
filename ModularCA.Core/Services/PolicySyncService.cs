@@ -109,7 +109,8 @@ public class PolicySyncService : IPolicySyncService
     /// one that adds a classical key or signature algorithm, or creates a profile with no key algorithm.
     /// So is one whose default validity the console would refuse
     /// (<see cref="CertProfileService.ValidityDefaultProblemAsync"/>, <c>MCA-PRF-003</c>); an entry
-    /// without <c>validityPeriodDefault</c> keeps the profile's current default.
+    /// without <c>validityPeriodDefault</c> keeps the profile's current default. So is one whose key
+    /// usages or extended key usages are blank text or a JSON <c>null</c> (<see cref="NormalizeUsageLists"/>).
     /// </summary>
     private async Task<PolicySyncResult> SyncCertProfilesAsync(string yamlContent)
     {
@@ -147,6 +148,11 @@ public class PolicySyncService : IPolicySyncService
                 if (string.IsNullOrWhiteSpace(yamlProfile.Name))
                 {
                     result.Errors.Add("Cert profile entry missing required 'name' field");
+                    continue;
+                }
+                if (NormalizeUsageLists(yamlProfile) is string listProblem)
+                {
+                    result.Errors.Add($"Cert profile '{yamlProfile.Name}' was not synced: {listProblem}");
                     continue;
                 }
 
@@ -295,6 +301,36 @@ public class PolicySyncService : IPolicySyncService
         return result;
     }
 
+    /// <summary>
+    /// Why the key usages or extended key usages of <paramref name="yaml"/> are not a list, or null:
+    /// blank text or a JSON <c>null</c>, which issuance refuses to read as no usages. An array
+    /// with no entries is rewritten as <c>[]</c>. A key left out is not judged.
+    /// </summary>
+    private static string? NormalizeUsageLists(CertProfileYamlEntry yaml)
+    {
+        static bool NoList(string? value) => !string.IsNullOrEmpty(value) && value.Trim() is "" or "null";
+        static string? Normalized(string? value)
+        {
+            try
+            {
+                return !string.IsNullOrEmpty(value) && System.Text.Json.JsonSerializer.Deserialize<List<string?>>(value) is { Count: 0 } ? "[]" : value;
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                // A comma-separated list, or text the usage check refuses.
+                return value;
+            }
+        }
+
+        if (NoList(yaml.KeyUsages))
+            return "keyUsages is blank or null. Give the usages as a JSON array, or [] for none.";
+        if (NoList(yaml.ExtendedKeyUsages))
+            return "extendedKeyUsages is blank or null. Give the usages as a JSON array, or [] for none.";
+        yaml.KeyUsages = Normalized(yaml.KeyUsages);
+        yaml.ExtendedKeyUsages = Normalized(yaml.ExtendedKeyUsages);
+        return null;
+    }
+
     /// <summary>The OID catalog's usage rows, read at most once per cert profile sync.</summary>
     private CertProfileUsageCatalog? _usageCatalog;
 
@@ -322,8 +358,7 @@ public class PolicySyncService : IPolicySyncService
     /// <summary>
     /// Why <paramref name="candidate"/>, as the file would write it, could issue no certificate,
     /// or null: the check the console's create and update run (<see cref="CertProfileKeyUsageCheck"/>),
-    /// with the <c>MCA-CFG-024</c> code appended so the sync's error can be looked up like the
-    /// API's. The catalog is read at most once per sync, and not for a CA profile.
+    /// with its code appended so the sync's error can be looked up like the API's. The catalog is read at most once per sync, and not for a CA profile.
     /// </summary>
     private async Task<string?> KeyUsageProblemAsync(CertProfileEntity candidate)
     {
@@ -331,7 +366,7 @@ public class PolicySyncService : IPolicySyncService
             return null;
         _usageCatalog ??= await CertProfileUsageCatalog.LoadAsync(_db);
         return await CertProfileKeyUsageCheck.RefusalAsync(_db, candidate, _usageCatalog) is { } refusal
-            ? $"{refusal.Message} {refusal.Remediation} ({ErrorCodes.KeyUsageUnusableForKey})"
+            ? $"{refusal.Message} {refusal.Remediation} ({refusal.Code})"
             : null;
     }
 
@@ -616,7 +651,9 @@ public class PolicySyncService : IPolicySyncService
     /// Checks a YAML request profile's rule JSON as the admin API does
     /// (<see cref="RequestProfileRules.Normalize"/>) and rewrites it in the stored form, so a
     /// lower-case requirement, a camelCase property name or an unknown field or SAN type cannot be
-    /// synced into a profile that silently enforces nothing. Returns why it cannot be synced, or null.
+    /// synced into a profile that silently enforces nothing, and refuses a fixed or default value a
+    /// certificate cannot carry (<see cref="RequestProfileEnforcement.SuppliedValueError"/>) and an
+    /// allowed certificate profile list that is not a JSON array of ids. Returns why it cannot be synced, or null.
     /// </summary>
     private static string? NormalizeRequestProfileRules(RequestProfileYamlEntry yaml)
     {
@@ -636,6 +673,12 @@ public class PolicySyncService : IPolicySyncService
         }
         if (RequestProfileRules.Normalize(dnRules, sanRules) is string error)
             return error;
+        if (RequestProfileEnforcement.SuppliedValueError(dnRules) is string valueError)
+            return valueError;
+        // A list that cannot be read allows nothing and makes every request under no request
+        // profile need an approver, so it is refused here rather than stored.
+        if (RequestProfileCertProfiles.AllowedListUnreadable(yaml.AllowedCertProfileIds))
+            return "allowedCertProfileIds must be a JSON array of certificate profile ids.";
         if (dnRules != null)
             yaml.SubjectDnRules = System.Text.Json.JsonSerializer.Serialize(dnRules);
         if (sanRules != null)

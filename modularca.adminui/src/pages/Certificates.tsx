@@ -28,6 +28,7 @@ import { can, canUseSshTab } from '../authz';
 import { AUTHORITIES, CA_MANAGE, CERT_VIEW } from '../gates';
 import { SshCertificatesTab } from './SshCertificates';
 import { bulkRevokeToasts, revocableSerials, selectionScopeKey } from './certSelection';
+import { mayActOnAnyCertificate, mayActOnCertificate } from './certPermissions';
 import { caServicePageHref, serviceRowsAmong } from './serviceCertRevocation';
 import { caServiceRoleLabel, type CaServiceUse } from './caDetailTabs';
 import { copyText } from '@shared/clipboard';
@@ -180,8 +181,11 @@ const X509Certificates: React.FC<{ header: React.ReactNode; blockSets: readonly 
     const { showToast } = useToast();
     const { requireStepUp } = useStepUp();
     const { capabilities } = useAuth();
-    // A CA's service certificate is revoked only with ca.manage on that CA, as the server asks.
-    const mayRevokeRow = (c: any): boolean => !c?.caServiceUse || can(capabilities, Capabilities.CaManage, c.caServiceUse.caId);
+    // A certificate is revoked with cert.revoke on its CA, and a CA's service certificate only with
+    // ca.manage on that CA too, as the server asks. Who may revoke nowhere is offered no Revoke.
+    const mayRevokeRow = (c: any): boolean => mayActOnCertificate(capabilities, c)
+        && (!c?.caServiceUse || can(capabilities, Capabilities.CaManage, c.caServiceUse.caId));
+    const mayRevokeAny = mayActOnAnyCertificate(capabilities);
     // The quick view names a service certificate's CA as a link to its page, for whoever may open CA pages.
     const mayOpenCa = useScope().allows(CA_MANAGE);
     // Page, sort and every filter live in the URL (see useTableQuery), so a filtered view is a
@@ -354,7 +358,9 @@ const X509Certificates: React.FC<{ header: React.ReactNode; blockSets: readonly 
     const revokeSerials = revocableSerials(selectedKeys, rowCache.current);
     const revokeServiceRows = revokeOpen ? serviceRowsAmong(revokeSerials.map((k) => rowCache.current.get(k))) : [];
     // Ticked service certificates the reader may not revoke: Revoke is off while any is ticked, and the line above the table says where it is done.
-    const blockedServiceRows = serviceRowsAmong(Array.from(selectedKeys).map((k) => rowCache.current.get(k))).filter((r) => !mayRevokeRow(r));
+    const blockedServiceRows = mayRevokeAny ? serviceRowsAmong(Array.from(selectedKeys).map((k) => rowCache.current.get(k))).filter((r) => !mayRevokeRow(r)) : [];
+    // Ticked rows of a CA the reader may not revoke on: Revoke is off while any is ticked, and the line above the table says why.
+    const blockedCaRows = mayRevokeAny ? Array.from(selectedKeys).map((k) => rowCache.current.get(k)).filter((r) => r && !mayActOnCertificate(capabilities, r)) : [];
     const runBulkRevoke = async () => {
         const serials = revocableSerials(selectedKeys, rowCache.current);
         if (serials.length === 0) return;
@@ -450,7 +456,9 @@ const X509Certificates: React.FC<{ header: React.ReactNode; blockSets: readonly 
                                 ? <Link to={caServicePageHref(c.caServiceUse)} className="text-accent-ink hover:underline">{c.caServiceUse.caName}</Link>
                                 : c.caServiceUse.caName}
                         </span>
-                        {!mayRevokeRow(c) && <Link to={caServicePageHref(c.caServiceUse)} className="text-accent-ink hover:underline">{SERVICE_ELSEWHERE}</Link>}
+                        {mayActOnCertificate(capabilities, c) && !mayRevokeRow(c) && (mayOpenCa
+                            ? <Link to={caServicePageHref(c.caServiceUse)} className="text-accent-ink hover:underline">{SERVICE_ELSEWHERE}</Link>
+                            : <span className="text-ink-muted">Reissuing or revoking it is for who manages that CA.</span>)}
                     </span>
                 ) : null) },
                 { label: 'Review flag', value: (c) => (c.renewalFlag ? c.renewalFlag.description : null) },
@@ -608,6 +616,11 @@ const X509Certificates: React.FC<{ header: React.ReactNode; blockSets: readonly 
                             </div>
                         )}
 
+                        {blockedCaRows.length > 0 && (
+                            <FieldHint>
+                                Revoke is off: {blockedCaRows.length === 1 ? 'a ticked certificate is' : `${blockedCaRows.length} ticked certificates are`} from a CA you may not revoke on.
+                            </FieldHint>
+                        )}
                         {blockedServiceRows.length > 0 && (
                             <FieldHint>
                                 Revoke is off: {blockedServiceRows.length === 1 ? 'a ticked certificate is a CA service certificate' : `${blockedServiceRows.length} ticked certificates are CA service certificates`}. {SERVICE_ELSEWHERE}
@@ -624,9 +637,9 @@ const X509Certificates: React.FC<{ header: React.ReactNode; blockSets: readonly 
                 empty="No certificates found"
                 {...recordTableProps(record)}
                 selectable
-                bulkActions={[
+                bulkActions={mayRevokeAny ? [
                     { label: 'Revoke', variant: 'danger', enabledFor: mayRevokeRow, onClick: () => { setRevokeReason('Unspecified'); setRevokeOpen(true); } },
-                ]}
+                ] : []}
                 exportFileName="certificates"
                 selectedKeys={selectedKeys}
                 onSelectedKeysChange={(next) => { setSelectedKeys(next); setAllMatching(false); }}

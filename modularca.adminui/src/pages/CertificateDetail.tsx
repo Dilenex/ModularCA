@@ -24,7 +24,10 @@ import { localDay } from './listDisplay';
 import { certificateTabTitle, useRecordTitle } from '../hooks/useRecordTitle';
 import { ReplacementFailedError, ServiceRevocationSection, useReplaceBeforeRevoke } from '../components/ServiceCertificateRevocation';
 import { REPLACEMENT_FAILED, mayChangeRevocation, replacedAndRevokedText } from './serviceCertRevocation';
+import { mayActOnCertificate } from './certPermissions';
+import { useAuth } from '../context/AuthContext';
 import { useScope } from '../context/ScopeContext';
+import { pendingReissuePath, pendingReissueText } from './pendingReissue';
 import { CA_MANAGE } from '../gates';
 import { CLEAR_REASON_MAX, FLAG_BADGE_LABEL, clearBody, renewalFlagNotice, renewedOnRevokeText, sameKeyOnRevokeText, type RenewalFlag, type RenewedOnRevoke } from './renewalFlag';
 import { canReissue, capitalize, channelNote, expiryHandling, expiryHandlingNote, expiryLevel, expiryPhrase, expiryState, isRestoredFromJournal, lifecycleTone, neverWarns, RESTORED_FROM_JOURNAL_NOTICE, toneBannerClass, toneTextClass } from './certLifecycle';
@@ -106,6 +109,8 @@ const CertificateDetail: React.FC = () => {
     const { showToast } = useToast();
     // A CA's own certificates are its business: revoking one, or replacing a service certificate on the CA's page, needs ca.manage.
     const managesCas = useScope().allows(CA_MANAGE);
+    // Every action on the certificate asks for cert.revoke on the CA that issued it (certPermissions.ts).
+    const { capabilities } = useAuth();
     const [holdBusy, setHoldBusy] = useState(false);   // declared with the other hooks, above the early returns
 
     const [cert, setCert] = useState<any | null>(null);
@@ -354,9 +359,11 @@ const CertificateDetail: React.FC = () => {
     // the reversal and this is the only place in the console that can offer it.
     const isOnHold = status === 'revoked' && /hold/i.test(String(cert?.revocationReason ?? ''));
     const serviceLink = cert.caServiceUse && managesCas ? caServiceReissueLink(cert.caServiceUse) : null;
-    const reissuedHere = !cert.caServiceUse;
-    // Revoking, holding or releasing a CA's own certificate needs ca.manage, as the server asks.
-    const mayRevokeHere = mayChangeRevocation(cert, managesCas);
+    // Reissue, retire, dismiss and the rest are offered only to who holds cert.revoke on its CA.
+    const mayAct = mayActOnCertificate(capabilities, cert);
+    const reissuedHere = !cert.caServiceUse && mayAct;
+    // Revoking, holding or releasing a CA's own certificate needs ca.manage too, as the server asks.
+    const mayRevokeHere = mayAct && mayChangeRevocation(cert, managesCas);
     const liftHold = async () => {
         if (!cert?.certificateId) return;
         setHoldBusy(true);
@@ -407,7 +414,7 @@ const CertificateDetail: React.FC = () => {
                     {(status === 'active' || status === 'expired' || isOnHold) && !cert.retiredAt && (serviceLink
                         ? <Link to={serviceLink.to} title={serviceLink.title} className={actionButton}>{serviceLink.label}</Link>
                         : reissuedHere && <button onClick={() => setReissueOpen(true)} title={status === 'expired' ? 'Request a replacement with the same subject and names' : undefined} className={actionButton}>Reissue</button>)}
-                    {status !== 'revoked' && !cert.isCA && !cert.retiredAt && <button onClick={() => { setRetireReason(''); setHandlingError(null); setRetireOpen(true); }}
+                    {status !== 'revoked' && !cert.isCA && !cert.retiredAt && mayAct && <button onClick={() => { setRetireReason(''); setHandlingError(null); setRetireOpen(true); }}
                         title="Stop renewals from this certificate and its expiry warning; it stays valid until it expires" className={actionButton}>Retire</button>}
                     {/* A held certificate can be revoked permanently in place (RFC 5280 5.3.1), without lifting the hold first. */}
                     {(status === 'active' || isOnHold) && mayRevokeHere && <button onClick={() => { setRevokeReason('Unspecified'); setRevokeError(null); setRevokeOpen(true); }} className={actionButtonDanger}>{isOnHold ? 'Revoke permanently' : 'Revoke'}</button>}
@@ -428,6 +435,9 @@ const CertificateDetail: React.FC = () => {
                     <div className="px-3 py-2 bg-crit-soft border border-crit/40 rounded-md flex items-center gap-2 flex-wrap">
                         <span className="inline-block px-2 py-0.5 text-xs font-semibold bg-crit text-on-accent rounded">REVOKED</span>
                         {cert.revocationReason && <span className="text-sm text-crit">Reason: {cert.revocationReason}</span>}
+                        {cert.replacedBySerial && (
+                            <span className="text-sm text-ink">Replaced by <Link to={`/certificates/${cert.replacedBySerial}`} className="font-mono text-accent-ink hover:underline">{displaySerial(cert.replacedBySerial)}</Link></span>
+                        )}
                         {cert.revokedAt && <span className="text-xs text-crit ml-auto">{formatDate(cert.revokedAt)}</span>}
                         {isOnHold && mayRevokeHere && (
                             <button onClick={() => (cert.isCA ? setLiftOpen(true) : liftHold())} disabled={holdBusy} className="px-2.5 py-1 text-xs rounded border border-crit text-crit hover:bg-crit-soft disabled:opacity-50">
@@ -435,6 +445,12 @@ const CertificateDetail: React.FC = () => {
                             </button>
                         )}
                     </div>
+                )}
+                {cert.pendingReissue && (
+                    <p role="status" className="px-3 py-2 bg-info-soft border border-info/40 rounded-md text-sm text-info break-words">
+                        {pendingReissueText(cert.pendingReissue)}{' '}
+                        <Link to={pendingReissuePath(cert.pendingReissue)} className="whitespace-nowrap text-accent-ink hover:underline">View the request</Link>
+                    </p>
                 )}
                 {renewalFlag && flagNotice && (
                     <div className="rounded border border-warn/40 bg-warn-soft px-3 py-2.5 space-y-1.5">
@@ -469,9 +485,9 @@ const CertificateDetail: React.FC = () => {
                                         : 'Replaced')
                                     : 'Not replaced'}
                             </span>
-                            {!cert.replaced && handling === null && (
+                            {!cert.replaced && handling === null && (mayAct || serviceLink) && (
                                 <div className="ml-auto flex items-center gap-2">
-                                    <button onClick={dismissWarning} disabled={handlingBusy} title="Silence this warning; the certificate can still be renewed" className={actionButton}>Dismiss warning</button>
+                                    {mayAct && <button onClick={dismissWarning} disabled={handlingBusy} title="Silence this warning; the certificate can still be renewed" className={actionButton}>Dismiss warning</button>}
                                     {canReissue(cert) && (serviceLink
                                         ? <Link to={serviceLink.to} title={serviceLink.title} className={actionButtonPrimary}>{serviceLink.label}</Link>
                                         : reissuedHere && <button onClick={() => setReissueOpen(true)} className={actionButtonPrimary}>Reissue</button>)}
@@ -480,7 +496,7 @@ const CertificateDetail: React.FC = () => {
                         </div>
                         {!cert.replaced && handling === null && (
                             <p className="text-xs text-ink-muted">
-                                {channelNote(cert.issuanceChannel)} If it is not coming back, retire it; if it renews some other way, dismiss the warning.
+                                {channelNote(cert.issuanceChannel)}{mayAct && ' If it is not coming back, retire it; if it renews some other way, dismiss the warning.'}
                             </p>
                         )}
                     </div>
@@ -489,9 +505,11 @@ const CertificateDetail: React.FC = () => {
                     <div className="px-3 py-2 bg-sunken border border-line rounded-md flex items-center gap-x-3 gap-y-1 flex-wrap">
                         <span className="text-sm text-ink">{handlingNote}</span>
                         <span className="text-xs text-ink-muted">{formatDate(handling === 'retired' ? cert.retiredAt : cert.expiryWarningDismissedAt)}</span>
-                        <button onClick={handling === 'retired' ? undoRetire : restoreWarning} disabled={handlingBusy} className={`ml-auto ${actionButton}`}>
-                            {handling === 'retired' ? 'Undo retire' : 'Restore warning'}
-                        </button>
+                        {mayAct && (
+                            <button onClick={handling === 'retired' ? undoRetire : restoreWarning} disabled={handlingBusy} className={`ml-auto ${actionButton}`}>
+                                {handling === 'retired' ? 'Undo retire' : 'Restore warning'}
+                            </button>
+                        )}
                     </div>
                 )}
                 {handlingError && !retireOpen && <InlineNotice notice={handlingError} variant="line" />}

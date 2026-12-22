@@ -28,8 +28,10 @@ namespace ModularCA.Shared.Models.Issuance;
 /// the effective value is <c>P1Y</c>, the default every issuance path applies.
 /// </param>
 /// <param name="CertProfileValidityPeriodDefault">
-/// The profile's effective default validity, the one a request that names no expiry is issued
-/// for; null when it has none, and the maximum then applies.
+/// The default validity a request that names no expiry is issued for: the profile's own after
+/// inheritance, else 365 days for an end-entity profile whose maximum allows it; null when neither
+/// applies (a CA profile, a profile the system keeps for its own certificates, or a shorter
+/// maximum), and the maximum then applies.
 /// </param>
 /// <param name="IssuingCaName">The CA that would sign, or null when the signing profile has no CA.</param>
 /// <param name="IssuingCaNotAfter">That CA certificate's own expiry, or null when unresolved.</param>

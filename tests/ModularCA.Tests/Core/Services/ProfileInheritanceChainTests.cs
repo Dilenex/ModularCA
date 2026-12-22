@@ -69,6 +69,61 @@ public sealed class ProfileInheritanceChainTests
         Assert.Equal("P7D", (await Service(db).ResolveCertProfileAsync(child.Id)).ValidityPeriodMin);
     }
 
+    /// <summary>
+    /// A parent key algorithm, key size or signature algorithm list that cannot be read holds a
+    /// readable child to it rather than leaving the child unclamped; issuance then refuses, as it
+    /// does under the parent. A readable child list under a readable parent is clamped as before.
+    /// </summary>
+    [Fact]
+    public async Task An_unreadable_parent_key_list_holds_the_child_to_it()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var parent = new CertProfileEntity
+        {
+            Id = Guid.NewGuid(), Name = "broken", AllowedKeyAlgorithms = "{bad", AllowedKeySizes = "{bad", AllowedSignatureAlgorithms = "{bad",
+        };
+        var child = new CertProfileEntity
+        {
+            Id = Guid.NewGuid(), Name = "child", InheritanceEnabled = true, InheritsFromId = parent.Id,
+            AllowedKeyAlgorithms = Json("RSA"), AllowedKeySizes = Json("2048"), AllowedSignatureAlgorithms = Json("SHA256withRSA"),
+        };
+        db.CertProfiles.AddRange(parent, child);
+        db.SaveChanges();
+
+        var effective = await Service(db).ResolveCertProfileAsync(child.Id);
+
+        Assert.Equal("{bad", effective.AllowedKeyAlgorithms);
+        Assert.Equal("{bad", effective.AllowedKeySizes);
+        Assert.Equal("{bad", effective.AllowedSignatureAlgorithms);
+    }
+
+    /// <summary>
+    /// A parent key usage or extended key usage list that cannot be read holds a readable child to
+    /// it, and issuance refuses under it rather than issuing with no usages or the child's own.
+    /// </summary>
+    [Fact]
+    public async Task An_unreadable_parent_usage_list_holds_the_child_to_it_and_issuance_refuses()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var parent = new CertProfileEntity { Id = Guid.NewGuid(), Name = "broken", KeyUsages = "{bad", ExtendedKeyUsages = "{bad" };
+        var child = new CertProfileEntity
+        {
+            Id = Guid.NewGuid(), Name = "child", InheritanceEnabled = true, InheritsFromId = parent.Id,
+            KeyUsages = Json("digitalSignature", "keyCertSign"), ExtendedKeyUsages = Json(CodeSigning),
+        };
+        db.CertProfiles.AddRange(parent, child);
+        db.SaveChanges();
+
+        var effective = await Service(db).ResolveCertProfileAsync(child.Id);
+
+        Assert.Equal("{bad", effective.KeyUsages);
+        Assert.Equal("{bad", effective.ExtendedKeyUsages);
+        var issuance = new IssuanceValidationService(db, NullLogger<IssuanceValidationService>.Instance);
+        Assert.Equal(ModularCA.Shared.Errors.ErrorCodes.ConfigurationRefused,
+            Assert.Throws<ModularCA.Shared.Errors.ConfigurationValidationException>(() => issuance.SetupAllowedStandardOids(effective.KeyUsages)).Code);
+        Assert.Throws<ModularCA.Shared.Errors.ConfigurationValidationException>(() => issuance.SetupAllowedExtendedOids(effective.ExtendedKeyUsages, "[]"));
+    }
+
     [Fact]
     public async Task Key_sizes_are_clamped_by_the_grandparent_when_the_middle_leaves_them_unset()
     {

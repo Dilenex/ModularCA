@@ -96,6 +96,12 @@ public sealed class RequestProfileRulesTests
         Assert.Contains("Required, Optional, Forbidden", body);
         Assert.Equal(400, (await SendAsync(w, user, Create(Body("Required", "DSN")), skipPolicy: true)).Status);
 
+        var lossy = Body("Optional", "DNS");
+        lossy.SubjectDnRules = [new() { Field = "C", Requirement = "Optional", FixedValue = "\u00C9U" }];
+        (status, body) = await SendAsync(w, user, Create(lossy), skipPolicy: true);
+        Assert.Equal(400, status);
+        Assert.Contains("fixedValue", body);
+
         var good = Body("required", "dns");
         Assert.Equal(201, (await SendAsync(w, user, Create(good), skipPolicy: true)).Status);
         var stored = w.Db.RequestProfiles.Single(p => p.Name == good.Name);
@@ -107,6 +113,11 @@ public sealed class RequestProfileRulesTests
         var (updateStatus, _) = await SendAsync(w, user, Send("PUT", "Admin.AdminRequestProfileController", "Update", $"/api/v1/admin/request-profiles/{stored.Id}",
             ("id", stored.Id), ("request", update), ("mfaToken", w.StepUp(user, ModularCA.Shared.Enums.StepUpOps.UpdateRequestProfile, stored.Id))), skipPolicy: true);
         Assert.Equal(400, updateStatus);
+        update.SubjectDnRules = [new() { Field = "SERIALNUMBER", Requirement = "Optional", DefaultValue = "\u00E9" }];
+        var (lossyStatus, lossyBody) = await SendAsync(w, user, Send("PUT", "Admin.AdminRequestProfileController", "Update", $"/api/v1/admin/request-profiles/{stored.Id}",
+            ("id", stored.Id), ("request", update), ("mfaToken", w.StepUp(user, ModularCA.Shared.Enums.StepUpOps.UpdateRequestProfile, stored.Id))), skipPolicy: true);
+        Assert.Equal(400, lossyStatus);
+        Assert.Contains("defaultValue", lossyBody);
     }
 
     [Fact]
@@ -132,5 +143,30 @@ public sealed class RequestProfileRulesTests
         Assert.Contains("[\"DNS\",\"Email\"]", good.SanRules);
 
         Assert.Equal(1, (await sync.SyncFromYamlAsync(yaml, "request")).Unchanged);
+    }
+
+    /// <summary>An allowed certificate profile list that is not a JSON array of ids is refused at sync, not stored.</summary>
+    [Fact]
+    public async Task Policy_sync_refuses_an_allowed_list_that_is_not_a_list_of_ids()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var sync = new PolicySyncService(db, NullLogger<PolicySyncService>.Instance);
+        var good = Guid.NewGuid();
+        var yaml = $$"""
+            profiles:
+              - name: broken
+                allowedCertProfileIds: '["junk"]'
+              - name: unparsable
+                allowedCertProfileIds: '{not a list'
+              - name: fine
+                allowedCertProfileIds: '["{{good}}"]'
+            """;
+
+        var result = await sync.SyncFromYamlAsync(yaml, "request");
+
+        Assert.Equal(1, result.Created);
+        Assert.Contains(result.Errors, e => e.Contains("'broken'") && e.Contains("allowedCertProfileIds"));
+        Assert.Contains(result.Errors, e => e.Contains("'unparsable'") && e.Contains("allowedCertProfileIds"));
+        Assert.Equal("fine", Assert.Single(db.RequestProfiles).Name);
     }
 }

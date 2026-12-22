@@ -2291,7 +2291,10 @@ var healthChecks = builder.Services.AddHealthChecks()
     .AddCheck<ModularCA.API.HealthChecks.CertificatePolicyHealthCheck>("certificate-policy")
     // Whether certificate sign-in is on without a public domain, which refuses it. Always
     // healthy: a setting to finish, said on System Health.
-    .AddCheck<ModularCA.API.HealthChecks.CertificateSignInHealthCheck>("certificate-sign-in");
+    .AddCheck<ModularCA.API.HealthChecks.CertificateSignInHealthCheck>("certificate-sign-in")
+    // The profiles whose stored values make issuance refuse. Always healthy: an administrator
+    // corrects the profile; the node serves everything else.
+    .AddCheck<ModularCA.API.HealthChecks.ProfileValuesHealthCheck>("profile-values");
 // A node whose remote signer did not answer at start reads the wrapped secrets in the background
 // once it does, without a restart, and reports itself not ready until then.
 if (signerSecretsState.Pending)

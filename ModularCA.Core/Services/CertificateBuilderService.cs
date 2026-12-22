@@ -433,7 +433,9 @@ namespace ModularCA.Core.Services
                     // control chars / BIDI overrides / over-length SANs can't
                     // seed a hostile subject DN.
                     dnsValue = DnComponentSanitizer.Sanitize("CN", dnsValue, DnComponentSanitizer.CommonNameMaxLength);
-                    return new X509Name($"CN={dnsValue}");
+                    // Built from the value, never parsed from text: a name with ',' '+' or '='
+                    // stays one common name rather than adding attributes.
+                    return new X509Name([X509Name.CN], [SubjectDnText.AsConverterInput(dnsValue)]);
                 }
             }
 

@@ -123,8 +123,8 @@ public sealed class MtlsRedirectOriginTests
     public async Task Without_a_public_domain_the_pending_sign_in_is_not_spent()
     {
         _config.Mtls.AuthSubdomain = "mtls.ca.example.test";
-        var token = Guid.NewGuid().ToString("N");
-        await PendingMfaToken.StoreAsync(_cache, token, Guid.NewGuid(), PendingMfaToken.Password, TimeSpan.FromMinutes(5));
+        var token = PendingMfaToken.NewToken();
+        await PendingMfaToken.StoreAsync(_cache, token, Guid.NewGuid(), PendingMfaToken.Password, TimeSpan.FromMinutes(5), ModularCA.Auth.Utils.SessionEndTag.Of(null));
 
         Assert.IsType<ContentResult>(await InvokeAsync("VerifyRedirect", "mtls.ca.example.test",
             $"MfaMtlsHandoff={token}; MtlsFlowBinding={Guid.NewGuid():N}"));

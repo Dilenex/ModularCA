@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using ModularCA.Core.Helpers;
 using ModularCA.Database;
 using ModularCA.Shared.Entities;
 using ModularCA.Shared.Enrollment;
@@ -209,7 +210,8 @@ public class CertificateTemplateService
     /// fits its CA: the CA exists and is an X.509 CA, the signing profile issues from the CA's
     /// current certificate, the certificate profile is in the CA's scope and is neither a CA
     /// profile nor one the system keeps for its own certificates, and a request profile, if any,
-    /// is unbound or bound to this CA.
+    /// is unbound or bound to this CA and allows the certificate profile
+    /// (<see cref="RequestProfileCertProfiles.CheckAsync"/>, MCA-CFG-022), as enrollment requires.
     /// </summary>
     private async Task EnsureFitsCaAsync(CreateCertificateTemplateRequest request)
     {
@@ -251,6 +253,10 @@ public class CertificateTemplateService
                 throw new CertificateTemplateRefusedException(
                     $"Request profile '{bound.Name}' is bound to another CA than '{ca.Name}'. Choose an unbound request profile, one bound to this CA, or none.",
                     ErrorCodes.TemplateProfileNotForCa);
+            var pair = await RequestProfileCertProfiles.CheckAsync(_db, requestProfileId, profile.Id,
+                await RequestProfileCertProfiles.UsableIdsAsync(_db, ca.Id, ca.SpaceId));
+            if (pair.Refusal != null)
+                throw new CertificateTemplateRefusedException(pair.Refusal, ErrorCodes.RequestProfileRefused);
         }
     }
 

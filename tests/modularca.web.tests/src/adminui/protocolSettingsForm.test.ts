@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-    NO_REQUEST_PROFILE, certProfilesFor, challengeBoxes, challengeValue, cmpSignerNotice, configRunState, designatedRequestProfileHint, designatedRequestProfiles, emptyForm,
+    NO_REQUEST_PROFILE, approvalNotCollectableNotice, certProfilesFor, challengeBoxes, challengeValue, cmpSignerNotice, configRunState, designatedRequestProfileHint, designatedRequestProfiles, emptyForm,
     formChanged, formFromConfig, formProblem, groupRequestProfiles, lacksRequestProfileInForm, leadCertProfile, missingAddressText,
-    noRequestProfileNotice, pairStateOf, requestBody, requestProfileChoices, requestProfileLeads, requestProfilePairNotice,
+    noRequestProfileNotice, pairNoticeWords, pairStateOf, requestBody, requestProfileChoices, requestProfileLeads, requestProfilePairNotice,
 } from '@adminui/pages/protocolSettingsForm';
 import { requestProfileOptionLabel } from '@adminui/pages/requestProfileLabel';
 import { advisoryCode } from '@adminui/pages/protocolAdvisories';
@@ -178,12 +178,13 @@ describe('the request profile leads the certificate profile', () => {
 
     it('warns in amber, stating the problem and naming the profile to choose, for a pair it does not allow, in 20 to 40 words', () => {
         const notice = requestProfilePairNotice({ protocol: 'EST', certProfileId: 'main', requestProfile: servers, certProfiles: certs })!;
-        expect(notice.title).toBe('EST issues under a profile its request profile does not allow');
+        expect(notice.title).toBe('EST is set to a profile its request profile does not allow');
         expect(notice.detail).toContain('"Main Certificate Profile"');
         expect(notice.detail).toContain('"Enterprise Server (EST)" does not allow');
         expect(notice.detail).toContain('Choose "TLS Server"');
-        expect(notice.detail).toContain('Requests still issue');
-        for (const state of ['issues', 'cannotRun', 'off', 'default'] as const) {
+        // Every enrollment under such a pair is refused, so the notice never says one issues.
+        expect(notice.detail).toContain('Every enrollment is refused until the certificate profile is changed.');
+        for (const state of ['issues', 'cannotRun', 'off', 'default', 'unsaved'] as const) {
             const n = requestProfilePairNotice({ protocol: 'EST', certProfileId: 'main', requestProfile: servers, certProfiles: certs, state, where: state === 'default' ? 'a new CA' : 'this CA' })!;
             expect(words(n.detail)).toBeGreaterThanOrEqual(20);
             expect(words(n.detail)).toBeLessThanOrEqual(40);
@@ -194,23 +195,35 @@ describe('the request profile leads the certificate profile', () => {
         expect(requestProfilePairNotice({ protocol: 'EST', certProfileId: '', requestProfile: servers, certProfiles: certs })).toBeNull();
     });
 
-    it('falls back on the server\'s sentence for the stored pair when the request profile list is not known', () => {
-        const stored = "The request profile 'Enterprise Server (EST)' does not permit this request: the certificate profile is not one it allows. Allowed: TLS Server.";
-        const notice = requestProfilePairNotice({ protocol: 'EST', certProfileId: 'main', requestProfile: null, certProfiles: certs, storedRefusal: stored })!;
-        expect(notice.detail).toContain(stored);
+    it('says an unsaved pair cannot be saved, since every enrollment under it would be refused', () => {
+        const unsaved = requestProfilePairNotice({ protocol: 'EST', certProfileId: 'main', requestProfile: servers, certProfiles: certs, state: 'unsaved' })!;
+        expect(unsaved.detail).toBe('EST on this CA would be set to "Main Certificate Profile", which "Enterprise Server (EST)" does not allow. '
+            + 'It cannot be saved, since every enrollment under it would be refused. Choose "TLS Server" under Certificate Profile, then save.');
+        // A caller that still passes the name it used to show is not echoed.
+        expect(pairNoticeWords({ protocol: 'EST', where: 'this CA', current: 'Main Certificate Profile', requestProfileName: 'Enterprise Server (EST)', lead: 'TLS Server'}).detail)
+            .not.toMatch(/issue under|still issue/);
+    });
+
+    it('words the stored pair from the stored row when the request profile list is not known, never echoing the refusal sentence', () => {
+        const refusal = "The request profile 'Enterprise Server (EST)' does not permit this request: the certificate profile is not one it allows. Allowed: TLS Server.";
+        const stored = { requestProfileName: 'Enterprise Server (EST)', certProfileName: 'Main Certificate Profile', allowedCertProfileNames: ['TLS Server'] };
+        const notice = requestProfilePairNotice({ protocol: 'EST', certProfileId: 'main', requestProfile: null, certProfiles: certs, storedRefusal: refusal, stored })!;
+        expect(notice).toEqual(requestProfilePairNotice({ protocol: 'EST', certProfileId: 'main', requestProfile: servers, certProfiles: certs }));
+        expect(notice.detail).not.toContain('does not permit this request');
         expect(requestProfilePairNotice({ protocol: 'EST', certProfileId: 'main', requestProfile: null, certProfiles: certs })).toBeNull();
-        const blocked = requestProfilePairNotice({ protocol: 'EST', certProfileId: 'main', requestProfile: null, certProfiles: certs, storedRefusal: stored, state: 'cannotRun' })!;
+        const blocked = requestProfilePairNotice({ protocol: 'EST', certProfileId: 'main', requestProfile: null, certProfiles: certs, storedRefusal: refusal, stored, state: 'cannotRun' })!;
         expect(blocked.detail).not.toMatch(/still issue/);
     });
 
-    it('never says requests issue when the protocol cannot run or is off: one truthful set of sentences per state', () => {
-        const say = (state: 'issues' | 'cannotRun' | 'off' | 'default') =>
+    it('never says requests issue under such a pair: one truthful set of sentences per state', () => {
+        const say = (state: 'issues' | 'cannotRun' | 'off' | 'default' | 'unsaved') =>
             requestProfilePairNotice({ protocol: 'EST', certProfileId: 'main', requestProfile: servers, certProfiles: certs, state })!;
         expect(say('cannotRun').title).toBe('EST is set to a profile its request profile does not allow');
-        expect(say('cannotRun').detail).toContain('Nothing issues until the problem above is fixed.');
-        expect(say('off').detail).toContain('EST is off, so nothing issues now.');
+        expect(say('cannotRun').detail).toContain('Every enrollment is refused until the certificate profile is changed.');
+        expect(say('off').detail).toContain('EST is off; once switched on, every enrollment would be refused.');
         expect(say('default').title).toBe('EST defaults to a profile its request profile does not allow');
-        for (const state of ['cannotRun', 'off', 'default'] as const) {
+        expect(say('default').detail).toContain('New CAs get this pair, and refuse every enrollment under it, until it is changed.');
+        for (const state of ['issues', 'cannotRun', 'off', 'default', 'unsaved'] as const) {
             expect(say(state).detail).not.toMatch(/still issue|\bissues under\b/);
             expect(say(state).title).not.toMatch(/\bissues under\b/);
         }
@@ -232,12 +245,15 @@ describe('the request profile leads the certificate profile', () => {
 
     it('shows Cannot run in the panel header when the protocol is on but blocked, and passes that state to the pair notice', () => {
         expect(page).toContain("label={runState === 'cannotRun' ? heldWords(advisoriesOf(config)) : runState === 'on' ? 'Enabled' : 'Disabled'}");
-        expect(page).toContain('state: pairStateOf(runState)');
+        expect(page).toContain("state: storedPair ? pairStateOf(runState) : 'unsaved'");
+        expect(page).not.toContain('issuesUnderCertProfileName');
+        // The stored pair's own notice names the profiles, so the top list leaves out its advisory.
+        expect(page).toContain('advisories.filter((a) => a.reason !== CERT_PROFILE_NOT_ALLOWED_ADVISORY)');
     });
 });
 
 describe('the request profile picker', () => {
-    const rps = [{ id: 'acme', name: 'Web Server (ACME)' }, { id: 'est', name: 'Enterprise Server (EST)' }, { id: 'code', name: 'Code Signing' }];
+    const rps = [{ id: 'acme', name: 'Web TLS' }, { id: 'est', name: 'Enterprise Server (EST)' }, { id: 'code', name: 'Code Signing' }];
 
     it('lists the profile designated for the protocol first and keeps every other one the server accepts', () => {
         expect(groupRequestProfiles(rps, ['est'])).toEqual({ designated: [rps[1]], others: [rps[0], rps[2]] });
@@ -281,5 +297,30 @@ describe('the code a protocol notice shows', () => {
         expect(advisoryCode('MCA-CFG-022')).toBe('MCA-CFG-022');
         expect(advisoryCode(null)).toBeUndefined();
         expect(page).not.toMatch(/code: (a|open|systemProfile)\.reason/);
+    });
+});
+
+describe('a request profile that requires approval', () => {
+    const coded = { name: 'Code Signing', requireApproval: true };
+
+    it('is warned of on ACME, CMP and EST, whose clients cannot collect a certificate approved later, in 20 to 40 words', () => {
+        for (const protocol of ['ACME', 'CMP', 'EST']) {
+            const notice = approvalNotCollectableNotice(protocol, coded)!;
+            expect(notice.title).toBe(`${protocol} cannot wait for approval`);
+            const count = words(`${notice.title} ${notice.detail}`);
+            expect(count, protocol).toBeGreaterThanOrEqual(20);
+            expect(count, protocol).toBeLessThanOrEqual(40);
+            expect(notice.detail).toContain('Code Signing requires approval');
+        }
+        expect(approvalNotCollectableNotice('ACME', coded)!.detail).toContain('refuses every request');
+        expect(approvalNotCollectableNotice('EST', coded)!.detail).toContain('never collects an approved one');
+    });
+
+    it('is not warned of on SCEP and MSAE, which poll, nor for a profile that requires none', () => {
+        expect(approvalNotCollectableNotice('SCEP', coded)).toBeNull();
+        expect(approvalNotCollectableNotice('MSAE', coded)).toBeNull();
+        expect(approvalNotCollectableNotice('ACME', { name: 'Web TLS', requireApproval: false })).toBeNull();
+        expect(approvalNotCollectableNotice('ACME', null)).toBeNull();
+        expect(page).toContain('{approvalNotCollectable && <InlineNotice className="mt-2" severity="warning" notice={approvalNotCollectable} />}');
     });
 });

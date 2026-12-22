@@ -240,10 +240,10 @@ public class SetupFeatures
 
 /// <summary>
 /// Web TLS certificate configuration for the setup wizard. This cert is issued at the end of
-/// bootstrap using the "Web TLS (Internal)" request profile + Main Certificate Profile + the
-/// signing profile of the user-created (non-system) CA. All subject/SAN/validity fields are
-/// operator-editable in the setup wizard and validated against the request profile rules
-/// before issuance. Subject-DN fields default to empty so the wizard never silently inserts
+/// bootstrap using the Main Certificate Profile + the signing profile of the user-created
+/// (non-system) CA. All subject/SAN/validity fields are operator-editable in the setup wizard,
+/// and the names are validated against fixed rules for the console's certificate
+/// (BootstrapProfileSeeder.ConsoleWebTlsSubjectDnRules) before issuance. Subject-DN fields default to empty so the wizard never silently inserts
 /// a placeholder organization or locale into the cert — operators must explicitly opt in.
 /// </summary>
 public class SetupWebTlsCertificate
@@ -282,8 +282,7 @@ public class SetupWebTlsCertificate
     /// <summary>
     /// Validity in days. Default 397 — the CA/Browser Forum maximum for publicly-trusted
     /// server certificates (effective 2020). The issuing signing profile may enforce a shorter
-    /// ceiling; validation happens at bootstrap time against the "Web TLS (Internal)" request
-    /// profile.
+    /// ceiling.
     /// </summary>
     public int ValidityDays { get; set; } = 397;
 }

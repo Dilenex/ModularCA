@@ -202,7 +202,7 @@ const SpaceDetail: React.FC = () => {
                 ),
             confirmLabel: enabling ? 'Enable' : 'Disable',
             confirmClass: enabling
-                ? 'px-4 py-2 text-sm bg-ok text-on-accent rounded hover:bg-ok-hover transition-colors'
+                ? 'px-4 py-2 text-sm bg-accent text-on-accent rounded hover:bg-accent-hover transition-colors'
                 : 'px-4 py-2 text-sm bg-warn text-on-accent rounded hover:bg-warn-hover transition-colors',
             action: async () => {
                 if (enabling) await apiPutWithMfa(`/api/v1/admin/spaces/${t.id}`, { isEnabled: true }, requireStepUp, StepUpOps.EnableSpace, t.id);

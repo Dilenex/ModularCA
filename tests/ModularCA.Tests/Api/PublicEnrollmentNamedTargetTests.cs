@@ -218,6 +218,64 @@ public sealed class PublicEnrollmentNamedTargetTests
         await RefusedBeforeSpendingAsync(ca, Named(ca), "not one it allows");
     }
 
+    /// <summary>
+    /// A token made before 0.4.7 that names a request profile takes its certificate profile from
+    /// the CA's EST settings; the pair is held to the same rule (MCA-CFG-022): one the request
+    /// profile does not allow refuses the token before it is spent, and nothing is put in its place.
+    /// </summary>
+    [Fact]
+    public async Task A_token_made_before_is_refused_when_its_request_profile_does_not_allow_the_EST_certificate_profile()
+    {
+        var ca = Seed();
+        ca.Db.RequestProfiles.Single().DefaultCertProfileId = ca.Cert;
+        ca.Db.SaveChanges();
+        var legacy = new EnrollmentTokenEntity { Id = Guid.NewGuid(), CertificateAuthorityId = ca.CaId, RequestProfileId = ca.Request };
+
+        await RefusedBeforeSpendingAsync(ca, legacy, "not one it allows");
+    }
+
+    /// <summary>
+    /// A token made before 0.4.7 that names no request profile takes the one the CA's EST
+    /// settings name with their certificate profile: the request is held for approval under it,
+    /// and a certificate profile it does not allow refuses the token before it is spent.
+    /// </summary>
+    [Fact]
+    public async Task A_token_made_before_without_a_request_profile_is_held_to_the_EST_settings_request_profile()
+    {
+        var ca = Seed();
+        ca.Db.CaProtocolConfigs.Single().RequestProfileId = ca.Request;
+        ca.Db.SaveChanges();
+
+        var result = await SubmitAsync(Controller(ca, new EnrollmentTokenEntity { Id = Guid.NewGuid(), CertificateAuthorityId = ca.CaId },
+            new RecordingAuditService(), null, out var tokens));
+
+        Assert.IsType<AcceptedResult>(result);
+        var row = Assert.Single(ca.Db.CertificateRequests);
+        Assert.Equal((ca.EstCert, ca.Request), (row.CertProfileId!.Value, row.RequestProfileId!.Value));
+        Assert.Equal("PendingApproval", row.Status);
+
+        var other = Seed();
+        other.Db.CaProtocolConfigs.Single().RequestProfileId = other.Request;
+        other.Db.RequestProfiles.Single().DefaultCertProfileId = other.Cert;
+        other.Db.SaveChanges();
+        await RefusedBeforeSpendingAsync(other, new EnrollmentTokenEntity { Id = Guid.NewGuid(), CertificateAuthorityId = other.CaId }, "not one it allows");
+    }
+
+    /// <summary>
+    /// Under no request profile, from the token or the EST settings, a certificate profile that a
+    /// request profile requiring approval designates is refused before the token is spent: nothing
+    /// would hold the request for an approver.
+    /// </summary>
+    [Fact]
+    public async Task A_token_made_before_under_no_request_profile_is_refused_for_a_certificate_profile_behind_an_approval()
+    {
+        var ca = Seed();
+        ca.Db.RequestProfiles.Single().DefaultCertProfileId = ca.EstCert;
+        ca.Db.SaveChanges();
+
+        await RefusedBeforeSpendingAsync(ca, new EnrollmentTokenEntity { Id = Guid.NewGuid(), CertificateAuthorityId = ca.CaId }, "nothing would hold the request");
+    }
+
     // ── a key revoked as compromised ───────────────────────────────────────────────────────────
 
     /// <summary>Records a certificate over <paramref name="key"/> revoked for key compromise.</summary>

@@ -123,7 +123,8 @@ export default function QuickStart() {
                     <p>
                         The authenticator app path shows one-time recovery codes once. Save them, then select{' '}
                         <Ui>I have saved my recovery codes — continue to login</Ui> and sign in again with your new
-                        factor.
+                        factor. Setting up that first factor ends every session of your account, in any browser, and
+                        the sign-in page says so.
                     </p>
                     <p>
                         <Ui>It worked when</Ui> the sign-in ends on the{' '}
@@ -211,9 +212,12 @@ export default function QuickStart() {
                             <dt><Ui>Request</Ui></dt>
                             <dd>
                                 The rules for the names in a request, and whether it needs approval. Out of the box:
-                                &ldquo;Web Server (ACME)&rdquo;, &ldquo;Enterprise Server (EST)&rdquo;, &ldquo;MDM Device
-                                (SCEP)&rdquo;, &ldquo;Enterprise User (CMP)&rdquo;, &ldquo;Web TLS (Internal)&rdquo; and
-                                &ldquo;Code Signing&rdquo;, the one that requires approval.
+                                &ldquo;Web TLS&rdquo;, for websites and services over ACME or by hand, needs no approval
+                                either way. &ldquo;Enterprise Server (EST)&rdquo;, &ldquo;MDM Device (SCEP)&rdquo; and
+                                &ldquo;Enterprise User (CMP)&rdquo; need none over their protocols, whose own check stands
+                                in for an approver, but a request made by hand under them, in the console or through the
+                                API, waits for an approver other than the requester. &ldquo;Code Signing&rdquo; always
+                                waits for one.
                             </dd>
                         </div>
                         <div>
@@ -247,7 +251,7 @@ export default function QuickStart() {
                         <li>
                             Under <Ui>Step 1: CA and Profiles</Ui>, check the <Ui>Certificate Authority</Ui>: the form
                             starts on the default CA, marked &ldquo;(default)&rdquo;. Then choose the{' '}
-                            <Ui>Request Profile</Ui> &ldquo;Web Server (ACME)&rdquo; and the{' '}
+                            <Ui>Request Profile</Ui> &ldquo;Web TLS&rdquo; and the{' '}
                             <Ui>Certificate Profile</Ui> &ldquo;TLS Server&rdquo;. The <Ui>Signing Profile</Ui> follows
                             the CA. The line under each field says what it is for.
                         </li>
@@ -257,25 +261,23 @@ export default function QuickStart() {
                         </li>
                         <li>
                             Check the names under <Ui>Step 3: Certificate Fields</Ui>, wait for &ldquo;All checks
-                            passed&rdquo;, and select <Ui>Request Certificate</Ui>.
-                        </li>
-                        <li>
-                            Open <ConsoleLink to="/admin/certificates/requests">Certificate Requests</ConsoleLink>, open the
-                            request&rsquo;s page, and select <Ui>Approve</Ui>.
-                        </li>
-                        <li>
-                            Select <Ui>Issue Certificate</Ui>, then <Ui>Issue</Ui> in the confirmation.
+                            passed&rdquo;, and select <Ui>Issue Certificate</Ui>. Web TLS needs no approval, so the
+                            certificate is issued in this one step; the line beside the button says so.
                         </li>
                     </ol>
                     <p>
-                        <Ui>It worked when</Ui> the console opens the new certificate&rsquo;s page. Download it there
-                        with <Ui>PEM</Ui>, <Ui>DER</Ui> or <Ui>Full Chain</Ui>.
+                        <Ui>It worked when</Ui> the form says the certificate has been issued. <Ui>View Certificate</Ui>{' '}
+                        opens its page; download it there with <Ui>PEM</Ui>, <Ui>DER</Ui> or <Ui>Full Chain</Ui>.
                     </p>
                     <Notice>
-                        You can approve your own request only as a member of System Super Admin while{' '}
-                        <Ui>Allow System Super Self-Approval</Ui> is on, which setup turns on when told that one person
-                        administers the instance. Anyone else gets &ldquo;You cannot approve your own request&rdquo;,
-                        and a second person approves it (step 9).
+                        Under a request profile that needs approval by hand, such as Code Signing or Enterprise
+                        Server (EST), the button reads{' '}
+                        <Ui>Request Certificate</Ui> and the request waits under{' '}
+                        <ConsoleLink to="/admin/certificates/requests">Certificate Requests</ConsoleLink> for an
+                        approver other than you; once it is approved, <Ui>Issue</Ui> signs it. You can approve your own
+                        request only as a member of System Super Admin while <Ui>Allow System Super
+                        Self-Approval</Ui> is on, which setup turns on when told that one person administers the
+                        instance (step 9).
                     </Notice>
                     <Notice tone="warn">
                         If setup put the instance in <Ui>PQC Only</Ui>, the RSA key above is refused: the form says

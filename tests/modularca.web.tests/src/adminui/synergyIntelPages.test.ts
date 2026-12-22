@@ -233,14 +233,14 @@ describe('Request Certificate', () => {
         expect(sshSignCards(false)).toEqual([]);
     });
 
-    it('puts the shared form on the layout only on the admin page, and keeps every walkthrough target', () => {
+    it('puts the shared form on the layout on the admin and self-service pages, and keeps every walkthrough target', () => {
         const form = source('modularca.adminui/src/components/CertificateRequestForm.tsx');
         expect(form).toContain('if (header !== undefined) {');
         expect(form).toContain('requestFormCards({ fields: showFields, validity: showValidityWindow })');
         for (const target of ['request-profiles', 'request-allowed', 'request-key', 'request-submit', 'request-field-ca', 'request-key-generate'])
             expect(form, target).toContain(`data-tour="${target}"`);
         expect(source('modularca.adminui/src/pages/IssueCertificate.tsx')).toContain('header={header}');
-        expect(source('modularca.adminui/src/pages/self/RequestCertificate.tsx')).not.toContain('header=');
+        expect(source('modularca.adminui/src/pages/self/RequestCertificate.tsx')).toContain('header={header}');
     });
 });
 

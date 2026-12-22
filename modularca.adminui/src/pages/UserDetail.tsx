@@ -31,6 +31,7 @@ import { groupAppliesTo, groupSortKey, mayChangeMembers, spaceNameMap, type Grou
 import { CAPABILITY_LIST_CLASS, CAPABILITY_ROW_CLASS, baseRoleLabel, scopeText, sourceText } from './accessText';
 import { batchTooLarge, memberBatchSummary } from './memberships';
 import { listDate } from './listDisplay';
+import { subjectToIssue } from './requestNames';
 import { spacesOf } from '../authz';
 
 const editFormOf = (u: UserEntityDto): AccountEditForm => ({
@@ -208,8 +209,8 @@ const UserDetail: React.FC = () => {
 
     const requestRows = requests ?? [];
     const requestColumns: DataTableColumn<any>[] = [
-        { key: 'subject', header: 'Subject', ...USER_REQUEST_COLUMN_SIZES.subject, exportValue: (r) => r.subjectName,
-            render: (r) => <Link to={`/certificates/requests/${r.requestId}`} className="text-accent-ink hover:underline truncate">{r.subjectName}</Link> },
+        { key: 'subject', header: 'Subject', ...USER_REQUEST_COLUMN_SIZES.subject, exportValue: (r) => subjectToIssue(r),
+            render: (r) => <Link to={`/certificates/requests/${r.requestId}`} className="text-accent-ink hover:underline truncate">{subjectToIssue(r)}</Link> },
         { key: 'status', header: 'Request', ...USER_REQUEST_COLUMN_SIZES.status, exportValue: (r) => r.status, render: (r) => <span className="text-xs text-ink">{r.status}</span> },
         { key: 'certificate', header: 'Certificate', ...USER_REQUEST_COLUMN_SIZES.certificate, exportValue: (r) => r.issuedCertificateSerial || '',
             render: (r) => r.issuedCertificateSerial

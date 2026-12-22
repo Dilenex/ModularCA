@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using ModularCA.Core.Models;
 using ModularCA.Core.Services.Acme;
 using ModularCA.Shared.Entities;
+using ModularCA.Shared.Utils;
 using Org.BouncyCastle.Asn1.X509;
 
 namespace ModularCA.Core.Services;
@@ -37,10 +38,14 @@ public static class RequestProfileUpgradeCheck
     /// <summary>How many refused certificates the note shows for each protocol, CA and profile.</summary>
     private const int ExamplesPerGroup = 3;
 
+    /// <summary>How the reason begins for a recorded subject with a value its field cannot hold.</summary>
+    private const string NotCarriedReason = "its recorded subject holds a value a certificate cannot carry";
+
     /// <summary>
     /// The note, or null when no certificate a protocol issued in the window was made under a
     /// request profile. Lists, by protocol, CA and request profile, how many certificates would be
-    /// refused and why, with a few examples; says so when none would be.
+    /// refused and why, with a few examples; counts apart those whose recorded subject holds a value a
+    /// certificate cannot carry, and says why; says so when none would be refused.
     /// </summary>
     /// <param name="profiles">Every request profile, so that inheritance resolves as issuance resolves it.</param>
     /// <param name="issued">The certificates the protocols issued in the window, one per certificate.</param>
@@ -52,7 +57,7 @@ public static class RequestProfileUpgradeCheck
         var resolver = ProfileResolutionService.ForLoadedRows(NullLogger<ProfileResolutionService>.Instance);
 
         var checkedCount = 0;
-        var refused = new List<(ProtocolIssuance Issuance, string Profile, string Why)>();
+        var refused = new List<(ProtocolIssuance Issuance, string Profile, string Why, bool NotCarried)>();
         foreach (var issuance in issued)
         {
             if (issuance.RequestProfileId is not Guid id || !rows.TryGetValue(id, out var row))
@@ -60,7 +65,7 @@ public static class RequestProfileUpgradeCheck
             var profile = resolver.ResolveChain(row, parentId => rows.GetValueOrDefault(parentId));
             checkedCount++;
             if (WhyRefused(profile, issuance) is string why)
-                refused.Add((issuance, profile.Name, why));
+                refused.Add((issuance, profile.Name, why, why.StartsWith(NotCarriedReason, StringComparison.Ordinal)));
         }
         if (checkedCount == 0)
             return null;
@@ -71,6 +76,7 @@ public static class RequestProfileUpgradeCheck
             return opening + "; none would be refused.";
 
         var lines = new List<string> { $"{opening}. {refused.Count} would be refused if requested again:" };
+        var notCarried = refused.Count(r => r.NotCarried);
         foreach (var group in refused
             .GroupBy(r => (r.Issuance.Protocol, r.Issuance.CaLabel, r.Profile))
             .OrderBy(g => g.Key.Protocol, StringComparer.Ordinal)
@@ -80,11 +86,14 @@ public static class RequestProfileUpgradeCheck
             var latest = group.Max(r => r.Issuance.IssuedAt);
             lines.Add($"  {group.Key.Protocol} on '{group.Key.CaLabel}', request profile '{group.Key.Profile}': "
                 + $"{group.Count()} certificate(s), the latest issued {latest:yyyy-MM-dd}");
-            foreach (var (issuance, _, why) in group.OrderByDescending(r => r.Issuance.IssuedAt).Take(ExamplesPerGroup))
+            foreach (var (issuance, _, why, _) in group.OrderByDescending(r => r.Issuance.IssuedAt).Take(ExamplesPerGroup))
                 lines.Add($"    '{Describe(issuance)}': {why}");
             if (group.Count() > ExamplesPerGroup)
                 lines.Add($"    and {group.Count() - ExamplesPerGroup} more");
         }
+        if (notCarried > 0)
+            lines.Add($"{notCarried} of these could not be checked because the recorded subject has characters outside ASCII in a field that a "
+                + "certificate holds as ASCII only (C, SERIALNUMBER, E or DC); a request whose certificate would lose them is now refused.");
         lines.Add("Before this release the subject alternative name rules of the seeded request profiles were not read, so every profile allowed "
             + "DNS and IP names and required none. A refusal stops the next request, not a certificate already issued: change the client or the "
             + "request profile before these certificates are due to be renewed.");
@@ -96,7 +105,9 @@ public static class RequestProfileUpgradeCheck
     /// <paramref name="profile"/>, or null when it would not. The names are settled as a protocol
     /// request settles them (the profile's fixed and default values supplied, and for ACME the
     /// first DNS name as common name where the profile requires one and the request has none),
-    /// then checked as issuance checks them.
+    /// then checked as issuance checks them. Names that cannot be read, or a recorded subject value
+    /// whose characters its field cannot hold, are reported as not checkable; a value the profile
+    /// supplies that a certificate cannot carry is a refusal, as at issuance.
     /// </summary>
     /// <param name="profile">The effective request profile.</param>
     /// <param name="issuance">The certificate whose request is replayed.</param>
@@ -106,12 +117,14 @@ public static class RequestProfileUpgradeCheck
         List<string> sans;
         try
         {
-            fields = string.IsNullOrWhiteSpace(issuance.Subject)
-                ? []
-                : RequestProfileEnforcement.FieldsOf(new X509Name(issuance.Subject));
+            var subject = new X509Name(issuance.Subject ?? string.Empty);
+            // The request's own encoding may have held the value; its recorded text cannot show it.
+            if (RequestProfileEnforcement.NotCarriedError(subject) is string notCarried)
+                return $"{NotCarriedReason}: {notCarried.TrimEnd('.')}";
+            fields = RequestProfileEnforcement.FieldsOf(subject);
             sans = RequestProfileEnforcement.ReadSans(issuance.SubjectAlternativeNames);
         }
-        catch (Exception ex) when (ex is ArgumentException or FormatException or InvalidOperationException or JsonException)
+        catch (Exception ex) when (ex is JsonException || SubjectDnText.IsNameRefusal(ex))
         {
             return "its recorded names cannot be read, so it cannot be checked";
         }
@@ -124,7 +137,10 @@ public static class RequestProfileUpgradeCheck
             fields.Insert(0, new("CN", commonName));
         }
 
-        var (settled, _) = RequestProfileEnforcement.Settle(profile, fields);
+        var (settled, supplied) = RequestProfileEnforcement.Settle(profile, fields);
+        foreach (var (field, value) in supplied)
+            if (RequestProfileEnforcement.NotCarriedError(field, value) is string cannotSupply)
+                return $"the value the request profile supplies for '{field}' cannot be issued: {cannotSupply.TrimEnd('.')}";
         return RequestProfileEnforcement.WhyNamesRefused(profile, settled, sans);
     }
 

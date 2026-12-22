@@ -98,6 +98,26 @@ public static class CertProfileUsageValidation
     }
 
     /// <summary>
+    /// Whether a stored usage list is not a list: text that is not a JSON array of strings, blank
+    /// text or a JSON <c>null</c>. Issuance refuses under one, and a profile inheriting from it is
+    /// held to it. Empty text and an array with no entries (<c>[]</c>, <c>[ ]</c>) are empty lists.
+    /// </summary>
+    /// <param name="stored">The list as the profile stores it.</param>
+    public static bool StoredListUnreadable(string? stored)
+    {
+        if (string.IsNullOrEmpty(stored))
+            return false;
+        try
+        {
+            return JsonSerializer.Deserialize<List<string?>>(stored) is null;
+        }
+        catch (JsonException)
+        {
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Checks a profile's standard key usages (<see cref="ParseField"/>) against the catalog's
     /// Standard rows. An entry passes when the catalog resolves it by friendly name or OID
     /// (<see cref="UsageCatalogResolver.Resolve"/>), which covers every spelling issuance resolves.

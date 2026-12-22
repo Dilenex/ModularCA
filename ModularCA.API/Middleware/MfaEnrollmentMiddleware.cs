@@ -2,8 +2,10 @@ namespace ModularCA.API.Middleware;
 
 /// <summary>
 /// Blocks all API access for users who haven't completed MFA enrollment.
-/// Only allows the MFA endpoints (TOTP, WebAuthn, mTLS), step-up verification,
-/// logout, and token refresh. Enrolling a first authenticator app or security key from such a
+/// Only allows the enrollment endpoints (TOTP, WebAuthn, and mTLS reads and sign-in),
+/// logout, and token refresh. Step-up, enrolling a client certificate and removing a client
+/// certificate or security key are refused: a session confined here proves only a password.
+/// Enrolling a first authenticator app or security key from such a
 /// session also needs the session to have been opened with a password, which the enrollment
 /// endpoints check (<c>EnrollmentGate</c>); enrolling a client certificate always needs step-up
 /// with one of those, which a session confined here cannot have. When the JWT contains an <c>mfa_setup_required</c> claim, all
@@ -17,25 +19,39 @@ public class MfaEnrollmentMiddleware
 
     /// <summary>
     /// Paths that are allowed even when the <c>mfa_setup_required</c> claim is present.
-    /// These cover MFA enrollment (TOTP, WebAuthn, mTLS), step-up verification, logout,
-    /// token refresh so the user can complete setup, and the idle sign-out's session end.
+    /// These cover MFA enrollment (TOTP, WebAuthn, mTLS reads and sign-in), logout, token
+    /// refresh so the user can complete setup, and the idle sign-out's session end. Step-up
+    /// (<c>/auth/mfa/</c>) is not among them.
     /// </summary>
     private static readonly string[] AllowedPaths =
     {
         "/api/v1/auth/totp/",
         "/api/v1/auth/webauthn/",
         "/api/v1/auth/mtls/",
-        "/api/v1/auth/mfa/",
         "/api/v1/auth/logout",
         "/api/v1/auth/refresh",
         "/api/v1/auth/session/end",
         "/auth/totp/",
         "/auth/webauthn/",
         "/auth/mtls/",
-        "/auth/mfa/",
         "/auth/logout",
         "/auth/refresh",
         "/auth/session/end",
+    };
+
+    /// <summary>
+    /// Writes under <see cref="AllowedPaths"/> that a session confined to factor setup is refused
+    /// all the same: enrolling a client certificate, and removing a client certificate or a
+    /// security key. Each needs step-up, which such a session cannot do; refused here as well.
+    /// </summary>
+    private static readonly string[] RefusedWritePaths =
+    {
+        "/api/v1/auth/mtls/enroll",
+        "/api/v1/auth/mtls/credentials",
+        "/api/v1/auth/webauthn/credentials",
+        "/auth/mtls/enroll",
+        "/auth/mtls/credentials",
+        "/auth/webauthn/credentials",
     };
 
     /// <summary>
@@ -87,7 +103,9 @@ public class MfaEnrollmentMiddleware
                 bool isAllowed;
                 if (isApiRooted)
                 {
-                    isAllowed = AllowedPaths.Any(p => path.StartsWith(p, StringComparison.OrdinalIgnoreCase));
+                    isAllowed = AllowedPaths.Any(p => path.StartsWith(p, StringComparison.OrdinalIgnoreCase))
+                        && !(!HttpMethods.IsGet(context.Request.Method)
+                             && RefusedWritePaths.Any(p => path.StartsWith(p, StringComparison.OrdinalIgnoreCase)));
                 }
                 else
                 {

@@ -162,7 +162,11 @@ public class WebAuthnController : ControllerBase
     /// in base64url, within the security policy's WebAuthn challenge lifetime (30 to 600
     /// seconds); optionally name the key with the <c>deviceName</c> query parameter. The answer is
     /// <c>credentialId</c>, the id of the new key on the account, and a <c>message</c>; the
-    /// registration is audited.
+    /// registration is audited. From a session confined to factor setup
+    /// (<c>mfaSetupRequired</c>), the registration also ends every session of the account, this
+    /// one included, and the answer adds <c>signInAgain</c>: sign in again with the new key. The
+    /// end is audited. 409 <c>MFA_SETUP_INTERRUPTED</c> when the account was written while the
+    /// registration was being saved: nothing was saved; ask for new options and register again.
     /// </para>
     /// <para>
     /// With an authenticator app or another security key on the account, this needs step-up with
@@ -263,20 +267,30 @@ public class WebAuthnController : ControllerBase
             userEntity.MfaEnrolledAt = DateTime.UtcNow;
         }
 
-        await _db.SaveChangesAsync();
-
-        // Clean up the registration session
-        await _cache.RemoveAsync(cacheKey);
-
+        var sessionsEnded = await EnrollmentGate.EndSessionsBeforeSaveAsync(_db, HttpContext, userId.Value);
         await _currentUser.EnsureLoadedAsync();
+        var interrupted = await EnrollmentGate.SaveEnrollmentAsync(_db, _audit, HttpContext, userId.Value, _currentUser.User?.Username, SignInFactors.WebAuthn);
+
+        // Clean up the registration session: its challenge is spent either way.
+        await _cache.RemoveAsync(cacheKey);
+        if (interrupted != null)
+            return interrupted;
+
         await _audit.LogAsync(
             Shared.Enums.AuditActionType.UserUpdated,
             userId.Value,
             _currentUser.User?.Username,
             details: new { Action = "WebAuthnCredentialRegistered", DeviceName = deviceName, CredentialId = credential.Id },
             sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString());
+        if (sessionsEnded)
+            await EnrollmentGate.AfterSessionsEndedAsync(_cache, _audit, HttpContext, userId.Value, _currentUser.User?.Username, SignInFactors.WebAuthn);
 
-        return Ok(new { credentialId = credential.Id, message = "Security key registered successfully" });
+        return Ok(new
+        {
+            credentialId = credential.Id,
+            message = sessionsEnded ? "Security key registered successfully. " + EnrollmentGate.SignInAgainMessage : "Security key registered successfully",
+            signInAgain = sessionsEnded ? true : (bool?)null,
+        });
     }
 
     // ── Assertion (login 2FA) ────────────────────────────────────────
@@ -381,7 +395,8 @@ public class WebAuthnController : ControllerBase
     /// have run out (ask for new ones), or the sign-in was started without the user verification
     /// the security policy requires (sign in again); 401 when the <c>mfaToken</c> is unknown,
     /// expired or already used, the key is not the account's, the signature does not verify, or
-    /// the challenge was already used; 403 when the account is disabled or locked, checked before
+    /// the challenge was already used, and when the account's sessions were ended after the
+    /// sign-in began or while it completes (the user signs in again); 403 when the account is disabled or locked, checked before
     /// the signature and again before the session is issued, and 403 when the first factor was a
     /// client certificate that no longer counts (revoked, expired, or stopped by a CA above it).
     /// </para>
@@ -583,6 +598,19 @@ public class WebAuthnController : ControllerBase
             return StatusCode(403, new { error = AccountStateGate.ClientMessage });
         }
 
+        // A first factor passed before the account's sessions were ended (its stamp has rotated
+        // since) does not open a session after it: the user starts again.
+        if (ModularCA.Auth.Utils.PendingMfaToken.EndedSinceIssued(pending.Value, ModularCA.Auth.Utils.SessionEndTag.Of(user.SessionsNotValidBefore), user.SessionsNotValidBefore, DateTime.UtcNow))
+        {
+            await _audit.LogAsync(
+                Shared.Enums.AuditActionType.UserLoginFailed,
+                user.Id, user.Username,
+                sourceIp: sourceIp,
+                details: new { Reason = "sessions_ended_since_first_factor", Flow = "webauthn-verify" },
+                success: false);
+            return Unauthorized(new { error = "MFA token is invalid or expired" });
+        }
+
         // A client certificate that was the first factor must still count: it may have been
         // revoked, or a CA above it stopped, while its owner was part-way through.
         if (pending.Value.IsCertificateFirst
@@ -609,7 +637,7 @@ public class WebAuthnController : ControllerBase
         var userAgentHash = ModularCA.Auth.Utils.FingerprintUtil.ComputeUserAgentHash(Request.Headers.UserAgent.ToString());
         var refreshToken = _jwt.GenerateRefreshToken(user.Id, sourceIp, (await _securityPolicy.GetAsync()).MaxSessionLifetimeHours, userAgentHash,
             await HttpContext.RequestServices.GetRequiredService<ModularCA.Auth.Services.IDpopProofService>().GetValidatedJktAsync(HttpContext),
-            factors: factors);
+            factors: factors, sessionEndTag: ModularCA.Auth.Utils.SessionEndTag.Of(user.SessionsNotValidBefore));
         refreshToken.AccessBadgeId = defaultBadge?.Id;
         // Plaintext goes to the client; DB stores the hash.
         var refreshPlaintext = refreshToken.PlaintextTokenForClient ?? refreshToken.Token;
@@ -620,7 +648,22 @@ public class WebAuthnController : ControllerBase
 
         _db.RefreshTokens.Add(refreshToken);
         _db.Users.Update(user);
-        await _db.SaveChangesAsync();
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // The account was written while the sign-in completed (its sessions ended, it was
+            // locked): nothing was saved, so no session exists, and the user starts again.
+            await _audit.LogAsync(
+                Shared.Enums.AuditActionType.UserLoginFailed,
+                user.Id, user.Username,
+                sourceIp: sourceIp,
+                details: new { Reason = "account_changed_during_sign_in", Flow = "webauthn-verify" },
+                success: false);
+            return Unauthorized(new { error = "MFA token is invalid or expired" });
+        }
 
         // Enforce concurrent session limit
         if (verifySecPolicy.MaxConcurrentSessions > 0)
@@ -787,7 +830,8 @@ public class WebAuthnAssertionRequest
 /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
 /// <param name="CredentialId">The id of the new key on the account, as the credential list and removal use it.</param>
 /// <param name="Message">A confirmation to show the user.</param>
-public sealed record WebAuthnRegistered(Guid CredentialId, string Message);
+/// <param name="SignInAgain">True when the registration came from a session confined to factor setup and ended every session of the account: sign in again with the new key.</param>
+public sealed record WebAuthnRegistered(Guid CredentialId, string Message, bool? SignInAgain);
 
 /// <summary>One security key or passkey registered on the caller's account.</summary>
 /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>

@@ -125,12 +125,19 @@ public sealed class MfaSingleUseConcurrencyTests
             db.SaveChanges();
         }
 
-        public ModularCADbContext Db() => InMemoryDbContextFactory.Create(_dbName);
+        /// <summary>Fails a completion's save when armed, as an account written meanwhile does.</summary>
+        public SessionSaveConflict Conflict { get; } = new();
+
+        public ModularCADbContext Db() => new(new DbContextOptionsBuilder<ModularCADbContext>()
+            .UseInMemoryDatabase(_dbName)
+            .ConfigureWarnings(c => c.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.InMemoryEventId.TransactionIgnoredWarning))
+            .AddInterceptors(Conflict)
+            .Options);
 
         public async Task<string> PendingAsync()
         {
-            var token = Guid.NewGuid().ToString("N");
-            await PendingMfaToken.StoreAsync(Cache, token, UserId, PendingMfaToken.Password, TimeSpan.FromMinutes(5));
+            var token = PendingMfaToken.NewToken();
+            await PendingMfaToken.StoreAsync(Cache, token, UserId, PendingMfaToken.Password, TimeSpan.FromMinutes(5), ModularCA.Auth.Utils.SessionEndTag.Of(null));
             return token;
         }
 
@@ -635,5 +642,30 @@ public sealed class MfaSingleUseConcurrencyTests
 
         Assert.IsType<UnauthorizedObjectResult>(result);
         Assert.Equal(0, w.RefreshTokenCount());
+    }
+
+    /// <summary>
+    /// A TOTP or WebAuthn completion whose save meets the account written meanwhile (its sessions
+    /// ended while the sign-in completed) answers as an expired pending sign-in, not a 500, and
+    /// issues no session.
+    /// </summary>
+    [Theory]
+    [InlineData("totp")]
+    [InlineData("webauthn")]
+    public async Task A_completion_racing_an_end_of_the_accounts_sessions_issues_nothing(string factor)
+    {
+        var w = new World { Fido2 = new AcceptingFido2() };
+        var token = await w.PendingAsync();
+        if (factor == "webauthn")
+            await CacheAssertionOptionsAsync(w);
+        w.Conflict.Armed = true;
+
+        var result = factor == "totp" ? await w.TotpVerifyAsync(token, Code()) : await w.WebAuthnVerifyAsync(token, Assertion(w));
+
+        Assert.Equal(1, w.Conflict.Conflicts);
+        var refused = Assert.IsType<UnauthorizedObjectResult>(result);
+        Assert.Contains("invalid or expired", JsonSerializer.Serialize(refused.Value));
+        Assert.Equal(0, w.RefreshTokenCount());
+        Assert.Contains(w.Audit.Details, d => d.Action == ModularCA.Shared.Enums.AuditActionType.UserLoginFailed && d.DetailsJson.Contains("account_changed_during_sign_in"));
     }
 }

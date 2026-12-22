@@ -360,7 +360,218 @@ public sealed class RequestProfileEnforcementTests
 
         // A CSR that cannot be read is left to the upload, which refuses it.
         var asGiven = new Dictionary<string, string> { ["CN"] = "x" };
-        Assert.Same(asGiven, await Upload("not a csr", asGiven));
+        Assert.Equal(asGiven, await Upload("not a csr", asGiven));
+    }
+
+    [Fact]
+    public async Task An_uploaded_csrs_overrides_are_stored_as_text_and_held_to_the_by_hand_rules()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var cert = new CertProfileEntity { Name = "TLS Server" };
+        var signing = new SigningProfileEntity { Name = "signing", AllowedAlgorithms = "[]" };
+        var profile = new RequestProfileEntity
+        {
+            Name = "Servers",
+            DefaultCertProfileId = cert.Id,
+            SubjectDnRules = Rules(
+                new SubjectDnFieldRule { Field = "CN", Requirement = "Required" },
+                new SubjectDnFieldRule { Field = "O", Requirement = "Optional" },
+                new SubjectDnFieldRule { Field = "E", Requirement = "Optional" },
+                new SubjectDnFieldRule { Field = "UID", Requirement = "Optional" }),
+            SanRules = SeededSanRules(["DNS"], required: false),
+        };
+        db.AddRange(cert, signing, profile);
+        await db.SaveChangesAsync();
+        var enforcement = Enforcement(db);
+        var csr = CsrPem("CN=host.example", new GeneralName(GeneralName.DnsName, "host.example"));
+        Task<Dictionary<string, string>?> Upload(Dictionary<string, string> subject, string? pem = null)
+            => enforcement.SettleUploadAsync(profile.Id, cert.Id, signing.Id, true, pem ?? csr, subject, null);
+
+        // The console sends back the fields it read from the CSR: each is named so the upload takes it.
+        var carrying = CsrPem("CN=host.example,E=ops@example.test,UID=jdoe", new GeneralName(GeneralName.DnsName, "host.example"));
+        var read = CertificateUtil.ParseCsrDetailed(carrying).Subject;
+        Assert.Equal(new Dictionary<string, string> { ["CN"] = "host.example", ["E"] = "ops@example.test", ["UID"] = "jdoe" },
+            await Upload(read, carrying));
+
+        // A value that begins with '#' is text, never the hex of an encoded value; values are trimmed.
+        var stored = await Upload(new Dictionary<string, string> { ["cn"] = "#0c0161", ["O"] = "  Acme  " });
+        Assert.Equal(new Dictionary<string, string> { ["CN"] = "\\#0c0161", ["O"] = "Acme" }, stored);
+        var subject = CertificateIssuanceService.ApplySubjectOverrides(new X509Name("CN=host.example"), JsonSerializer.Serialize(stored));
+        Assert.Equal(["#0c0161", "Acme"], subject.GetValueList().Cast<string>());
+        Assert.IsAssignableFrom<DerUtf8String>(Asn1Sequence.GetInstance(Asn1Set.GetInstance(
+            Asn1Sequence.GetInstance(subject.ToAsn1Object())[0])[0])[1]);
+        var backslash = await Upload(new Dictionary<string, string> { ["CN"] = "\\x" });
+        var encoded = X509Name.GetInstance(CertificateIssuanceService.ApplySubjectOverrides(
+            new X509Name("CN=host.example"), JsonSerializer.Serialize(backslash)).GetEncoded());
+        Assert.Equal("\\x", encoded.GetValueList()[0]);
+
+        // A name no rule can name, an empty value, a field given twice and an email address outside ASCII are refused.
+        await Assert.ThrowsAsync<InvalidRequestException>(() => Upload(new() { ["2.5.4.3"] = "x" }));
+        await Assert.ThrowsAsync<InvalidRequestException>(() => Upload(new() { ["Surname"] = "x" }));
+        await Assert.ThrowsAsync<InvalidRequestException>(() => Upload(new() { ["O"] = "  " }));
+        await Assert.ThrowsAsync<InvalidRequestException>(() => Upload(new() { ["CN"] = "a", ["cn"] = "b" }));
+        await Assert.ThrowsAsync<InvalidRequestException>(() => Upload(new() { ["emailAddress"] = "jos\u00e9@example.test" }));
+    }
+
+    [Fact]
+    public void A_key_request_for_an_ml_kem_key_stores_its_fields_as_text()
+    {
+        var req = new ModularCA.Shared.Models.Issuance.IssueWithKeyRequest
+        {
+            Subject = new() { ["CN"] = "\\x", ["O"] = " Acme ", ["OU"] = "" },
+        };
+        var requestOf = ModularCA.Tests.Roles.ApiAssembly.TypeNamed("ModularCA.API.Controllers.v1.Admin.AdminIssuanceController").GetMethod(
+            "KeyEstablishmentRequestOf", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+        var stored = ((KeyEstablishmentRequest)requestOf.Invoke(null, [req, "CN=\\\\x,O=Acme", Guid.NewGuid(), false])!).SubjectOverrides;
+        Assert.Equal(new Dictionary<string, string> { ["CN"] = "\\\\x", ["O"] = "Acme" }, stored);
+        var applied = X509Name.GetInstance(CertificateIssuanceService.ApplySubjectOverrides(
+            new X509Name("CN=other"), JsonSerializer.Serialize(stored)).GetEncoded());
+        Assert.Equal(["\\x", "Acme"], applied.GetValueList().Cast<string>());
+    }
+
+    /// <summary>The text a value's checks read: its first attribute's value as the certificate carries it.</summary>
+    private static string Carried(X509Name name, DerObjectIdentifier oid)
+        => SubjectDnText.EncodedValues(name).First(a => a.Key.Equals(oid)).Value;
+
+    [Fact]
+    public async Task A_backslash_value_is_checked_as_the_text_the_certificate_carries()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var cert = new CertProfileEntity { Name = "TLS Server" };
+        var signing = new SigningProfileEntity { Name = "signing", AllowedAlgorithms = "[]" };
+        var profile = new RequestProfileEntity
+        {
+            Name = "Servers",
+            DefaultCertProfileId = cert.Id,
+            SubjectDnRules = Rules(new SubjectDnFieldRule { Field = "CN", Requirement = "Required", Regex = "^(?!admin$).*", MaxLength = 6 }),
+            SanRules = SeededSanRules(["DNS"], required: false),
+        };
+        db.AddRange(cert, signing, profile);
+        await db.SaveChangesAsync();
+        var enforcement = Enforcement(db);
+        var request = new CertRequestEntity { RequestProfileId = profile.Id };
+
+        // A DN string whose value would read back as 'admin' is refused.
+        await Assert.ThrowsAsync<InvalidRequestException>(() => enforcement.SettleSubjectNameAsync(
+            profile.Id, cert.Id, signing.Id, false, "CN=\\\\admin", []));
+
+        // Typed field by field, the certificate carries the text the rules read: '\admin', not 'admin'.
+        var settled = await enforcement.SettleKeyRequestAsync(profile.Id, cert.Id, signing.Id, false,
+            new Dictionary<string, string> { ["CN"] = "\\admin" }, null);
+        Assert.Equal("\\admin", Carried(new X509Name(RequestProfileEnforcement.SubjectDnOf(settled)), X509Name.CN));
+
+        // As an upload override, the rules count the six characters the certificate carries.
+        var stored = await enforcement.SettleUploadAsync(profile.Id, cert.Id, signing.Id, false,
+            CsrPem("CN=host"), new Dictionary<string, string> { ["CN"] = "\\admin" }, null);
+        var applied = CertificateIssuanceService.ApplySubjectOverrides(new X509Name("CN=host"), JsonSerializer.Serialize(stored));
+        Assert.Equal("\\admin", Carried(applied, X509Name.CN));
+        await enforcement.EnsureSatisfiedAsync(request, applied, "[]");
+    }
+
+    [Theory]
+    [InlineData("#abc")]
+    [InlineData("\\x")]
+    public async Task A_fixed_value_beginning_with_hash_or_backslash_is_issued_and_satisfies_its_rule(string fixedValue)
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var cert = new CertProfileEntity { Name = "TLS Server" };
+        var signing = new SigningProfileEntity { Name = "signing", AllowedAlgorithms = "[]" };
+        var rules = Rules(
+            new SubjectDnFieldRule { Field = "CN", Requirement = "Required" },
+            new SubjectDnFieldRule { Field = "O", Requirement = "Optional", FixedValue = fixedValue });
+        var profile = new RequestProfileEntity
+        {
+            Name = "Servers", DefaultCertProfileId = cert.Id, SubjectDnRules = rules, SanRules = SeededSanRules(["DNS"], required: false),
+        };
+        db.AddRange(cert, signing, profile);
+        await db.SaveChangesAsync();
+        var enforcement = Enforcement(db);
+        var request = new CertRequestEntity { RequestProfileId = profile.Id };
+        var csr = CsrPem("CN=host,O=Other");
+
+        async Task Issues(X509Name subject)
+        {
+            Assert.Equal(fixedValue, Carried(subject, X509Name.O));
+            await enforcement.EnsureSatisfiedAsync(request, subject, "[]");
+        }
+
+        // Upload.
+        var uploaded = await enforcement.SettleUploadAsync(profile.Id, cert.Id, signing.Id, false, csr, null, null);
+        await Issues(CertificateIssuanceService.ApplySubjectOverrides(new X509Name("CN=host,O=Other"), JsonSerializer.Serialize(uploaded)));
+
+        // A key request (ML-KEM): the subject string, with the stored fields applied over it.
+        var settled = await enforcement.SettleKeyRequestAsync(profile.Id, cert.Id, signing.Id, false,
+            new Dictionary<string, string> { ["CN"] = "host" }, null);
+        await Issues(CertificateIssuanceService.ApplySubjectOverrides(new X509Name(RequestProfileEnforcement.SubjectDnOf(settled)),
+            JsonSerializer.Serialize(RequestProfileEnforcement.StoredSubjectOverrides(settled, refuseEmpty: false))));
+
+        // A DN string.
+        await Issues(new X509Name(await enforcement.SettleSubjectNameAsync(profile.Id, cert.Id, signing.Id, false, "CN=host", [])));
+
+        // A protocol.
+        var protocol = RequestProfileEnforcement.ProtocolSubjectOverrides(Effective(rules), csr, "[]", "CN=host");
+        await Issues(CertificateIssuanceService.ApplySubjectOverrides(new X509Name("CN=host,O=Other"), protocol));
+    }
+
+    [Fact]
+    public async Task An_upload_override_issuance_would_refuse_is_refused_at_upload()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var cert = new CertProfileEntity { Name = "TLS Server" };
+        var signing = new SigningProfileEntity { Name = "signing", AllowedAlgorithms = "[]" };
+        var profile = new RequestProfileEntity
+        {
+            Name = "Servers", DefaultCertProfileId = cert.Id,
+            SubjectDnRules = Rules(new SubjectDnFieldRule { Field = "CN", Requirement = "Required" }),
+            SanRules = SeededSanRules(["DNS"], required: false),
+        };
+        db.AddRange(cert, signing, profile);
+        await db.SaveChangesAsync();
+        var enforcement = Enforcement(db);
+
+        foreach (var value in new[] { new string('a', 65), "a\u202Eb", "a\u0001b" })
+        {
+            var refused = await Assert.ThrowsAsync<InvalidRequestException>(() => enforcement.SettleUploadAsync(
+                profile.Id, cert.Id, signing.Id, true, CsrPem("CN=host"), new Dictionary<string, string> { ["CN"] = value }, null));
+            Assert.Equal(400, refused.Status);
+        }
+
+        // The length is the text's: 64 characters beginning with '#' are a common name issuance carries.
+        var longest = "#" + new string('a', 63);
+        var stored = await enforcement.SettleUploadAsync(profile.Id, cert.Id, signing.Id, true, CsrPem("CN=host"),
+            new Dictionary<string, string> { ["CN"] = longest }, null);
+        Assert.Equal(longest, Carried(CertificateIssuanceService.ApplySubjectOverrides(new X509Name("CN=host"), JsonSerializer.Serialize(stored)), X509Name.CN));
+    }
+
+    [Fact]
+    public void A_stored_override_beginning_with_hash_is_text_unless_it_replaces_the_subject()
+    {
+        // A row stored before override values were held as text.
+        var legacy = CertificateIssuanceService.ApplySubjectOverrides(new X509Name("CN=host"), "{\"CN\":\"#0c0561646d696e\"}");
+        Assert.Equal("#0c0561646d696e", Carried(legacy, X509Name.CN));
+
+        // A replaced subject (MSAE) carries a value that is not text as its hex.
+        var replaced = CertificateIssuanceService.ApplySubjectOverrides(new X509Name("CN=host"),
+            "{\"*\":\"replace\",\"CN\":\"#0c0561646d696e\"}");
+        Assert.Equal("admin", Carried(replaced, X509Name.CN));
+    }
+
+    [Fact]
+    public void Msae_replacing_overrides_keep_a_text_hash_as_text_and_other_values_as_encoded()
+    {
+        static X509Name NameOf(params (DerObjectIdentifier Oid, Asn1Encodable Value)[] fields)
+            => X509Name.GetInstance(new DerSequence(fields.Select(f => (Asn1Encodable)new DerSet(new DerSequence(f.Oid, f.Value))).ToArray()));
+        var settled = NameOf((X509Name.CN, new DerUtf8String("#abc")), (X509Name.C, new DerPrintableString("US")));
+        var json = RequestProfileEnforcement.ReplacingSubjectOverrides(settled.ToString());
+        var applied = CertificateIssuanceService.ApplySubjectOverrides(new X509Name("CN=other"), json);
+        Assert.Equal(["#abc", "US"], applied.GetValueList().Cast<string>());
+        Assert.Equal(settled.GetEncoded(), applied.GetEncoded());
+
+        // A value that is not text is carried as the encoded value it was.
+        var notText = NameOf((X509Name.CN, new DerOctetString([1, 2, 3])));
+        var carried = CertificateIssuanceService.ApplySubjectOverrides(new X509Name("CN=other"),
+            RequestProfileEnforcement.ReplacingSubjectOverrides(notText.ToString()));
+        Assert.Equal(notText.GetEncoded(), carried.GetEncoded());
     }
 
     // ---- protocols -------------------------------------------------------------------------

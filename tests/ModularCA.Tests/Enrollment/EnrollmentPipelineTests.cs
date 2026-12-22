@@ -62,6 +62,9 @@ public class EnrollmentPipelineTests
         /// <summary>When set, issuance throws this, as the real one does for a refusal of its own.</summary>
         public Exception? Throw { get; set; }
 
+        /// <summary>When set, issuance stores the certificate and links the request, then throws this.</summary>
+        public Exception? ThrowAfterIssuing { get; set; }
+
         public Task<IssuanceResult> IssueCertificateAsync(Guid csrId, DateTime? notBefore, DateTime? notAfter,
             ValidityCeilingEnforcement ceilingEnforcement = ValidityCeilingEnforcement.AlwaysShorten,
             CancellationToken cancellationToken = default)
@@ -92,6 +95,8 @@ public class EnrollmentPipelineTests
             csr.IssuedCertificateId = entity.CertificateId;
             csr.Status = "Issued";
             db.SaveChanges();
+            if (ThrowAfterIssuing != null)
+                throw ThrowAfterIssuing;
             return Task.FromResult(new IssuanceResult(pem));
         }
 
@@ -137,7 +142,7 @@ public class EnrollmentPipelineTests
     /// A CA with EST enabled and HTTP authentication required, which is the configuration where
     /// authorization turns on CA membership alone — the one variable these tests want to move.
     /// </summary>
-    private static Harness Build(bool estEnabled = true, bool member = true, RequestProfileEntity? requestProfile = null)
+    private static Harness Build(bool estEnabled = true, bool member = true, RequestProfileEntity? requestProfile = null, string protocol = "EST")
     {
         var db = InMemoryDbContextFactory.Create();
         var caCert = TestCertificates.CreateCa("CN=Lab Issuing CA, O=ModularCA");
@@ -157,7 +162,7 @@ public class EnrollmentPipelineTests
         var certProfile = new CertProfileEntity { Id = Guid.NewGuid(), Name = "Device", ValidityPeriodMax = "P30D" };
         var row = new CaProtocolConfigEntity
         {
-            Id = Guid.NewGuid(), CaId = ca.Id, Protocol = "EST", IsEnabled = estEnabled,
+            Id = Guid.NewGuid(), CaId = ca.Id, Protocol = protocol, IsEnabled = estEnabled,
             SigningProfileId = signing.Id, CertProfileId = certProfile.Id,
             RequestProfileId = requestProfile?.Id,
             EstHttpAuthEnabled = true, EstRequireClientCert = false,
@@ -305,6 +310,67 @@ public class EnrollmentPipelineTests
             await ok.Pipeline.SubmitAsync(Submission(ok, subject: "CN=" + new string('a', 64))));
     }
 
+    /// <summary>
+    /// A protocol set to a certificate profile its request profile does not allow is refused for
+    /// every protocol that holds requests to a request profile, before a row is written or
+    /// issuance asked, and audited; nothing is issued under the request profile's default in its
+    /// place. Supplied by the protocol (as SCEP, CMP and MSAE resolve it) or resolved from the
+    /// CA's configuration (as ACME and EST do), the answer is the same.
+    /// </summary>
+    [Theory]
+    [InlineData("ACME", false)]
+    [InlineData("EST", false)]
+    [InlineData("SCEP", true)]
+    [InlineData("CMP", true)]
+    [InlineData("MSAE", true)]
+    public async Task A_protocol_set_to_a_certificate_profile_its_request_profile_does_not_allow_is_refused_with_nothing_stored(string protocol, bool supplied)
+    {
+        var allowed = new CertProfileEntity { Id = Guid.NewGuid(), Name = "TLS Server" };
+        var profile = new RequestProfileEntity
+        {
+            Id = Guid.NewGuid(), Name = "Web TLS", SubjectDnRules = "[]", SanRules = "{}",
+            DefaultCertProfileId = allowed.Id, AllowedCertProfileIds = $"[\"{allowed.Id}\"]",
+        };
+        var h = Build(requestProfile: profile, protocol: protocol);
+        h.Db.CertProfiles.Add(allowed);
+        await h.Db.SaveChangesAsync();
+        var submission = Submission(h) with { Protocol = protocol };
+        if (supplied)
+            submission = submission with
+            {
+                CaLabel = null,
+                ResolvedContext = new ResolvedCaContext { Ca = h.Ca, SigningProfileId = h.Signing.Id, CertProfileId = h.CertProfile.Id, RequestProfileId = profile.Id },
+            };
+
+        var refused = Assert.IsType<EnrollmentOutcome.Refused>(await h.Pipeline.SubmitAsync(submission));
+
+        Assert.Equal(EnrollmentRefusalReason.IssuanceRefusedByProfile, refused.Reason);
+        Assert.Equal(EnrollmentPipeline.CertProfileNotAllowedClientMessage(protocol), refused.Message);
+        Assert.Empty(await h.Db.CertificateRequests.ToListAsync());
+        Assert.Empty(h.Issuance.IssuedCsrIds);
+        var audited = Assert.Single(h.Audit);
+        Assert.Equal(EnrollmentAuditEvent.Refused, audited.Event);
+        Assert.Equal(EnrollmentRefusalReason.IssuanceRefusedByProfile, audited.Reason);
+        Assert.Contains("'Web TLS' does not permit this request", audited.Message);
+        Assert.Contains("Allowed: TLS Server", audited.Message);
+        Assert.Equal(protocol, audited.Protocol);
+    }
+
+    /// <summary>The same protocol with the certificate profile its request profile allows still issues, under that profile.</summary>
+    [Theory]
+    [InlineData("ACME")]
+    [InlineData("EST")]
+    public async Task A_protocol_set_to_a_certificate_profile_its_request_profile_allows_still_issues(string protocol)
+    {
+        var profile = new RequestProfileEntity { Id = Guid.NewGuid(), Name = "Web TLS", SubjectDnRules = "[]", SanRules = "{}" };
+        var h = Build(requestProfile: profile, protocol: protocol);
+        profile.DefaultCertProfileId = h.CertProfile.Id;
+        await h.Db.SaveChangesAsync();
+
+        Assert.IsType<EnrollmentOutcome.Issued>(await h.Pipeline.SubmitAsync(Submission(h) with { Protocol = protocol }));
+        Assert.Equal(h.CertProfile.Id, Assert.Single(await h.Db.CertificateRequests.ToListAsync()).CertProfileId);
+    }
+
     [Fact]
     public async Task A_profile_that_requires_approval_takes_the_request_under_submission_instead_of_issuing()
     {
@@ -321,6 +387,147 @@ public class EnrollmentPipelineTests
         Assert.Empty(h.Issuance.IssuedCsrIds);
         Assert.Equal(EnrollmentAuditEvent.Pending, Assert.Single(h.Audit).Event);
         Assert.Equal(("CN=device-01.lab.test", "EST"), Assert.Single(h.Notifications.PendingApprovals));
+    }
+
+    /// <summary>
+    /// Under no request profile nothing holds a protocol's request for an approver, so a
+    /// certificate profile that a request profile requiring approval designates (here only among
+    /// those it allows) is refused before any row is written: nothing is issued and nothing is
+    /// left waiting. A certificate profile no such profile designates still issues unattended.
+    /// </summary>
+    [Fact]
+    public async Task Under_no_request_profile_a_certificate_profile_behind_an_approval_is_refused_before_a_row_is_written()
+    {
+        var h = Build();
+        var other = new CertProfileEntity { Id = Guid.NewGuid(), Name = "Other" };
+        h.Db.CertProfiles.Add(other);
+        h.Db.RequestProfiles.Add(new RequestProfileEntity
+        {
+            Id = Guid.NewGuid(), Name = "Code Signing", RequireApproval = true, DefaultCertProfileId = other.Id,
+            AllowedCertProfileIds = $"[\"{h.CertProfile.Id}\"]",
+        });
+        h.Db.SaveChanges();
+
+        var refused = Assert.IsType<EnrollmentOutcome.Refused>(await h.Pipeline.SubmitAsync(Submission(h)));
+
+        Assert.Equal(EnrollmentRefusalReason.IssuanceRefusedByProfile, refused.Reason);
+        Assert.Empty(await h.Db.CertificateRequests.ToListAsync());
+        Assert.Empty(h.Issuance.IssuedCsrIds);
+        Assert.Empty(h.Notifications.PendingApprovals);
+
+        var ok = Build();
+        Assert.IsType<EnrollmentOutcome.Issued>(await ok.Pipeline.SubmitAsync(Submission(ok)));
+    }
+
+    /// <summary>
+    /// The request profile EST uses, which a request made by hand waits for an approver under,
+    /// still issues unattended over EST: the protocol's own check stands in for the approver.
+    /// </summary>
+    [Fact]
+    public async Task The_profile_a_request_made_by_hand_waits_under_still_issues_unattended_over_est()
+    {
+        var profile = ProfileRequiringOrganisation();
+        profile.SubjectDnRules = "[]";
+        var h = Build(requestProfile: profile);
+        var enforcement = new RequestProfileEnforcement(h.Db, new ProfileResolutionService(h.Db, NullLogger<ProfileResolutionService>.Instance));
+        Assert.True(await enforcement.ByHandNeedsApprovalAsync(profile.Id, h.CertProfile.Id));
+
+        Assert.IsType<EnrollmentOutcome.Issued>(await h.Pipeline.SubmitAsync(Submission(h)));
+
+        Assert.Equal("Issued", Assert.Single(await h.Db.CertificateRequests.ToListAsync()).Status);
+        Assert.Empty(h.Notifications.PendingApprovals);
+    }
+
+    /// <summary>
+    /// A request profile switched to require approval between the status being chosen and issuance
+    /// refuses the request at issuance; the row is closed for every protocol rather than left
+    /// <c>Pending</c> where an approver would find it. The client is given the fixed sentence,
+    /// which names no profile; the audit row names it.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_approval_refusal_at_issuance_closes_the_row_for_every_protocol(bool issuanceRefusalIsRefusal)
+    {
+        var h = Build();
+        h.Issuance.Throw = new ModularCA.Shared.Errors.ConfigurationValidationException(
+            "The request profile 'Secret Profile' requires approval, and this request has not been approved.", ModularCA.Shared.Errors.ErrorCodes.RequestProfileRefused);
+
+        var refused = Assert.IsType<EnrollmentOutcome.Refused>(
+            await h.Pipeline.SubmitAsync(Submission(h) with { IssuanceRefusalIsRefusal = issuanceRefusalIsRefusal }));
+
+        Assert.Equal(EnrollmentRefusalReason.IssuanceRefusedByProfile, refused.Reason);
+        Assert.Equal(EnrollmentPipeline.ConfigurationRefusedClientMessage("EST"), refused.Message);
+        Assert.DoesNotContain("Secret Profile", refused.Message);
+        Assert.Contains("'Secret Profile'", Assert.Single(h.Audit).Message);
+        Assert.Equal("Rejected", Assert.Single(await h.Db.CertificateRequests.ToListAsync()).Status);
+    }
+
+    /// <summary>
+    /// A refusal raised after the certificate was stored and linked is not taken for a refusal of
+    /// the request: the row stays Issued, not Rejected, and the exception is passed on.
+    /// </summary>
+    [Theory]
+    [InlineData(ModularCA.Shared.Errors.ErrorCodes.RequestProfileRefused, true)]
+    [InlineData(ModularCA.Shared.Errors.ErrorCodes.RequestProfileRefused, false)]
+    [InlineData(ModularCA.Shared.Errors.ErrorCodes.InfrastructureProfileAsDefault, false)]
+    public async Task A_refusal_after_the_certificate_was_stored_leaves_the_row_issued(string code, bool issuanceRefusalIsRefusal)
+    {
+        var h = Build();
+        h.Issuance.ThrowAfterIssuing = new ModularCA.Shared.Errors.ConfigurationValidationException("late", code);
+
+        await Assert.ThrowsAsync<ModularCA.Shared.Errors.ConfigurationValidationException>(
+            () => h.Pipeline.SubmitAsync(Submission(h) with { IssuanceRefusalIsRefusal = issuanceRefusalIsRefusal }));
+
+        var row = Assert.Single(await h.Db.CertificateRequests.ToListAsync());
+        Assert.Equal("Issued", row.Status);
+        Assert.NotNull(row.IssuedCertificateId);
+    }
+
+    /// <summary>A validity refusal raised after the certificate was stored leaves the row issued too.</summary>
+    [Fact]
+    public async Task A_validity_refusal_after_the_certificate_was_stored_leaves_the_row_issued()
+    {
+        var h = Build();
+        h.Issuance.ThrowAfterIssuing = new ModularCA.Shared.Errors.InvalidRequestException("late", ModularCA.Shared.Errors.ErrorCodes.ValidityExceedsProfileMaximum);
+
+        await Assert.ThrowsAsync<ModularCA.Shared.Errors.InvalidRequestException>(() => h.Pipeline.SubmitAsync(Submission(h)));
+
+        Assert.Equal("Issued", Assert.Single(await h.Db.CertificateRequests.ToListAsync()).Status);
+    }
+
+    /// <summary>A compromised-key refusal raised after the certificate was stored leaves the row issued too.</summary>
+    [Fact]
+    public async Task A_compromised_key_refusal_after_the_certificate_was_stored_leaves_the_row_issued()
+    {
+        var h = Build();
+        h.Issuance.ThrowAfterIssuing = new ModularCA.Shared.Errors.InvalidRequestException("late", ModularCA.Shared.Errors.ErrorCodes.KeyRevokedForCompromise);
+
+        await Assert.ThrowsAsync<ModularCA.Shared.Errors.InvalidRequestException>(() => h.Pipeline.SubmitAsync(Submission(h)));
+
+        Assert.Equal("Issued", Assert.Single(await h.Db.CertificateRequests.ToListAsync()).Status);
+    }
+
+    /// <summary>
+    /// For a protocol that reads issuance refusals as refusals (MSAE), a state conflict is still a
+    /// state conflict: the fixed sentence for the client, the detail in the one audit row.
+    /// </summary>
+    [Fact]
+    public async Task A_state_change_is_a_state_conflict_where_issuance_refusals_are_refusals()
+    {
+        var h = Build();
+        const string detail = "The certificate this request renews has been replaced by a reissue, so the renewal is not issued.";
+        h.Issuance.Throw = new ModularCA.Shared.Errors.ResourceConflictException(detail, ModularCA.Shared.Errors.ErrorCodes.AlreadyReissued);
+
+        var refused = Assert.IsType<EnrollmentOutcome.Refused>(
+            await h.Pipeline.SubmitAsync(Submission(h) with { IssuanceRefusalIsRefusal = true }));
+
+        Assert.Equal(EnrollmentRefusalReason.StateConflict, refused.Reason);
+        Assert.Equal(EnrollmentPipeline.StateChangedClientMessage, refused.Message);
+        var audited = Assert.Single(h.Audit);
+        Assert.Equal(EnrollmentRefusalReason.StateConflict, audited.Reason);
+        Assert.Equal(detail, audited.Message);
+        Assert.Equal("Rejected", Assert.Single(await h.Db.CertificateRequests.ToListAsync()).Status);
     }
 
     [Fact]
@@ -498,10 +705,13 @@ public class EnrollmentPipelineTests
         var refused = Assert.IsType<EnrollmentOutcome.Refused>(await h.Pipeline.SubmitAsync(Submission(h)));
 
         Assert.Equal(EnrollmentRefusalReason.IssuanceRefusedByProfile, refused.Reason);
-        Assert.Contains("OCSP signing", refused.Message);
+        // The client is told in a fixed sentence; the audit row names the profile and why.
+        Assert.Equal(EnrollmentPipeline.ConfigurationRefusedClientMessage("EST"), refused.Message);
         Assert.Empty(await h.Db.CertificateRequests.ToListAsync());
         Assert.Empty(h.Issuance.IssuedCsrIds);
-        Assert.Equal(EnrollmentRefusalReason.IssuanceRefusedByProfile, Assert.Single(h.Audit).Reason);
+        var audited = Assert.Single(h.Audit);
+        Assert.Equal(EnrollmentRefusalReason.IssuanceRefusedByProfile, audited.Reason);
+        Assert.Contains("OCSP signing", audited.Message);
     }
 
     /// <summary>
@@ -520,6 +730,8 @@ public class EnrollmentPipelineTests
         var refused = Assert.IsType<EnrollmentOutcome.Refused>(await h.Pipeline.SubmitAsync(Submission(h)));
 
         Assert.Equal(EnrollmentRefusalReason.IssuanceRefusedByProfile, refused.Reason);
+        Assert.Equal(EnrollmentPipeline.ConfigurationRefusedClientMessage("EST"), refused.Message);
+        Assert.Contains("'Device'", Assert.Single(h.Audit).Message);
         Assert.Equal("Rejected", Assert.Single(await h.Db.CertificateRequests.ToListAsync()).Status);
     }
 
@@ -543,11 +755,131 @@ public class EnrollmentPipelineTests
         Assert.Equal(EnrollmentAuditEvent.Refused, audited.Event);
         Assert.Equal(EnrollmentRefusalReason.IssuanceRefusedByProfile, audited.Reason);
 
+        // For every other protocol it is passed on, for the protocol to answer in its own terms;
+        // the row is closed all the same and the refusal audited once.
         var other = Build();
         other.Issuance.RefuseWith = "Validity window resolves to nothing.";
         await Assert.ThrowsAsync<ModularCA.Shared.Errors.InvalidRequestException>(
             () => other.Pipeline.SubmitAsync(Submission(other)));
-        Assert.Empty(other.Audit);
+        Assert.Equal("Rejected", Assert.Single(await other.Db.CertificateRequests.ToListAsync()).Status);
+        var passedOn = Assert.Single(other.Audit);
+        Assert.Equal(EnrollmentAuditEvent.Refused, passedOn.Event);
+        Assert.Equal("Validity window resolves to nothing.", passedOn.Message);
+    }
+
+    /// <summary>
+    /// Issuance finding that what the request renews changed after its row was written (revoked,
+    /// retired or replaced meanwhile) is a refusal for every protocol: the row is closed, one
+    /// audit row names what changed, and the client is told in a fixed sentence. No open row is
+    /// left for a client's retry to add to.
+    /// </summary>
+    [Theory]
+    [InlineData("EST")]
+    [InlineData("CMP")]
+    [InlineData("SCEP")]
+    [InlineData("ACME")]
+    public async Task A_state_change_found_at_issuance_closes_the_row_and_is_audited_once_for_every_protocol(string protocol)
+    {
+        var h = Build(protocol: protocol);
+        const string detail = "Certificate 01AD, which this request renews, is revoked or on hold and is not renewed.";
+        h.Issuance.Throw = new ModularCA.Shared.Errors.ResourceConflictException(detail, ModularCA.Shared.Errors.ErrorCodes.RenewedCertificateRevoked);
+
+        var refused = Assert.IsType<EnrollmentOutcome.Refused>(await h.Pipeline.SubmitAsync(Submission(h) with { Protocol = protocol }));
+
+        Assert.Equal(EnrollmentRefusalReason.StateConflict, refused.Reason);
+        Assert.Equal(EnrollmentPipeline.StateChangedClientMessage, refused.Message);
+        Assert.Equal("Rejected", Assert.Single(await h.Db.CertificateRequests.ToListAsync()).Status);
+        var audited = Assert.Single(h.Audit);
+        Assert.Equal(EnrollmentAuditEvent.Refused, audited.Event);
+        Assert.Equal(detail, audited.Message);
+    }
+
+    /// <summary>
+    /// A certificate profile behind an approval, with no request profile on the protocol to hold
+    /// the request, is refused with a fixed sentence that names no profile; the audit row names it.
+    /// </summary>
+    [Fact]
+    public async Task An_approval_profile_with_no_request_profile_is_refused_naming_no_profile_to_the_client()
+    {
+        var h = Build();
+        h.Db.RequestProfiles.Add(new RequestProfileEntity
+        {
+            Id = Guid.NewGuid(), Name = "Signing", RequireApproval = true, DefaultCertProfileId = h.CertProfile.Id,
+            SubjectDnRules = "[]", SanRules = "{}",
+        });
+        await h.Db.SaveChangesAsync();
+
+        var refused = Assert.IsType<EnrollmentOutcome.Refused>(await h.Pipeline.SubmitAsync(Submission(h)));
+
+        Assert.Equal(EnrollmentPipeline.ConfigurationRefusedClientMessage("EST"), refused.Message);
+        Assert.DoesNotContain("Device", refused.Message);
+        Assert.Contains("'Device'", Assert.Single(h.Audit).Message);
+        Assert.Empty(await h.Db.CertificateRequests.ToListAsync());
+    }
+
+    /// <summary>
+    /// A Windows template whose request profile does not allow its certificate profile: the audit
+    /// row names the template, which is what is set wrong, rather than MSAE on the CA.
+    /// </summary>
+    [Fact]
+    public async Task A_template_whose_pair_is_not_allowed_is_named_in_the_audit_row()
+    {
+        var allowed = new CertProfileEntity { Id = Guid.NewGuid(), Name = "Workstation" };
+        var profile = new RequestProfileEntity
+        {
+            Id = Guid.NewGuid(), Name = "Domain Computers", SubjectDnRules = "[]", SanRules = "{}",
+            DefaultCertProfileId = allowed.Id, AllowedCertProfileIds = $"[\"{allowed.Id}\"]",
+        };
+        var h = Build(requestProfile: profile, protocol: "MSAE");
+        h.Db.CertProfiles.Add(allowed);
+        var template = new CertificateTemplateEntity
+        {
+            Id = Guid.NewGuid(), Name = "Machine", CaId = h.Ca.Id, SigningProfileId = h.Signing.Id,
+            CertProfileId = h.CertProfile.Id, RequestProfileId = profile.Id, IsEnabled = true,
+        };
+        h.Db.CertificateTemplates.Add(template);
+        await h.Db.SaveChangesAsync();
+        var submission = Submission(h) with
+        {
+            Protocol = "MSAE", CaLabel = null, TemplateId = template.Id,
+            ResolvedContext = new ResolvedCaContext { Ca = h.Ca, SigningProfileId = h.Signing.Id, CertProfileId = h.CertProfile.Id, RequestProfileId = profile.Id },
+        };
+
+        var refused = Assert.IsType<EnrollmentOutcome.Refused>(await h.Pipeline.SubmitAsync(submission));
+
+        Assert.Equal(EnrollmentPipeline.CertProfileNotAllowedClientMessage("MSAE"), refused.Message);
+        var audited = Assert.Single(h.Audit);
+        Assert.StartsWith("Windows template 'Machine' on this CA is set to a certificate profile", audited.Message);
+        Assert.DoesNotContain("MSAE on this CA", audited.Message);
+    }
+
+    /// <summary>
+    /// ACME's new-order asks the same question finalize does: a disallowed pair is a refusal before
+    /// any order or challenge, with the sentence for the audit; an allowed pair is none.
+    /// </summary>
+    [Fact]
+    public async Task The_pair_refusal_is_known_before_any_request_is_written()
+    {
+        var allowed = new CertProfileEntity { Id = Guid.NewGuid(), Name = "TLS Server" };
+        var profile = new RequestProfileEntity
+        {
+            Id = Guid.NewGuid(), Name = "Web TLS", SubjectDnRules = "[]", SanRules = "{}",
+            DefaultCertProfileId = allowed.Id, AllowedCertProfileIds = $"[\"{allowed.Id}\"]",
+        };
+        var h = Build(requestProfile: profile, protocol: "ACME");
+        h.Db.CertProfiles.Add(allowed);
+        await h.Db.SaveChangesAsync();
+
+        var refusal = await h.Pipeline.ProfilePairRefusalAsync(Submission(h) with { Protocol = "ACME" });
+
+        Assert.NotNull(refusal);
+        Assert.Contains("'Web TLS' does not permit this request", refusal);
+        Assert.Empty(h.Audit);
+        Assert.Empty(await h.Db.CertificateRequests.ToListAsync());
+
+        profile.AllowedCertProfileIds = $"[\"{allowed.Id}\",\"{h.CertProfile.Id}\"]";
+        await h.Db.SaveChangesAsync();
+        Assert.Null(await h.Pipeline.ProfilePairRefusalAsync(Submission(h) with { Protocol = "ACME" }));
     }
 
     /// <summary>
@@ -612,14 +944,14 @@ public class EnrollmentPipelineTests
     }
 
     /// <summary>
-    /// A profile that inherits a longer maximum and leaves its own blank was issued a year by the
-    /// protocols until 0.4.7, from its stored row; it still is, and a default on the parent applies.
+    /// A profile that inherits a maximum of a year or more and leaves its own blank names no
+    /// expiry: issuance gives the parent's default, or 365 days when there is none.
     /// </summary>
     [Theory]
     [InlineData("P397D", null)]
     [InlineData("P2Y", null)]
     [InlineData("P2Y", "P90D")]
-    public async Task A_profile_with_a_blank_maximum_is_issued_what_it_was_before_unless_a_default_applies(string parentMax, string? parentDefault)
+    public async Task A_profile_with_a_blank_maximum_leaves_the_default_in_force_to_issuance(string parentMax, string? parentDefault)
     {
         var h = Build();
         var parent = new CertProfileEntity { Name = "Parent", ValidityPeriodMax = parentMax, ValidityPeriodDefault = parentDefault };
@@ -631,13 +963,8 @@ public class EnrollmentPipelineTests
 
         Assert.IsType<EnrollmentOutcome.Issued>(await h.Pipeline.SubmitAsync(Submission(h)));
 
-        var (notBefore, notAfter) = Assert.Single(h.Issuance.Windows);
-        if (parentDefault != null)
-        {
-            Assert.Null(notAfter);
-            return;
-        }
-        Assert.InRange((notAfter!.Value - notBefore!.Value).TotalDays, 365, 366);
+        var (_, notAfter) = Assert.Single(h.Issuance.Windows);
+        Assert.Null(notAfter);
     }
 
     /// <summary>

@@ -43,7 +43,9 @@ namespace ModularCA.API.Controllers.v1.User
         /// endpoints under. <c>eabRequired</c> says whether an ACME client must register with an
         /// external account binding at that CA, because ACME Policies requires one at every CA or
         /// the CA's own ACME configuration does; the CA's directory announces the same in its
-        /// <c>meta</c>.
+        /// <c>meta</c>. <c>pqcOnly</c> says whether PQC Only mode applies to the CA's space or the
+        /// instance, so that only a CSR for a post-quantum key is issued there and clients that make
+        /// RSA or ECDSA keys (certbot, acme.sh, win-acme by default) have every order refused.
         /// </para>
         /// </remarks>
         /// <returns>The CAs that serve ACME, with their directory URLs.</returns>
@@ -63,11 +65,17 @@ namespace ModularCA.API.Controllers.v1.User
             var candidates = await query.ToListAsync();
 
             var baseUrl = PublicHttpsBaseUrl();
+            var pqcOnlyGuard = new ModularCA.Core.Services.PqcOnly.PqcOnlyGuard(db);
+            // The CAs share few spaces: the mode is read once for each.
+            var modes = new Dictionary<Guid, bool>();
             var result = new List<(string Name, object Row)>();
             foreach (var ca in candidates)
             {
                 if (await AcmeCaPolicy.RefusalAsync(db, ca, HttpContext.RequestAborted) != null)
                     continue;
+                var spaceKey = ca.SpaceId ?? Guid.Empty;
+                if (!modes.TryGetValue(spaceKey, out var pqcOnly))
+                    modes[spaceKey] = pqcOnly = await pqcOnlyGuard.InModeAsync([ca.SpaceId], HttpContext.RequestAborted) is { Found: true };
                 result.Add((ca.Name, new
                 {
                     name = ca.Name,
@@ -76,6 +84,7 @@ namespace ModularCA.API.Controllers.v1.User
                     directoryUrl = $"{baseUrl}{AcmeCaPolicy.PathPrefix(ca.Label)}/directory",
                     eabRequired = await AcmeCaPolicy.EabRequiredAsync(
                         db, config.Acme.ExternalAccountRequired, ca.Id, HttpContext.RequestAborted),
+                    pqcOnly,
                 }));
             }
 
@@ -101,10 +110,12 @@ namespace ModularCA.API.Controllers.v1.User
     /// <param name="IsDefault">Whether the CA is the instance's default CA.</param>
     /// <param name="DirectoryUrl">The absolute URL of the CA's ACME directory.</param>
     /// <param name="EabRequired">Whether an ACME client must register with an external account binding at this CA.</param>
+    /// <param name="PqcOnly">Whether PQC Only mode applies to this CA, so that an order for an RSA or ECDSA key is refused.</param>
     public sealed record AcmeOfferedCa(
         string Name,
         string Label,
         bool IsDefault,
         string DirectoryUrl,
-        bool EabRequired);
+        bool EabRequired,
+        bool PqcOnly);
 }

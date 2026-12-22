@@ -104,23 +104,30 @@ public class AcmeOrderService(
             throw new InvalidOperationException(
                 $"An order may carry at most {MaxIdentifiersPerOrder} identifiers; this one carries {identifiers.Count}.");
 
+        var asSubmitted = new EnrollmentSubmission
+        {
+            Protocol = Protocol,
+            CaLabel = string.IsNullOrWhiteSpace(ca.Label) ? null : ca.Label,
+            RequestedNotBefore = request.NotBefore,
+            RequestedNotAfter = request.NotAfter,
+            Caller = new EnrollmentCaller(
+                Principal: $"acme-account:{accountId}",
+                AuthMethod: EnrollmentAuthMethod.MessageSignature,
+                IsVerified: true),
+            Request = new EnrollmentRequestMaterial(),
+        };
+
+        // ACME set to a certificate profile its request profile does not allow refuses every
+        // finalize, so the order is refused now, before any challenge is worked. Nothing is written.
+        if (await _pipeline.ProfilePairRefusalAsync(asSubmitted) is string pairRefusal)
+            throw new ModularCA.Shared.Errors.ConfigurationValidationException(pairRefusal, ModularCA.Shared.Errors.ErrorCodes.RequestProfileRefused);
+
         // The dates the order asks for are put to the checks finalize will put them to, by the same
         // code, so an order issuance would refuse for its dates is refused now rather than at
         // finalize. Nothing is written for a refused order.
         if (request.NotBefore != null || request.NotAfter != null)
         {
-            var refusal = await _pipeline.ValidityRefusalAsync(new EnrollmentSubmission
-            {
-                Protocol = Protocol,
-                CaLabel = string.IsNullOrWhiteSpace(ca.Label) ? null : ca.Label,
-                RequestedNotBefore = request.NotBefore,
-                RequestedNotAfter = request.NotAfter,
-                Caller = new EnrollmentCaller(
-                    Principal: $"acme-account:{accountId}",
-                    AuthMethod: EnrollmentAuthMethod.MessageSignature,
-                    IsVerified: true),
-                Request = new EnrollmentRequestMaterial(),
-            });
+            var refusal = await _pipeline.ValidityRefusalAsync(asSubmitted);
             if (refusal != null)
                 throw refusal;
         }

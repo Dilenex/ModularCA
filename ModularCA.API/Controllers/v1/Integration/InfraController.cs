@@ -53,9 +53,14 @@ public class InfraController(
     // ───────────────────────── Certificate Lifecycle ─────────────────────────
 
     /// <summary>
-    /// Issues a certificate from a PEM-encoded CSR, at once and with no approval step.
+    /// Not available in this release: meant to issue a certificate from a PEM-encoded CSR, it is refused with 500.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// Not available in 0.5.0. A request that passes the checks below is refused with 500 and no
+    /// certificate is issued: issue through ACME, EST, SCEP, CMP or the console instead. The other
+    /// integration actions (read, renew, revoke) work. What follows describes the intended behavior.
+    /// </para>
     /// <para>
     /// For infrastructure-as-code tools such as Terraform and Ansible. Authenticated by an
     /// integration API key in the <c>X-API-Key</c> header, not a session: 503 while the integration
@@ -237,7 +242,11 @@ public class InfraController(
     /// <para>
     /// 404 for a certificate that does not exist, and with the same answer for one outside the
     /// key's scope or one that is gone by the time the revocation runs; the scope is checked before
-    /// anything about the certificate's state is said. 409 with <c>MCA-RES-009</c> when its
+    /// anything about the certificate's state is said. 403 with <c>MCA-RES-027</c> for a CA
+    /// certificate, a CA's OCSP responder, timestamp or CMP signer certificate (current or
+    /// replaced), or the console's own Web TLS certificate, revoked or not: those are revoked in
+    /// the console, with a step-up and, where the space requires one, a ceremony. Nothing changes
+    /// and the refusal is audited. 409 with <c>MCA-RES-009</c> when its
     /// revocation state changed under the request. 503 with <c>MCA-SGN-001</c> and a
     /// <c>Retry-After</c> when the signer's journal did not record the revocation: nothing changed,
     /// and the same request succeeds once the journal records again. 500 for any other failure.
@@ -254,6 +263,9 @@ public class InfraController(
         var certInfo = await _certStore.GetCertificateInfoAsync(serial);
         if (certInfo == null || !await CertificateInScopeBySerialAsync(serial))
             return NotFound(new { error = "Certificate not found." });
+
+        if (await CaOwnedKindAsync(certInfo.CertificateId) is { } caOwned)
+            return await RefuseCaOwnedAsync(certInfo, caOwned, "revoke", request?.Reason);
 
         // Idempotent: a permanent revocation is final, so a repeat returns success. A hold is not
         // final: it falls through and is made permanent with the reason given.
@@ -352,10 +364,13 @@ public class InfraController(
     /// <para>
     /// 404 for a certificate that does not exist, and with the same answer for one outside the
     /// key's scope; the scope is checked before anything about the certificate's state is said.
-    /// 400 for a revoked certificate (one on hold included) and when its profiles cannot be
-    /// determined. 409 with <c>MCA-RES-008</c> for a retired certificate, and 409 with
-    /// <c>MCA-RES-017</c> for a CA's own OCSP responder, timestamp or CMP signer certificate,
-    /// which is reissued from the CA's page. 400 with <c>MCA-CFG-025</c> for a certificate under a
+    /// 403 with <c>MCA-RES-027</c>, before anything else about the certificate is said, for a CA
+    /// certificate, a CA's OCSP responder, timestamp or CMP signer certificate (current or
+    /// replaced), or the console's own Web TLS certificate, revoked or not: a renewal revokes the
+    /// certificate it replaces, and those are renewed or reissued in the console. Nothing changes
+    /// and the refusal is audited. 400 for a revoked certificate (one on hold included) and when
+    /// its profiles cannot be determined. 409 with <c>MCA-RES-008</c> for a retired certificate.
+    /// 400 with <c>MCA-CFG-025</c> for a certificate under a
     /// profile the system keeps for its own certificates that the system did not issue. 502 when the
     /// new certificate was issued but could not be read back: fetch it by serial rather than retry,
     /// which would issue another. A refusal the renewal itself makes (the profile's validity
@@ -399,6 +414,9 @@ public class InfraController(
         if (!await RenewalSourceInScopeAsync(signingProfileId))
             return NotFound(new { error = "Certificate not found." });
 
+        if (await CaOwnedKindAsync(certEntity.CertificateId) is { } caOwned)
+            return await RefuseCaOwnedAsync(certInfo, caOwned, "renew", null);
+
         if (certInfo.Revoked)
             return BadRequest(new { error = "Cannot renew a revoked certificate." });
 
@@ -407,12 +425,6 @@ public class InfraController(
 
         if (certProfileId == null || signingProfileId == null)
             return BadRequest(new { error = "Cannot determine certificate or signing profile for renewal." });
-
-        if (await CaServiceCertificates.UseOfAsync(_db, certEntity.CertificateId, HttpContext.RequestAborted) is { } serviceUse)
-        {
-            var refusal = CaServiceCertificates.ReissueRefusal(serviceUse);
-            return Conflict(new { error = refusal.Message, code = refusal.Code, remediation = refusal.Remediation });
-        }
 
         // Nor is a certificate under a profile the system keeps for its own renewed here, unless the system issued it.
         if (originalRequest?.IsInfrastructureCert != true
@@ -459,6 +471,151 @@ public class InfraController(
             Log.Error(ex, "Infrastructure certificate renewal failed for serial {Serial}", serial);
             return StatusCode(500, new { error = "Certificate renewal failed. Contact administrator if the problem persists." });
         }
+    }
+
+    /// <summary>What kind of certificate the integration API leaves alone.</summary>
+    private enum CaOwnedKind
+    {
+        /// <summary>A CA certificate.</summary>
+        CaCertificate,
+        /// <summary>A CA's OCSP responder, timestamp or CMP signer certificate, current or replaced.</summary>
+        ServiceCertificate,
+        /// <summary>The console's own TLS certificate, current or replaced.</summary>
+        WebTls,
+    }
+
+    /// <summary>
+    /// A certificate the integration API leaves alone.
+    /// </summary>
+    /// <param name="Kind">What it is.</param>
+    /// <param name="Words">What it is, in a sentence: "a CA certificate", "a CA's OCSP responder certificate".</param>
+    private sealed record CaOwnedCertificate(CaOwnedKind Kind, string Words);
+
+    /// <summary>
+    /// Whether certificate <paramref name="certificateId"/> is one this API key does not revoke or
+    /// renew: a CA certificate (flagged as one, or the certificate of a CA row), a certificate a
+    /// CA names as its OCSP responder, TSA or CMP signer under a key that still serves
+    /// (<see cref="CaServiceCertificates.UseOfAsync"/>), one issued as such a service certificate
+    /// (<see cref="CaServiceCertificates.IssuedAsServiceCertificatesAsync"/>), or one under the
+    /// console's Web TLS profile (<see cref="SystemCertProfiles.WebTls"/>), named by the
+    /// certificate or by the request it was issued for. Null for any other certificate, and for
+    /// one that does not exist.
+    /// </summary>
+    /// <param name="certificateId">The certificate.</param>
+    private async Task<CaOwnedCertificate?> CaOwnedKindAsync(Guid certificateId)
+    {
+        var ct = HttpContext?.RequestAborted ?? CancellationToken.None;
+        var cert = await _db.Certificates.IgnoreQueryFilters().AsNoTracking()
+            .FirstOrDefaultAsync(c => c.CertificateId == certificateId, ct);
+        if (cert == null)
+            return null;
+        if (cert.IsCA || await _db.CertificateAuthorities.IgnoreQueryFilters().AsNoTracking().AnyAsync(c => c.CertificateId == certificateId, ct))
+            return new CaOwnedCertificate(CaOwnedKind.CaCertificate, "a CA certificate");
+        if (await CaServiceCertificates.UseOfAsync(_db, certificateId, ct) is { } use)
+            return new CaOwnedCertificate(CaOwnedKind.ServiceCertificate, $"a CA's {CaServiceCertificates.RoleWords(use.Role)} certificate");
+        if ((await CaServiceCertificates.IssuedAsServiceCertificatesAsync(_db, [cert], ct)).Contains(certificateId))
+            return new CaOwnedCertificate(CaOwnedKind.ServiceCertificate, "a CA's service certificate (OCSP responder, timestamp or CMP signer)");
+        var profileIds = await _db.CertificateRequests.IgnoreQueryFilters().AsNoTracking()
+            .Where(r => r.IssuedCertificateId == certificateId && r.CertProfileId != null)
+            .Select(r => r.CertProfileId!.Value)
+            .ToListAsync(ct);
+        if (cert.CertProfileId is Guid own)
+            profileIds.Add(own);
+        if (profileIds.Count > 0 && await _db.CertProfiles.IgnoreQueryFilters().AsNoTracking()
+                .AnyAsync(p => profileIds.Contains(p.Id) && p.Name == SystemCertProfiles.WebTls, ct))
+            return new CaOwnedCertificate(CaOwnedKind.WebTls, "the console's own Web TLS certificate");
+        return null;
+    }
+
+    /// <summary>Longest revocation reason, as the request gave it, an audit row of a refusal keeps.</summary>
+    private const int AuditedReasonMaxLength = 64;
+
+    /// <summary>
+    /// The 403 (<see cref="ErrorCodes.CaCertificateNotForIntegration"/>) for a revoke or renewal
+    /// of a certificate <see cref="CaOwnedKindAsync"/> found, with a failed audit row naming the
+    /// key and the CA that issued the certificate (<see cref="IssuerChainResolver.OwnerOf(ModularCADbContext, Guid)"/>,
+    /// which knows a CA's earlier certificates; a root's own CA for a root). Nothing is changed.
+    /// The audit row is best effort: a failure to write it does not turn the refusal into an error.
+    /// </summary>
+    /// <param name="certInfo">The certificate, already found inside the key's scope.</param>
+    /// <param name="kind">What it is.</param>
+    /// <param name="operation"><c>revoke</c> or <c>renew</c>.</param>
+    /// <param name="reason">The revocation reason the request gave: kept by its name when it is one, else cut to <see cref="AuditedReasonMaxLength"/> characters.</param>
+    private async Task<IActionResult> RefuseCaOwnedAsync(ModularCA.Shared.Models.CertificateInfoModel certInfo, CaOwnedCertificate kind, string operation, string? reason)
+    {
+        var error = $"This certificate is {kind.Words}, which the integration API does not {operation}; nothing was changed.";
+        var remediation = kind.Kind switch
+        {
+            CaOwnedKind.CaCertificate => $"CA certificates are {(operation == "revoke" ? "revoked" : "renewed")} in the console, on the CA's page, by an administrator with a step-up and, where the space requires one, a ceremony.",
+            CaOwnedKind.ServiceCertificate => $"A CA's service certificates are {(operation == "revoke" ? "revoked or replaced" : "reissued")} in the console: Authorities, the CA, Services tab.",
+            _ => "The console's TLS certificate is renewed or replaced in the console, under Web TLS.",
+        };
+        Log.Warning("Integration API key {Actor} refused: {Operation} of {Kind} {Serial}",
+            Caller.Actor(ApiKeyIntegrations.Infrastructure), operation, kind.Words, certInfo.SerialNumber);
+        try
+        {
+            if (HttpContext?.RequestServices.GetService(typeof(ModularCA.Shared.Interfaces.IAuditService)) is ModularCA.Shared.Interfaces.IAuditService audit)
+            {
+                var issuer = await IssuingCaOfAsync(certInfo.CertificateId);
+                await audit.LogAsync(
+                    operation == "revoke" ? ModularCA.Shared.Enums.AuditActionType.CertificateRevoked : ModularCA.Shared.Enums.AuditActionType.CertificateReissued,
+                    null, Caller.Actor(ApiKeyIntegrations.Infrastructure),
+                    "Certificate", certInfo.CertificateId.ToString(),
+                    new { certInfo.SerialNumber, Operation = operation, Refused = kind.Words, Reason = AuditedReason(reason), Via = "integration API" },
+                    HttpContext.Connection.RemoteIpAddress?.ToString(),
+                    success: false,
+                    errorMessage: error,
+                    certificateAuthorityId: issuer?.CaId,
+                    spaceId: issuer?.SpaceId);
+            }
+            else
+            {
+                Log.Error("No audit service to record the refused integration {Operation} of {Serial}", operation, certInfo.SerialNumber);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Could not audit the refused integration {Operation} of {Serial}", operation, certInfo.SerialNumber);
+        }
+        return new ObjectResult(new { error, code = ErrorCodes.CaCertificateNotForIntegration, remediation }) { StatusCode = StatusCodes.Status403Forbidden };
+    }
+
+    /// <summary>
+    /// The CA that issued certificate <paramref name="certificateId"/>, with its space: the owner
+    /// of its issuer link (any certificate of the CA, earlier generations included), else of its
+    /// signing profile's issuer, else, for a CA certificate with neither, of the certificate
+    /// itself. Null when none resolves.
+    /// </summary>
+    /// <param name="certificateId">The certificate.</param>
+    private async Task<IssuerChainResolver.CaOwner?> IssuingCaOfAsync(Guid certificateId)
+    {
+        var cert = await _db.Certificates.IgnoreQueryFilters().AsNoTracking()
+            .Where(c => c.CertificateId == certificateId)
+            .Select(c => new { c.IssuerCertificateId, c.SigningProfileId, c.IsCA })
+            .FirstOrDefaultAsync();
+        if (cert == null)
+            return null;
+        var issuerId = cert.IssuerCertificateId;
+        if (issuerId == null && cert.SigningProfileId is Guid profileId)
+            issuerId = await _db.SigningProfiles.AsNoTracking().Where(p => p.Id == profileId).Select(p => p.IssuerId).FirstOrDefaultAsync();
+        return (issuerId is Guid issuer ? IssuerChainResolver.OwnerOf(_db, issuer) : null)
+            ?? (cert.IsCA ? IssuerChainResolver.OwnerOf(_db, certificateId) : null);
+    }
+
+    /// <summary>
+    /// The revocation reason as an audit row keeps it: its name when it parses as one
+    /// (<see cref="TryParseRevocationReason"/>), null when none was given, otherwise the text as
+    /// given, without control characters and cut to <see cref="AuditedReasonMaxLength"/> characters.
+    /// </summary>
+    /// <param name="reason">The reason the request gave.</param>
+    internal static string? AuditedReason(string? reason)
+    {
+        if (string.IsNullOrWhiteSpace(reason))
+            return null;
+        if (TryParseRevocationReason(reason, out var parsed))
+            return parsed.ToString();
+        var clean = new string(reason.Where(c => !char.IsControl(c)).Take(AuditedReasonMaxLength).ToArray());
+        return $"(not a reason name) {clean}";
     }
 
     /// <summary>

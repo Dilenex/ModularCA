@@ -21,6 +21,7 @@ import {
 import { FINDING_COLUMN_SIZES, complianceCards } from './complianceLayout';
 import { CounterGrid } from '../components/CounterGrid';
 import { CardLayout } from '@shared/components/CardLayout';
+import { GatedLink } from '../components/GatedLink';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -74,7 +75,7 @@ const LinkedText: React.FC<{ text: string; word: string; to: string }> = ({ text
     return (
         <>
             {before}
-            {linked && <Link to={to} className="text-accent-ink hover:underline underline">{linked}</Link>}
+            {linked && <GatedLink to={to} className="text-accent-ink hover:underline underline">{linked}</GatedLink>}
             {after}
         </>
     );

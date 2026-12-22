@@ -46,7 +46,9 @@ public class UserRequestProfileController(
     /// under, each with its id, name and its own scope (<c>spaceId</c> and
     /// <c>certificateAuthorityId</c>, both null for an instance-wide profile). A certificate
     /// profile of a CA or space the caller cannot submit to is left out, and so is one the system
-    /// keeps for its own certificates. A row may name none.
+    /// keeps for its own certificates. A row may name none. <c>requiresApprovalByHand</c> is true
+    /// when a request made here needs an approver other than the requester: the profile requires
+    /// approval, or EST, SCEP or CMP uses it.
     /// </para>
     /// <para>
     /// For one chosen CA (its id and space from <c>GET /api/v1/user/signing-profiles</c>), a
@@ -94,6 +96,9 @@ public class UserRequestProfileController(
             .Where(c => designatedIds.Contains(c.Id) && !c.IsCaProfile)
             .ToListAsync();
         var infrastructure = await InfrastructureCertProfiles.InfrastructureIdsAsync(_db, leafRows, HttpContext.RequestAborted);
+        // Every request made here is made by hand: one under a profile EST, SCEP or CMP uses waits
+        // for an approver, whose place the protocol's own check takes over the protocol.
+        var protocolProfiles = await new RequestProfileEnforcement(_db, profileResolution).ProtocolProfileIdsAsync(HttpContext.RequestAborted);
         var certProfiles = leafRows
             .Where(c => !infrastructure.Contains(c.Id))
             .Select(c => new { c.Id, c.Name, c.SpaceId, c.CertificateAuthorityId })
@@ -114,6 +119,7 @@ public class UserRequestProfileController(
             EffectiveSanRules = effective.TryGetValue(p.Id, out var e4) ? e4.SanRules : p.SanRules,
             AllowedCertProfileIds = effective.TryGetValue(p.Id, out var e5) ? e5.AllowedCertProfileIds : p.AllowedCertProfileIds,
             RequireApproval = effective.TryGetValue(p.Id, out var e6) ? e6.RequireApproval : p.RequireApproval,
+            RequiresApprovalByHand = protocolProfiles.Contains(p.Id) || (effective.TryGetValue(p.Id, out var e8) ? e8.RequireApproval : p.RequireApproval),
             DefaultCertProfileId = effective.TryGetValue(p.Id, out var e7) ? e7.DefaultCertProfileId : p.DefaultCertProfileId,
             p.CertificateAuthorityId,
             p.RequiredApprovalCount,
@@ -135,6 +141,7 @@ public class UserRequestProfileController(
 /// <param name="EffectiveSanRules">The same value as <c>sanRules</c>.</param>
 /// <param name="AllowedCertProfileIds">The allowed certificate profile ids in force after inheritance, as a JSON array in text.</param>
 /// <param name="RequireApproval">Whether requests under the profile need approval, after inheritance.</param>
+/// <param name="RequiresApprovalByHand">Whether a request made by hand under the profile needs an approver other than the requester: it requires approval, or EST, SCEP or CMP uses it.</param>
 /// <param name="DefaultCertProfileId">The default certificate profile after inheritance; null for none.</param>
 /// <param name="CertificateAuthorityId">The CA the profile is bound to; null when unbound.</param>
 /// <param name="RequiredApprovalCount">The profile's own approval count (not inherited).</param>
@@ -151,6 +158,7 @@ public sealed record RequestProfileForRequest(
     string EffectiveSanRules,
     string AllowedCertProfileIds,
     bool RequireApproval,
+    bool RequiresApprovalByHand,
     Guid? DefaultCertProfileId,
     Guid? CertificateAuthorityId,
     int RequiredApprovalCount,

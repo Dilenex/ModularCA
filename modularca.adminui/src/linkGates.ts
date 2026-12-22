@@ -1,5 +1,5 @@
 import {
-    AUTHORITIES, CA_AUDIT, CA_MANAGE, CEREMONIES, ENROLLMENT_CREDENTIALS, GROUP_MANAGE, SYSTEM_ADMIN, SYSTEM_OPERATOR, USER_MANAGE,
+    AUTHORITIES, CA_AUDIT, CA_MANAGE, CEREMONIES, COMPLIANCE, ENROLLMENT_CREDENTIALS, GROUP_MANAGE, SYSTEM_ADMIN, SYSTEM_OPERATOR, USER_MANAGE,
     type Gate,
 } from './gates';
 
@@ -17,7 +17,7 @@ const PREFIX_GATES: ReadonlyArray<readonly [string, Gate]> = [
     ['/distribution', CA_MANAGE],
     ['/profiles', CA_MANAGE],
     ['/acme', CA_MANAGE],
-    ['/intel/compliance', CA_MANAGE],
+    ['/intel/compliance', COMPLIANCE],
     ['/ceremonies', CEREMONIES],
     ['/notifications', SYSTEM_OPERATOR],
     ['/audit', CA_AUDIT],
@@ -48,4 +48,12 @@ export function gateOfPath(to: string): Gate | undefined {
         if (matches && (!best || prefix.length > best[0].length)) best = entry;
     }
     return best?.[1];
+}
+
+/**
+ * Whether a reader may open the page `to` opens, by its gate (`gateOfPath`) as `allows` (the scope
+ * context's) judges it. A page every signed-in reader may open always passes.
+ */
+export function mayOpenPath(allows: (gate: Gate | undefined) => boolean, to: string): boolean {
+    return allows(gateOfPath(to));
 }

@@ -6,6 +6,8 @@ import {
     SIGNED_OUT_NOTICE_MAX_AGE_MS,
     createActivityRecorder,
     REUSE_SIGNED_OUT_MESSAGE,
+    FACTOR_SETUP_SIGNED_OUT_MESSAGE,
+    markSignedOutFactorSetup,
     markSignedOutIdle,
     markSignedOutReuse,
     readSignedOut,
@@ -171,6 +173,20 @@ describe('the sign-out notice', () => {
         expect(signedOutSeverity(notice!)).toBe('warning');
         expect(signedOutSeverity({ reason: 'idle', minutes: 5 })).toBe('info');
         expect(readSignedOut(storage, T0 + SIGNED_OUT_NOTICE_MAX_AGE_MS + 1)).toBeNull();
+    });
+
+    it('says to sign in again with the new authenticator after factor setup, as a notice of 20 to 40 words', () => {
+        const storage = new MemoryStorage();
+        markSignedOutFactorSetup(storage, T0);
+        const notice = readSignedOut(storage, T0);
+
+        expect(notice).toEqual({ reason: 'factor_setup' });
+        expect(signedOutMessage(notice!)).toBe(FACTOR_SETUP_SIGNED_OUT_MESSAGE);
+        expect(FACTOR_SETUP_SIGNED_OUT_MESSAGE).toContain('Sign in again with your new authenticator');
+        const words = FACTOR_SETUP_SIGNED_OUT_MESSAGE.split(/\s+/).length;
+        expect(words).toBeGreaterThanOrEqual(20);
+        expect(words).toBeLessThanOrEqual(40);
+        expect(signedOutSeverity(notice!)).toBe('info');
     });
 
     it('is not shown once it is more than an hour old', () => {

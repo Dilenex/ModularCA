@@ -52,7 +52,7 @@ describe('requestSubmitBlocker', () => {
 
     it('says a request profile with no certificate profile for the CA cannot be used, ahead of asking for one', () => {
         expect(requestSubmitBlocker(ready({ certProfileChosen: false, requestProfileLacksCertProfile: true })))
-            .toBe('The request profile allows no certificate profile this CA can issue under.');
+            .toBe('The request profile allows no certificate profile this CA can issue under. Ask an administrator to set one.');
     });
 
     it('asks for the key the chosen option needs', () => {

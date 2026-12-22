@@ -400,7 +400,8 @@ public sealed class DocsContentGateTests : IDisposable
     /// <summary>
     /// The Management Console guide's parts have the audiences of the console pages they describe:
     /// the general part every console reader, the operators', auditors' and administrators' parts
-    /// those readers (and administrators), and none a requester alone.
+    /// those readers (and administrators), and none a requester alone; likewise the Quick Starts of
+    /// the operator and the auditor.
     /// </summary>
     [Fact]
     public void The_console_guide_parts_have_the_audiences_of_their_pages()
@@ -413,6 +414,7 @@ public sealed class DocsContentGateTests : IDisposable
         Assert.Equal([DocsAudiences.Administrator], Of("ui-console-administrators"));
         Assert.Equal([DocsAudiences.Administrator], Of("quick-start"));
         Assert.Equal([DocsAudiences.Administrator, DocsAudiences.Operator], Of("quick-start-operator"));
+        Assert.Equal([DocsAudiences.Administrator, DocsAudiences.Auditor], Of("quick-start-auditor"));
         Assert.Equal([DocsAudiences.Administrator], Of("whats-new"));
     }
 

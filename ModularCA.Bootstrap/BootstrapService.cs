@@ -519,24 +519,18 @@ public class BootstrapService
 
             // ── Web TLS certificate profile resolution ──────────────────────────────
             // The Web TLS cert is issued at the first start (WebTlsProvisioningService) using:
-            //   • Request profile: the seeded "Web TLS (Internal)" profile — purpose-built for
-            //                      the management-UI cert. Permits O/OU/L/ST/C because the
-            //                      operator's own CA is the validation authority, unlike
-            //                      "Web Server (ACME)" which (correctly) forbids those fields
-            //                      for public DV enrollment per CABF BR §7.1.4.2.2.
+            //   • Names:           the wizard's, held here to fixed rules
+            //                      (BootstrapProfileSeeder.ConsoleWebTlsSubjectDnRules), not to a
+            //                      request profile: O/OU/L/ST/C are allowed because the operator's
+            //                      own CA vouches for them, which the Web TLS request profile ACME
+            //                      uses (correctly) forbids for domain-validated enrollment.
             //   • Cert profile:    "Web TLS Certificate Profile"
             //   • Signing profile: one linked to that cert profile, chosen by
             //                      WebTlsProvisioningService.ResolveSigningProfileAsync. Setup links
             //                      it to the Issuing CA's signing profile, or to the root's when it
             //                      made no Issuing CA, so that CA signs it.
-            // The operator's wizard input is validated against the request profile's SubjectDnRules
-            // and SanRules here, before the configuration is written, so they fail fast if they
-            // picked a CN/SAN that violates the enrollment policy.
-            var webTlsRequestProfile = dbContext.RequestProfiles
-                .FirstOrDefault(rp => rp.Name == "Web TLS (Internal)")
-                ?? throw new InvalidOperationException(
-                    "Seed profile 'Web TLS (Internal)' not found — cannot issue Web TLS certificate.");
-
+            // The operator's wizard input is validated here, before the configuration is written,
+            // so they fail fast if they picked a CN/SAN those rules refuse.
             var mainCertProfile = dbContext.CertProfiles
                 .FirstOrDefault(cp => cp.Name == "Main Certificate Profile")
                 ?? throw new InvalidOperationException(
@@ -573,28 +567,18 @@ public class BootstrapService
                 throw new InvalidOperationException(
                     $"CA '{nonSystemCa.Name}' has no resolvable signing profile — cannot issue Web TLS certificate.");
 
-            // Build the subject DN and SAN list from the wizard input, then validate against
-            // the ACME request profile's SubjectDnRules / SanRules before issuing.
+            // Build the subject DN and SAN list from the wizard input, then hold them to the
+            // console certificate's rules before anything is written.
             var webTlsRequest = request.WebTlsCertificate;
             var subjectDn = WebTlsSubjectDn(webTlsRequest);
 
             var sansJson = JsonSerializer.Serialize(webTlsRequest.Sans ?? new List<string>());
 
-            // RequestProfileValidationService now resolves the request profile through the
-            // inheritance clamp rather than reading the raw row, so it needs the resolution
-            // service. Bootstrap has no DI container, so construct it directly.
-            var validationService = new RequestProfileValidationService(
-                dbContext,
-                new ProfileResolutionService(
-                    dbContext,
-                    Microsoft.Extensions.Logging.Abstractions.NullLogger<ProfileResolutionService>.Instance));
-            var (isValid, validationError, normalizedDn) = validationService
-                .ValidateAsync(webTlsRequestProfile.Id, subjectDn, sansJson)
-                .GetAwaiter()
-                .GetResult();
+            var (isValid, validationError, normalizedDn) = RequestProfileValidationService.ValidateAgainstRules(
+                BootstrapProfileSeeder.ConsoleWebTlsSubjectDnRules, BootstrapProfileSeeder.ConsoleWebTlsSanRules, subjectDn, sansJson);
             if (!isValid)
                 throw new InvalidOperationException(
-                    $"Web TLS certificate inputs failed 'Web TLS (Internal)' request profile validation: {validationError}");
+                    $"The Web TLS certificate's names were refused: {validationError}");
 
             // Use the normalized DN returned by the validator when available — it may have fixed
             // values applied or defaults filled in per the request profile rules.

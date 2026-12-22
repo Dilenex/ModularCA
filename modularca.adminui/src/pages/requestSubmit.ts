@@ -46,7 +46,7 @@ export function requestSubmitBlock(s: RequestSubmitState): RequestSubmitBlock | 
     const block = (field: RequestSubmitField, text: string): RequestSubmitBlock => ({ field, text });
     if (!s.caChosen) return block('ca', 'Choose a certificate authority.');
     if (!s.requestProfileChosen) return block('requestProfile', 'Choose a request profile.');
-    if (s.requestProfileLacksCertProfile) return block('certProfile', 'The request profile allows no certificate profile this CA can issue under.');
+    if (s.requestProfileLacksCertProfile) return block('certProfile', 'The request profile allows no certificate profile this CA can issue under. Ask an administrator to set one.');
     if (!s.certProfileChosen) return block('certProfile', 'Choose a certificate profile.');
     if (!s.signingProfileChosen) return block('signingProfile', 'Choose a signing profile.');
     switch (s.tab) {

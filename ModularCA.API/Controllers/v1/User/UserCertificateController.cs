@@ -423,7 +423,8 @@ public class UserCertificateController(
     /// <remarks>
     /// <para>
     /// The new request reuses the original request's key, so no new CSR is needed. It starts as
-    /// <c>PendingApproval</c> when its request profile requires approval and <c>Pending</c>
+    /// <c>PendingApproval</c> when a request made by hand under its profiles needs an approver
+    /// (the request profile requires approval, or EST, SCEP or CMP uses it) and <c>Pending</c>
     /// otherwise, and is issued like any other request. Answers <c>{ requestId, message }</c>.
     /// </para>
     /// <para>
@@ -514,8 +515,10 @@ public class UserCertificateController(
         // The same key again: the CSR, or the public key of an ML-KEM request.
         CertificateRequestKey.CarryTo(originalRequest, renewalRequest);
         CertificateRequestLineage.CarryForward(originalRequest, renewalRequest, reusesCsr: true);
+        // A renewal asked for here is a request made by hand.
         renewalRequest.Status = await new RequestProfileEnforcement(_dbContext,
-            HttpContext.RequestServices.GetRequiredService<IProfileResolutionService>()).InitialStatusAsync(renewalRequest.RequestProfileId);
+            HttpContext.RequestServices.GetRequiredService<IProfileResolutionService>())
+            .InitialStatusByHandAsync(renewalRequest.RequestProfileId, renewalRequest.CertProfileId);
 
         _dbContext.CertificateRequests.Add(renewalRequest);
         await _dbContext.SaveChangesAsync();

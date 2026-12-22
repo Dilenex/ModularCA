@@ -81,9 +81,8 @@ public static class StandardCertProfiles
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> DefaultForRequestProfile = new Dictionary<string, string>(StringComparer.Ordinal)
     {
-        ["Web Server (ACME)"] = TlsServer,
+        ["Web TLS"] = TlsServer,
         ["Enterprise Server (EST)"] = TlsServerAndClient,
-        ["Web TLS (Internal)"] = SystemCertProfiles.WebTls,
         ["MDM Device (SCEP)"] = DeviceClient,
         ["Enterprise User (CMP)"] = UserAuthenticationAndEmail,
         ["Code Signing"] = CodeSigning,

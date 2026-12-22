@@ -14,6 +14,7 @@ import {
     type SshCertificateView,
 } from '../pages/sshLoginNames';
 import { sshCaKeyPath, sshCertificatePath } from '../pages/sshPlaces';
+import { GatedLink } from './GatedLink';
 
 const certPath = (cert: SshCertificateView, usedName: string | null) => sshCertificatePath(cert, usedName);
 
@@ -130,7 +131,7 @@ export const SshLogLineLookup: React.FC<{
                         </div>
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
                             <DetailField label="Issued to" value={subject?.kind === 'user' && subject.userId
-                                ? <><Link to={`/users/${subject.userId}`} className="text-accent-ink hover:underline">{subject.username || only.keyId}</Link>, a user of this console</>
+                                ? <><GatedLink to={`/users/${subject.userId}`} className="text-accent-ink hover:underline">{subject.username || only.keyId}</GatedLink>, a user of this console</>
                                 : issuedToDetail(only)} />
                             <DetailField label="Issued by" value={issuedByDetail(only)} />
                             <DetailField label="Name in host logs" value={only.keyId} mono />

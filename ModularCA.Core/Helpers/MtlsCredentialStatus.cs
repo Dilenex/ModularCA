@@ -154,9 +154,9 @@ public static class MtlsCredentialStatus
     /// itself revoked or on hold, and a CA above it is revoked, on hold, disabled, deleted or in a
     /// disabled space (<see cref="MtlsCredentialRefusal.IssuerRevoked"/>,
     /// <see cref="MtlsCredentialRefusal.IssuerDisabled"/>, <see cref="MtlsCredentialRefusal.IssuerSpaceDisabled"/>).
-    /// Such a factor is present but unusable, which is not the same as having no factor: it counts
-    /// again when the CA is enabled or released, and only an administrator's revocation of the
-    /// certificate itself, or its expiry, turns it into no factor.
+    /// Such a factor is present but unusable: it counts again when the CA is enabled or released.
+    /// Meanwhile a password sign-in of an account with no other factor opens a session confined to
+    /// setting one up, audited as such, and a session the certificate opened ends at its refresh.
     /// </summary>
     /// <param name="db">The context to read through.</param>
     /// <param name="userId">The account.</param>

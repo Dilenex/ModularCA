@@ -207,7 +207,7 @@ public sealed class ParentCaFenceTests
     public async Task The_hierarchy_names_each_protocols_request_certificate_and_signing_profile()
     {
         using var world = new World();
-        var request = new RequestProfileEntity { Id = Guid.NewGuid(), Name = "Web Server (ACME)" };
+        var request = new RequestProfileEntity { Id = Guid.NewGuid(), Name = "Web TLS" };
         var certificate = new CertProfileEntity { Id = Guid.NewGuid(), Name = "TLS Server" };
         var signing = new SigningProfileEntity { Id = Guid.NewGuid(), Name = "Issuing signing", IssuerId = world.Parent.CertificateId };
         world.Db.RequestProfiles.Add(request);
@@ -225,7 +225,7 @@ public sealed class ParentCaFenceTests
 
         var parent = Assert.Single(JsonDocument.Parse(json).RootElement.EnumerateArray().ToList());
         var acme = Assert.Single(parent.GetProperty("protocolConfigs").EnumerateArray().ToList());
-        Assert.Equal("Web Server (ACME)", acme.GetProperty("requestProfileName").GetString());
+        Assert.Equal("Web TLS", acme.GetProperty("requestProfileName").GetString());
         Assert.Equal("TLS Server", acme.GetProperty("certProfileName").GetString());
         Assert.Equal("Issuing signing", acme.GetProperty("signingProfileName").GetString());
     }

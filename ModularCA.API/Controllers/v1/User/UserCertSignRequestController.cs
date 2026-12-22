@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using ModularCA.Auth.Interfaces;
 using ModularCA.Core.Services;
 using ModularCA.Database;
+using ModularCA.Shared.Entities;
 using ModularCA.Shared.Enums;
 using ModularCA.Shared.Interfaces;
 using ModularCA.Shared.Models.Csr;
@@ -52,10 +53,13 @@ public class UserCertSignRequestController(
     /// Lists the certificate requests the caller has submitted, newest first.
     /// </summary>
     /// <remarks>
-    /// Each row has the request id, <c>subjectDN</c>, <c>status</c>, <c>submittedAt</c>, the
+    /// Each row has the request id, <c>subjectDN</c> (the subject the certificate gets or got, with
+    /// the changes made to the request's names applied), <c>status</c>, <c>submittedAt</c>, the
     /// certificate and signing profile ids, <c>issuedCertificateSerial</c> (null until a
     /// certificate is issued), <c>keyHeld</c> (whether the CA still holds a key it generated for
-    /// the request) and <c>heldKeyDeliveredAt</c> (when that key was downloaded, if it was).
+    /// the request), <c>heldKeyDeliveredAt</c> (when that key was downloaded, if it was) and
+    /// <c>requiresApproval</c> (whether it waits for approval rather than only for an operator to
+    /// issue it).
     /// </remarks>
     [HttpGet]
     [Authorize(Policy = "CaUser")]
@@ -72,7 +76,12 @@ public class UserCertSignRequestController(
             .Select(r => new
             {
                 r.Id,
-                SubjectDN = r.Subject,
+                r.Subject,
+                r.SubjectOverrides,
+                // Read only where a changed subject is worked out from them; the list is not paged.
+                SubjectAlternativeNames = r.SubjectOverrides != null && r.SubjectOverrides != "" ? r.SubjectAlternativeNames : null,
+                CSR = r.SubjectOverrides != null && r.SubjectOverrides != "" ? r.CSR : null,
+                SubjectPublicKeyInfo = r.SubjectOverrides != null && r.SubjectOverrides != "" ? r.SubjectPublicKeyInfo : null,
                 r.Status,
                 r.SubmittedAt,
                 r.CertProfileId,
@@ -82,10 +91,24 @@ public class UserCertSignRequestController(
                 // was handed over; the My Requests page offers the .pfx from these.
                 KeyHeld = r.HeldPrivateKey != null,
                 r.HeldKeyDeliveredAt,
+                r.RequestProfileId,
             })
             .ToListAsync();
 
-        return Ok(requests);
+        var requireApproval = await new RequestProfileEnforcement(_db, profiles).RequireApprovalAsync(
+            requests.Where(r => r.Status == "Pending").Select(r => r.RequestProfileId).OfType<Guid>());
+        return Ok(requests.Select(r => new
+        {
+            r.Id,
+            SubjectDN = string.IsNullOrEmpty(r.SubjectOverrides) ? r.Subject : CertificateIssuanceService.NamesToShow(new CertRequestEntity
+            {
+                Subject = r.Subject, SubjectAlternativeNames = r.SubjectAlternativeNames!, CSR = r.CSR!, SubjectPublicKeyInfo = r.SubjectPublicKeyInfo,
+                SubjectOverrides = r.SubjectOverrides, Status = r.Status,
+            }, [])?.Subject ?? r.Subject,
+            r.Status, r.SubmittedAt, r.CertProfileId, r.SigningProfileId,
+            r.IssuedCertificateSerial, r.KeyHeld, r.HeldKeyDeliveredAt,
+            RequiresApproval = RequestProfileEnforcement.AwaitsApproval(r.Status, r.RequestProfileId, requireApproval),
+        }));
     }
 
     /// <summary>
@@ -400,8 +423,7 @@ public class UserCertSignRequestController(
         var subject = await new RequestProfileEnforcement(_db, profiles).SettleKeyRequestAsync(
             requestProfileId, request.CertificateProfileId, request.SigningProfileId, selfService: true,
             request.SubjectOverrides ?? [], sans);
-        var subjectDn = string.Join(",", subject.Where(kvp => !string.IsNullOrWhiteSpace(kvp.Value))
-            .Select(kvp => $"{kvp.Key}={EscapeDnValue(kvp.Value)}"));
+        var subjectDn = RequestProfileEnforcement.SubjectDnOf(subject);
         if (string.IsNullOrWhiteSpace(subjectDn))
             return BadRequest(new { error = "Subject DN must contain at least one field." });
         foreach (var san in sans)
@@ -415,7 +437,7 @@ public class UserCertSignRequestController(
         {
             SubjectDn = subjectDn,
             SubjectAlternativeNames = sans.Select(s => ModularCA.Core.Helpers.SanOverrideJson.Format(s.Type ?? string.Empty, s.Value)).ToList(),
-            SubjectOverrides = subject,
+            SubjectOverrides = RequestProfileEnforcement.StoredSubjectOverrides(subject, refuseEmpty: false),
             SanOverrides = sans.Select(s => new SanOverride { Type = s.Type, Value = s.Value }).ToList(),
             KeyAlgorithm = algorithm,
             CertProfileId = request.CertificateProfileId,
@@ -513,8 +535,7 @@ public class UserCertSignRequestController(
         // An ML-KEM key cannot sign a CSR: its request holds the public key instead.
         if (KeyAlgorithmPolicy.IsKeyEstablishmentOnly(req.KeyAlgorithm))
         {
-            var kemSubjectDn = string.Join(",", req.Subject.Where(kvp => !string.IsNullOrWhiteSpace(kvp.Value))
-                .Select(kvp => $"{kvp.Key}={EscapeDnValue(kvp.Value)}"));
+            var kemSubjectDn = RequestProfileEnforcement.SubjectDnOf(req.Subject);
             if (string.IsNullOrWhiteSpace(kemSubjectDn))
                 return BadRequest(new { error = "Subject DN must contain at least one field." });
             foreach (var san in req.Sans ?? [])
@@ -548,10 +569,8 @@ public class UserCertSignRequestController(
         if (signatureAlgorithm == null)
             return BadRequest(new { error = $"Unsupported key algorithm: {req.KeyAlgorithm}" });
 
-        // Build subject DN (escape values per RFC 4514 to prevent DN injection)
-        var dnParts = req.Subject.Where(kvp => !string.IsNullOrWhiteSpace(kvp.Value))
-            .Select(kvp => $"{kvp.Key}={EscapeDnValue(kvp.Value)}");
-        var subjectDn = string.Join(",", dnParts);
+        // Built from the fields' OIDs, each value escaped, so no value or field name adds a field.
+        var subjectDn = RequestProfileEnforcement.SubjectDnOf(req.Subject);
         if (string.IsNullOrWhiteSpace(subjectDn))
             return BadRequest(new { error = "Subject DN must contain at least one field." });
 
@@ -595,7 +614,7 @@ public class UserCertSignRequestController(
 
         // Upload through the standard CSR pipeline (validates, stores entity)
         await _csrService.UploadCsrAsync(csrPem, req.CertProfileId, req.SigningProfileId,
-            _currentUser.User.Id, req.Subject, sanOverrides, requestProfileId: requestProfileId);
+            _currentUser.User.Id, RequestProfileEnforcement.StoredSubjectOverrides(req.Subject, refuseEmpty: false), sanOverrides, requestProfileId: requestProfileId);
 
         var csrEntity = await _db.CertificateRequests
             .Where(c => c.CSR == csrPem && c.RequestorUserId == _currentUser.User.Id)
@@ -849,21 +868,6 @@ public class UserCertSignRequestController(
     }
 
     /// <summary>
-    /// Escapes DN special characters in a value per RFC 4514.
-    /// </summary>
-    private static string EscapeDnValue(string value)
-    {
-        return value
-            .Replace("\\", "\\\\")
-            .Replace(",", "\\,")
-            .Replace("+", "\\+")
-            .Replace("\"", "\\\"")
-            .Replace("<", "\\<")
-            .Replace(">", "\\>")
-            .Replace(";", "\\;");
-    }
-
-    /// <summary>
     /// Validates a subject DN field value against its profile rule.
     /// A malformed admin-supplied regex (bad escape, unterminated group) previously had its
     /// <see cref="ArgumentException"/> swallowed, which meant the rule was treated as passing —
@@ -915,7 +919,7 @@ public class ParseCsrRequest
 /// <summary>One certificate request the caller submitted.</summary>
 /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>
 /// <param name="Id"/>
-/// <param name="SubjectDN">The requested subject distinguished name.</param>
+/// <param name="SubjectDN">The subject the certificate gets or got, with the changes made to the request's names applied; the requested subject when those cannot be read.</param>
 /// <param name="Status"/>
 /// <param name="SubmittedAt"/>
 /// <param name="CertProfileId"/>
@@ -923,6 +927,7 @@ public class ParseCsrRequest
 /// <param name="IssuedCertificateSerial">The issued certificate's serial number; null until a certificate is issued.</param>
 /// <param name="KeyHeld">Whether the CA still holds a private key it generated for the request.</param>
 /// <param name="HeldKeyDeliveredAt">When that key was downloaded, if it was.</param>
+/// <param name="RequiresApproval">Whether the request waits for approval: true while it is <c>PendingApproval</c> or <c>PartiallyApproved</c>, and for a <c>Pending</c> request whose request profile now requires approval; false for one that waits only for an operator to issue it.</param>
 public sealed record CsrUserRequestItem(
     Guid Id,
     string SubjectDN,
@@ -932,7 +937,8 @@ public sealed record CsrUserRequestItem(
     Guid? SigningProfileId,
     string? IssuedCertificateSerial,
     bool KeyHeld,
-    DateTime? HeldKeyDeliveredAt);
+    DateTime? HeldKeyDeliveredAt,
+    bool RequiresApproval);
 
 /// <summary>A challenge proving possession of an ML-KEM key, the first step of a request for it.</summary>
 /// <remarks>Documents the object the action writes; the action does not use this type.</remarks>

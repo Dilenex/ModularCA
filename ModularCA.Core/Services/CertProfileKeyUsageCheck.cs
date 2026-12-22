@@ -26,6 +26,11 @@ internal static class CertProfileKeyUsageCheck
     /// name is refused first when its usages do not fit a key that only enciphers: no
     /// keyEncipherment, or an extended usage that authenticates by signing
     /// (<see cref="SubjectKeyUsageRules.KeyEstablishmentProfileRefusal"/>), with what to change.
+    /// Before either, a usage list issuance cannot read (<see cref="CertProfileUsageValidation.StoredListUnreadable"/>),
+    /// the profile's own or an ancestor's it is held to, is refused with
+    /// <see cref="ErrorCodes.ConfigurationRefused"/>. The one exception is a comma-separated list the
+    /// candidate itself carries, which a policy file may write: its entries are judged here, and
+    /// issuance refuses the profile.
     /// </summary>
     /// <param name="db">The database, for the parent profile and the catalog.</param>
     /// <param name="candidate">The profile as it would be saved: at least its kind, key usages, allowed key algorithms and inheritance.</param>
@@ -40,6 +45,9 @@ internal static class CertProfileKeyUsageCheck
         var effective = InfrastructureCertProfiles.Effective(candidate, parent, db);
         if (effective.IsCaProfile)
             return null;
+        if ((UnreadableList("key usages", effective.KeyUsages, candidate.KeyUsages)
+            ?? UnreadableList("extended key usages", effective.ExtendedKeyUsages, candidate.ExtendedKeyUsages)) is { } unreadable)
+            return unreadable;
         var algorithms = CertProfileUsageValidation.ParseField(effective.AllowedKeyAlgorithms);
         var names = CertProfileUsageValidation.ParseField(effective.KeyUsages);
         if (algorithms.FirstOrDefault(KeyAlgorithmPolicy.IsKeyEstablishmentOnly) is { } mlKem)
@@ -55,4 +63,17 @@ internal static class CertProfileKeyUsageCheck
         catalog ??= await CertProfileUsageCatalog.LoadAsync(db);
         return SubjectKeyUsageRules.ProfileRefusal(false, catalog.KeyUsageBits(names), names, algorithms);
     }
+
+    /// <summary>The refusal of an effective usage list issuance cannot read, or null when it can or it is the candidate's own comma-separated list.</summary>
+    /// <param name="what">The list, in words.</param>
+    /// <param name="effective">The list after inheritance.</param>
+    /// <param name="own">The candidate's own list.</param>
+    private static ConfigurationValidationException? UnreadableList(string what, string? effective, string? own)
+        => !CertProfileUsageValidation.StoredListUnreadable(effective)
+            || (effective == own && CertProfileUsageValidation.ParseField(own).Count > 0)
+            ? null
+            : new ConfigurationValidationException(
+                $"The {what} this profile would issue with cannot be read as a list, so it could issue no certificate.",
+                ErrorCodes.ConfigurationRefused,
+                "Give the usages as a JSON array, or [] for none, on this profile and on the profile it inherits from.");
 }

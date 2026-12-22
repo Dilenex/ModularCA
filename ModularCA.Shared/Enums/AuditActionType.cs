@@ -9,6 +9,26 @@ public static class AuditActionType
     public const string CertificateUnheld = "CertificateUnheld";
     public const string CertificateReissued = "CertificateReissued";
     /// <summary>
+    /// A reissue asked for in the console changed the certificate's names under a profile that
+    /// needs an approver, so it was stored as a request awaiting approval instead of issued; the
+    /// certificate it replaces stays valid. The target is the request; details name the
+    /// certificate it replaces and the new names.
+    /// </summary>
+    public const string CertificateReissueAwaitingApproval = "CertificateReissueAwaitingApproval";
+    /// <summary>
+    /// A request that replaces a certificate (a reissue under new names that waited for approval)
+    /// was issued with the operator choosing to keep the certificate it replaces valid, so both
+    /// are valid until someone revokes the earlier one. The target is the kept certificate.
+    /// </summary>
+    public const string ReplacedCertificateKeptValid = "ReplacedCertificateKeptValid";
+    /// <summary>
+    /// A replacement was issued (a reissue, or a request that replaces a certificate) but revoking
+    /// the certificate it replaces then failed, so both are valid until someone revokes the earlier
+    /// one by hand. The target is the certificate still valid; details name the replacement's
+    /// serial, the request and the error.
+    /// </summary>
+    public const string ReplacedCertificateNotRevoked = "ReplacedCertificateNotRevoked";
+    /// <summary>
     /// A request was refused because its public key is the key of a certificate revoked as
     /// compromised (key, CA or AA compromise), under any CA of the instance. Details name the path
     /// that refused it, the compromised certificate and its revocation reason, and the key's
@@ -232,6 +252,14 @@ public static class AuditActionType
     public const string CsrSubmitted = "CsrSubmitted";
     public const string CsrApproved = "CsrApproved";
     public const string CsrRejected = "CsrRejected";
+    /// <summary>
+    /// A certificate issued from the console by the person who made its request: in one step,
+    /// under a request profile that requires no approval, or later from the Requests page. Written
+    /// in place of the console's <see cref="CertificateIssued"/> entry; issuance still writes its
+    /// own. Details carry the request (<c>CsrId</c>), <c>SubjectDN</c>, <c>RequestProfileId</c>,
+    /// <c>OneStep</c> and the approvals it had (<c>ApprovalCount</c>).
+    /// </summary>
+    public const string CsrIssuedByRequester = "CsrIssuedByRequester";
     /// <summary>A private key the CA held for a request left as PKCS#12 with its certificate, and was deleted.</summary>
     public const string HeldKeyDelivered = "HeldKeyDelivered";
     /// <summary>A held private key was deleted undelivered: the request ended or its certificate is no longer usable.</summary>

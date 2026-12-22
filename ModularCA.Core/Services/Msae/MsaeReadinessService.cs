@@ -330,11 +330,21 @@ public sealed class MsaeReadinessService(
         var tplItems = new List<string>();
         var offered = 0;
         var waits = false;
+        HashSet<Guid>? usable = null;
         foreach (var t in templates)
         {
             var notes = new List<string>();
+            // Enrollment holds a template's certificate profile to its request profile (MCA-CFG-022).
+            string? pairRefusal = null;
+            if (t.RequestProfileId is Guid pairRequest)
+            {
+                usable ??= await ModularCA.Core.Helpers.RequestProfileCertProfiles.UsableIdsAsync(db, ca.Id, ca.SpaceId, cancellation);
+                pairRefusal = (await ModularCA.Core.Helpers.RequestProfileCertProfiles.CheckAsync(db, pairRequest, t.CertProfileId, usable, cancellation)).Refusal;
+            }
             if (await WhyTemplateNotOfferedAsync(t, ca, cancellation) is string why)
                 notes.Add(why);
+            else if (pairRefusal != null)
+                notes.Add($"every enrollment under it is refused: {pairRefusal} Choose an allowed certificate profile on the template");
             else
                 offered++;
             if (t.RequestProfileId.HasValue)

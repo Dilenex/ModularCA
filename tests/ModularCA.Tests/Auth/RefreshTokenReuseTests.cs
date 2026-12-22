@@ -117,11 +117,14 @@ public sealed class RefreshTokenReuseTests
 
         public void Dispose() => _connection.Dispose();
 
-        /// <summary>Issues a first-login refresh token, recorded as created from <paramref name="ip"/>, and returns its plaintext.</summary>
-        public string Login(string? cnfJkt = null, string ip = "127.0.0.1")
+        /// <summary>
+        /// Issues a first-login refresh token, recorded as created from <paramref name="ip"/> and
+        /// carrying the session-end tag <paramref name="endTag"/> when given, and returns its plaintext.
+        /// </summary>
+        public string Login(string? cnfJkt = null, string ip = "127.0.0.1", string? endTag = null)
         {
             using var db = Db();
-            var rt = new JwtTokenService(Config).GenerateRefreshToken(UserId, ip, 0, null, cnfJkt);
+            var rt = new JwtTokenService(Config).GenerateRefreshToken(UserId, ip, 0, null, cnfJkt, sessionEndTag: endTag);
             db.RefreshTokens.Add(rt);
             db.SaveChanges();
             return rt.PlaintextTokenForClient!;
@@ -196,6 +199,40 @@ public sealed class RefreshTokenReuseTests
             using var db = Db();
             var hash = JwtTokenService.HashRefreshToken(plaintext);
             return db.RefreshTokens.AsNoTracking().Single(t => t.Token == hash);
+        }
+
+        /// <summary>The test user's session-end tag as it stands (<see cref="ModularCA.Auth.Utils.SessionEndTag"/>).</summary>
+        public string EndTag()
+        {
+            using var db = Db();
+            return ModularCA.Auth.Utils.SessionEndTag.Of(db.Users.AsNoTracking().Single(u => u.Id == UserId).SessionsNotValidBefore);
+        }
+
+        /// <summary>Adds a group outside the system groups, with the test user in it when <paramref name="member"/>, and returns its id.</summary>
+        public Guid AddGroup(bool member)
+        {
+            using var db = Db();
+            var group = new CaGroupEntity { Name = "readers", DisplayName = "Readers" };
+            db.CaGroups.Add(group);
+            if (member)
+                db.CaGroupMembers.Add(new CaGroupMemberEntity { GroupId = group.Id, UserId = UserId, AddedAt = DateTime.UtcNow });
+            db.SaveChanges();
+            return group.Id;
+        }
+
+        /// <summary>Renames the test user, or adds it to or removes it from <paramref name="groupId"/>, through the user management service.</summary>
+        public async Task ChangeAsync(string change, Guid groupId)
+        {
+            using var db = Db();
+            var users = new UserManagementService(db, Microsoft.Extensions.Logging.Abstractions.NullLogger<UserManagementService>.Instance,
+                Config, null!, new ModularCA.Tests.Auth.ControlledUserBypassGuardTests.AllowAllPasswords());
+            var done = change switch
+            {
+                "renamed" => await users.UpdateUser(UserId, new ModularCA.Shared.Models.Management.UpdateUserRequest { Username = "rita2" }),
+                "group added" => await users.AddUserToGroup(UserId, groupId),
+                _ => await users.RemoveUserFromGroup(UserId, groupId),
+            };
+            Assert.True(done);
         }
 
         /// <summary>Returns the test user's current security stamp.</summary>
@@ -1338,5 +1375,160 @@ public sealed class RefreshTokenReuseTests
 
         NewRefreshToken(await w.RefreshAsync(rt1));
         Assert.Equal(["Refresh token IP changed (allowed): expected 192.0.2.10, got 198.51.100.7"], AddressNotices(w));
+    }
+
+    /// <summary>
+    /// Every session of the account is ended while a refresh rotates: the end reads the account's
+    /// live refresh tokens before the rotation commits its successor and saves after it, so the
+    /// successor is left live (no conflict arises: the rotation never writes the account row). Its
+    /// first refresh is refused with 401 SESSION_ENDED, it is revoked, and the refusal is audited,
+    /// because the session began before the account's sessions were ended.
+    /// </summary>
+    [Fact]
+    public async Task A_rotation_that_commits_while_every_session_is_ended_does_not_outlive_the_end()
+    {
+        using var w = new World();
+        var rt1 = w.Login();
+        using var ending = w.Db();
+        var endedAt = DateTime.UtcNow;
+        await ModularCA.Core.Helpers.UserSessionTermination.EndAllSessionsAsync(ending, [w.UserId], endedAt);
+
+        var rt2 = NewRefreshToken(await w.RefreshAsync(rt1));
+        await ModularCA.Core.Helpers.UserSessionTermination.SaveChangesAsync(ending, endedAt);
+        Assert.False(w.Row(rt2).IsRevoked);
+
+        var refused = Assert.IsType<UnauthorizedObjectResult>(await w.RefreshAsync(rt2));
+
+        Assert.Equal("SESSION_ENDED", JsonSerializer.SerializeToElement(refused.Value).GetProperty("code").GetString());
+        Assert.True(w.Row(rt2).IsRevoked);
+        Assert.All(w.Family(), t => Assert.True(t.IsRevoked));
+        Assert.Contains(w.Audit.Failed, e => e.Action == AuditActionType.UserLoginFailed && e.ErrorMessage!.Contains("every session of the account was ended"));
+    }
+
+    /// <summary>A sign-in after every session of the account was ended refreshes as usual.</summary>
+    [Fact]
+    public async Task A_session_that_began_after_every_session_was_ended_refreshes()
+    {
+        using var w = new World();
+        w.Login();
+        using (var ending = w.Db())
+        {
+            await ModularCA.Core.Helpers.UserSessionTermination.EndAllSessionsAsync(ending, [w.UserId], DateTime.UtcNow);
+            await ModularCA.Core.Helpers.UserSessionTermination.SaveChangesAsync(ending, DateTime.UtcNow);
+        }
+        var fresh = w.Login();
+
+        NewRefreshToken(await w.RefreshAsync(fresh));
+    }
+
+    /// <summary>
+    /// An account whose sessions-not-valid-before instant lies far in the future (recorded by a
+    /// clock running fast) still refreshes: an instant beyond the margin is not applied. One
+    /// within the margin is.
+    /// </summary>
+    [Fact]
+    public async Task An_instant_far_in_the_future_does_not_end_a_session()
+    {
+        using var w = new World();
+        var token = w.Login();
+        using (var db = w.Db())
+        {
+            db.Users.Single(u => u.Id == w.UserId).SessionsNotValidBefore = DateTime.UtcNow.AddHours(1);
+            db.SaveChanges();
+        }
+
+        token = NewRefreshToken(await w.RefreshAsync(token));
+
+        using (var db = w.Db())
+        {
+            db.Users.Single(u => u.Id == w.UserId).SessionsNotValidBefore = DateTime.UtcNow.AddMinutes(1);
+            db.SaveChanges();
+        }
+        var refused = Assert.IsType<UnauthorizedObjectResult>(await w.RefreshAsync(token));
+        Assert.Equal("SESSION_ENDED", JsonSerializer.SerializeToElement(refused.Value).GetProperty("code").GetString());
+    }
+
+    /// <summary>
+    /// A sign-in that reads the account before an end of every session commits and creates its
+    /// session after the end saved: its refresh token is newer than the end's instant, so the time
+    /// check passes it, but it carries the session-end tag from before the end. Its first refresh
+    /// is refused with 401 SESSION_ENDED, it is revoked, and the refusal is audited.
+    /// </summary>
+    [Fact]
+    public async Task A_sign_in_that_read_the_account_before_an_end_committed_does_not_outlive_it()
+    {
+        using var w = new World();
+        var tagReadBySignIn = w.EndTag();
+
+        using (var ending = w.Db())
+        {
+            await ModularCA.Core.Helpers.UserSessionTermination.EndAllSessionsAsync(ending, [w.UserId], DateTime.UtcNow);
+            await ModularCA.Core.Helpers.UserSessionTermination.SaveChangesAsync(ending, DateTime.UtcNow);
+        }
+        var token = w.Login(endTag: tagReadBySignIn);
+        Assert.NotEqual(tagReadBySignIn, w.EndTag());
+
+        var refused = Assert.IsType<UnauthorizedObjectResult>(await w.RefreshAsync(token));
+
+        Assert.Equal("SESSION_ENDED", JsonSerializer.SerializeToElement(refused.Value).GetProperty("code").GetString());
+        Assert.True(w.Row(token).IsRevoked);
+        Assert.Contains(w.Audit.Failed, e => e.Action == AuditActionType.UserLoginFailed && e.ErrorMessage!.Contains("every session of the account was ended"));
+    }
+
+    /// <summary>
+    /// A session refreshes, and its successor carries the same session-end tag; a session from
+    /// before tags were carried gets the current one at its first refresh.
+    /// </summary>
+    [Fact]
+    public async Task A_refresh_carries_the_session_end_tag_of_the_session()
+    {
+        using var w = new World();
+        var tag = w.EndTag();
+
+        var tagged = NewRefreshToken(await w.RefreshAsync(w.Login(endTag: tag)));
+        var untagged = NewRefreshToken(await w.RefreshAsync(w.Login()));
+
+        Assert.Equal(tag, ModularCA.Auth.Utils.SessionEndTag.In(tagged));
+        Assert.Equal(tag, ModularCA.Auth.Utils.SessionEndTag.In(untagged));
+    }
+
+    /// <summary>
+    /// A rename and a group change rotate the account's stamp, so its access tokens are refreshed
+    /// for the new claims, but end no session: the session refreshes, and so does its successor.
+    /// </summary>
+    [Theory]
+    [InlineData("renamed")]
+    [InlineData("group added")]
+    [InlineData("group removed")]
+    public async Task A_rename_or_a_group_change_does_not_end_the_session(string change)
+    {
+        using var w = new World();
+        var groupId = w.AddGroup(member: change == "group removed");
+        var token = w.Login(endTag: w.EndTag());
+        var stamp = w.Stamp();
+
+        await w.ChangeAsync(change, groupId);
+        Assert.NotEqual(stamp, w.Stamp());
+
+        var next = NewRefreshToken(await w.RefreshAsync(token));
+        Assert.IsType<OkObjectResult>(await w.RefreshAsync(next));
+    }
+
+    /// <summary>Two ends of every session in one clock tick each change the session-end tag.</summary>
+    [Fact]
+    public async Task Every_end_changes_the_session_end_tag_even_within_one_tick()
+    {
+        using var w = new World();
+        var now = DateTime.UtcNow;
+        var tags = new List<string> { w.EndTag() };
+        for (var i = 0; i < 3; i++)
+        {
+            using var ending = w.Db();
+            await ModularCA.Core.Helpers.UserSessionTermination.EndAllSessionsAsync(ending, [w.UserId], now);
+            await ModularCA.Core.Helpers.UserSessionTermination.SaveChangesAsync(ending, now);
+            tags.Add(w.EndTag());
+        }
+
+        Assert.Equal(tags.Count, tags.Distinct().Count());
     }
 }

@@ -28,9 +28,16 @@ export default function UserUiGuide() {
                 here you request, download, renew and revoke your own certificates. Every page needs a sign-in, and
                 sensitive actions ask for your second factor again (step-up). The sidebar has three sections: Overview, Certificates and CA
                 Information. Overview holds the Dashboard; Certificates holds Request Certificate, My
-                Certificates and Request Status; CA Information holds Trusted CAs and ACME. My Account is
+                Certificates and My Requests; CA Information holds Trusted CAs and ACME. My Account is
                 outside the sections. SSH certificates are a tab on Request Certificate and on My
-                Certificates.
+                Certificates. An account with no requester role on any CA, such as an auditor&apos;s, is not
+                shown the three Certificates pages, and its Dashboard says it holds no requester role.
+            </p>
+            <p className="text-ink leading-relaxed mb-8">
+                Here you request a certificate; you do not issue it. An operator of the CA issues it, once it is
+                approved where its request profile requires approval or EST, SCEP or CMP uses it. On the
+                Management Console, an operator can issue in one step under a request profile that needs no
+                approval.
             </p>
 
             {/* Tours, field help and small screens */}
@@ -71,7 +78,7 @@ export default function UserUiGuide() {
                     <li>Two links at the top: <Ui>Request Certificate</Ui> and <Ui>View My Certificates</Ui></li>
                     <li>Three cards that count your certificates: <Ui>Active Certificates</Ui>, <Ui>Expiring</Ui> (with how many of those are already replaced) and <Ui>Revoked</Ui></li>
                     <li><Ui>Expiring Soon</Ui> lists the certificates in their expiry warning, each marked <Ui>Replaced</Ui> or <Ui>Not replaced</Ui></li>
-                    <li><Ui>Recent Requests</Ui> shows your five latest requests with their status, subject and date, and <Ui>View all</Ui> opens Request Status</li>
+                    <li><Ui>Recent Requests</Ui> shows your five latest requests with their status, subject and date, and <Ui>View all</Ui> opens My Requests</li>
                 </ul>
                 <ApiPointer to="/api/certificates" page="Certificates" />
             </section>
@@ -96,8 +103,8 @@ export default function UserUiGuide() {
                     <li>Fill in subject fields within allowed constraints</li>
                     <li>Add Subject Alternative Names</li>
                     <li>For a key the server generates, choose the key algorithm and its size or curve from the ones the chosen profiles allow</li>
-                    <li>Instead of a CSR, have the server generate the key. The key is then held with the request until the certificate is issued, and you download both once, from Request Status</li>
-                    <li>Follow the request under Request Status after submitting it</li>
+                    <li>Instead of a CSR, have the server generate the key. The key is then held with the request until the certificate is issued, and you download both once, from My Requests</li>
+                    <li>Follow the request under My Requests after submitting it. An operator issues it; a request profile that requires approval needs that approval first</li>
                 </ul>
                 <div className="border-l-4 border-accent bg-accent-soft p-4 rounded-r mb-3">
                     <h3 className="text-lg font-semibold text-accent-ink mb-2">Key algorithms, post-quantum included</h3>
@@ -176,7 +183,7 @@ rm secret.bin`}</pre>
                     <li>Filter certificates by status: all, active, revoked, or expired</li>
                     <li>View certificate details (subject, SANs, validity, serial number)</li>
                     <li>Download certificate in PEM, DER, or full-chain format</li>
-                    <li><Ui>Renew</Ui>, on a certificate that is not revoked or retired, opens <Ui>Renew Certificate</Ui>; <Ui>Submit Renewal</Ui> sends a new request with the same subject, SANs and profile. The existing certificate is left unchanged, and the new request waits for an operator like any other. The console then shows Request Status</li>
+                    <li><Ui>Renew</Ui>, on a certificate that is not revoked or retired, opens <Ui>Renew Certificate</Ui>; <Ui>Submit Renewal</Ui> sends a new request with the same subject, SANs and profile. The existing certificate is left unchanged, and the new request waits for an operator like any other. The console then shows My Requests</li>
                     <li><Ui>Revoke</Ui>, on an active certificate, asks for a reason and for your second factor. The reasons offered are Unspecified, Key compromise, Superseded (replaced), Affiliation changed, Cessation of operation and Privilege withdrawn; a hold and the CA&apos;s own reasons are not yours to choose. Revocation is permanent. A certificate an administrator put on hold shows <Ui>Revoke permanently</Ui> instead</li>
                     <li>After a revocation the CA signs a new CRL at once. Systems that cached the earlier CRL, or an earlier OCSP answer, learn of it when their copy is refreshed</li>
                     <li><Ui>Export PFX</Ui> is shown only on a certificate whose private key the CA has stored with it. A key the server generates today is never stored that way (see below), so a certificate you request now does not show the button. Where it is shown, it gives a PKCS#12 file with the certificate and the key under a password you choose, asks for step-up MFA, and can be used again</li>
@@ -191,7 +198,7 @@ rm secret.bin`}</pre>
                     </p>
                     <p className="text-ink leading-relaxed">
                         A key the server generates for a new request is not kept with the certificate. It is
-                        held on the request and handed over once: when the certificate is issued, Request Status
+                        held on the request and handed over once: when the certificate is issued, My Requests
                         offers the .pfx download, and the held key is deleted with that download. A second
                         attempt is refused, because the key has been delivered.
                     </p>
@@ -199,9 +206,9 @@ rm secret.bin`}</pre>
                 <ApiPointer to="/api/certificates" page="Certificates" />
             </section>
 
-            {/* Request Status */}
+            {/* My Requests */}
             <section className="mb-10">
-                <h2 className="text-2xl font-bold text-ink mb-3">Request Status</h2>
+                <h2 className="text-2xl font-bold text-ink mb-3">My Requests</h2>
                 <div className="bg-sunken rounded p-4 data-mono mb-3">
                     Route: /user/requests
                 </div>
@@ -209,8 +216,9 @@ rm secret.bin`}</pre>
                     Follow your certificate requests until they are issued.
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li>View all submitted requests with current status</li>
-                    <li>The status of each request, shown as the server stores it: Pending, PendingApproval, PartiallyApproved (some of the approvals it needs are given), Approved, Issued, Rejected, or Cancelled for a request that was canceled</li>
+                    <li>View all submitted requests with current status; the <Ui>+ New</Ui> button opens Request Certificate</li>
+                    <li>The status of each request: Waiting for approval, Partly approved (some of the approvals it needs are given), Approved, waiting to be issued, Waiting to be issued (its request profile requires no approval, and an operator issues it), Issued, Rejected or Canceled</li>
+                    <li>The subject of each request is the one its certificate gets, with any change to the requested names applied</li>
                     <li>A request is canceled by an operator; this page has no cancel action</li>
                     <li>For a request whose key the server generated: whether the key is held by the CA, ready to download or already delivered, and the one .pfx download once the certificate is issued</li>
                 </ul>
@@ -262,7 +270,7 @@ rm secret.bin`}</pre>
 
                 <h3 className="text-lg font-semibold text-ink mb-2">Requesting a certificate</h3>
                 <p className="text-ink leading-relaxed mb-3">
-                    The form is on the SSH tab of Request Certificate; Request New on the SSH tab of My Certificates opens it. It asks for three things:
+                    The form is on the SSH tab of Request Certificate; the <Ui>+ New</Ui> button on the SSH tab of My Certificates opens it. It asks for three things:
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li><span className="font-semibold">Your public key:</span> the contents of the .pub file of the key you use, for example <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">~/.ssh/id_ed25519.pub</code>. The private key never leaves your machine.</li>

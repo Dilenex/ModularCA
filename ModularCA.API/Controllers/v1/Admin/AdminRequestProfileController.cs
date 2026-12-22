@@ -90,7 +90,9 @@ public class AdminRequestProfileController(
     /// <c>sanRules</c>, <c>allowedCertProfileIds</c>, <c>defaultCertProfileId</c>,
     /// <c>requireApproval</c>, <c>certificateAuthorityId</c>, <c>inheritsFromId</c>,
     /// <c>inheritanceEnabled</c>, <c>createdAt</c>, <c>updatedAt</c>, <c>inUse</c> (true when
-    /// anything still uses the profile), and, with inheritance applied,
+    /// anything still uses the profile), <c>requiresApprovalByHand</c> (true when a request made
+    /// by hand under it needs an approver other than the requester: it requires approval with
+    /// inheritance applied, or EST, SCEP or CMP uses it), and, with inheritance applied,
     /// <c>effectiveDefaultCertProfileId</c> and <c>designatedCertProfileIds</c> (the default first;
     /// empty when the profile allows any certificate profile), which the Protocol Configuration
     /// page offers and checks a pair against.
@@ -134,9 +136,12 @@ public class AdminRequestProfileController(
         }
         // Without a view, every profile the fence admits (system-wide + all CA-scoped).
         var inUse = await ProfileUsage.InUseAsync(db, ProfileKind.Request, profiles.Select(p => p.Id).ToList());
+        var enforcement = new RequestProfileEnforcement(db, profileResolutionService);
+        var protocolProfiles = await enforcement.ProtocolProfileIdsAsync(HttpContext.RequestAborted);
         foreach (var p in profiles)
         {
             p.InUse = inUse.Contains(p.Id);
+            p.RequiresApprovalByHand = protocolProfiles.Contains(p.Id) || await enforcement.InitialStatusAsync(p.Id) != "Pending";
             if (await ModularCA.Core.Helpers.RequestProfileCertProfiles.DesignationAsync(db, p.Id) is { } designation)
                 (p.EffectiveDefaultCertProfileId, p.DesignatedCertProfileIds) = designation;
         }
@@ -196,6 +201,8 @@ public class AdminRequestProfileController(
     {
         if (RequestProfileRules.Normalize(request.SubjectDnRules, request.SanRules) is string rulesError)
             return BadRequest(new { error = rulesError });
+        if (RequestProfileEnforcement.SuppliedValueError(request.SubjectDnRules) is string valueError)
+            return BadRequest(new { error = valueError });
         var result = await requestProfileService.CreateAsync(request);
         await currentUser.EnsureLoadedAsync();
         await audit.LogAsync("RequestProfileCreated", currentUser.User?.Id, currentUser.User?.Username,
@@ -259,6 +266,8 @@ public class AdminRequestProfileController(
 
         if (RequestProfileRules.Normalize(request.SubjectDnRules, request.SanRules) is string rulesError)
             return BadRequest(new { error = rulesError });
+        if (RequestProfileEnforcement.SuppliedValueError(request.SubjectDnRules) is string valueError)
+            return BadRequest(new { error = valueError });
 
         var result = await requestProfileService.UpdateAsync(id, request);
         await audit.LogAsync("RequestProfileUpdated", currentUser.User?.Id, currentUser.User?.Username,

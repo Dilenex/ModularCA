@@ -9,6 +9,9 @@ import { StatusBadge } from '@shared/components/cards/StatusBadge';
 import { DetailField } from '@shared/components/cards/DetailField';
 import { algorithmDisplay } from '@shared/compositeMlDsa';
 import { DataTable, type DataTableColumn } from '@shared/components/DataTable';
+import { TablePage } from '@shared/components/TablePage';
+import { actionButton } from '@shared/components/actionButtons';
+import { SELF_TABLE_ASK, TRUSTED_CA_COLUMN_SIZES } from './selfServiceLayout';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -161,7 +164,7 @@ const CaInformation: React.FC = () => {
 
     const columns: DataTableColumn<CaCertificate>[] = [
         {
-            key: 'status', header: 'Status', card: 'status', defaultWidth: 110, truncate: false,
+            key: 'status', header: 'Status', card: 'status', ...TRUSTED_CA_COLUMN_SIZES.status, truncate: false,
             exportValue: (c) => caStatus(c),
             render: (c) => {
                 const s = caStatus(c);
@@ -169,7 +172,7 @@ const CaInformation: React.FC = () => {
             },
         },
         {
-            key: 'type', header: 'Type', card: 'fact', defaultWidth: 120, truncate: false,
+            key: 'type', header: 'Type', card: 'fact', ...TRUSTED_CA_COLUMN_SIZES.type, truncate: false,
             exportValue: (c) => caType(c),
             render: (c) => (
                 <span className="px-2 py-0.5 text-xs rounded bg-sunken text-ink-muted border border-line-strong">
@@ -178,12 +181,12 @@ const CaInformation: React.FC = () => {
             ),
         },
         {
-            key: 'name', header: 'Common Name', card: 'title', defaultWidth: 280,
+            key: 'name', header: 'Common Name', card: 'title', ...TRUSTED_CA_COLUMN_SIZES.name,
             exportValue: (c) => parseCn(c.subjectDN),
             render: (c) => <span className="text-sm text-ink truncate">{parseCn(c.subjectDN)}</span>,
         },
         {
-            key: 'sha256', header: 'SHA-256 Fingerprint', defaultWidth: 260,
+            key: 'sha256', header: 'SHA-256 Fingerprint', ...TRUSTED_CA_COLUMN_SIZES.sha256,
             exportValue: (c) => sha256Thumbprint(c) ?? '',
             render: (c) => {
                 const fp = sha256Thumbprint(c);
@@ -193,7 +196,7 @@ const CaInformation: React.FC = () => {
             },
         },
         {
-            key: 'expires', header: 'Expires', dateTime: true, card: 'fact', defaultWidth: 210, truncate: false,
+            key: 'expires', header: 'Expires', card: 'fact', ...TRUSTED_CA_COLUMN_SIZES.expires, truncate: false,
             exportValue: (c) => formatDate(c.notAfter),
             render: (c) => {
                 const s = caStatus(c);
@@ -252,24 +255,9 @@ const CaInformation: React.FC = () => {
                 )}
 
                 <div className="flex flex-wrap gap-2 pt-2 border-t border-line">
-                    <button
-                        onClick={() => handleDownloadPem(cert)}
-                        className="px-3 py-1.5 text-xs bg-accent text-on-accent rounded hover:bg-accent-hover transition-colors"
-                    >
-                        PEM
-                    </button>
-                    <button
-                        onClick={() => handleDownloadDer(cert)}
-                        className="px-3 py-1.5 text-xs bg-sunken text-ink rounded hover:bg-hover transition-colors"
-                    >
-                        DER
-                    </button>
-                    <button
-                        onClick={() => handleDownloadChain(cert)}
-                        className="px-3 py-1.5 text-xs bg-sunken text-ink rounded hover:bg-hover transition-colors"
-                    >
-                        Trust Chain
-                    </button>
+                    <button onClick={() => handleDownloadPem(cert)} className={actionButton}>PEM</button>
+                    <button onClick={() => handleDownloadDer(cert)} className={actionButton}>DER</button>
+                    <button onClick={() => handleDownloadChain(cert)} className={actionButton}>Trust Chain</button>
                 </div>
             </div>
         );
@@ -277,14 +265,16 @@ const CaInformation: React.FC = () => {
 
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <div>
-                <h1 className="text-xl font-semibold text-ink">Trusted CAs</h1>
-                <p className="text-sm text-ink-muted mt-1">Install and trust the root CA certificate on your devices. Intermediate CA certificates, where listed, are for building chains: clients need not install them, but a server using a certificate from one must send it with its own.</p>
-            </div>
-
-            {/* A plain wrapper for the crash course to point at; the table inside is laid out as before. */}
+            {/* One table card (selfServiceLayout.ts), centered with the heading above it. */}
+            <TablePage ask={SELF_TABLE_ASK} header={(
+                <div>
+                    <h1 className="text-xl font-semibold text-ink">Trusted CAs</h1>
+                    <p className="text-sm text-ink-muted mt-1">Install and trust the root CA certificate on your devices. Intermediate CA certificates, where listed, are for building chains: clients need not install them, but a server using a certificate from one must send it with its own.</p>
+                </div>
+            )}>
             <div data-tour="trusted-cas-table">
             <DataTable<CaCertificate>
+                width="full"
                 tableId="trusted-cas"
                 title="Trusted CAs"
                 rows={authorities}
@@ -297,6 +287,7 @@ const CaInformation: React.FC = () => {
                 renderExpanded={renderExpanded}
             />
             </div>
+            </TablePage>
         </div>
     );
 };

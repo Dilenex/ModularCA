@@ -202,8 +202,16 @@ export const validityDefaultProblems = (f: Pick<CertProfileFormState, 'validityP
     return [];
 };
 
-/** A profile's default validity in words: the period, or the longest validity when it names none. */
-export const validityDefaultText = (iso: string | null | undefined): string => (iso ? periodText(iso) : 'The longest validity');
+/** What an end-entity profile with no default validity issues a request that names none for. */
+export const VALIDITY_DEFAULT_NONE_TEXT = '365 days, or the longest validity when that is shorter';
+
+/**
+ * A profile's default validity in words: the period; when it names none, the longest validity for
+ * a profile that always takes it (a CA profile or one the system keeps for its own certificates),
+ * otherwise 365 days held to the longest, as issuance applies it.
+ */
+export const validityDefaultText = (iso: string | null | undefined, takesLongest = false): string =>
+    (iso ? periodText(iso) : takesLongest ? 'The longest validity' : VALIDITY_DEFAULT_NONE_TEXT);
 
 /** The request body for POST and PUT alike; the two DTOs are the same class. */
 export const formToBody = (f: CertProfileFormState): CreateCertProfileRequest => {

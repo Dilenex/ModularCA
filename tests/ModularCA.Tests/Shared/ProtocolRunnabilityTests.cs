@@ -51,6 +51,8 @@ public sealed class ProtocolRunnabilityTests
         Assert.Equal([ProtocolRunnability.ProfilesNotAssigned], Reasons(Ready("CMP") with { SigningProfileId = null }));
         Assert.Equal([ProtocolRunnability.SigningProfileNotThisCa], Reasons(Ready("CMP") with { SigningProfileIssuerId = Guid.NewGuid() }));
         Assert.Equal([ProtocolRunnability.SigningProfileNotThisCa], Reasons(Ready("CMP") with { SigningProfileIssuerId = null }));
+        Assert.Equal([ProtocolRunnability.CertProfileNotAllowedByRequestProfile], Reasons(Ready("EST") with { CertProfileNotAllowed = true }));
+        Assert.Equal([ProtocolRunnability.CertProfileNotAllowedByRequestProfile], Reasons(Ready("ACME") with { CertProfileNotAllowed = true }));
         Assert.Equal([ProtocolRunnability.EstNoAuthentication], Reasons(Ready("EST") with { EstHttpAuthEnabled = false }));
         Assert.Empty(Reasons(Ready("EST") with { EstHttpAuthEnabled = false, EstRequireClientCert = true }));
         Assert.Equal([ProtocolRunnability.MsaeNoAuthentication], Reasons(Ready("MSAE") with { MsaeAllowUsernameToken = false }));

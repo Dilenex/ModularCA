@@ -107,7 +107,9 @@ public sealed class RequestProfileSubmissionEndpointTests
         type.GetProperty("ControllerContext")!.SetValue(instance, new ControllerContext { HttpContext = http });
         try
         {
-            return await (Task<IActionResult>)type.GetMethod(action)!.Invoke(instance, [body])!;
+            var method = type.GetMethod(action)!;
+            var args = method.GetParameters().Select((p, i) => i == 0 ? body : p.DefaultValue).ToArray();
+            return await (Task<IActionResult>)method.Invoke(instance, args)!;
         }
         catch (System.Reflection.TargetInvocationException e) when (e.InnerException != null)
         {

@@ -209,9 +209,10 @@ export function leadCertProfile(protocol: string, current: string, requestProfil
 /**
  * What a protocol on a CA does with its stored settings, for the words of its notices: `issues`
  * (switched on, nothing stops it), `cannotRun` (switched on, stopped by a blocking advisory),
- * `off` (switched off, or not configured), or `default` (a default for new CAs, not a CA's).
+ * `off` (switched off, or not configured), `default` (a default for new CAs, not a CA's), or
+ * `unsaved` (a pair the form holds and has not saved).
  */
-export type PairState = 'issues' | 'cannotRun' | 'off' | 'default';
+export type PairState = 'issues' | 'cannotRun' | 'off' | 'default' | 'unsaved';
 
 /**
  * The state of a protocol's stored configuration row, as the table's cell reads it: off when
@@ -226,13 +227,50 @@ export function configRunState(config: any): CellState {
 export const pairStateOf = (state: CellState): PairState => (state === 'on' ? 'issues' : state);
 
 /**
+ * The words of the amber notice for a protocol set to a certificate profile its request profile
+ * does not allow, the one wording the Protocol Configuration panel, Needs attention and System
+ * Health share. Every enrollment under such a pair is refused, and saving one is refused (MCA-CFG-022).
+ * `lead` names the profile to choose. `whereInTitle` names the CA in the title too, for a list of
+ * many CAs. Each notice is 20 to 40 words.
+ */
+export function pairNoticeWords(args: {
+    protocol: string;
+    where: string;
+    current: string | null;
+    requestProfileName: string;
+    lead: string | null;
+    state?: PairState;
+    whereInTitle?: boolean;
+}): { title: string; detail: string } {
+    const { protocol, where, current, requestProfileName, lead, state = 'issues', whereInTitle = false } = args;
+    const name = protocol.toUpperCase();
+    const subject = whereInTitle ? `${name} on ${where}` : name;
+    const title = state === 'default'
+        ? `${subject} defaults to a profile its request profile does not allow`
+        : `${subject} is set to a profile its request profile does not allow`;
+    const verb = state === 'default' ? 'defaults to' : state === 'unsaved' ? 'would be set to' : 'is set to';
+    return {
+        title,
+        detail: `${name} on ${where} ${verb} ${current ? `"${current}"` : 'a certificate profile'}, which "${requestProfileName}" does not allow. ${pairNow(name, state)} `
+            + `Choose ${lead ? `"${lead}"` : 'an allowed profile'} under Certificate Profile, then save.`,
+    };
+}
+
+/** What the pair does now, in one sentence: every enrollment under it is refused. */
+function pairNow(name: string, state: PairState): string {
+    if (state === 'unsaved') return 'It cannot be saved, since every enrollment under it would be refused.';
+    if (state === 'off') return `${name} is off; once switched on, every enrollment would be refused.`;
+    if (state === 'default') return 'New CAs get this pair, and refuse every enrollment under it, until it is changed.';
+    return 'Every enrollment is refused until the certificate profile is changed.';
+}
+
+/**
  * The amber notice for a pair the request profile does not allow; null when it allows the pair,
- * the protocol does not follow it, or nothing is known. The title states the problem; the detail
- * names both profiles, says truthfully whether requests issue now (`state`), and names the profile
- * to choose. `storedRefusal` is the server's sentence for the stored pair
- * (`certProfileNotAllowed`), used when the request profile list could not be read and the form
- * still holds that pair. `where` names the CA as noRequestProfileNotice does. Each notice is 20
- * to 40 words.
+ * the protocol does not follow it, or nothing is known. Worded by pairNoticeWords; `state` is
+ * `unsaved` while the form holds a pair other than the stored one. `storedRefusal` is the server's sentence for the stored pair
+ * (`certProfileNotAllowed`); when the request profile list could not be read and the form still
+ * holds that pair, it says the pair is not allowed and `stored` (the stored row's names and its
+ * `allowedCertProfileNames`) words the notice. `where` names the CA as noRequestProfileNotice does.
  */
 export function requestProfilePairNotice(args: {
     protocol: string;
@@ -240,36 +278,25 @@ export function requestProfilePairNotice(args: {
     requestProfile: RequestProfileChoice | null | undefined;
     certProfiles: readonly CertProfileChoice[];
     storedRefusal?: string | null;
+    stored?: { requestProfileName?: string | null; certProfileName?: string | null; allowedCertProfileNames?: readonly string[] | null };
     where?: string;
     state?: PairState;
 }): { title: string; detail: string } | null {
-    const { protocol, certProfileId, requestProfile, certProfiles, storedRefusal, where = 'this CA', state = 'issues' } = args;
+    const { protocol, certProfileId, requestProfile, certProfiles, storedRefusal, stored, where = 'this CA', state = 'issues' } = args;
     if (!requestProfileLeads(protocol) || !certProfileId) return null;
-    const name = protocol.toUpperCase();
-    const title = state === 'issues'
-        ? `${name} issues under a profile its request profile does not allow`
-        : state === 'default'
-            ? `${name} defaults to a profile its request profile does not allow`
-            : `${name} is set to a profile its request profile does not allow`;
-    // What issues now, in one sentence, so it never contradicts a notice that says the protocol cannot run.
-    const now = state === 'issues' ? 'Requests still issue under it.'
-        : state === 'cannotRun' ? 'Nothing issues until the problem above is fixed.'
-            : state === 'off' ? `${name} is off, so nothing issues now.`
-                : 'New CAs get this pair until it is changed.';
+    const nameOf = (id: string | null | undefined) => certProfiles.find((p) => p.id === id)?.name ?? null;
+    const current = nameOf(certProfileId);
     if (!requestProfile) {
-        return storedRefusal ? { title, detail: `${storedRefusal} ${now} Choose an allowed profile, then save.` } : null;
+        if (!storedRefusal || !stored?.requestProfileName) return null;
+        return pairNoticeWords({
+            protocol, where, current: current ?? stored.certProfileName ?? null, requestProfileName: stored.requestProfileName,
+            lead: stored.allowedCertProfileNames?.[0] ?? null, state,
+        });
     }
     const designated = designatedOf(requestProfile);
     if (!designated || designated.includes(certProfileId)) return null;
-    const nameOf = (id: string | null | undefined) => certProfiles.find((p) => p.id === id)?.name ?? null;
     const lead = nameOf(requestProfile.effectiveDefaultCertProfileId) ?? designated.map(nameOf).find((n): n is string => !!n) ?? null;
-    const current = nameOf(certProfileId);
-    const verb = state === 'issues' ? 'issues under' : state === 'default' ? 'would issue under' : 'is set to issue under';
-    return {
-        title,
-        detail: `${name} on ${where} ${verb} ${current ? `"${current}"` : 'a certificate profile'}, which "${requestProfile.name}" does not allow. ${now} `
-            + `Choose ${lead ? `"${lead}"` : 'an allowed profile'} under Certificate Profile, then save.`,
-    };
+    return pairNoticeWords({ protocol, where, current, requestProfileName: requestProfile.name, lead, state });
 }
 
 /**
@@ -324,15 +351,36 @@ export function noRequestProfileNotice(protocol: string, where = 'this CA'): { t
     const title = `${protocol.toUpperCase()} has no request profile`;
     switch (protocol.toUpperCase()) {
         case 'ACME':
-            return { title, detail: `ACME on ${where} issues any name a client proves it controls, with no name rules and no approval. Choose a request profile to hold its requests to rules and approval.` };
+            return { title, detail: `ACME on ${where} issues any name a client proves it controls, with no name rules and no approval. Choose a request profile, such as Web TLS, to hold its requests to name rules.` };
         case 'EST':
             return { title, detail: `EST on ${where} issues the names a client asks for once they match the identity it authenticated with, with no name rules and no approval. Choose a request profile to add them.` };
         case 'SCEP':
             return { title, detail: `SCEP on ${where} accepts any names a client asks for and issues them without approval. Choose a request profile to hold its requests to name rules and approval.` };
         case 'CMP':
-            return { title, detail: `CMP on ${where} accepts any names an authenticated client asks for and issues them without approval. Choose a request profile to hold its requests to name rules and approval.` };
+            return { title, detail: `CMP on ${where} accepts any names an authenticated client asks for and issues them without approval. Choose a request profile to hold its requests to name rules.` };
         case 'MSAE':
             return { title, detail: 'A Windows request that names no template is issued without name rules or approval. Requests that name a template follow that template\'s request profile instead.' };
+        default:
+            return null;
+    }
+}
+
+/**
+ * The amber notice for a request profile that requires approval on a protocol whose clients
+ * cannot collect a certificate approved later: ACME and CMP refuse every request under it, and an
+ * EST client retries with a new request that waits again. Null for SCEP and MSAE, which poll, and
+ * for a profile that requires none. Each notice is 20 to 40 words.
+ */
+export function approvalNotCollectableNotice(protocol: string, requestProfile: { name: string; requireApproval?: boolean | null } | null): { title: string; detail: string } | null {
+    if (!requestProfile?.requireApproval) return null;
+    const p = protocol.toUpperCase();
+    const title = `${p} cannot wait for approval`;
+    switch (p) {
+        case 'ACME':
+        case 'CMP':
+            return { title, detail: `${requestProfile.name} requires approval, so ${p} refuses every request under it: its clients cannot come back for a certificate. Choose a request profile that requires none.` };
+        case 'EST':
+            return { title, detail: `${requestProfile.name} requires approval. An EST client answered 202 retries with a new request, so it never collects an approved one. Choose a request profile that requires none.` };
         default:
             return null;
     }

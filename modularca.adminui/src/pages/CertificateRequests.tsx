@@ -20,9 +20,14 @@ import { useStepUp } from '../components/StepUpMfaContext';
 import type { ValidityCeilingPreflight } from '@shared/generated';
 import { describeValidUntilLimit, toDateInputValue, validityCeilingUrl, validUntilLimit, validUntilNotAfter } from './validUntil';
 import { dnDisplayName } from './listDisplay';
-import { awaitsApproval, issuedCertificatePath, issuedCertificateStatus, mayDecide, mayIssueOrCancel } from './requestQueue';
+import { NamesToIssue } from '../components/NamesToIssue';
+import { RevokeReplacedChoice } from '../components/RevokeReplacedChoice';
+import { issueBody, issueReport, issueWarnings, type IssueReport } from './replacedCertificate';
+import { changedNamesSummary, sansToIssueText, showsNamesToIssue, subjectToIssue } from './requestNames';
+import { WAITING_TO_BE_ISSUED, awaitsApproval, awaitsIssue, issuedCertificatePath, issuedCertificateStatus, mayDecide, mayIssue } from './requestQueue';
 import { TablePage } from '@shared/components/TablePage';
 import { tableAskWidth } from '@shared/tableTracks';
+import { emptyRequestsText } from './requestListText';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -50,6 +55,7 @@ export function csrStatusLabel(csr: any): string {
         const required = csr.requiredCount ?? '?';
         return `Partially Approved (${count}/${required})`;
     }
+    if (s === 'pending' && csr.requiresApproval === false) return WAITING_TO_BE_ISSUED;
     return csr.status || 'Pending';
 }
 
@@ -67,9 +73,9 @@ export function parseJsonSafe(val: string | null | undefined): string {
 export function canApprove(csr: any): boolean {
     return awaitsApproval(csr);
 }
-/** Returns true if the CSR is fully approved and ready for issuance. */
+/** Returns true if the CSR waits only to be issued: approved, or pending under a profile that requires no approval. */
 export function canIssue(csr: any): boolean {
-    return (csr.status || '').toLowerCase() === 'approved';
+    return awaitsIssue(csr);
 }
 /** Returns true if the CSR can be cancelled (pending or approved, not yet issued). */
 export function canCancel(csr: any): boolean {
@@ -86,6 +92,12 @@ export interface ApprovalRecord {
     comment: string;
     timestamp: string;
 }
+
+/** What the bulk issue dialog says: which requests it issues, and what a blank date gives. */
+export const ISSUE_DIALOG_TEXT = 'This issues a certificate for each selected request that waits to be issued. A blank date gives the validity the request asked for, or else the certificate profile\u2019s default validity; optionally set an earlier valid-until per certificate below.';
+
+/** The hint beside the dialog's dates. */
+export const ISSUE_BLANK_HINT = 'blank = the request\u2019s or the default validity';
 
 const STATUS_FILTERS = ['All', 'Pending', 'Approved', 'Issued', 'Rejected', 'Cancelled'] as const;
 const filterLabel = (f: string) => (f === 'Cancelled' ? 'Canceled' : f);
@@ -110,6 +122,8 @@ const CertificateRequests: React.FC = () => {
     const [bulkMessage, setBulkMessage] = useState('');
     const [bulkBusy, setBulkBusy] = useState(false);
     const [issueValidity, setIssueValidity] = useState<Record<string, string>>({}); // csrId → local yyyy-MM-dd
+    // The selected requests whose replaced certificate is kept valid when they are issued.
+    const [keepReplaced, setKeepReplaced] = useState<Record<string, boolean>>({});
     // The server's validity pre-flight for each request in the bulk issue dialog, by pre-flight URL
     // (requests under the same profiles and start share one). Missing or null means unknown: that
     // row's picker is unbounded and the server decides.
@@ -118,7 +132,7 @@ const CertificateRequests: React.FC = () => {
     const { caId: scopeCaId, spaceId: scopeSpaceId, caQuery } = useScope();
     const { capabilities } = useAuth();
     const decidable = (c: any) => mayDecide(capabilities, c);
-    const issuable = (c: any) => canIssue(c) && mayIssueOrCancel(capabilities, c);
+    const issuable = (c: any) => mayIssue(capabilities, c);
 
     // Only the newest load writes: a slow answer for a scope already left is dropped.
     const requestLoads = useLatestRequest();
@@ -174,10 +188,10 @@ const CertificateRequests: React.FC = () => {
     };
     const filtered = requests.filter((csr) => matchesFilter(csr, statusFilter));
 
-    const openBulk = (type: 'approve' | 'deny' | 'issue', rows: any[]) => { setBulkMessage(''); setIssueValidity({}); setBulk({ type, rows }); };
+    const openBulk = (type: 'approve' | 'deny' | 'issue', rows: any[]) => { setBulkMessage(''); setIssueValidity({}); setKeepReplaced({}); setBulk({ type, rows }); };
 
     // Approve and deny ask for step-up: one prompt names every selected request, and each is then
-    // decided with that token. Issue follows an approval and asks for none. Approve/deny share one
+    // decided with that token. Issue asks for none. Approve/deny share one
     // message, issue takes an optional per-cert validity. Never abort on a single failure — collect each failure's reason
     // (e.g. "You cannot approve your own request") and surface them in the summary toast.
     //
@@ -194,6 +208,7 @@ const CertificateRequests: React.FC = () => {
         setBulkBusy(true);
         let ok = 0;
         const failReasons: string[] = [];
+        const issued: IssueReport[] = [];
         if (type !== 'issue') {
             try {
                 const result = await runWithOneStepUp(rows, csrId, requireStepUp,
@@ -215,10 +230,8 @@ const CertificateRequests: React.FC = () => {
                 // when that falls earlier on it. Blank → omit so the backend coalesces validity
                 // from the effective cert profile (clamped to the issuing CA).
                 const notAfter = validUntilNotAfter(issueValidity[cid] || '', ceilingFor(c));
-                await apiPost('/api/v1/admin/certificates/issue', {
-                    csrId: cid,
-                    ...(notAfter ? { notAfter } : {}),
-                }, { toast: false });
+                const result = await apiPost('/api/v1/admin/certificates/issue', issueBody(cid, notAfter, c, !keepReplaced[cid]), { toast: false });
+                issued.push(issueReport(subjectToIssue(c), result));
                 ok++;
             } catch (err: any) {
                 failReasons.push(err?.message || 'Failed');
@@ -232,6 +245,8 @@ const CertificateRequests: React.FC = () => {
         const noun = type === 'issue' ? 'certificate' : 'request';
         const verb = type === 'approve' ? 'Approved' : type === 'deny' ? 'Denied' : 'Issued';
         if (ok > 0) showToast('success', `${verb} ${ok} ${noun}${ok === 1 ? '' : 's'}`);
+        const warnings = issueWarnings(issued);
+        if (warnings) showToast(warnings.severity, warnings.notice, warnings.duration);
         if (failReasons.length > 0) {
             const distinct = Array.from(new Set(failReasons));
             showToast('warning', `${failReasons.length} failed — ${distinct.join('; ')}`);
@@ -243,11 +258,12 @@ const CertificateRequests: React.FC = () => {
     const record: RecordDescriptor<any> = {
         kind: 'certificate-request',
         key: csrId,
-        title: (c) => dnDisplayName(c.subjectName || c.subject || '') || 'Certificate Request',
+        title: (c) => dnDisplayName(subjectToIssue(c)) || 'Certificate Request',
         status: (c) => { const st = csrStatus(c); return { label: csrStatusLabel(c), tone: st === 'active' ? 'ok' : st === 'revoked' ? 'bad' : st === 'pending' ? 'warn' : 'neutral' }; },
         columns: [
             { key: 'status', header: 'Status', card: 'status', defaultWidth: 180, minWidth: 120, truncate: false, exportValue: (c) => csrStatusLabel(c), render: (c) => <StatusBadge status={csrStatus(c)} label={csrStatusLabel(c)} /> },
-            { key: 'subject', header: 'Subject', defaultWidth: 240, minWidth: 160, sortable: true, card: 'title', exportValue: (c) => c.subjectName || c.subject || '', sortValue: (c) => dnDisplayName(c.subjectName || c.subject || ''), render: (c) => <span className="text-sm text-ink truncate" title={c.subjectName || c.subject || undefined}>{dnDisplayName(c.subjectName || c.subject || '')}</span> },
+            // The subject it will be issued under, overrides applied (a reissue under new names shows its new subject).
+            { key: 'subject', header: 'Subject', defaultWidth: 240, minWidth: 160, sortable: true, card: 'title', exportValue: (c) => subjectToIssue(c), sortValue: (c) => dnDisplayName(subjectToIssue(c)), render: (c) => <span className="text-sm text-ink truncate" title={subjectToIssue(c) || undefined}>{dnDisplayName(subjectToIssue(c))}</span> },
             { key: 'requestedBy', header: 'Requested By', defaultWidth: 150, sortable: true, exportValue: (c) => c.requestorUsername || '', render: (c) => <span className="text-xs text-ink-muted truncate">{c.requestorUsername || '-'}</span> },
             { key: 'ca', header: 'CA', defaultWidth: 170, sortable: true, exportValue: (c) => c.certificateAuthorityName || '', render: (c) => <span className="text-xs text-ink-muted truncate">{c.certificateAuthorityName || '-'}</span> },
             { key: 'algorithm', header: 'Algorithm', card: 'fact', defaultWidth: 110, sortable: true, exportValue: (c) => c.keyAlgorithm || '', render: (c) => <span className="text-xs text-ink-muted" title={c.keyAlgorithm || undefined}>{compositeDescription(c.keyAlgorithm || '')}</span> },
@@ -256,8 +272,9 @@ const CertificateRequests: React.FC = () => {
         ],
         sections: [
             { fields: [
-                { label: 'Subject', value: (c) => c.subjectName || c.subject },
-                { label: 'SANs', value: (c) => parseJsonSafe(c.subjectAlternativeNames) },
+                { label: 'Subject', value: (c) => showsNamesToIssue(c) ? null : subjectToIssue(c) },
+                { label: 'SANs', value: (c) => showsNamesToIssue(c) ? null : sansToIssueText(c) },
+                { label: 'Names', value: (c) => showsNamesToIssue(c) ? <NamesToIssue request={c} /> : null },
                 { label: 'Submitted', value: (c) => formatDate(c.submittedAt) },
                 { label: 'Requested By', value: (c) => c.requestorUsername },
                 { label: 'Certificate', value: (c) => {
@@ -282,18 +299,25 @@ const CertificateRequests: React.FC = () => {
                 { label: 'Key Size', value: (c) => c.keySize },
                 { label: 'Signature Algorithm', value: (c) => c.signatureAlgorithm },
             ] },
-            { fields: [{ label: 'Next', value: (c) => matchesFilter(c, 'Pending')
+            { fields: [{ label: 'Next', value: (c) => awaitsApproval(c)
                 ? (decidable(c) ? 'Approve or deny it above. Open the full page to cancel it.' : 'It waits for an approver of its CA.')
-                : matchesFilter(c, 'Approved') && mayIssueOrCancel(capabilities, c) ? 'Open the full page to issue or cancel.' : null }] },
+                : awaitsIssue(c)
+                    ? (issuable(c) ? 'Issue it above. Open the full page to cancel it.' : 'It waits for an operator of its CA to issue it.')
+                    : null }] },
         ],
-        // The row actions' dialogs and step-up, for the one request in the panel.
+        // The row actions' dialogs and step-up, for the one request in the panel. Approve only
+        // where the request profile requires approval; Issue where it waits only to be issued.
         actions: [
             { label: 'Approve', tone: 'primary', enabled: decidable, run: (c) => openBulk('approve', [c]) },
             { label: 'Deny', tone: 'danger', enabled: decidable, run: (c) => openBulk('deny', [c]) },
+            { label: 'Issue', tone: 'primary', enabled: issuable, run: (c) => openBulk('issue', [c]) },
         ],
         audit: { tab: 'General', target: (c) => ({ type: 'CertificateRequest', id: csrId(c) }) },
         page: { path: (c) => `/certificates/requests/${csrId(c)}` },
     };
+
+    // Every selected request that changes names, above the comparisons, so none is reachable only by scrolling.
+    const bulkNames = bulk ? changedNamesSummary(bulk.rows) : null;
 
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
@@ -319,7 +343,7 @@ const CertificateRequests: React.FC = () => {
                 loading={loading}
                 error={error}
                 onRefresh={loadRequests}
-                empty={statusFilter === 'Pending' ? 'Nothing is waiting for approval.' : 'No request has this status.'}
+                empty={emptyRequestsText(statusFilter, requests.filter((csr) => matchesFilter(csr, 'Approved')).length)}
                 {...recordTableProps(record)}
                 // The panel follows the list as it reloads, so an approval made from it shows there.
                 renderDrawer={(row: any) => <RecordDrawer descriptor={record} row={requests.find((r) => csrId(r) === csrId(row)) ?? row} />}
@@ -349,8 +373,25 @@ const CertificateRequests: React.FC = () => {
                                     ? 'This records your approval on each selected request. Requests needing more approvers stay pending.'
                                     : bulk.type === 'deny'
                                         ? 'This rejects every selected request. This cannot be undone.'
-                                        : "This issues a certificate for each selected approved request. Validity defaults to each request's cert profile; optionally set an earlier valid-until per certificate below."}
+                                        : ISSUE_DIALOG_TEXT}
                             </p>
+                            {bulk.type !== 'deny' && bulkNames && (
+                                <div className="text-xs" data-changed-names-summary>
+                                    <p className="font-semibold text-ink">{bulkNames.line}</p>
+                                    <ul className="list-disc list-inside text-ink break-all">
+                                        {bulkNames.entries.map((entry, i) => <li key={i}>{entry}</li>)}
+                                    </ul>
+                                </div>
+                            )}
+                            {bulk.type !== 'deny' && bulk.rows.some(showsNamesToIssue) && (
+                                <div className="max-h-60 overflow-y-auto space-y-3">
+                                    {bulk.rows.filter(showsNamesToIssue).map((c) => (
+                                        <div key={csrId(c)} className="border border-line rounded px-3 py-2">
+                                            <NamesToIssue request={c} />
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
                             {bulk.type !== 'issue' && (
                                 <div>
                                     <label className="block text-xs font-semibold text-ink-muted mb-1">
@@ -365,26 +406,30 @@ const CertificateRequests: React.FC = () => {
                                 <div className="space-y-1.5">
                                     <div className="flex items-center justify-between px-1">
                                         <label className="text-xs font-semibold text-ink-muted">Valid until (optional)</label>
-                                        <span className="text-[10px] text-ink-muted">blank = profile default</span>
+                                        <span className="text-[10px] text-ink-muted">{ISSUE_BLANK_HINT}</span>
                                     </div>
                                     <div className="max-h-60 overflow-y-auto border border-line rounded divide-y divide-line">
                                         {bulk.rows.map((c) => {
                                             const cid = csrId(c);
                                             const limit = validUntilLimit(ceilingFor(c));
                                             return (
-                                                <div key={cid} className="flex items-center gap-2 px-3 py-2">
-                                                    <div className="flex-1 min-w-0">
-                                                        <span className="block truncate text-xs text-ink" title={c.subjectName || c.subject}>{c.subjectName || c.subject}</span>
-                                                        {limit && (
-                                                            <span className="block truncate text-[10px] text-ink-muted" title={describeValidUntilLimit(limit)}>
-                                                                latest {limit.latest.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
-                                                            </span>
-                                                        )}
+                                                <div key={cid} className="px-3 py-2 space-y-1.5">
+                                                    <div className="flex items-center gap-2">
+                                                        <div className="flex-1 min-w-0">
+                                                            <span className="block truncate text-xs text-ink" title={subjectToIssue(c)}>{subjectToIssue(c)}</span>
+                                                            {limit && (
+                                                                <span className="block truncate text-[10px] text-ink-muted" title={describeValidUntilLimit(limit)}>
+                                                                    latest {limit.latest.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                        <input type="date" value={issueValidity[cid] || ''} min={today} max={limit?.maxDate}
+                                                            title={limit ? describeValidUntilLimit(limit) : undefined}
+                                                            onChange={(e) => setIssueValidity((prev) => ({ ...prev, [cid]: e.target.value }))}
+                                                            className="px-2 py-1 text-xs bg-raised border border-line-strong rounded text-ink focus:outline-none focus:border-accent" />
                                                     </div>
-                                                    <input type="date" value={issueValidity[cid] || ''} min={today} max={limit?.maxDate}
-                                                        title={limit ? describeValidUntilLimit(limit) : undefined}
-                                                        onChange={(e) => setIssueValidity((prev) => ({ ...prev, [cid]: e.target.value }))}
-                                                        className="px-2 py-1 text-xs bg-raised border border-line-strong rounded text-ink focus:outline-none focus:border-accent" />
+                                                    <RevokeReplacedChoice request={c} checked={!keepReplaced[cid]} disabled={bulkBusy}
+                                                        onChange={(revoke) => setKeepReplaced((prev) => ({ ...prev, [cid]: !revoke }))} />
                                                 </div>
                                             );
                                         })}
@@ -396,7 +441,7 @@ const CertificateRequests: React.FC = () => {
                         <div className="px-5 py-4 border-t border-line flex gap-2 justify-end">
                             <button onClick={() => setBulk(null)} disabled={bulkBusy} className="px-4 py-2 text-xs bg-sunken text-ink rounded hover:bg-hover transition-colors disabled:opacity-50">Cancel</button>
                             <button onClick={runBulk} disabled={bulkBusy || (bulk.type === 'deny' && !bulkMessage.trim())}
-                                className={`px-4 py-2 text-xs text-on-accent rounded transition-colors disabled:opacity-50 ${bulk.type === 'deny' ? 'bg-crit hover:bg-crit-hover' : bulk.type === 'issue' ? 'bg-accent hover:bg-accent-hover' : 'bg-ok hover:bg-ok-hover'}`}>
+                                className={`px-4 py-2 text-xs text-on-accent rounded transition-colors disabled:opacity-50 ${bulk.type === 'deny' ? 'bg-crit hover:bg-crit-hover' : 'bg-accent hover:bg-accent-hover'}`}>
                                 {bulkBusy
                                     ? (bulk.type === 'approve' ? 'Approving…' : bulk.type === 'deny' ? 'Denying…' : 'Issuing…')
                                     : `${bulk.type === 'approve' ? 'Approve' : bulk.type === 'deny' ? 'Deny' : 'Issue'} ${bulk.rows.length}`}

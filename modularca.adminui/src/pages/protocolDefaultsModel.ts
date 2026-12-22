@@ -3,7 +3,19 @@
  * profiles that may be a default for the scope, the form and what a save sends, and the words.
  * No React and no DOM, so it can be tested.
  */
+import { Capabilities } from '@shared/generated';
+import { can, canAtSpace, type EffectiveCapabilities } from '../authz';
 import { NO_REQUEST_PROFILE } from './protocolSettingsForm';
+
+/**
+ * Whether the viewer may read and set the defaults for new CAs of a scope, as the server decides
+ * (AdminProtocolDefaultsController): the instance's (`spaceId` null) need a system administrator;
+ * a space's, a system administrator or a holder of ca.manage across that space, at system scope
+ * or space-wide. Holding ca.manage on one CA of the space is not enough.
+ */
+export function mayEditProtocolDefaults(caps: EffectiveCapabilities | null | undefined, spaceId: string | null): boolean {
+    return can(caps, Capabilities.SystemManage) || (!!spaceId && canAtSpace(caps, Capabilities.CaManage, spaceId));
+}
 
 /** One protocol's default, as GET /api/v1/admin/protocol-defaults reports it. */
 export interface ProtocolDefault {

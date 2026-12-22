@@ -57,3 +57,24 @@ export function subscribeRunningVersion(listener: (v: RunningVersion | null) => 
     listeners.add(listener);
     return () => { listeners.delete(listener); };
 }
+
+/**
+ * Reads the running version for the session, and reads it again when an earlier read came back
+ * with nothing: a read that raced a token refresh, or failed once, would otherwise leave every page
+ * versionless until a reload. `read` does nothing while a read is under way or once a version is
+ * held, so the shell calls it after the session check, on every navigation and on every renewed
+ * docs ticket, and each page and the footer show the version as soon as one read succeeds.
+ */
+export function createVersionReader(fetchVersion: () => Promise<unknown>, set: (v: RunningVersion | null) => void = setRunningVersion, get: () => RunningVersion | null = runningVersion) {
+    let inFlight = false;
+    return {
+        read(): void {
+            if (inFlight || get()) return;
+            inFlight = true;
+            fetchVersion()
+                .then((body) => { const v = readRunningVersion(body); if (v) set(v); })
+                .catch(() => { /* read again on the next navigation or ticket */ })
+                .finally(() => { inFlight = false; });
+        },
+    };
+}

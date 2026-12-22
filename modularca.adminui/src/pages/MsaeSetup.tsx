@@ -156,7 +156,7 @@ const MsaeSetup: React.FC<{ tab?: MsaeTab }> = ({ tab = 'setup' }) => {
     const { id } = useParams<{ id?: string }>();
     const navigate = useNavigate();
     const { search } = useLocation();
-    const { scope } = useScope();
+    const { scope, allows } = useScope();
     const { can } = useAuth();
     const { requireStepUp } = useStepUp();
     const [authorities, setAuthorities] = useState<any[]>([]);
@@ -268,7 +268,6 @@ const MsaeSetup: React.FC<{ tab?: MsaeTab }> = ({ tab = 'setup' }) => {
     const blocked = readiness ? blockingConditions(readiness.steps) : [];
     const details = readiness ? clientDetails(readiness.steps) : [];
     const clientStep = readiness?.steps.find((s) => s.state === 'Info');
-    const isSystemAdmin = can(Capabilities.SystemManage);
     // Collapsed until the CA is ready (clientDetailsOpenByDefault); a hand that opens or closes it wins until the CA changes.
     const [detailsOpenByHand, setDetailsOpenByHand] = useState<boolean | null>(null);
     useEffect(() => { setDetailsOpenByHand(null); }, [selectedId]);
@@ -337,7 +336,7 @@ const MsaeSetup: React.FC<{ tab?: MsaeTab }> = ({ tab = 'setup' }) => {
             <div className="space-y-2 min-w-0">
                 {blocked.length > 0 && (
                     <ul className="space-y-2" aria-label="Blocked by">
-                        {blocked.map((step) => <BlockedCondition key={step.key} step={step} fixReachable={!step.fix || fixReachable(step.fix.path, isSystemAdmin)} />)}
+                        {blocked.map((step) => <BlockedCondition key={step.key} step={step} fixReachable={!step.fix || fixReachable(step.fix.path, allows)} />)}
                     </ul>
                 )}
 
@@ -346,7 +345,7 @@ const MsaeSetup: React.FC<{ tab?: MsaeTab }> = ({ tab = 'setup' }) => {
                         ? <DoneStep key={step.key} step={step} index={i} tag={stepTag(step, steps)} />
                         : <OpenStep key={step.key} step={step} index={i} next={step.key === next}
                             action={stepAction(step, readiness)} acting={acting !== null && acting === stepAction(step, readiness)} onAction={runAction}
-                            fixReachable={!step.fix || fixReachable(step.fix.path, isSystemAdmin)} />)}
+                            fixReachable={!step.fix || fixReachable(step.fix.path, allows)} />)}
                 </ol>
             </div>
         ),

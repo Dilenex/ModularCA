@@ -129,7 +129,7 @@ public class CsrfProtectionMiddleware
                     context.Response.StatusCode = 403;
                     context.Response.ContentType = "application/json";
                     await context.Response.WriteAsync(
-                        $"{{\"error\":\"CSRF validation failed. Include the X-CSRF-Token header matching the {cookieName} cookie.\"}}");
+                        $"{{\"error\":\"CSRF validation failed. Include the X-CSRF-Token header matching the {cookieName} cookie.\",\"csrfFailed\":true}}");
                     return;
                 }
             }

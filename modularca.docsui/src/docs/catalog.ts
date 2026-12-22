@@ -38,11 +38,12 @@ export const CONTENT_AUDIENCES = {
     // The reader itself: the layout, this catalog and the navigation labels. No page text.
     'reader': EVERYONE,
 
-    // Getting started. Three Quick Starts, one per kind of reader; /quick-start shows the first
+    // Getting started. Four Quick Starts, one per kind of reader; /quick-start shows the first
     // the account may read.
     'overview': EVERYONE,
     'quick-start': ADMINISTRATOR,
     'quick-start-operator': OPERATOR_UP,
+    'quick-start-auditor': AUDITOR_UP,
     'quick-start-self': EVERYONE,
     'whats-new': ADMINISTRATOR,
 
@@ -51,8 +52,8 @@ export const CONTENT_AUDIENCES = {
     // gates.ts): the general sections and the pages every console reader opens (Dashboard, Leaf
     // Certificates, Certificate Requests, Certificate Inventory, Post-Quantum Readiness, Expiry
     // Calendar, My Account); the pages that need an operator's capabilities (Request Certificate:
-    // cert.request, Enrollment Credentials: cert.revoke, Ceremonies: ca.approve); Audit Logs
-    // (audit.view); and the pages only an administrator's capabilities open.
+    // cert.request, Enrollment Credentials: cert.revoke, Ceremonies: ca.approve); Compliance and
+    // Audit Logs (audit.view); and the pages only an administrator's capabilities open.
     'ui-console': ARCHITECTURE,
     'ui-console-operators': OPERATOR_UP,
     'ui-console-auditors': AUDITOR_UP,
@@ -143,12 +144,13 @@ export interface DocPage {
 
 export const PAGES: readonly DocPage[] = [
     { route: '/overview', label: 'Overview', section: 'getting-started', kind: 'page', content: ['overview'] },
-    // One address for the three Quick Starts, because the console's tours link to it from both
-    // sides: an administrator sees the administrator's, an operator the operator's, any other
-    // account the self-service one.
-    { route: '/quick-start', label: 'Quick Start', section: 'getting-started', kind: 'page', content: ['quick-start', 'quick-start-operator', 'quick-start-self'] },
+    // One address for the four Quick Starts, because the console's tours link to it from both
+    // sides: an administrator sees the administrator's, an operator the operator's, an auditor the
+    // auditor's, any other account the self-service one.
+    { route: '/quick-start', label: 'Quick Start', section: 'getting-started', kind: 'page', content: ['quick-start', 'quick-start-operator', 'quick-start-auditor', 'quick-start-self'] },
     // Listed only for an account that sees another Quick Start under "Quick Start"; see navigationFor.
     { route: '/quick-start/operator', label: 'Quick Start: operator', section: 'getting-started', kind: 'page', content: ['quick-start-operator'] },
+    { route: '/quick-start/auditor', label: 'Quick Start: auditor', section: 'getting-started', kind: 'page', content: ['quick-start-auditor'] },
     { route: '/quick-start/self-service', label: 'Quick Start: self-service', section: 'getting-started', kind: 'page', content: ['quick-start-self'] },
     { route: '/whats-new', label: "What's New in 0.5.0", section: 'getting-started', kind: 'page', content: ['whats-new'] },
 

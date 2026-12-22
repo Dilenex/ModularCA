@@ -151,17 +151,35 @@ public class EnrollmentPipeline : IEnrollmentPipeline
         }
 
         // 5. The effective profiles: the CA's protocol configuration chooses them, or the protocol
-        //    supplied them along with the CA; the request profile's allowed list bounds what a
-        //    requester may ask for instead.
-        var (context, signingProfile, certProfile, profileFailure) = await ResolveProfilesAsync(submission, protocol, cancellationToken);
+        //    supplied them along with the CA; the request profile bounds the certificate profile,
+        //    and one it does not allow is refused.
+        var (context, signingProfile, certProfile, profileFailure, notAllowed) = await ResolveProfilesAsync(submission, protocol, cancellationToken);
         if (profileFailure != null)
             return profileFailure;
+        // A protocol set to a certificate profile its request profile does not allow is refused
+        // here, before any row is written: nothing else is chosen in its place.
+        if (notAllowed != null)
+            return await RefuseAsync(submission, request, ca, EnrollmentRefusalReason.IssuanceRefusedByProfile,
+                await PairRefusalSentenceAsync(submission, protocol, notAllowed, cancellationToken),
+                clientMessage: CertProfileNotAllowedClientMessage(protocol));
 
         // A profile the system keeps for its own certificates is refused before any row is
         // written, whatever chose it: a configuration or template saved before the profile became
         // one, or a profile the client asked for. Issuance refuses it too, as the backstop.
         if (await InfrastructureCertProfiles.RequestRefusalAsync(_db, certProfile.Id, cancellationToken) is string serviceProfile)
-            return await RefuseAsync(submission, request, ca, EnrollmentRefusalReason.IssuanceRefusedByProfile, serviceProfile);
+            return await RefuseAsync(submission, request, ca, EnrollmentRefusalReason.IssuanceRefusedByProfile, serviceProfile,
+                clientMessage: ConfigurationRefusedClientMessage(protocol));
+
+        // Under no request profile nothing holds the request for an approver, so a certificate
+        // profile that a request profile requiring approval designates is refused before any row
+        // is written, rather than issued unattended or left waiting.
+        if (context.RequestProfileId == null
+            && await new RequestProfileEnforcement(_db, _profileResolution).UnattendedIssuanceNeedsApprovalAsync(null, certProfile.Id, cancellationToken, caId: ca.Id))
+        {
+            return await RefuseAsync(submission, request, ca, EnrollmentRefusalReason.IssuanceRefusedByProfile,
+                $"The certificate profile '{certProfile.Name}' is one a request profile that requires approval uses, and {protocol} names no request profile on this CA, so nothing would hold the request for an approver. Name a request profile for {protocol} on the CA.",
+                clientMessage: ConfigurationRefusedClientMessage(protocol));
+        }
 
         // 6. The names, against the request profile. A fixed value in the profile can rewrite the
         //    subject, which is why the row below is written from the result and not from the CSR.
@@ -173,7 +191,7 @@ public class EnrollmentPipeline : IEnrollmentPipeline
             && !RequestProfileValidationService.ParseSubjectDn(subject).ContainsKey("CN")
             && await _requestProfileValidation.RequiresSubjectFieldAsync(context.RequestProfileId.Value, "CN"))
         {
-            var commonName = $"CN={submission.CommonNameIfProfileRequiresOne}";
+            var commonName = $"CN={SubjectDnText.EscapeValue(submission.CommonNameIfProfileRequiresOne)}";
             subject = string.IsNullOrWhiteSpace(subject) ? commonName : $"{commonName}, {subject}";
         }
 
@@ -294,7 +312,7 @@ public class EnrollmentPipeline : IEnrollmentPipeline
             issuanceResult = await _issuance.IssueCertificateAsync(csrEntity.Id, notBefore, notAfter,
                 cancellationToken: cancellationToken);
         }
-        catch (RequestValidationException ex) when (ex.Code == ModularCA.Shared.Errors.ErrorCodes.KeyRevokedForCompromise)
+        catch (RequestValidationException ex) when (csrEntity.IssuedCertificateId == null && ex.Code == ModularCA.Shared.Errors.ErrorCodes.KeyRevokedForCompromise)
         {
             // Revoked as compromised since the check above: a refusal for every protocol, and the
             // row is closed. Issuance audited which certificate it was.
@@ -303,27 +321,59 @@ public class EnrollmentPipeline : IEnrollmentPipeline
             return await RefuseAsync(submission, request, ca, EnrollmentRefusalReason.KeyCompromised, ex.Message,
                 clientMessage: CompromisedKeyGuard.RefusalMessage);
         }
-        catch (RequestValidationException ex) when (submission.IssuanceRefusalIsRefusal
-            || ex.Code == ModularCA.Shared.Errors.ErrorCodes.InfrastructureProfileAsDefault)
+        catch (ResourceConflictException ex) when (ex.Code != ModularCA.Shared.Errors.ErrorCodes.QuotaExceeded && csrEntity.IssuedCertificateId == null)
+        {
+            // A state that changed under the request once its row was written (the certificate it
+            // renews was revoked, retired or replaced meanwhile): a refusal for every protocol, the
+            // row closed and audited, so no open row is left for a request nothing will issue and
+            // a client's retry does not add another. Caught ahead of the refusals below, which a
+            // conflict also is, so MSAE's is a state conflict too.
+            csrEntity.Status = RejectedStatus;
+            await _db.SaveChangesAsync(cancellationToken);
+            return await RefuseAsync(submission, request, ca, EnrollmentRefusalReason.StateConflict, ex.Message,
+                clientMessage: StateChangedClientMessage);
+        }
+        catch (RequestValidationException ex) when (csrEntity.IssuedCertificateId == null && (submission.IssuanceRefusalIsRefusal
+            || ex.Code == ModularCA.Shared.Errors.ErrorCodes.InfrastructureProfileAsDefault
+            || ex.Code == ModularCA.Shared.Errors.ErrorCodes.RequestProfileRefused))
         {
             // Issuance refused the request on the profile's own rules. For a protocol that says so
             // - see EnrollmentSubmission.IssuanceRefusalIsRefusal - that is a refusal the client
             // should read, and the row it already wrote is closed rather than left for an approver.
-            // A profile kept for the system's own certificates is that refusal for every protocol.
-            // A validity refusal names the profile's limits and how to change the profile: the
-            // audit row keeps that, and the client is given a fixed sentence.
+            // A profile kept for the system's own certificates is that refusal for every protocol,
+            // and so is a request profile switched to require approval since the status was chosen:
+            // a protocol's row is never left for an approver it did not ask for.
+            // A validity refusal names the profile's limits and how to change the profile, and the
+            // two configuration refusals name a profile: the audit row keeps that, and the client
+            // is given a fixed sentence.
             csrEntity.Status = RejectedStatus;
             await _db.SaveChangesAsync(cancellationToken);
+            var clientMessage = ModularCA.Shared.Errors.ErrorCodes.IsValidityRefusal(ex.Code) ? ValidityRefusedMessage
+                : ex.Code is ModularCA.Shared.Errors.ErrorCodes.InfrastructureProfileAsDefault or ModularCA.Shared.Errors.ErrorCodes.RequestProfileRefused
+                    ? ConfigurationRefusedClientMessage(protocol)
+                    : null;
             return await RefuseAsync(submission, request, ca,
-                EnrollmentRefusalReason.IssuanceRefusedByProfile, ex.Message,
-                clientMessage: ModularCA.Shared.Errors.ErrorCodes.IsValidityRefusal(ex.Code) ? ValidityRefusedMessage : null);
+                EnrollmentRefusalReason.IssuanceRefusedByProfile, ex.Message, clientMessage: clientMessage);
         }
-        catch (RequestValidationException ex) when (ModularCA.Shared.Errors.ErrorCodes.IsValidityRefusal(ex.Code))
+        catch (RequestValidationException ex) when (csrEntity.IssuedCertificateId == null && ModularCA.Shared.Errors.ErrorCodes.IsValidityRefusal(ex.Code))
         {
             // Nothing will ever issue from this row, so it is closed as a refused one is; the
             // protocol answers the refusal in its own terms.
             csrEntity.Status = RejectedStatus;
             await _db.SaveChangesAsync(cancellationToken);
+            throw;
+        }
+        catch (RequestValidationException ex) when (csrEntity.IssuedCertificateId == null)
+        {
+            // Any other refusal of issuance's own (a policy the key or a name breaks, a quota):
+            // the row is closed and the refusal audited for every protocol, then passed on, for the
+            // protocol to answer in its own terms as it always has.
+            csrEntity.Status = RejectedStatus;
+            await _db.SaveChangesAsync(cancellationToken);
+            await AuditAsync(submission, new EnrollmentAuditRecord(
+                protocol, EnrollmentAuditEvent.Refused, EnrollmentRefusalReason.IssuanceRefusedByProfile, ex.Message,
+                request.Subject, null, request.KeyAlgorithm, request.KeySize,
+                ca.Label ?? submission.CaLabel, ca.Id, ca.SpaceId, submission.SourceIp, null, submission.Correlation));
             throw;
         }
 
@@ -356,8 +406,8 @@ public class EnrollmentPipeline : IEnrollmentPipeline
         if (protocolConfig == null || !protocolConfig.IsEnabled)
             return null;
 
-        var (_, signingProfile, certProfile, failure) = await ResolveProfilesAsync(submission, protocol, cancellationToken);
-        if (failure != null || _issuance is not IIssuanceValidityCheck check)
+        var (_, signingProfile, certProfile, failure, notAllowed) = await ResolveProfilesAsync(submission, protocol, cancellationToken);
+        if (failure != null || notAllowed != null || _issuance is not IIssuanceValidityCheck check)
             return null;
 
         var (notBefore, notAfter) = await RequestedWindowAsync(submission, certProfile, cancellationToken);
@@ -365,36 +415,113 @@ public class EnrollmentPipeline : IEnrollmentPipeline
             ModularCA.Shared.Enums.ValidityCeilingEnforcement.AlwaysShorten, cancellationToken);
     }
 
+    /// <inheritdoc />
+    public async Task<string?> ProfilePairRefusalAsync(EnrollmentSubmission submission, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(submission);
+        var protocol = submission.Protocol.ToUpperInvariant();
+        var ca = submission.ResolvedContext?.Ca ?? await _caResolver.ResolveCaEntityAsync(submission.CaLabel);
+        if (ca == null)
+            return null;
+        var protocolConfig = await _db.CaProtocolConfigs.AsNoTracking()
+            .FirstOrDefaultAsync(c => c.CaId == ca.Id && c.Protocol == protocol, cancellationToken);
+        if (protocolConfig == null || !protocolConfig.IsEnabled)
+            return null;
+        string? notAllowed;
+        try
+        {
+            (_, _, _, _, notAllowed) = await ResolveProfilesAsync(submission, protocol, cancellationToken);
+        }
+        catch (InvalidOperationException)
+        {
+            // A configuration the resolver cannot use is SubmitAsync's to report.
+            return null;
+        }
+        return notAllowed == null ? null : await PairRefusalSentenceAsync(submission, protocol, notAllowed, cancellationToken);
+    }
+
+    /// <summary>The audit sentence for a disallowed pair: what is set wrong (<see cref="PairAtFaultAsync"/>) and the MCA-CFG-022 sentence <paramref name="notAllowed"/>.</summary>
+    /// <param name="submission">The submission refused.</param>
+    /// <param name="protocol">The protocol, upper case.</param>
+    /// <param name="notAllowed">The MCA-CFG-022 sentence.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    private async Task<string> PairRefusalSentenceAsync(EnrollmentSubmission submission, string protocol, string notAllowed, CancellationToken cancellationToken)
+        => $"{await PairAtFaultAsync(submission, protocol, cancellationToken)} is set to a certificate profile its request profile does not allow, so enrollment is refused until an administrator chooses an allowed one. {notAllowed}";
+
+    /// <summary>
+    /// What a refusal for a disallowed pair names as set wrong: the Windows template the request
+    /// was made under, when the pair is the template's (the client asked for no certificate
+    /// profile of its own), else the protocol on the CA.
+    /// </summary>
+    /// <param name="submission">The submission refused.</param>
+    /// <param name="protocol">The protocol, upper case.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    private async Task<string> PairAtFaultAsync(EnrollmentSubmission submission, string protocol, CancellationToken cancellationToken)
+    {
+        if (submission.TemplateId is Guid templateId && submission.RequestedCertProfileId == null
+            && await _db.CertificateTemplates.AsNoTracking().Where(t => t.Id == templateId)
+                .Select(t => t.Name).FirstOrDefaultAsync(cancellationToken) is string template)
+            return $"Windows template '{template}' on this CA";
+        return $"{protocol} on this CA";
+    }
+
+    /// <summary>
+    /// What a client is told when issuance found, after the request was recorded, that what it
+    /// renews or replaces changed meanwhile; the audit row says what changed.
+    /// </summary>
+    internal const string StateChangedClientMessage =
+        "The certificate this request renews or replaces was revoked, retired or replaced while the request was being issued, so it is not issued. Enroll again, or renew the certificate that replaced it.";
+
+    /// <summary>
+    /// What a client is told when the certificate profile its protocol issues under on the CA
+    /// cannot be used (one the system keeps for its own certificates, or one behind an approval
+    /// with no request profile to hold the request); the audit row carries the profile's name.
+    /// </summary>
+    /// <param name="protocol">The protocol, upper case.</param>
+    internal static string ConfigurationRefusedClientMessage(string protocol)
+        => $"{protocol} on this CA is set to a certificate profile that cannot be used for enrollment, so enrollment is refused until an administrator corrects the configuration.";
+
+    /// <summary>What a client is told when its protocol is set to a certificate profile its request profile does not allow; the audit carries the names.</summary>
+    /// <param name="protocol">The protocol, upper case.</param>
+    internal static string CertProfileNotAllowedClientMessage(string protocol)
+        => $"{protocol} on this CA is set to a certificate profile its request profile does not allow, so enrollment is refused until an administrator corrects the configuration.";
+
     /// <summary>
     /// Step 5 of <see cref="SubmitAsync"/>: the CA's resolved context for the protocol, and the
-    /// signing and certificate profiles a request is issued under (the request profile's allowed
-    /// list bounds a profile the requester asks for), or the configuration fault that leaves it
-    /// none. <see cref="ValidityRefusalAsync"/> resolves them through the same code.
+    /// signing and certificate profiles a request is issued under, or the configuration fault
+    /// that leaves it none. The certificate profile is the protocol's own (or the requester's),
+    /// held to the request profile by the save-time rule
+    /// (<see cref="RequestProfileValidationService.ResolveCertProfileIdAsync"/>); one the request
+    /// profile does not allow comes back as <c>NotAllowed</c>, the MCA-CFG-022 sentence, for the
+    /// caller to refuse. <see cref="ValidityRefusalAsync"/> resolves them through the same code.
     /// </summary>
-    private async Task<(ResolvedCaContext Context, SigningProfileEntity SigningProfile, CertProfileEntity CertProfile, EnrollmentOutcome.Failed? Failure)>
+    private async Task<(ResolvedCaContext Context, SigningProfileEntity SigningProfile, CertProfileEntity CertProfile, EnrollmentOutcome.Failed? Failure, string? NotAllowed)>
         ResolveProfilesAsync(EnrollmentSubmission submission, string protocol, CancellationToken cancellationToken)
     {
         var context = submission.ResolvedContext ?? await _caResolver.ResolveAsync(submission.CaLabel, protocol);
-        var (resolvedCertProfileId, certProfileError) = await _requestProfileValidation
-            .ResolveCertProfileIdAsync(submission.RequestedCertProfileId, context.CertProfileId, context.RequestProfileId);
+        var (resolvedCertProfileId, certProfileError, notAllowed) = await _requestProfileValidation
+            .ResolveCertProfileIdAsync(submission.RequestedCertProfileId, context.CertProfileId, context.RequestProfileId,
+                context.Ca is { } scope ? (scope.Id, scope.SpaceId) : null);
+        if (notAllowed)
+            return (context, null!, null!, null, certProfileError);
         if (resolvedCertProfileId == null)
         {
             // Not a refusal: nothing about the request is wrong, the CA has no profile to issue
             // from. The protocol reports it as the configuration fault it is.
             return (context, null!, null!, new EnrollmentOutcome.Failed(
                 certProfileError ?? $"No certificate profile available for {protocol}",
-                Reason: EnrollmentFailureReason.NoCertificateProfileAvailable));
+                Reason: EnrollmentFailureReason.NoCertificateProfileAvailable), null);
         }
 
         var signingProfile = await _db.SigningProfiles.FindAsync([context.SigningProfileId], cancellationToken);
         if (signingProfile == null)
             return (context, null!, null!, new EnrollmentOutcome.Failed($"Configured {protocol} signing profile not found.",
-                Reason: EnrollmentFailureReason.ConfiguredProfileMissing));
+                Reason: EnrollmentFailureReason.ConfiguredProfileMissing), null);
         var certProfile = await _db.CertProfiles.FindAsync([resolvedCertProfileId.Value], cancellationToken);
         if (certProfile == null)
             return (context, signingProfile, null!, new EnrollmentOutcome.Failed($"Configured {protocol} certificate profile not found.",
-                Reason: EnrollmentFailureReason.ConfiguredProfileMissing));
-        return (context, signingProfile, certProfile, null);
+                Reason: EnrollmentFailureReason.ConfiguredProfileMissing), null);
+        return (context, signingProfile, certProfile, null, null);
     }
 
     /// <summary>

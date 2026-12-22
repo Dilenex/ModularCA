@@ -564,9 +564,10 @@ public class MsaeEnrollmentService(
     /// </summary>
     internal static (string Subject, IReadOnlyList<string> Sans) IdentitySubject(KerberosCaller identity)
     {
+        // Escaped, so a name with ',' or '+' stays one value and one beginning with '#' stays text.
         if (identity.IsMachine)
-            return ($"CN={identity.DnsHostName}", new[] { $"DNS:{identity.DnsHostName}" });
-        return ($"CN={identity.Principal}", new[] { $"{UpnSanEncoding.UpnPrefix}:{identity.Upn}" });
+            return (SubjectDnText.Write(("CN", identity.DnsHostName ?? string.Empty)), new[] { $"DNS:{identity.DnsHostName}" });
+        return (SubjectDnText.Write(("CN", identity.Principal)), new[] { $"{UpnSanEncoding.UpnPrefix}:{identity.Upn}" });
     }
 
     /// <summary>

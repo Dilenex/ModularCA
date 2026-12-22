@@ -2,6 +2,7 @@ using ModularCA.API.Filters;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using ModularCA.Auth.Authorization;
 using ModularCA.Auth.Interfaces;
 using ModularCA.Core.Services;
@@ -609,31 +610,53 @@ public class AdminCertSignRequestController(
     /// Answers 200 with no body; the submission is audited. Refused with 503 in maintenance and
     /// DR mode.
     /// </para>
+    /// <para>
+    /// With the query parameter <c>issue=true</c> the certificate is issued in the same call, with
+    /// the checks and the audit of <c>POST /api/v1/admin/certificates/issue</c>
+    /// (<c>CsrIssuedByRequester</c>), and the answer has <c>requestId</c>,
+    /// <c>certificateIssued: true</c>, <c>certificateId</c>, <c>serialNumber</c>,
+    /// <c>warnings</c> and a <c>message</c>. Only under a request profile that requires no
+    /// approval: one that requires approval is refused with 400 <c>MCA-CFG-022</c> before
+    /// anything is stored, and so are a locked signer (503), a CA outside the caller's spaces
+    /// (404) and a missing <c>profile.use</c> on either profile (403). Exactly the request this
+    /// call stores is issued. When the issuance is refused or fails, the request is canceled (the
+    /// cancellation audited) and the refusal is answered as the issue route answers it, so nothing
+    /// is left waiting; an error answer of 400-499 means nothing was issued. A certificate issued
+    /// before a later step failed is answered 200 with a warning.
+    /// </para>
     /// </remarks>
+    /// <param name="request">The CSR, its profiles, overrides and validity.</param>
+    /// <param name="issue">Issue the certificate in the same step; only under a request profile that requires no approval.</param>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
     [HttpPost("upload")]
     [Authorize]
     [RequireCaCapability(Capabilities.CertRevoke, CaTarget.SigningProfile, "request.SigningProfileId")]
-    public async Task<IActionResult> UploadCsrRequest([FromBody] UploadCsrRequest request)
+    [ProducesResponseType(typeof(ConsoleSubmissionAnswer), 200)]
+    public async Task<IActionResult> UploadCsrRequest([FromBody] UploadCsrRequest request, [FromQuery] bool issue = false)
     {
         await _currentUser.EnsureLoadedAsync();
         if (!_currentUser.IsAuthenticated || _currentUser.User == null)
             return Unauthorized();
         if (request.RequestProfileId is not Guid requestProfileId)
             return BadRequest(new { error = RequestProfileRequired });
+        var oneStep = issue ? ActivatorUtilities.CreateInstance<ConsoleIssuance>(HttpContext.RequestServices) : null;
+        if (oneStep != null && await oneStep.OneStepRefusalAsync(this, _currentUser.User.Id,
+                request.SigningProfileId, request.CertificateProfileId, requestProfileId) is IActionResult refused)
+            return refused;
         var subjectOverrides = await new RequestProfileEnforcement(_db, profiles).SettleUploadAsync(
             requestProfileId, request.CertificateProfileId, request.SigningProfileId, selfService: false,
             request.Pem, request.SubjectOverrides, request.SanOverrides);
-        var pem = await _csrService.UploadCsrAsync(
+        var stored = await _csrService.UploadCsrForIdAsync(
             request.Pem, request.CertificateProfileId, request.SigningProfileId,
             _currentUser.User.Id, subjectOverrides, request.SanOverrides,
             request.NotBefore, request.NotAfter, requestProfileId);
-        if (pem == null)
-            return BadRequest(new { error = "Failed to upload CSR" });
         await _audit.LogAsync(AuditActionType.CsrSubmitted, _currentUser.User.Id, _currentUser.User.Username,
-            "CertificateRequest", null, new { Source = "Upload", HasOverrides = request.SubjectOverrides != null || request.SanOverrides != null, RequestProfileId = requestProfileId },
+            "CertificateRequest", stored.ToString(), new { Source = "Upload", HasOverrides = request.SubjectOverrides != null || request.SanOverrides != null, RequestProfileId = requestProfileId },
             HttpContext.Connection.RemoteIpAddress?.ToString());
-        return Ok();
+        if (oneStep == null)
+            return Ok();
+        // Exactly the row this call stored: never another request for the same CSR.
+        return await oneStep.IssueSubmittedAsync(this, _currentUser.User, stored, keyHeld: false, csr: null);
     }
 
     /// <summary>
@@ -839,7 +862,8 @@ public class AdminCertSignRequestController(
     /// </summary>
     /// <remarks>
     /// Needs what submitting needs: <c>cert.revoke</c> on the CA of the signing profile. Answers
-    /// <c>requiresApproval</c> (whether the request profile requires approval),
+    /// <c>requiresApproval</c> (whether a request made by hand under these profiles needs an
+    /// approver: the request profile requires approval, or EST, SCEP or CMP uses it),
     /// <c>requiredCount</c>, <c>othersWhoCanApprove</c> (how many other accounts could approve
     /// a request on that CA under these profiles), <c>requesterMaySelfApprove</c> (whether the
     /// caller's own approval would complete it) and <c>canComplete</c>. When no approval is
@@ -858,7 +882,7 @@ public class AdminCertSignRequestController(
         if (!_currentUser.IsAuthenticated || _currentUser.User == null)
             return Unauthorized();
         var draft = new CertRequestEntity { RequestProfileId = requestProfileId, SigningProfileId = signingProfileId, CertProfileId = certProfileId };
-        var requiresApproval = await new RequestProfileEnforcement(_db, profiles).InitialStatusAsync(requestProfileId) != "Pending";
+        var requiresApproval = await new RequestProfileEnforcement(_db, profiles).ByHandNeedsApprovalAsync(requestProfileId, certProfileId);
         if (!requiresApproval)
             return Ok(new { requiresApproval, requiredCount = 0, othersWhoCanApprove = 0, requesterMaySelfApprove = false, canComplete = true });
         var outlook = await RequestApprovers.OutlookAsync(

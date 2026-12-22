@@ -21,6 +21,12 @@ describe('the MFA setup page after a successful enrollment', () => {
         expect(page).not.toMatch(/if \(!isMfaSetupRequired\(\)\)/);
     });
 
+    it('tells the sign-in page to say why when the server ended every session after the setup', () => {
+        expect(page).toContain("import { browserStorage, markSignedOutFactorSetup } from '@shared-auth/api/activity';");
+        expect(page).toContain('if (result?.signInAgain) markSignedOutFactorSetup(browserStorage());');
+        expect(page).toContain('if (registered?.signInAgain) markSignedOutFactorSetup(browserStorage());');
+    });
+
     it('leaves for the sign-in form only when the reader says the codes are saved', () => {
         expect(page).toContain('if (codes.length === 0)');
         expect(page).toContain('I have saved my recovery codes');

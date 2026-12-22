@@ -73,7 +73,8 @@ export default function QuickStartSelfService() {
                     <p>
                         The authenticator app path shows one-time recovery codes once. Save them, then select{' '}
                         <Ui>I have saved my recovery codes — continue to login</Ui> and sign in again with your new
-                        factor.
+                        factor. Setting up that first factor ends every session of your account, in any browser, and
+                        the sign-in page says so.
                     </p>
                     <p>
                         <Ui>It worked when</Ui> the sign-in ends on the{' '}
@@ -171,16 +172,18 @@ export default function QuickStartSelfService() {
 
                 <Step number={3} title="Follow the request" id="status">
                     <p>
-                        Open <ConsoleLink to="/user/requests">Request Status</ConsoleLink> (the page is titled{' '}
-                        <Ui>My Requests</Ui>). The <Ui>Requests</Ui> table has one row for each request, with its{' '}
+                        Open <ConsoleLink to="/user/requests">My Requests</ConsoleLink>. The <Ui>Requests</Ui> table has one row for each request, with its{' '}
                         <Ui>Status</Ui>, <Ui>Subject</Ui>, <Ui>Issued Serial</Ui> and the date it was{' '}
                         <Ui>Submitted</Ui>. The{' '}
                         <ConsoleLink to="/user/dashboard">Dashboard</ConsoleLink> lists the latest five under{' '}
                         <Ui>Recent Requests</Ui>.
                     </p>
                     <p>
-                        Every request waits until an operator of the CA issues it; a request whose profile requires
-                        approval is approved first. There is nothing for you to do meanwhile. A row that was turned down opens to &ldquo;This
+                        You request; you do not issue. Every request waits until an operator of the CA issues it; a
+                        request whose profile requires approval, or that EST, SCEP or CMP uses, is approved first by
+                        someone other than you. On the Management Console an operator issues in one step under a
+                        request profile that needs no approval. There is
+                        nothing for you to do meanwhile. A row that was turned down opens to &ldquo;This
                         request was rejected by an administrator&rdquo;.
                     </p>
                     <p>

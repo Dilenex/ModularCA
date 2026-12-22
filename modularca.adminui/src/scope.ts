@@ -221,13 +221,15 @@ export function sameScope(a: Scope, b: Scope): boolean {
  * list endpoints refuse a route naming no CA otherwise; a `spaceWide` gate also admits a
  * space-wide grant over a space with no CA yet. A gate with an `ssh` tab also admits, under any
  * console scope, whoever can use that tab. A gate with `orRequires` also admits whoever passes
- * it with that capability in place of `requires`.
+ * it with that capability in place of `requires`. An `anywhere` gate admits a holder of the
+ * capability at system scope or on any CA, under every scope, the self-service one included.
  */
 export function gateAllows(caps: EffectiveCapabilities, gate: Gate | undefined, scope: Scope): boolean {
     if (!gate) return true;
     if (gate.orRequires && gateAllows(caps, { ...gate, requires: gate.orRequires, orRequires: undefined }, scope)) return true;
     if (gate.ssh && scope.kind !== 'mine' && canUseSshTab(caps, gate.ssh)) return true;
     const capability = gate.requires;
+    if (gate.anywhere) return canAnywhere(caps, capability);
     if (!gate.scoped) return can(caps, capability);
     switch (scope.kind) {
         case 'ca': return can(caps, capability, scope.caId);

@@ -208,8 +208,8 @@ public sealed class AccountLockedNotificationTests
         /// <summary>The certificate host's half of a password-then-certificate redirect, with the cookies the prepare step sets.</summary>
         public async Task<IActionResult> VerifyRedirectAsync()
         {
-            var token = Guid.NewGuid().ToString("N");
-            await PendingMfaToken.StoreAsync(Cache, token, UserId, PendingMfaToken.Password, TimeSpan.FromMinutes(5));
+            var token = PendingMfaToken.NewToken();
+            await PendingMfaToken.StoreAsync(Cache, token, UserId, PendingMfaToken.Password, TimeSpan.FromMinutes(5), ModularCA.Auth.Utils.SessionEndTag.Of(null));
             Cookies = $"MfaMtlsHandoff={token}; MtlsFlowBinding={Guid.NewGuid():N}";
             try { return await InvokeAsync(MtlsControllerName, "VerifyRedirect"); }
             finally { Cookies = null; }
@@ -272,8 +272,8 @@ public sealed class AccountLockedNotificationTests
 
         public async Task<IActionResult> MtlsVerifyAsync()
         {
-            var token = Guid.NewGuid().ToString("N");
-            await PendingMfaToken.StoreAsync(Cache, token, UserId, PendingMfaToken.Password, TimeSpan.FromMinutes(5));
+            var token = PendingMfaToken.NewToken();
+            await PendingMfaToken.StoreAsync(Cache, token, UserId, PendingMfaToken.Password, TimeSpan.FromMinutes(5), ModularCA.Auth.Utils.SessionEndTag.Of(null));
             var method = ApiAssembly.TypeNamed(MtlsControllerName).GetMethods().Single(m => m.Name == "Verify" && m.GetParameters().Length == 1);
             var request = Activator.CreateInstance(method.GetParameters()[0].ParameterType)!;
             request.GetType().GetProperty("MfaToken")!.SetValue(request, token);

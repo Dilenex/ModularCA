@@ -870,7 +870,8 @@ public sealed class BulkReissueTests
         /// <summary>How many <c>CertificateIssued</c> records issuance had written when the last run was started.</summary>
         public int IssuedAuditsBeforeRun { get; private set; }
 
-        public static async Task<Lane> CreateAsync()
+        /// <summary>A lane over two CAs; <paramref name="issuanceRevocation"/>, when given, wraps the revocation service issuance revokes through.</summary>
+        public static async Task<Lane> CreateAsync(Func<ICertificateRevocationService, ICertificateRevocationService>? issuanceRevocation = null)
         {
             var issuanceAudit = new RecordingAuditService();
             var alerts = new RecordingAlertService();
@@ -878,8 +879,12 @@ public sealed class BulkReissueTests
             var (crl, recorder) = RecordingCrl.Create();
             CertificateRevocationService? revocation = null;
             var w = new NameConstraintIssuanceTests.IssuanceWorld(
-                revocationOver: db => revocation = new CertificateRevocationService(db, InstanceCeremonyEndpointTests.Fake<IKeystoreCertificates>.Create(),
-                    new CertificateStore(db), notifications, crl, NullLogger<CertificateRevocationService>.Instance),
+                revocationOver: db =>
+                {
+                    revocation = new CertificateRevocationService(db, InstanceCeremonyEndpointTests.Fake<IKeystoreCertificates>.Create(),
+                        new CertificateStore(db), notifications, crl, NullLogger<CertificateRevocationService>.Instance);
+                    return issuanceRevocation?.Invoke(revocation) ?? revocation;
+                },
                 issuanceAudit: issuanceAudit, alerts: alerts);
             foreach (var profile in w.Db.CertProfiles.ToList())
             {

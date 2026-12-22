@@ -77,7 +77,9 @@ public class AdminCertificateController(
     /// certificate is revoked; and <c>renewalFlag</c> when a revocation flagged it for review, of a
     /// certificate it was renewed from or of one over its key revoked as compromised (type,
     /// severity, a description that names no certificate, and when; the revoked certificate, its
-    /// reason and date only when the caller may view it; null otherwise).
+    /// reason and date only when the caller may view it; null otherwise); and <c>caId</c>, the CA
+    /// that issued it (null when it resolves to none), on which <c>cert.revoke</c> is what its
+    /// revoke, hold, reissue, retire and other actions ask.
     /// </para>
     /// <para>
     /// <c>search</c>, <c>subject</c>, <c>issuer</c> and <c>san</c> take up to 1024 characters, as
@@ -282,6 +284,7 @@ public class AdminCertificateController(
         var pageRenewalFlags = await RenewalFlags.OpenFlagsAsync(_dbContext, pageIds, DateTime.UtcNow,
             source => _certificateAccessEvaluator.CanViewCertificate(userId, source), HttpContext?.RequestAborted ?? default);
 
+        var pageCaMap = await IssuingCaMapAsync();
         foreach (var c in entities)
         {
             pageReplacements.TryGetValue(c.CertificateId, out var replacement);
@@ -328,6 +331,7 @@ public class AdminCertificateController(
                 JournalRestoredAt = c.JournalRestoredAt,
                 JournalRestoredSeq = c.JournalRestoredSeq,
                 CaServiceUse = pageServiceUses.GetValueOrDefault(c.CertificateId),
+                CaId = pageCaMap.CaOf(c.IssuerCertificateId, c.SigningProfileId),
                 RenewalFlag = pageRenewalFlags.GetValueOrDefault(c.CertificateId),
             });
         }
@@ -885,7 +889,10 @@ public class AdminCertificateController(
     /// of a certificate this one was renewed from or of one over its key revoked as compromised,
     /// or null: its type, severity, a description that names no certificate, when it was raised
     /// and, only when the caller may view it, the revoked certificate it came from (id, serial,
-    /// reason, date) and whether this certificate has the same key.
+    /// reason, date) and whether this certificate has the same key. <c>pendingReissue</c> is the
+    /// reissue of this certificate under new names that waits to be approved or issued: its
+    /// request's id, status, the subject to be issued and when it was made; null when none waits,
+    /// and when the caller does not hold <c>cert.view</c> on that request's CA.
     /// </para>
     /// <para>
     /// 404 for an unknown serial and for a certificate the caller may not view.
@@ -921,12 +928,53 @@ public class AdminCertificateController(
         cert.IssuanceChannel = channels.GetValueOrDefault(certId);
         cert.CaServiceUse = await CaServiceCertificates.UseOfAsync(_dbContext, certId, HttpContext?.RequestAborted ?? default);
 
-        var raw = await _dbContext.Certificates.AsNoTracking()
-            .Where(c => c.CertificateId == certId).Select(c => c.RawCertificate).FirstOrDefaultAsync();
-        (cert.KeyAlgorithm, cert.KeySize, cert.SignatureAlgorithm) = ParseKeyInfo(raw);
+        var stored = await _dbContext.Certificates.AsNoTracking()
+            .Where(c => c.CertificateId == certId)
+            .Select(c => new { c.RawCertificate, c.IssuerCertificateId, c.SigningProfileId })
+            .FirstOrDefaultAsync();
+        (cert.KeyAlgorithm, cert.KeySize, cert.SignatureAlgorithm) = ParseKeyInfo(stored?.RawCertificate);
+        cert.CaId = stored == null ? null : (await IssuingCaMapAsync()).CaOf(stored.IssuerCertificateId, stored.SigningProfileId);
         cert.RenewalFlag = await RenewalFlagForViewerAsync(certId, _currentUser.User.Id);
+        cert.PendingReissue = await PendingReissueForViewerAsync(certId, _currentUser.User.Id);
 
         return Ok(cert);
+    }
+
+    /// <summary>
+    /// The open reissue under new names of <paramref name="certificateId"/>
+    /// (<see cref="CertificateRequestLineage.OpenReissuesOf"/>), or null when there is none or
+    /// <paramref name="userId"/> would not find it in the certificate request list: a system
+    /// administrator sees every request, anyone else those of the CAs they hold <c>cert.view</c> on.
+    /// </summary>
+    /// <param name="certificateId">The certificate the request would replace.</param>
+    /// <param name="userId">The caller.</param>
+    private async Task<PendingReissueInfo?> PendingReissueForViewerAsync(Guid certificateId, Guid userId)
+    {
+        var request = await _dbContext.CertificateRequests.AsNoTracking()
+            .Where(r => !r.IsInfrastructureCert)
+            .OpenReissuesOf(certificateId)
+            .FirstOrDefaultAsync(HttpContext?.RequestAborted ?? default);
+        if (request == null)
+            return null;
+        if (HttpContext?.Items["IsSystemAdmin"] is not true)
+        {
+            var visibleCaIds = await _groupAuth.GetAccessibleCaIdsAsync(userId, Capabilities.CertView);
+            var visible = await (
+                    from sp in _dbContext.SigningProfiles.AsNoTracking()
+                    join ca in _dbContext.CertificateAuthorities.AsNoTracking() on sp.IssuerId equals ca.CertificateId
+                    where sp.Id == request.SigningProfileId && visibleCaIds.Contains(ca.Id)
+                    select ca.Id)
+                .AnyAsync(HttpContext?.RequestAborted ?? default);
+            if (!visible)
+                return null;
+        }
+        return new PendingReissueInfo
+        {
+            RequestId = request.Id,
+            Status = request.Status,
+            SubjectName = CertificateIssuanceService.NamesToShow(request, [])?.Subject,
+            SubmittedAt = request.SubmittedAt,
+        };
     }
 
     /// <summary>
@@ -1199,8 +1247,10 @@ public class AdminCertificateController(
         // The same key again: the CSR, or the public key of an ML-KEM request.
         CertificateRequestKey.CarryTo(originalRequest, renewalRequest);
         CertificateRequestLineage.CarryForward(originalRequest, renewalRequest, reusesCsr: true);
+        // A renewal asked for here is a request made by hand.
         renewalRequest.Status = await new RequestProfileEnforcement(_dbContext,
-            HttpContext.RequestServices.GetRequiredService<IProfileResolutionService>()).InitialStatusAsync(renewalRequest.RequestProfileId);
+            HttpContext.RequestServices.GetRequiredService<IProfileResolutionService>())
+            .InitialStatusByHandAsync(renewalRequest.RequestProfileId, renewalRequest.CertProfileId);
 
         _dbContext.CertificateRequests.Add(renewalRequest);
         await _dbContext.SaveChangesAsync();

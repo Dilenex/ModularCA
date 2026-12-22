@@ -42,6 +42,9 @@ const ADMIN_ENDPOINTS: CertificateRequestEndpoints = {
         `/api/v1/admin/requests/approval-outlook?requestProfileId=${encodeURIComponent(requestProfileId)}`
         + `&signingProfileId=${encodeURIComponent(signingProfileId)}`
         + (certProfileId ? `&certProfileId=${encodeURIComponent(certProfileId)}` : ''),
+    // When a request made by hand under the request profile needs no approver, the certificate is issued in the same call:
+    // every CA the picker offers is one the caller may issue on (canUseCa below).
+    oneStepIssue: true,
 };
 
 /**

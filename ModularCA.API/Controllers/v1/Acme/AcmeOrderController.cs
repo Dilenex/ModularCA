@@ -145,6 +145,14 @@ public class AcmeOrderController(
             _logger.LogWarning(ex, "ACME new-order refused its validity period: {Reason}", ex.Message);
             return AcmeError(AcmeProblems.Validity.Status, AcmeProblems.Validity.Type, AcmeProblems.Validity.Detail);
         }
+        catch (ConfigurationValidationException ex) when (ex.Code == ErrorCodes.RequestProfileRefused)
+        {
+            // ACME on this CA is set to a certificate profile its request profile does not allow,
+            // which finalize refuses; answered as finalize answers it, the profiles left to the log.
+            _logger.LogWarning("ACME new-order refused: {Reason}", ex.Message);
+            var problem = AcmeProblems.ForFinalize(ex);
+            return AcmeError(problem.Status, problem.Type, problem.Detail);
+        }
 
         // Record order creation on the ACME audit tab. Previously only finalize/issue/revoke
         // were logged, so the tab gave no visibility into orders that never completed.

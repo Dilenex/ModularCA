@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
-    PROTOCOL_CANNOT_RUN, PROTOCOL_MISCONFIGURED, OCSP_RESPONDER_UNUSABLE, SCEP_CLASSICAL_ONLY, advisoriesOf, classicalOnlyNotice, cmpSignerFindings,
+    CERT_PROFILE_NOT_ALLOWED_ADVISORY, PROTOCOL_CANNOT_RUN, PROTOCOL_MISCONFIGURED, advisoryCode, heldWords, OCSP_RESPONDER_UNUSABLE, SCEP_CLASSICAL_ONLY, advisoriesOf, classicalOnlyNotice, cmpSignerFindings,
     openEnrollmentNotice, profileNotAllowedFindings, protocolFindings, savedAdvisoryNotes, SCEP_WITHOUT_CHALLENGE,
 } from '@adminui/pages/protocolAdvisories';
 
@@ -156,6 +156,17 @@ describe('protocols that run but are not set up as intended', () => {
             { protocol: 'ACME', enabled: true, certProfileNotAllowed: null },
             { protocol: 'SCEP', enabled: false, certProfileNotAllowed: 'Allowed: Devices.' },
         ])];
-        expect(profileNotAllowedFindings(tree)).toEqual([{ caId: 'a', caName: 'A', protocol: 'EST', message: 'Allowed: TLS Server.' }]);
+        expect(profileNotAllowedFindings(tree)).toEqual([{ caId: 'a', caName: 'A', protocol: 'EST', message: 'Allowed: TLS Server.', config: tree[0].protocolConfigs[0] }]);
+    });
+
+    it('is a protocol that cannot run, listed once: by its names for one who can fix it, by its advisory for anyone else', () => {
+        const refused = { reason: CERT_PROFILE_NOT_ALLOWED_ADVISORY, message: 'EST on this CA is set to a certificate profile its request profile does not allow, so every enrollment is refused.' };
+        const named = [{ id: 'a', name: 'A', protocolConfigs: [{ protocol: 'EST', enabled: true, advisories: [refused], certProfileNotAllowed: 'Allowed: TLS Server.' }] }];
+        const unnamed = [{ id: 'a', name: 'A', protocolConfigs: [{ protocol: 'EST', enabled: true, advisories: [refused], certProfileNotAllowed: null }] }];
+        expect(protocolFindings(named)).toEqual([]);
+        expect(profileNotAllowedFindings(named)).toHaveLength(1);
+        expect(protocolFindings(unnamed).map((f) => f.advisory.reason)).toEqual([CERT_PROFILE_NOT_ALLOWED_ADVISORY]);
+        expect(heldWords([refused])).toBe('Cannot run');
+        expect(advisoryCode(CERT_PROFILE_NOT_ALLOWED_ADVISORY)).toBe('MCA-CFG-022');
     });
 });

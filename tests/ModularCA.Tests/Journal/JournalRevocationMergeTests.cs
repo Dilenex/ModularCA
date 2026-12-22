@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using ModularCA.Core.Services.Continuity;
@@ -38,6 +39,9 @@ public class JournalRevocationMergeTests
         public SignerTestWorld World { get; } = SignerTestWorld.Create();
         public JournalSandbox Sandbox { get; } = new();
         public RecordingAuditService Audit { get; } = new();
+        /// <summary>The security-stamp cache the merge drops the stamps of signed-out accounts from.</summary>
+        public Microsoft.Extensions.Caching.Distributed.IDistributedCache Cache { get; } =
+            new Microsoft.Extensions.Caching.Distributed.MemoryDistributedCache(Microsoft.Extensions.Options.Options.Create(new Microsoft.Extensions.Caching.Memory.MemoryDistributedCacheOptions()));
         public FixedModeGate Mode { get; } = new(InstanceMode.Full);
         public JournalMergeState State { get; private set; } = new();
         public SignerJournal Journal { get; private set; } = null!;
@@ -55,6 +59,7 @@ public class JournalRevocationMergeTests
             var services = new ServiceCollection();
             services.AddScoped(_ => World.OpenDb());
             services.AddSingleton<IAuditService>(Audit);
+            services.AddSingleton(Cache);
             Scopes = services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
             Open(enforce);
         }
@@ -493,8 +498,14 @@ public class JournalRevocationMergeTests
         }
         await bench.RevokedFact(S(0xE2), CrlReason.KeyCompromise, T0);
         await bench.RestartAsync();
+        foreach (var id in new[] { holder, bystander })
+            await bench.Cache.SetStringAsync(ModularCA.Core.Helpers.UserSessionTermination.StampCacheKey(id), "cached");
 
         Assert.Equal(1, (await bench.Merge.MergeAsync(bench.CaId)).Merged);
+
+        // The holder's cached stamp is dropped, so an access token already issued is refused at once.
+        Assert.Null(await bench.Cache.GetStringAsync(ModularCA.Core.Helpers.UserSessionTermination.StampCacheKey(holder)));
+        Assert.Equal("cached", await bench.Cache.GetStringAsync(ModularCA.Core.Helpers.UserSessionTermination.StampCacheKey(bystander)));
 
         using var check = bench.Db();
         Assert.True(check.RefreshTokens.AsNoTracking().Single(t => t.UserId == holder).IsRevoked);

@@ -323,6 +323,8 @@ public partial class ModularCADbContext : DbContext
             entity.HasIndex(c => c.RenewalOfCertificateId);
             // The enrollment page lists the requests made with one token.
             entity.HasIndex(c => c.EnrollmentTokenId);
+            // An open reissue waiting for approval is looked up by the certificate it replaces.
+            entity.HasIndex(c => c.SupersedesCertificateId);
             entity.HasOne(c => c.IssuedCertificate)
                   .WithMany()
                   .HasForeignKey(c => c.IssuedCertificateId)

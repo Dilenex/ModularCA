@@ -416,6 +416,19 @@ public static class ErrorCodes
     public const string RenewedCertificateRevoked = "MCA-RES-026";
 
     /// <summary>
+    /// A reissue of the certificate under new names already waits for approval, so another is not
+    /// stored: approve, deny or cancel the one that waits first.
+    /// </summary>
+    public const string ReissueAwaitingApproval = "MCA-RES-028";
+
+    /// <summary>
+    /// A reissue under new names would wait for approval, but the certificate it would replace is
+    /// already revoked or expired, so the request could never be issued as its replacement; a new
+    /// request under those names is made instead.
+    /// </summary>
+    public const string ReplacedCertificateNotInService = "MCA-RES-029";
+
+    /// <summary>
     /// The certificate's revocation state does not allow the change: it is already revoked
     /// permanently, already on hold, or not on hold when a release was asked for. See
     /// <see cref="CertificateRevocationStateException"/>.
@@ -517,6 +530,16 @@ public static class ErrorCodes
     /// another reference value. An expired, used-up or revoked credential does not block it.
     /// </summary>
     public const string CmpReferenceValueInUse = "MCA-RES-025";
+
+    /// <summary>
+    /// The infrastructure integration API was asked to revoke or renew a CA certificate, a CA's
+    /// OCSP responder, timestamp (TSA) signer or CMP signer certificate (current or replaced), or
+    /// the console's own Web TLS certificate. Revoking one, or renewing it (a renewal revokes the
+    /// certificate it replaces), takes a CA, its services or the console out of service, which the
+    /// console does with a step-up and, where the space asks for one, a ceremony; an API key has
+    /// neither, so nothing is changed. Answers 403.
+    /// </summary>
+    public const string CaCertificateNotForIntegration = "MCA-RES-027";
 
     // ---- POL: deliberate certificate-policy limits ------------------------------------------
 

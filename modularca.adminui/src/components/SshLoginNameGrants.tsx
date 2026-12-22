@@ -22,6 +22,7 @@ import {
     type GrantTerms, type SshCertificateView, type SshLoginNameGrant, type SshLoginNameGrantList, type SshUserLoginName,
 } from '../pages/sshLoginNames';
 import { sshCaKeyPath, sshCertificatePath } from '../pages/sshPlaces';
+import { GatedLink } from './GatedLink';
 
 const STEP_UP_CANCELLED = 'Step-up MFA cancelled';
 
@@ -457,8 +458,8 @@ export const SshKeyLoginNames: React.FC<{ caKey: { id: string; name: string; cer
             render: (g) => (
                 <span className="inline-flex items-center gap-2 min-w-0">
                     <Tag label={g.group ? 'Group' : 'User'} />
-                    {g.group ? <Link to={`/groups/${g.group.id}`} className="text-accent-ink hover:underline truncate">{grantTargetName(g)}</Link>
-                        : g.user?.id ? <Link to={`/users/${g.user.id}`} className="text-accent-ink hover:underline truncate">{grantTargetName(g)}</Link>
+                    {g.group ? <GatedLink to={`/groups/${g.group.id}`} className="text-accent-ink hover:underline truncate">{grantTargetName(g)}</GatedLink>
+                        : g.user?.id ? <GatedLink to={`/users/${g.user.id}`} className="text-accent-ink hover:underline truncate">{grantTargetName(g)}</GatedLink>
                         : <span className="text-ink-muted">{grantTargetName(g)}</span>}
                     {g.group && <span className="text-xs text-ink-muted whitespace-nowrap">{g.group.memberCount} {g.group.memberCount === 1 ? 'member' : 'members'}</span>}
                 </span>
@@ -614,7 +615,7 @@ export const SshUserLoginNames: React.FC<{ user: { id: string; username: string 
             render: (r) => (
                 <span className="inline-flex items-center gap-2 min-w-0 flex-wrap">
                     {r.source === 'own' ? <span className="text-ink-muted">Own username</span>
-                        : r.source === 'group' ? <><Tag label="Group" />{r.groupId ? <Link to={`/groups/${r.groupId}`} className="text-accent-ink hover:underline">{r.groupName || 'group'}</Link> : <span>{r.groupName}</span>}</>
+                        : r.source === 'group' ? <><Tag label="Group" />{r.groupId ? <GatedLink to={`/groups/${r.groupId}`} className="text-accent-ink hover:underline">{r.groupName || 'group'}</GatedLink> : <span>{r.groupName}</span>}</>
                         : <><Tag label="User" /><span>Granted to {user.username}</span></>}
                     {!r.effective && <span className="text-xs text-ink-muted">a more generous ground counts</span>}
                 </span>

@@ -275,6 +275,7 @@ public static class CertificateUtil
             { X509Name.DC.Id, "DC" },
             { X509Name.EmailAddress.Id, "Email" },
             { X509Name.SerialNumber.Id, "SERIALNUMBER" },
+            { X509Name.UID.Id, "UID" },
             { X509Name.T.Id, "T" },
             { X509Name.Street.Id, "STREET" },
         };

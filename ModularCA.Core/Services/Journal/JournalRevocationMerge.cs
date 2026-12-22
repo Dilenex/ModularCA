@@ -283,9 +283,10 @@ public sealed class JournalRevocationMerge(
             using var scope = scopes.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<ModularCADbContext>();
             var audit = scope.ServiceProvider.GetService<IAuditService>();
+            var stampCache = scope.ServiceProvider.GetService<Microsoft.Extensions.Caching.Distributed.IDistributedCache>();
             if (certificates != null)
                 await certificates.MergeHoldingLockAsync(db, audit, caId, cancellationToken);
-            return await MergeLockedAsync(db, audit, caId, n => name = n, cancellationToken);
+            return await MergeLockedAsync(db, audit, stampCache, caId, n => name = n, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -450,7 +451,20 @@ public sealed class JournalRevocationMerge(
         return bySerial;
     }
 
-    private async Task<JournalMergeResult> MergeLockedAsync(ModularCADbContext db, IAuditService? audit, Guid caId, Action<string> named, CancellationToken cancellationToken)
+    /// <summary>
+    /// One pass of the revocation half for CA <paramref name="caId"/>, with the CA's merge lock
+    /// held. The sessions a restored revocation ends are recorded with
+    /// <paramref name="audit"/>, and their cached stamps dropped from <paramref name="stampCache"/>
+    /// so access tokens already issued are refused on their next request.
+    /// </summary>
+    /// <param name="db">The pass's context.</param>
+    /// <param name="audit">The audit service, or null.</param>
+    /// <param name="stampCache">The security-stamp cache, or null (stamps then lapse within the cache lifetime).</param>
+    /// <param name="caId">The CA.</param>
+    /// <param name="named">Receives the CA's name for the log.</param>
+    /// <param name="cancellationToken">Cancels the pass.</param>
+    private async Task<JournalMergeResult> MergeLockedAsync(ModularCADbContext db, IAuditService? audit,
+        Microsoft.Extensions.Caching.Distributed.IDistributedCache? stampCache, Guid caId, Action<string> named, CancellationToken cancellationToken)
     {
         var ca = await db.CertificateAuthorities.AsNoTracking()
             .Where(c => c.Id == caId && !c.IsSshCa)
@@ -670,7 +684,7 @@ public sealed class JournalRevocationMerge(
                             }
                             db.ChangeTracker.Clear();
                             if (signedOut != null)
-                                await signedOut.RecordAsync(null, audit, null, Actor);
+                                await signedOut.RecordAsync(stampCache, audit, null, Actor);
                             foreach (var (entry, what, _) in made)
                             {
                                 MetricsService.CertsRevoked.WithLabels(issuerDn, ReasonName(entry)).Inc();

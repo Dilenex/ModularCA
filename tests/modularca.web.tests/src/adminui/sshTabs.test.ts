@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Capabilities } from '@shared/generated';
 import { canOnAnySshCa, canUseSshTab, type CaCapabilities, type EffectiveCapabilities } from '@adminui/authz';
-import { AUTHORITIES, CA_MANAGE_SPACE, CERTIFICATES, CERTIFICATE_REQUEST, CERT_REQUEST, CERT_VIEW } from '@adminui/gates';
+import { AUTHORITIES, CA_MANAGE_SPACE, CERTIFICATES, CERTIFICATE_REQUEST, CERT_REQUEST, CERT_VIEW, SELF_REQUEST } from '@adminui/gates';
 import { ALL_SCOPE, MINE_SCOPE, gateAllows, type Scope } from '@adminui/scope';
 import { legacySelfSshPath, legacySshPath } from '@adminui/legacyPaths';
 import {
@@ -60,9 +60,9 @@ describe('the menus', () => {
         expect(gateOf('/authorities/manage')).toEqual(AUTHORITIES);
         expect(gateOf('/certificates')).toEqual(CERTIFICATES);
         expect(gateOf('/certificates/request')).toEqual(CERTIFICATE_REQUEST);
-        // The self-service pages are open to every signed-in user; the tab itself is gated.
-        expect(userItems.find((i) => i.path === '/request')?.gate).toBeUndefined();
-        expect(userItems.find((i) => i.path === '/certificates')?.gate).toBeUndefined();
+        // The self-service pages are open to whoever may request somewhere; the SSH tab itself is gated.
+        expect(userItems.find((i) => i.path === '/request')?.gate).toEqual(SELF_REQUEST);
+        expect(userItems.find((i) => i.path === '/certificates')?.gate).toEqual(SELF_REQUEST);
     });
 });
 

@@ -72,5 +72,50 @@ namespace ModularCA.Shared.Models.Csr
 
         /// <summary>The certificate this request renews, or null when it is not a renewal.</summary>
         public Guid? RenewalOfCertificateId { get; set; }
+
+        /// <summary>
+        /// The certificate this request replaces when it is issued (a reissue under new names that
+        /// waited for approval), or null. Issuing it revokes that certificate as superseded unless
+        /// the issuer keeps it valid.
+        /// </summary>
+        public Guid? SupersedesCertificateId { get; set; }
+
+        /// <summary>The serial of <see cref="SupersedesCertificateId"/>, or null.</summary>
+        public string? SupersedesCertificateSerial { get; set; }
+
+        /// <summary>The subject of <see cref="SupersedesCertificateId"/>, or null.</summary>
+        public string? SupersedesCertificateSubject { get; set; }
+
+        /// <summary>The subject alternative names of <see cref="SupersedesCertificateId"/> as <c>TYPE:value</c> strings, or null.</summary>
+        public List<string>? SupersedesCertificateSubjectAlternativeNames { get; set; }
+
+        /// <summary>
+        /// Whether the request carries subject or SAN overrides (a reissue under new names, or
+        /// names an operator set at upload), so the certificate's names are not the ones the
+        /// request was made with: <see cref="SubjectName"/> and <see cref="SubjectAlternativeNames"/>
+        /// are those, and <see cref="EffectiveSubjectName"/> and
+        /// <see cref="EffectiveSubjectAlternativeNames"/> what issuing it gives.
+        /// </summary>
+        public bool HasNameOverrides { get; set; }
+
+        /// <summary>
+        /// The subject issuing the request gives its certificate, overrides applied, read by the
+        /// rule issuance uses; null when it cannot be read, which issuance refuses.
+        /// </summary>
+        public string? EffectiveSubjectName { get; set; }
+
+        /// <summary>
+        /// The subject alternative names issuing the request gives its certificate, overrides
+        /// applied, as <c>TYPE:value</c> strings; null when they cannot be read.
+        /// </summary>
+        public List<string>? EffectiveSubjectAlternativeNames { get; set; }
+
+        /// <summary>
+        /// Whether the request waits for approval before it can be issued: true while it is
+        /// <c>PendingApproval</c> or <c>PartiallyApproved</c>, and for a <c>Pending</c> request
+        /// whose request profile now requires approval; false for a <c>Pending</c> request under a
+        /// profile that requires none, which an operator issues as it stands, and once it is decided.
+        /// </summary>
+        public bool RequiresApproval { get; set; }
     }
 }

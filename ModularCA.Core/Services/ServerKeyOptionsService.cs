@@ -87,7 +87,7 @@ public sealed class ServerKeyOptionsService(
                 names,
                 effective.ValidityPeriodMin,
                 effective.ValidityPeriodMax,
-                effective.IsCaProfile ? null : effective.ValidityPeriodDefault,
+                ModularCA.Shared.Utils.ValidityDefaultRule.InForce(effective.ValidityPeriodDefault, effective.Name, effective.IsCaProfile, effective.ValidityPeriodMax),
                 effective.AllowWildcard),
         };
     }

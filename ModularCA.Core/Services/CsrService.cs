@@ -54,10 +54,16 @@ public class CsrService : ICsrService
         return (ca?.Id, ca?.SpaceId);
     }
 
-    /// <summary>The status a request made under <paramref name="requestProfileId"/> starts in (<see cref="RequestProfileEnforcement.InitialStatusAsync"/>).</summary>
-    private Task<string> InitialStatusAsync(Guid? requestProfileId)
+    /// <summary>
+    /// The status a request made by hand under <paramref name="requestProfileId"/> and
+    /// <paramref name="certProfileId"/> starts in (<see cref="RequestProfileEnforcement.InitialStatusByHandAsync"/>):
+    /// every request this service stores names a person's account as its requester, and is one
+    /// made by hand. The infrastructure requests (<c>GenerateInfrastructureCsrAsync</c>) do not
+    /// ask here.
+    /// </summary>
+    private Task<string> InitialStatusAsync(Guid? requestProfileId, Guid certProfileId)
         => new RequestProfileEnforcement(_dbContext, new ProfileResolutionService(_dbContext, NullLogger<ProfileResolutionService>.Instance))
-            .InitialStatusAsync(requestProfileId);
+            .InitialStatusByHandAsync(requestProfileId, certProfileId);
 
     /// <summary>
     /// Generates a new CSR with a fresh key pair based on the requested parameters, validates the key
@@ -190,7 +196,7 @@ public class CsrService : ICsrService
             RequestorUserId = user.Id,
             RequestorUser = user,
             RequestProfileId = request.RequestProfileId,
-            Status = await InitialStatusAsync(request.RequestProfileId),
+            Status = await InitialStatusAsync(request.RequestProfileId, certProfile.Id),
         };
 
         // The key is held on the row, wrapped, until the certificate is issued and the holder
@@ -337,7 +343,7 @@ public class CsrService : ICsrService
             RequestedNotBefore = request.RequestedNotBefore,
             RequestedNotAfter = request.RequestedNotAfter,
             RequestProfileId = request.RequestProfileId,
-            Status = await InitialStatusAsync(request.RequestProfileId),
+            Status = await InitialStatusAsync(request.RequestProfileId, certProfile.Id),
         };
         if (request.SubjectOverrides is { Count: > 0 } subjectOverrides)
             entity.SubjectOverrides = JsonSerializer.Serialize(subjectOverrides);
@@ -539,9 +545,24 @@ public class CsrService : ICsrService
     /// refuses every CSR, before the row is written (<see cref="PqcOnlyGuard.EnsureRequestAsync"/>).
     /// A CSR for a key that a certificate of the instance was revoked for as compromised, under any
     /// CA, is refused before the row is written (<see cref="CompromisedKeyGuard"/>,
-    /// <see cref="ErrorCodes.KeyRevokedForCompromise"/>); issuance checks again.
+    /// <see cref="ErrorCodes.KeyRevokedForCompromise"/>); issuance checks again. Answers the CSR
+    /// as stored; <see cref="UploadCsrForIdAsync"/> answers the stored request's id instead.
     /// </summary>
     public async Task<string> UploadCsrAsync(string pem, Guid certProfileId, Guid signingProfileId, Guid userId,
+        Dictionary<string, string>? subjectOverrides, List<Shared.Models.Csr.SanOverride>? sanOverrides,
+        DateTime? requestedNotBefore = null, DateTime? requestedNotAfter = null, Guid? requestProfileId = null)
+    {
+        await UploadCsrForIdAsync(pem, certProfileId, signingProfileId, userId, subjectOverrides, sanOverrides,
+            requestedNotBefore, requestedNotAfter, requestProfileId);
+        return pem;
+    }
+
+    /// <summary>
+    /// Stores an uploaded CSR as <see cref="UploadCsrAsync(string, Guid, Guid, Guid, Dictionary{string, string}?, List{Shared.Models.Csr.SanOverride}?, DateTime?, DateTime?, Guid?)"/>
+    /// does, with the same checks, and answers the id of the request it stored, so a caller that
+    /// acts on the request next acts on exactly that row.
+    /// </summary>
+    public async Task<Guid> UploadCsrForIdAsync(string pem, Guid certProfileId, Guid signingProfileId, Guid userId,
         Dictionary<string, string>? subjectOverrides, List<Shared.Models.Csr.SanOverride>? sanOverrides,
         DateTime? requestedNotBefore = null, DateTime? requestedNotAfter = null, Guid? requestProfileId = null)
     {
@@ -602,7 +623,7 @@ public class CsrService : ICsrService
             RequestedNotBefore = requestedNotBefore,
             RequestedNotAfter = requestedNotAfter,
             RequestProfileId = requestProfileId,
-            Status = await InitialStatusAsync(requestProfileId),
+            Status = await InitialStatusAsync(requestProfileId, certProfile.Id),
         };
 
         // Store overrides if provided
@@ -616,7 +637,7 @@ public class CsrService : ICsrService
 
         MetricsService.CsrSubmissionsTotal.WithLabels("uploaded").Inc();
 
-        return pem;
+        return entity.Id;
     }
 
     /// <summary>
@@ -762,7 +783,10 @@ public class CsrService : ICsrService
     /// A request waiting for approval carries the approvals it needs
     /// (<see cref="RequestApprovals.RequiredCountAsync"/>). Each names its CA, its request profile
     /// and its certificate profile, and an issued one the serial and current status of its
-    /// certificate (<see cref="IssuedCertificateStatusOf"/>).
+    /// certificate (<see cref="IssuedCertificateStatusOf"/>). Each carries the names issuing it
+    /// gives (<see cref="CertificateIssuanceService.NamesToIssue(CertRequestEntity)"/>, overrides
+    /// applied), and one that replaces a certificate that certificate's names, so an approver sees
+    /// what will be signed.
     /// </summary>
     public async Task<List<CertRequestDto>> GetPendingRequests(List<Guid>? accessibleCaIds = null)
     {
@@ -836,9 +860,19 @@ public class CsrService : ICsrService
                 .Select(c => new { c.CertificateId, c.SerialNumber, c.Revoked, c.NotAfter })
                 .ToListAsync())
                 .ToDictionary(c => c.CertificateId, c => (Serial: c.SerialNumber, c.Revoked, c.NotAfter));
+        var supersededIds = pendingRequests.Select(r => r.SupersedesCertificateId).OfType<Guid>().Distinct().ToList();
+        var superseded = supersededIds.Count == 0
+            ? new Dictionary<Guid, (string Serial, string Subject, string? Sans)>()
+            : (await _dbContext.Certificates.AsNoTracking()
+                .Where(c => supersededIds.Contains(c.CertificateId))
+                .Select(c => new { c.CertificateId, c.SerialNumber, c.SubjectDN, c.SubjectAlternativeNamesJson })
+                .ToListAsync())
+                .ToDictionary(c => c.CertificateId, c => (Serial: c.SerialNumber, Subject: c.SubjectDN, Sans: (string?)c.SubjectAlternativeNamesJson));
         var now = DateTime.UtcNow;
 
         var profiles = new ProfileResolutionService(_dbContext, NullLogger<ProfileResolutionService>.Instance);
+        var requireApproval = await new RequestProfileEnforcement(_dbContext, profiles).RequireApprovalAsync(
+            pendingRequests.Where(r => r.Status == "Pending").Select(r => r.RequestProfileId).OfType<Guid>());
         var results = new List<CertRequestDto>();
         foreach (var pendingRequest in pendingRequests)
         {
@@ -857,6 +891,10 @@ public class CsrService : ICsrService
             }
 
             (string Name, Guid CaId)? issuingCa = pendingRequest.SigningProfileId is { } sp && caNames.TryGetValue(sp, out var found) ? found : null;
+
+            // The names the certificate gets, by the rule issuance applies.
+            var effective = CertificateIssuanceService.NamesToShow(pendingRequest, sans);
+            var replacedCertificate = pendingRequest.SupersedesCertificateId is { } sid && superseded.TryGetValue(sid, out var replacedRow) ? replacedRow : ((string Serial, string Subject, string? Sans)?)null;
             var request = new CertRequestDto
             {
                 RequestId = pendingRequest.Id,
@@ -891,6 +929,14 @@ public class CsrService : ICsrService
                     ? await RequestApprovals.RequiredCountAsync(_dbContext, profiles, pendingRequest)
                     : null,
                 RenewalOfCertificateId = pendingRequest.RenewalOfCertificateId,
+                SupersedesCertificateId = pendingRequest.SupersedesCertificateId,
+                SupersedesCertificateSerial = replacedCertificate?.Serial,
+                SupersedesCertificateSubject = replacedCertificate?.Subject,
+                SupersedesCertificateSubjectAlternativeNames = replacedCertificate is { } rc ? UpnSanEncoding.DeserializeStoredSans(rc.Sans) : null,
+                HasNameOverrides = CertificateIssuanceService.HasNameOverrides(pendingRequest),
+                EffectiveSubjectName = effective?.Subject,
+                EffectiveSubjectAlternativeNames = effective?.Sans,
+                RequiresApproval = RequestProfileEnforcement.AwaitsApproval(pendingRequest.Status, pendingRequest.RequestProfileId, requireApproval),
             };
 
             results.Add(request);

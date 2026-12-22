@@ -65,6 +65,16 @@ public class CertificateEntity
     public bool IsCA { get; set; } = false;
 
     public bool IsReissued { get; set; } = false;
+
+    /// <summary>
+    /// True when the reissue that set <see cref="IsReissued"/> left this certificate in service by
+    /// the operator's choice (the revoke box unticked), recorded in the same transaction; the
+    /// 0.5.0 upgrade also set it on every row then reissued and not revoked, which could be
+    /// renewed before. Only such a certificate may still be renewed; one whose revocation as
+    /// superseded is pending or failed may not. False on every other row, including those a
+    /// journal restore writes.
+    /// </summary>
+    public bool KeptValidAfterReissue { get; set; }
     public bool Revoked { get; set; } = false;
 
     /// <summary>

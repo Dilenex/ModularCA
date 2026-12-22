@@ -137,7 +137,8 @@ public class ErrorCodeCatalogTests
             "MCA-RES-005", "MCA-RES-006", "MCA-RES-007", "MCA-RES-008", "MCA-RES-009",
             "MCA-RES-010", "MCA-RES-011", "MCA-RES-012", "MCA-RES-013", "MCA-RES-014",
             "MCA-RES-015", "MCA-RES-016", "MCA-RES-017", "MCA-RES-018", "MCA-RES-019", "MCA-RES-020",
-            "MCA-RES-021", "MCA-RES-022", "MCA-RES-025", "MCA-RES-026",
+            "MCA-RES-021", "MCA-RES-022", "MCA-RES-025", "MCA-RES-026", "MCA-RES-027", "MCA-RES-028",
+            "MCA-RES-029",
             "MCA-SGN-000", "MCA-SGN-001",
         ];
 

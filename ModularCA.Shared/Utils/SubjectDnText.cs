@@ -39,8 +39,10 @@ public static class SubjectDnText
     /// <paramref name="value"/> escaped so BouncyCastle's parser and its default value converter
     /// give back exactly <paramref name="value"/>: a backslash before each of <c>, + " \ &lt; &gt; ; =</c>,
     /// before a leading <c>#</c> (else read as hex-encoded DER), and before each leading and
-    /// trailing space (else trimmed). A value that starts with a backslash gets one more, which the
-    /// converter drops. Every other character, non-ASCII letters included, is written as it is.
+    /// trailing blank character, a space, tab or no-break space among them (else trimmed, which
+    /// would leave a following <c>#</c> leading). A value that starts with a backslash gets one
+    /// more, which the converter drops. Every other character, non-ASCII letters included, is
+    /// written as it is.
     /// </summary>
     /// <param name="value">The value as the certificate is to hold it.</param>
     public static string EscapeValue(string value)
@@ -50,9 +52,9 @@ public static class SubjectDnText
             return value;
         var text = value[0] == '\\' ? "\\" + value : value;
         var first = 0;
-        while (first < text.Length && text[first] == ' ') first++;
+        while (first < text.Length && char.IsWhiteSpace(text[first])) first++;
         var last = text.Length - 1;
-        while (last >= 0 && text[last] == ' ') last--;
+        while (last >= 0 && char.IsWhiteSpace(text[last])) last--;
 
         var sb = new StringBuilder(text.Length + 8);
         for (var i = 0; i < text.Length; i++)
@@ -60,7 +62,7 @@ public static class SubjectDnText
             var c = text[i];
             if (c is ',' or '+' or '"' or '\\' or '<' or '>' or ';' or '='
                 || (c == '#' && i == 0)
-                || (c == ' ' && (i < first || i > last)))
+                || (char.IsWhiteSpace(c) && (i < first || i > last)))
                 sb.Append('\\');
             sb.Append(c);
         }
@@ -152,6 +154,59 @@ public static class SubjectDnText
             .Select(a => new KeyValuePair<string, string>(
                 X509Name.DefaultSymbols.TryGetValue(a.Key, out var symbol) ? symbol : a.Key.Id, a.Value))
             .ToList();
+
+    /// <summary>
+    /// The attributes of <paramref name="name"/> whose text holds characters outside ASCII that its
+    /// encoding does not: a country, a serial number, an email address and a domain component are
+    /// written as ASCII-only strings, with '?' for each other character. Each is given with the text
+    /// it was to hold. Empty when every value is carried as given, as in a name read from its encoding.
+    /// Each value is compared within its own relative name, never with a twin elsewhere in the name.
+    /// Encoding a relative name with more than one attribute sorts them, so there a value counts as
+    /// lost when its ASCII-only form is present and its text is not present once for each time it was
+    /// given, or may come from a hex-encoded twin.
+    /// </summary>
+    /// <param name="name">The name.</param>
+    public static List<KeyValuePair<DerObjectIdentifier, string>> NotCarried(X509Name name)
+    {
+        var types = name.GetOidList();
+        var values = name.GetValueList();
+        var lost = new List<KeyValuePair<DerObjectIdentifier, string>>();
+        if (values.All(v => (v ?? string.Empty).All(char.IsAscii)))
+            return lost;
+        var encoded = EncodedValues(name);
+        var start = 0;
+        foreach (var rdn in Asn1Sequence.GetInstance(name.ToAsn1Object()))
+        {
+            var end = start + Asn1Set.GetInstance(rdn).Count;
+            for (var i = start; i < end; i++)
+            {
+                // A value outside ASCII is never hex-encoded DER, so a leading '#' is text here.
+                var given = values[i] ?? string.Empty;
+                if (given.All(char.IsAscii))
+                    continue;
+                var twins = Enumerable.Range(start, end - start).Where(j => types[j].Equals(types[i])).ToList();
+                var carried = encoded.Skip(start).Take(end - start).Where(a => a.Key.Equals(types[i])).Select(a => a.Value).ToList();
+                var text = given.StartsWith('\\') && !carried.Contains(given) ? given[1..] : given;
+                var present = carried.Count(v => v == text);
+                var asciiOnly = Encoding.ASCII.GetString(Encoding.ASCII.GetBytes(text));
+                if (present == 0 || (carried.Contains(asciiOnly)
+                    && (present < twins.Count(j => values[j] == given) || twins.Any(j => values[j].StartsWith('#')))))
+                    lost.Add(new(types[i], text));
+            }
+            start = end;
+        }
+        return lost;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="exception"/> is how BouncyCastle refuses a name it cannot parse or
+    /// encode. Its converter throws a bare <see cref="Exception"/> for a value written with '#' that
+    /// is not the hex of a DER value.
+    /// </summary>
+    /// <param name="exception">What parsing or encoding the name threw.</param>
+    public static bool IsNameRefusal(Exception exception)
+        => exception is ArgumentException or InvalidOperationException or FormatException or IOException
+            || exception.GetType() == typeof(Exception);
 
     /// <summary>
     /// Why a subject attribute <paramref name="type"/> with <paramref name="value"/>, written by

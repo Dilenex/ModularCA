@@ -1,3 +1,4 @@
+using ModularCA.Shared.Enums;
 using ModularCA.Shared.Errors;
 using ModularCA.Shared.Models;
 
@@ -20,6 +21,72 @@ public interface ICertificateReissueService
     /// <param name="options">The signing profile to issue under, what happens to the predecessor, and whether this is a dry run.</param>
     /// <param name="cancellationToken">Cancellation, observed before anything is signed.</param>
     Task<ReissueOutcome> ReissueAsync(Guid certificateId, ReissueOptions options, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The console's reissue of one certificate, which may give it new names. A reissue that
+    /// keeps the subject and subject alternative names of the certificate it replaces is issued
+    /// at once and the predecessor revoked as superseded, as a single reissue always was. One
+    /// that changes a name, when a request made by hand under the request's profiles needs an
+    /// approver, is not issued: after every check a reissue makes, it is stored as a new request
+    /// awaiting approval (<see cref="ReissueOutcome.HeldForApprovalRequestId"/>), made by
+    /// <see cref="ReissueByHand.RequesterUserId"/>, over the same key, naming the certificate it
+    /// replaces; the predecessor is left as it is. A refusal is thrown as the single reissue throws it.
+    /// </summary>
+    /// <param name="reissue">The certificate, the new validity and names, and who asks.</param>
+    /// <param name="cancellationToken">Cancellation, observed before anything is signed.</param>
+    Task<ReissueOutcome> ReissueByHandAsync(ReissueByHand reissue, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Issues a stored request as issuance does. For a request that supersedes a certificate
+    /// (a reissue under new names that waited for approval), that certificate is marked reissued
+    /// with the replacement and, when <paramref name="revokeReplaced"/>, revoked as superseded once
+    /// the replacement has committed; one already revoked or expired is not revoked again, and one
+    /// already replaced refuses the issuance. For any other request <paramref name="revokeReplaced"/>
+    /// changes nothing.
+    /// </summary>
+    /// <param name="csrId">The request.</param>
+    /// <param name="notBefore">The start, or null for now.</param>
+    /// <param name="notAfter">The end, or null for the profile's default.</param>
+    /// <param name="ceilingEnforcement">Whether the space's validity ceiling may refuse.</param>
+    /// <param name="revokeReplaced">Whether the certificate the request supersedes is revoked.</param>
+    /// <param name="actor">Who the revocation is recorded under.</param>
+    /// <param name="cancellationToken">Cancellation.</param>
+    Task<IssuanceResult> IssueReplacementAsync(Guid csrId, DateTime? notBefore, DateTime? notAfter,
+        ValidityCeilingEnforcement ceilingEnforcement, bool revokeReplaced, RevocationActor? actor, CancellationToken cancellationToken = default);
+}
+
+/// <summary>
+/// A reissue asked for in the console: the certificate (by id, serial or the request that issued
+/// it, the first given), the new validity and names, and the person asking.
+/// </summary>
+public sealed record ReissueByHand
+{
+    /// <summary>The certificate to replace, by id.</summary>
+    public Guid? CertificateId { get; init; }
+
+    /// <summary>The certificate to replace, by serial.</summary>
+    public string? SerialNumber { get; init; }
+
+    /// <summary>The request whose certificate is replaced.</summary>
+    public Guid? RequestId { get; init; }
+
+    /// <summary>The replacement's start; null for now.</summary>
+    public DateTime? NotBefore { get; init; }
+
+    /// <summary>The replacement's end; null for the profile's default.</summary>
+    public DateTime? NotAfter { get; init; }
+
+    /// <summary>A new subject; null keeps the current one.</summary>
+    public string? NewSubjectDn { get; init; }
+
+    /// <summary>New subject alternative names; null keeps the current ones, an empty list removes them.</summary>
+    public List<string>? NewSans { get; init; }
+
+    /// <summary>Who asks: the requester of a request stored for approval, who cannot approve it.</summary>
+    public Guid RequesterUserId { get; init; }
+
+    /// <summary>Whether the space's validity ceiling may refuse rather than shorten.</summary>
+    public ValidityCeilingEnforcement CeilingEnforcement { get; init; } = ValidityCeilingEnforcement.HonourSpacePolicy;
 }
 
 /// <summary>
@@ -72,10 +139,16 @@ public sealed record ReissueOptions
 /// Set when the replacement was issued and stored but revoking the certificate it replaces
 /// failed: the replacement stands, and the predecessor has to be revoked by hand.
 /// </param>
+/// <param name="HeldForApprovalRequestId">
+/// Set when nothing was issued because the reissue changes a name under a profile that needs an
+/// approver: the request stored in its place, awaiting approval
+/// (<see cref="ICertificateReissueService.ReissueByHandAsync"/>).
+/// </param>
 public sealed record ReissueOutcome(
     IssuanceResult? Issuance,
     Guid? NewCertificateId,
     string? NewSerialNumber,
     IReadOnlyList<Diagnostic> Diagnostics,
     bool PredecessorRevoked = false,
-    Exception? PredecessorRevocationFailure = null);
+    Exception? PredecessorRevocationFailure = null,
+    Guid? HeldForApprovalRequestId = null);

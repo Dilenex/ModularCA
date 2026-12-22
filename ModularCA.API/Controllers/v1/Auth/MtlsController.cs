@@ -613,7 +613,8 @@ public class MtlsController : ControllerBase
     /// </para>
     /// <para>
     /// The <c>mfaToken</c> is spent by the first request that presents it, whatever follows. 400
-    /// without one; 401 when it is unknown, expired or spent, when the sign-in began with a
+    /// without one; 401 when it is unknown, expired or spent, or the account's sessions were ended
+    /// after the sign-in began or while it completes (the user signs in again), when the sign-in began with a
     /// certificate (one certificate is not two factors), when no certificate was presented, or
     /// when it matches none of the account's usable credentials; 401 when its credential's
     /// certificate is revoked or on hold, and when it fails chain validation, which counts as a
@@ -644,6 +645,19 @@ public class MtlsController : ControllerBase
         var user = await _db.Users.FindAsync(userId);
         if (user == null)
             return Unauthorized(new { error = "User not found" });
+
+        // A first factor passed before the account's sessions were ended (its stamp has rotated
+        // since) does not open a session after it: the user starts again.
+        if (ModularCA.Auth.Utils.PendingMfaToken.EndedSinceIssued(pendingEntry, ModularCA.Auth.Utils.SessionEndTag.Of(user.SessionsNotValidBefore), user.SessionsNotValidBefore, DateTime.UtcNow))
+        {
+            await _audit.LogAsync(
+                Shared.Enums.AuditActionType.UserLoginFailed,
+                user.Id, user.Username,
+                sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString(),
+                details: new { Reason = "sessions_ended_since_first_factor", Flow = "mtls-verify" },
+                success: false);
+            return Unauthorized(new { error = "MFA token is invalid or expired" });
+        }
 
         // Read client certificate from the TLS connection
         var clientCert = await HttpContext.Connection.GetClientCertificateAsync();
@@ -724,7 +738,8 @@ public class MtlsController : ControllerBase
         var defaultBadge = await GetDefaultBadgeAsync(user.Id);
         var (Token, ExpiresAt) = _jwt.GenerateToken(user, standing.Groups, sourceIp, mfaSetupRequired: standing.SetupRequired, badge: defaultBadge, factors: factors);
         var userAgentHash = ModularCA.Auth.Utils.FingerprintUtil.ComputeUserAgentHash(Request.Headers.UserAgent.ToString());
-        var refreshToken = _jwt.GenerateRefreshToken(user.Id, sourceIp, (await _securityPolicy.GetAsync()).MaxSessionLifetimeHours, userAgentHash, await GetDpopJktAsync(), factors: factors);
+        var refreshToken = _jwt.GenerateRefreshToken(user.Id, sourceIp, (await _securityPolicy.GetAsync()).MaxSessionLifetimeHours, userAgentHash, await GetDpopJktAsync(), factors: factors,
+            sessionEndTag: ModularCA.Auth.Utils.SessionEndTag.Of(user.SessionsNotValidBefore));
         refreshToken.AccessBadgeId = defaultBadge?.Id;
         // Plaintext is returned to the client; DB stores the hash.
         var refreshPlaintext = refreshToken.PlaintextTokenForClient ?? refreshToken.Token;
@@ -735,7 +750,22 @@ public class MtlsController : ControllerBase
 
         _db.RefreshTokens.Add(refreshToken);
         _db.Users.Update(user);
-        await _db.SaveChangesAsync();
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // The account was written while the sign-in completed (its sessions ended, it was
+            // locked): nothing was saved, so no session exists, and the user starts again.
+            await _audit.LogAsync(
+                Shared.Enums.AuditActionType.UserLoginFailed,
+                user.Id, user.Username,
+                sourceIp: sourceIp,
+                details: new { Reason = "account_changed_during_sign_in", Flow = "mtls-verify" },
+                success: false);
+            return Unauthorized(new { error = "MFA token is invalid or expired" });
+        }
 
         // Enforce concurrent session limit
         if ((await _securityPolicy.GetAsync()).MaxConcurrentSessions > 0)
@@ -975,7 +1005,8 @@ public class MtlsController : ControllerBase
     /// <para>
     /// Every failure is a redirect to <c>/login?error=</c> on the main address, with:
     /// <c>no_certificate</c>, <c>mfa_token_missing</c>, <c>browser_mismatch</c> (no
-    /// <c>MtlsFlowBinding</c> cookie), <c>mfa_expired</c>, <c>mfa_method_not_allowed</c> (the
+    /// <c>MtlsFlowBinding</c> cookie), <c>mfa_expired</c> (also when the account's sessions were
+    /// ended after the sign-in began or while it completes), <c>mfa_method_not_allowed</c> (the
     /// sign-in began with a certificate), <c>user_not_found</c>, <c>cert_not_matched</c>,
     /// <c>cert_revoked</c> (revoked or on hold), <c>cert_unusable</c> (its record is gone, or a CA
     /// above it is revoked, disabled, deleted or in a disabled space), <c>cert_chain_invalid</c> (counts as a failed
@@ -1044,6 +1075,19 @@ public class MtlsController : ControllerBase
         if (user == null)
             return Redirect($"{mainOrigin}/login?error=user_not_found");
 
+        // A first factor passed before the account's sessions were ended (its stamp has rotated
+        // since) does not open a session after it: the user starts again.
+        if (ModularCA.Auth.Utils.PendingMfaToken.EndedSinceIssued(pendingEntry, ModularCA.Auth.Utils.SessionEndTag.Of(user.SessionsNotValidBefore), user.SessionsNotValidBefore, DateTime.UtcNow))
+        {
+            await _audit.LogAsync(
+                Shared.Enums.AuditActionType.UserLoginFailed,
+                user.Id, user.Username,
+                sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString(),
+                details: new { Reason = "sessions_ended_since_first_factor", Flow = "mtls-verify-redirect" },
+                success: false);
+            return Redirect($"{mainOrigin}/login?error=mfa_expired");
+        }
+
         // clientCert was already obtained above (non-null if we reached here)
         var thumbprint = clientCert.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256);
 
@@ -1109,7 +1153,8 @@ public class MtlsController : ControllerBase
         var defaultBadge = await GetDefaultBadgeAsync(user.Id);
         var (Token, ExpiresAt) = _jwt.GenerateToken(user, standing.Groups, sourceIp, mfaSetupRequired: standing.SetupRequired, badge: defaultBadge, factors: factors);
         var userAgentHash = ModularCA.Auth.Utils.FingerprintUtil.ComputeUserAgentHash(Request.Headers.UserAgent.ToString());
-        var refreshToken = _jwt.GenerateRefreshToken(user.Id, sourceIp, (await _securityPolicy.GetAsync()).MaxSessionLifetimeHours, userAgentHash, factors: factors);
+        var refreshToken = _jwt.GenerateRefreshToken(user.Id, sourceIp, (await _securityPolicy.GetAsync()).MaxSessionLifetimeHours, userAgentHash, factors: factors,
+            sessionEndTag: ModularCA.Auth.Utils.SessionEndTag.Of(user.SessionsNotValidBefore));
         refreshToken.AccessBadgeId = defaultBadge?.Id;
         var refreshPlaintext = refreshToken.PlaintextTokenForClient ?? refreshToken.Token;
 
@@ -1119,7 +1164,22 @@ public class MtlsController : ControllerBase
 
         _db.RefreshTokens.Add(refreshToken);
         _db.Users.Update(user);
-        await _db.SaveChangesAsync();
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // The account was written while the sign-in completed (its sessions ended, it was
+            // locked): nothing was saved, so no session exists, and the user starts again.
+            await _audit.LogAsync(
+                Shared.Enums.AuditActionType.UserLoginFailed,
+                user.Id, user.Username,
+                sourceIp: sourceIp,
+                details: new { Reason = "account_changed_during_sign_in", Flow = "mtls-verify-redirect" },
+                success: false);
+            return Redirect($"{mainOrigin}/login?error=mfa_expired");
+        }
 
         // Enforce concurrent session limit
         if ((await _securityPolicy.GetAsync()).MaxConcurrentSessions > 0)
@@ -1198,6 +1258,8 @@ public class MtlsController : ControllerBase
     {
         if (ResolveMainOrigin() is not { } mainOrigin)
             return NoMainOrigin();
+        // Read before the certificate is checked, so an end of every session made meanwhile refuses the second factor.
+        var firstFactorAt = DateTime.UtcNow;
 
         // Try to read the client cert
         var clientCert = await HttpContext.Connection.GetClientCertificateAsync();
@@ -1270,10 +1332,10 @@ public class MtlsController : ControllerBase
         }
 
         // TTL driven by SecurityPolicyEntity.MfaSessionTtlSeconds (DB-backed).
-        var mfaToken = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        var mfaToken = PendingMfaToken.NewToken();
         var mfaSessionTtl = Math.Clamp((await _securityPolicy.GetAsync()).MfaSessionTtlSeconds, 60, 900);
         await PendingMfaToken.StoreAsync(_cache, mfaToken, user.Id,
-            PendingMfaToken.Certificate, TimeSpan.FromSeconds(mfaSessionTtl), credential.Id);
+            PendingMfaToken.Certificate, TimeSpan.FromSeconds(mfaSessionTtl), ModularCA.Auth.Utils.SessionEndTag.Of(user.SessionsNotValidBefore), credential.Id, firstFactorAt);
 
         // Handed back through a one-time code, never in the URL: a query parameter put the MFA
         // session secret in browser history, proxy logs and same-origin referers.

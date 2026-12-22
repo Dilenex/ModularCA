@@ -12,7 +12,8 @@ namespace ModularCA.Shared.Utils;
 ///   "IP"  → must parse as IPv4 or IPv6 via <see cref="IPAddress.TryParse(string, out IPAddress?)"/>.
 ///   "DNS" → must be a syntactically valid FQDN (label rules per RFC 1035 with underscores
 ///           tolerated for service-prefix names, optional leading <c>*.</c> wildcard).
-/// All other SAN types (RFC822, URI, etc.) are returned as <see langword="null"/> from
+///   "EMAIL"/"RFC822" and "URI" → ASCII only (<see cref="NotAsciiError"/>).
+/// All other SAN types are returned as <see langword="null"/> from
 /// <see cref="ValidateShape"/> so this stays additive — profile-author regex still applies.
 /// </summary>
 public static class SanShapeValidator
@@ -84,20 +85,63 @@ public static class SanShapeValidator
     }
 
     /// <summary>
+    /// The refusal for a DNS name, email address, URI or domain component outside ASCII, null for
+    /// an ASCII value. A certificate carries each as IA5 text, which holds ASCII only: the builder
+    /// would write a question mark in place of each other character, naming something else. A
+    /// domain is given in its A-label (xn--) form; an email local part outside ASCII (SMTPUTF8)
+    /// is not supported. A URI is given in its ASCII form: percent-encoded, with an A-label host.
+    /// </summary>
+    /// <param name="type">DNS, EMAIL, RFC822, E, DC or URI.</param>
+    /// <param name="value">The value as entered.</param>
+    public static string? NotAsciiError(string type, string value)
+    {
+        if (string.IsNullOrEmpty(value) || value.All(char.IsAscii)) return null;
+        return type.Trim().ToUpperInvariant() switch
+        {
+            "DNS" => $"'{value}' has characters outside ASCII, which a DNS name in a certificate cannot hold. Enter the name in its A-label form (xn--...).",
+            "DC" => $"'{value}' has characters outside ASCII, which a domain component in a certificate cannot hold. Enter it in its A-label form (xn--...).",
+            "URI" => $"'{value}' has characters outside ASCII, which a URI in a certificate cannot hold. Give it in its ASCII form: percent-encode the path and query, and give the host in its A-label form (xn--...).",
+            _ => $"'{value}' has characters outside ASCII, which an email address in a certificate cannot hold. Give the domain in its A-label form (xn--...); a local part outside ASCII is not supported.",
+        };
+    }
+
+    /// <summary>
+    /// The refusal for a subject field a certificate carries as IA5 text (the email address
+    /// <c>E</c>, <c>EMAIL</c> or <c>EMAILADDRESS</c>, and the domain component <c>DC</c>) whose
+    /// value is outside ASCII (<see cref="NotAsciiError"/>); null for any other field or value.
+    /// </summary>
+    /// <param name="field">The subject field's short name.</param>
+    /// <param name="value">Its value.</param>
+    public static string? SubjectFieldShape(string field, string value)
+        => (field ?? string.Empty).Trim().ToUpperInvariant() switch
+        {
+            "E" or "EMAIL" or "EMAILADDRESS" => NotAsciiError("EMAIL", value),
+            "DC" => NotAsciiError("DC", value),
+            _ => null,
+        };
+
+    /// <summary>
     /// Returns <see langword="null"/> if the value's shape matches the SAN type, otherwise an
-    /// error message suitable for surfacing to the user. Unknown types pass through (return
-    /// null) so the profile-author regex remains the only gate for those.
+    /// error message suitable for surfacing to the user. An email address outside ASCII is
+    /// refused (<see cref="NotAsciiError"/>), as is a URI. Unknown types pass through (return null) so the
+    /// profile-author regex remains the only gate for those.
     /// </summary>
     public static string? ValidateShape(string type, string value)
     {
         if (string.IsNullOrWhiteSpace(type)) return null;
         switch (type.Trim().ToUpperInvariant())
         {
+            case "EMAIL":
+            case "RFC822":
+                return NotAsciiError("EMAIL", value);
+            case "URI":
+                return NotAsciiError("URI", value);
             case "IP":
                 return IsValidIp(value)
                     ? null
                     : $"'{value}' is not a valid IPv4 or IPv6 address.";
             case "DNS":
+                if (NotAsciiError("DNS", value) is string notAscii) return notAscii;
                 return IsValidFqdn(value)
                     ? null
                     : $"'{value}' is not a valid DNS hostname (FQDN).";

@@ -43,8 +43,8 @@ public sealed class StandardCertProfileSeedTests
             Assert.Null(SystemCertProfiles.PurposeOf(profile.Name));
         }
 
-        Assert.Equal(6, requestProfiles.Count);
-        Assert.Equal(6, StandardCertProfiles.DefaultForRequestProfile.Count);
+        Assert.Equal(5, requestProfiles.Count);
+        Assert.Equal(5, StandardCertProfiles.DefaultForRequestProfile.Count);
         foreach (var (requestProfileName, certProfileName) in StandardCertProfiles.DefaultForRequestProfile)
         {
             var requestProfile = Assert.Single(db.RequestProfiles, p => p.Name == requestProfileName);

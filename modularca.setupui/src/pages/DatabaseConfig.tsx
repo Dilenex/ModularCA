@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useAutoFocus } from '../hooks/useAutoFocus';
 import { getCsrfToken } from '../utils/csrf';
+import { fetchWithCsrfRetry } from '@shared/csrf';
 
 export interface DatabaseData {
     rootHost: string;
@@ -86,11 +87,11 @@ const DatabaseConfig: React.FC<DatabaseConfigProps> = ({
         // The audit database is dropped only when the operator chose to erase its history.
         const wipeAudit = data.wipeAuditDatabase === true;
         try {
-            const res = await fetch('/api/v1/setup/database/drop', {
+            const res = await fetchWithCsrfRetry('/api/v1/setup/database/drop', () => ({
                 method: 'POST',
                 headers: setupHeaders(),
                 body: JSON.stringify({ wipeAudit }),
-            });
+            }));
             const data = await res.json();
             if (res.ok) {
                 setDropResult({ ok: true, message: data.message || 'Databases dropped.' });
@@ -109,11 +110,11 @@ const DatabaseConfig: React.FC<DatabaseConfigProps> = ({
         setTestingDb(true);
         setDbTestResult(null);
         try {
-            const res = await fetch('/api/v1/setup/database/test', {
+            const res = await fetchWithCsrfRetry('/api/v1/setup/database/test', () => ({
                 method: 'POST',
                 headers: setupHeaders(),
                 body: JSON.stringify(data),
-            });
+            }));
             const result = await res.json();
             setDbTestResult(result);
         } catch (err) {
@@ -138,11 +139,11 @@ const DatabaseConfig: React.FC<DatabaseConfigProps> = ({
             // database had been configured.
             let rejection: string | null = null;
             try {
-                const res = await fetch('/api/v1/setup/database/save', {
+                const res = await fetchWithCsrfRetry('/api/v1/setup/database/save', () => ({
                     method: 'POST',
                     headers: setupHeaders(),
                     body: JSON.stringify(data),
-                });
+                }));
                 if (!res.ok) {
                     let detail = '';
                     try {

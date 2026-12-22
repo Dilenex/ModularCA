@@ -295,10 +295,85 @@ public static class BootstrapProfileSeeder
         return certProfile ?? throw new InvalidOperationException($"Cert profile '{certProfileName}' not found.");
     }
 
+    /// <summary>The name of the one built-in request profile for website and service TLS, ACME's.</summary>
+    public const string WebTlsRequestProfileName = "Web TLS";
+
     /// <summary>
-    /// Seeds the five default request profiles (Web Server, Enterprise Server, MDM Device,
-    /// Enterprise User, Code Signing) with best-practice DN/SAN rules.
-    /// Returns a dictionary keyed by profile short name for protocol config assignment. With
+    /// The subject rules setup holds the names typed for the console's own TLS certificate to
+    /// (<see cref="ModularCA.Core.Services.RequestProfileValidationService.ValidateAgainstRules"/>).
+    /// No request profile issues that certificate, so these are not one: CN required and any
+    /// hostname or IP literal, and the organization fields allowed, since your own CA vouches for
+    /// them rather than a domain challenge.
+    /// </summary>
+    public static readonly string ConsoleWebTlsSubjectDnRules = JsonSerializer.Serialize(new SubjectDnFieldRule[]
+    {
+        new() { Field = "CN", Requirement = "Required", MaxLength = 64 },
+        new() { Field = "O", Requirement = "Optional", MaxLength = 64 },
+        new() { Field = "OU", Requirement = "Optional", MaxLength = 64 },
+        new() { Field = "L", Requirement = "Optional", MaxLength = 64 },
+        new() { Field = "ST", Requirement = "Optional", MaxLength = 64 },
+        new() { Field = "C", Requirement = "Optional", MaxLength = 2 },
+    });
+
+    /// <summary>The SAN rules for the console's own TLS certificate (<see cref="ConsoleWebTlsSubjectDnRules"/>): DNS and IP, at least one.</summary>
+    public static readonly string ConsoleWebTlsSanRules = JsonSerializer.Serialize(new
+    {
+        allowedTypes = new[] { "DNS", "IP" },
+        required = true,
+        rules = new Dictionary<string, object>
+        {
+            ["DNS"] = new { regex = (string?)null, maxCount = 100 },
+            ["IP"] = new { regex = (string?)null, maxCount = 10 },
+        }
+    });
+
+    /// <summary>
+    /// The seeded request profiles' keys and the exact names each was seeded under, the current
+    /// name first: Web TLS was Web Server (ACME) before 0.5.0.
+    /// </summary>
+    private static readonly (string Key, string[] Names)[] SeededNames =
+    [
+        ("WebServer", [WebTlsRequestProfileName, "Web Server (ACME)"]),
+        ("EnterpriseServer", ["Enterprise Server (EST)"]),
+        ("MdmDevice", ["MDM Device (SCEP)"]),
+        ("EnterpriseUser", ["Enterprise User (CMP)"]),
+        ("CodeSigning", ["Code Signing"]),
+    ];
+
+    /// <summary>
+    /// An install's request profiles keyed as <see cref="SeedDefaultRequestProfiles"/> keys the
+    /// ones it seeds: each seeded key goes to the profile with its exact current name, else its
+    /// earlier name, and every other profile is keyed by its own name. The first match wins and a
+    /// profile that matches nothing new is never a reason to throw: a look-alike name an operator
+    /// chose is keyed by its name, and a second profile of a name already taken is left out.
+    /// </summary>
+    /// <param name="existing">The install's request profiles.</param>
+    public static Dictionary<string, RequestProfileEntity> ExistingByKey(IReadOnlyList<RequestProfileEntity> existing)
+    {
+        var byKey = new Dictionary<string, RequestProfileEntity>();
+        var keyed = new HashSet<RequestProfileEntity>();
+        foreach (var (key, names) in SeededNames)
+            foreach (var name in names)
+                if (existing.FirstOrDefault(rp => rp.Name == name) is { } match)
+                {
+                    byKey[key] = match;
+                    keyed.Add(match);
+                    break;
+                }
+        foreach (var rp in existing)
+            if (!keyed.Contains(rp))
+                byKey.TryAdd(rp.Name, rp);
+        return byKey;
+    }
+
+    /// <summary>
+    /// Seeds the default request profiles with best-practice DN/SAN rules: Web TLS, the one
+    /// website and service profile, which ACME uses; Enterprise Server (EST), MDM Device (SCEP)
+    /// and Enterprise User (CMP), which their protocols use; and Code Signing. Only Code Signing
+    /// requires approval: over a protocol, the protocol's own check stands in for an approver, and
+    /// a request made by hand under a profile EST, SCEP or CMP uses still waits for one
+    /// (<see cref="ModularCA.Core.Services.RequestProfileEnforcement.ByHandNeedsApprovalAsync"/>);
+    /// Web TLS needs none either way. Returns a dictionary keyed by profile short name for protocol config assignment. With
     /// <paramref name="pqcOnly"/> the SCEP profile, MDM Device (SCEP), is not seeded: SCEP enrolls
     /// RSA keys only, and a PQC Only setup does not turn it on. Each defaults to its certificate
     /// profile (<see cref="StandardCertProfiles.DefaultForRequestProfile"/>); Enterprise Server (EST)
@@ -310,23 +385,17 @@ public static class BootstrapProfileSeeder
         if (db.RequestProfiles.Any())
         {
             Console.WriteLine("✓ Request profiles already seeded.");
-            return db.RequestProfiles.ToDictionary(
-                rp => rp.Name.Contains("Web Server") ? "WebServer"
-                    : rp.Name.Contains("Enterprise Server") ? "EnterpriseServer"
-                    : rp.Name.Contains("MDM") ? "MdmDevice"
-                    : rp.Name.Contains("Enterprise User") ? "EnterpriseUser"
-                    : rp.Name.Contains("Code Signing") ? "CodeSigning"
-                    : rp.Name,
-                rp => rp);
+            return ExistingByKey(db.RequestProfiles.ToList());
         }
 
         var profiles = new Dictionary<string, RequestProfileEntity>();
 
-        // 1. Web Server (ACME/EST) — public TLS, auto-approve
+        // 1. Web TLS — websites and services, over ACME or by hand. ACME cannot wait for an
+        //    approver, and its domain challenge is the check, so it needs none.
         var webServer = new RequestProfileEntity
         {
-            Name = "Web Server (ACME)",
-            Description = "Public-facing TLS certificates. CN must be a valid domain. SANs required. Auto-approved via ACME challenges.",
+            Name = WebTlsRequestProfileName,
+            Description = "TLS certificates for websites and services, issued over ACME or requested by hand. The CN must be a domain name and SANs are required. Over ACME, the domain challenge is the check.",
             SubjectDnRules = JsonSerializer.Serialize(new SubjectDnFieldRule[]
             {
                 new() { Field = "CN", Requirement = "Required", Regex = @"^[a-z0-9]([a-z0-9\-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9\-]*[a-z0-9])?)*$", MaxLength = 64 },
@@ -349,47 +418,11 @@ public static class BootstrapProfileSeeder
         db.RequestProfiles.Add(webServer);
         profiles["WebServer"] = webServer;
 
-        // 1b. Web TLS (Internal) — management-UI Web TLS cert issued during bootstrap
-        // and reissued via the admin UI. Distinct from "Web Server (ACME)" because the
-        // operator's own root CA is the validation authority (not domain-control proof),
-        // so organizational identity fields are legitimately permissible. CABF BR §7.1.4.2.2
-        // does not apply: this isn't a DV cert from a public CA. CN may be a hostname OR an
-        // IP literal (first-install / lab deployments without DNS), so no regex constraint
-        // on CN.
-        var webTlsInternal = new RequestProfileEntity
-        {
-            Name = "Web TLS (Internal)",
-            Description = "Management UI Web TLS certificate (bootstrap + admin reissue). Permits organization fields because the issuing CA is the operator's own root, not a public DV CA.",
-            SubjectDnRules = JsonSerializer.Serialize(new SubjectDnFieldRule[]
-            {
-                new() { Field = "CN", Requirement = "Required", MaxLength = 64 },
-                new() { Field = "O", Requirement = "Optional", MaxLength = 64 },
-                new() { Field = "OU", Requirement = "Optional", MaxLength = 64 },
-                new() { Field = "L", Requirement = "Optional", MaxLength = 64 },
-                new() { Field = "ST", Requirement = "Optional", MaxLength = 64 },
-                new() { Field = "C", Requirement = "Optional", MaxLength = 2 },
-            }),
-            SanRules = JsonSerializer.Serialize(new
-            {
-                allowedTypes = new[] { "DNS", "IP" },
-                required = true,
-                rules = new Dictionary<string, object>
-                {
-                    ["DNS"] = new { regex = (string?)null, maxCount = 100 },
-                    ["IP"] = new { regex = (string?)null, maxCount = 10 },
-                }
-            }),
-            AllowedCertProfileIds = "[]",
-            RequireApproval = false,
-        };
-        db.RequestProfiles.Add(webTlsInternal);
-        profiles["WebTlsInternal"] = webTlsInternal;
-
         // 2. Enterprise Server (EST) — internal TLS with org fields
         var enterpriseServer = new RequestProfileEntity
         {
             Name = "Enterprise Server (EST)",
-            Description = "Internal server certificates with organization fields. SANs required. Auto-approved via EST authentication.",
+            Description = "Internal server certificates with organization fields. SANs required. Over EST, the client's authentication is the check.",
             SubjectDnRules = JsonSerializer.Serialize(new SubjectDnFieldRule[]
             {
                 new() { Field = "CN", Requirement = "Required", MaxLength = 64 },
@@ -419,7 +452,7 @@ public static class BootstrapProfileSeeder
         var mdmDevice = new RequestProfileEntity
         {
             Name = "MDM Device (SCEP)",
-            Description = "Mobile and IoT device certificates. Organization fields fixed by policy. Auto-approved via SCEP challenge password.",
+            Description = "Mobile and IoT device certificates. Organization fields fixed by policy. Over SCEP, the challenge password is the check.",
             SubjectDnRules = JsonSerializer.Serialize(new SubjectDnFieldRule[]
             {
                 new() { Field = "CN", Requirement = "Required", MaxLength = 64 },
@@ -445,11 +478,12 @@ public static class BootstrapProfileSeeder
             profiles["MdmDevice"] = mdmDevice;
         }
 
-        // 4. Enterprise User (CMP) — auto-approved: CMP refuses a profile that requires approval
+        // 4. Enterprise User (CMP) — no approval: CMP here has no pollReq, so it refuses a profile
+        //    that requires approval rather than leave a request nobody can collect
         var enterpriseUser = new RequestProfileEntity
         {
             Name = "Enterprise User (CMP)",
-            Description = "User certificates for authentication and email. Auto-approved via CMP message protection (shared secret or signature).",
+            Description = "User certificates for authentication and email. Over CMP, the message protection (shared secret or signature) is the check.",
             SubjectDnRules = JsonSerializer.Serialize(new SubjectDnFieldRule[]
             {
                 new() { Field = "CN", Requirement = "Required", MaxLength = 64 },
@@ -476,7 +510,7 @@ public static class BootstrapProfileSeeder
         var codeSigning = new RequestProfileEntity
         {
             Name = "Code Signing",
-            Description = "Code signing certificates. Requires manual admin approval. No SANs.",
+            Description = "Code signing certificates. No SANs. Each request waits for an approver other than the requester.",
             SubjectDnRules = JsonSerializer.Serialize(new SubjectDnFieldRule[]
             {
                 new() { Field = "CN", Requirement = "Required", MaxLength = 64 },
@@ -532,8 +566,9 @@ public static class BootstrapProfileSeeder
     /// extended key usage emailProtection, keys ML-KEM-768 and ML-KEM-1024, at most a year and by
     /// default 365 days), linked
     /// to <paramref name="signingProfile"/>, and the request profile
-    /// <see cref="EncryptionRequestProfileName"/> that defaults to it, for the console and the API:
-    /// no protocol configuration names it. Those are the usages the checks of ML-KEM issuance
+    /// <see cref="EncryptionRequestProfileName"/> that defaults to it, for the console and the API,
+    /// whose requests wait for an approver other than the requester: no protocol configuration
+    /// names it. Those are the usages the checks of ML-KEM issuance
     /// require (<see cref="SubjectKeyUsageRules.KeyEstablishmentProfileRefusal"/>), so the profile
     /// issues under a signing profile that lists the two sets and emailProtection. Idempotent:
     /// a profile whose name exists is left as it is.
@@ -572,7 +607,7 @@ public static class BootstrapProfileSeeder
         db.RequestProfiles.Add(new RequestProfileEntity
         {
             Name = EncryptionRequestProfileName,
-            Description = "ML-KEM encryption keys, generated by the CA or held by their holder, for the console and the API. No enrollment protocol uses it.",
+            Description = "ML-KEM encryption keys, generated by the CA or held by their holder, for the console and the API. No enrollment protocol uses it. Each request waits for an approver other than the requester.",
             SubjectDnRules = JsonSerializer.Serialize(new SubjectDnFieldRule[]
             {
                 new() { Field = "CN", Requirement = "Required", MaxLength = 64 },
@@ -591,7 +626,7 @@ public static class BootstrapProfileSeeder
             }),
             AllowedCertProfileIds = "[]",
             DefaultCertProfileId = certProfile.Id,
-            RequireApproval = false,
+            RequireApproval = true,
         });
         db.SaveChanges();
         Console.WriteLine($"✓ Request profile '{EncryptionRequestProfileName}' seeded.");

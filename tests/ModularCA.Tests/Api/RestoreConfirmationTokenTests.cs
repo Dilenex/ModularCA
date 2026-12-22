@@ -51,7 +51,7 @@ public class RestoreConfirmationTokenTests
         var cache = NewCache();
         var token = await IssueAsync(cache);
 
-        Assert.Null(await ConsumeAsync(cache, "00" + token[2..]));
+        Assert.Null(await ConsumeAsync(cache, (token.StartsWith("00") ? "ff" : "00") + token[2..]));
         Assert.Null(await ConsumeAsync(cache, token, Guid.NewGuid()));
         Assert.Equal(Payload, await ConsumeAsync(cache, token));
     }

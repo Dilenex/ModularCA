@@ -29,6 +29,13 @@ public class RequestProfileDto
     public bool InheritanceEnabled { get; set; }
 
     /// <summary>
+    /// Whether a request made by hand under the profile needs an approver other than the
+    /// requester: it requires approval, or EST, SCEP or CMP uses it, whose own check a request
+    /// made by hand skips. Set on the admin list only, false elsewhere.
+    /// </summary>
+    public bool RequiresApprovalByHand { get; set; }
+
+    /// <summary>
     /// Whether anything uses the profile now (<see cref="ModularCA.Shared.Models.ProfileUsage.ProfileUsageModel"/>'s
     /// users and counts, history aside): set on the admin list only, false elsewhere.
     /// </summary>

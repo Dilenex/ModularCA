@@ -105,6 +105,15 @@ namespace ModularCA.Shared.Models
         /// </summary>
         public CaServiceCertificateUse? CaServiceUse { get; set; }
 
+        /// <summary>
+        /// The id of the CA that issued the certificate, under any of its certificates, or null
+        /// when it resolves to none. The console offers the certificate's actions (revoke, hold,
+        /// release, reissue, retire, dismiss its warning, clear its flag) to who holds
+        /// <c>cert.revoke</c> on this CA, which is what those endpoints ask. Filled by the
+        /// certificate list and detail reads only.
+        /// </summary>
+        public Guid? CaId { get; set; }
+
         /// <summary>When the certificate was retired, or null. Filled by the certificate list and detail reads only.</summary>
         public DateTime? RetiredAt { get; set; }
 
@@ -162,6 +171,13 @@ namespace ModularCA.Shared.Models
         /// Filled by the admin certificate list and detail reads only.
         /// </summary>
         public RenewalFlagInfo? RenewalFlag { get; set; }
+
+        /// <summary>
+        /// The reissue of this certificate under new names that waits to be approved or issued, or
+        /// null when none waits or the caller may not see that request (<c>cert.view</c> on its CA).
+        /// Filled by the admin certificate detail read only.
+        /// </summary>
+        public PendingReissueInfo? PendingReissue { get; set; }
 
     }
 }

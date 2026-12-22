@@ -784,6 +784,24 @@ public class MsaeEnrollmentServiceTests
         Assert.Equal("CN=ws-042.corp.lab.test", IssuedSubject(Assert.Single(await machine.Db.CertificateRequests.ToListAsync())));
     }
 
+    /// <summary>
+    /// The identity is one value of text: a principal that begins with '#' is not read as the hex
+    /// of another name (this one would read as 'admin').
+    /// </summary>
+    [Fact]
+    public async Task A_kerberos_principal_is_the_text_of_the_common_name()
+    {
+        const string principal = "#0c0561646d696e";
+        var user = Build();
+        await user.Service.EnrollAsync(Csr("CN=whatever"), MsaeCaller.FromKerberos(KerberosCallerFor(principal)), null, caLabel: null);
+        var row = Assert.Single(await user.Db.CertificateRequests.ToListAsync());
+        using var reader = new StringReader(row.CSR);
+        var csr = (Org.BouncyCastle.Pkcs.Pkcs10CertificationRequest)new Org.BouncyCastle.OpenSsl.PemReader(reader).ReadObject();
+        var issued = CertificateIssuanceService.ApplySubjectOverrides(CertificateBuilderService.SubjectOf(csr, row), row.SubjectOverrides);
+        var cn = Assert.Single(ModularCA.Shared.Utils.SubjectDnText.EncodedValues(issued));
+        Assert.Equal(principal, cn.Value);
+    }
+
     /// <summary>Replacing overrides drop every component the CSR carried; ordinary ones keep them.</summary>
     [Fact]
     public void Replacing_overrides_are_the_whole_subject()

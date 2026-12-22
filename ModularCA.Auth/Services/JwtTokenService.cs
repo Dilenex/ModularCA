@@ -153,16 +153,18 @@ namespace ModularCA.Auth.Services
         /// </para>
         /// <para>
         /// The plaintext carries <paramref name="factors"/>, the factors that opened the session, as
-        /// a suffix (<see cref="ModularCA.Auth.Utils.SignInFactors.TagRefreshToken"/>); the stored
-        /// hash covers it, so a client cannot change it.
+        /// a suffix (<see cref="ModularCA.Auth.Utils.SignInFactors.TagRefreshToken"/>), and
+        /// <paramref name="sessionEndTag"/>, which end of the account's sessions the session was
+        /// opened after (<see cref="ModularCA.Auth.Utils.SessionEndTag"/>), before it; the stored hash covers
+        /// both, so a client cannot change them.
         /// </para>
         /// </summary>
-        public RefreshTokenEntity GenerateRefreshToken(Guid userId, string? ip, int maxSessionLifetimeHours, string? userAgentHash = null, string? cnfJkt = null, DateTime? sessionStartedAt = null, string? factors = null)
+        public RefreshTokenEntity GenerateRefreshToken(Guid userId, string? ip, int maxSessionLifetimeHours, string? userAgentHash = null, string? cnfJkt = null, DateTime? sessionStartedAt = null, string? factors = null, string? sessionEndTag = null)
         {
             var now = DateTime.UtcNow;
             var started = sessionStartedAt ?? now;
             var plaintext = ModularCA.Auth.Utils.SignInFactors.TagRefreshToken(
-                Convert.ToBase64String(RandomNumberGenerator.GetBytes(64)), factors);
+                ModularCA.Auth.Utils.SessionEndTag.Append(Convert.ToBase64String(RandomNumberGenerator.GetBytes(64)), sessionEndTag), factors);
             var entity = new RefreshTokenEntity
             {
                 UserId = userId,

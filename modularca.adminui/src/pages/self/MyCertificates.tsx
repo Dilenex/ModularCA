@@ -3,7 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { displaySerial } from '@shared/serial';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { errorNotice } from '@shared-auth/api/notices';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { apiPost, apiBlob, apiPostWithMfa, apiGetAllPages } from '../../api/client';
 import { useStepUp } from '../../components/StepUpMfaContext';
 import { useToast } from '@shared/context/ToastContext';
@@ -20,6 +20,12 @@ import { useAuth } from '../../context/AuthContext';
 import { canUseSshTab } from '../../authz';
 import { SELF_REQUEST_PATH, SELF_SSH_REQUEST_PATH } from '../sshPlaces';
 import { MySshCertificatesTab } from './MySshCertificates';
+import { RequesterOnly } from '../../components/RequesterOnly';
+import { actionButton, actionButtonDanger } from '@shared/components/actionButtons';
+import { NewButton } from '@shared/components/NewButton';
+import { CardLayout } from '@shared/components/CardLayout';
+import type { CardSpec } from '@shared/cardLayout';
+import { MY_CERT_COLUMN_SIZES, myCertificatesBlockSets, myX509Cards } from './selfServiceLayout';
 
 /** "Replaced by <serial>", "Replaced" or "Not replaced". */
 function replacementText(cert: any): string {
@@ -62,8 +68,12 @@ function statusBadgeType(s: string): 'active' | 'disabled' | 'pending' {
     return 'pending';
 }
 
-/** The X.509 tab of My Certificates: the reader's certificates, with download, renewal and revocation. */
-const MyX509Certificates: React.FC = () => {
+/**
+ * The X.509 tab of My Certificates: the reader's certificates, with download, renewal and
+ * revocation, as one table card under the page's heading and tabs (`header`), with the create
+ * button in the table's header (`newAction`).
+ */
+const MyX509Certificates: React.FC<{ header: React.ReactNode; blockSets: readonly CardSpec[][]; newAction: React.ReactNode }> = ({ header, blockSets, newAction }) => {
     const navigate = useNavigate();
     const { showToast } = useToast();
     const { requireStepUp } = useStepUp();
@@ -228,7 +238,7 @@ const MyX509Certificates: React.FC = () => {
             await apiPost(`/api/v1/user/certificates/${serial}/renew`, {});
             showToast('success', 'Renewal request submitted.');
             setRenewTarget(null);
-            // Take the user to Request Status so they can track the new pending request.
+            // Take the user to My Requests so they can track the new request.
             navigate('/requests');
         } catch (err: any) {
             showToast('error', err.message || 'Renewal failed');
@@ -245,7 +255,7 @@ const MyX509Certificates: React.FC = () => {
 
     const columns: DataTableColumn<any>[] = [
         {
-            key: 'status', header: 'Status', card: 'status', defaultWidth: 110, truncate: false,
+            key: 'status', header: 'Status', card: 'status', ...MY_CERT_COLUMN_SIZES.status, truncate: false,
             exportValue: (c) => certStatus(c),
             render: (c) => {
                 const s = certStatus(c);
@@ -253,17 +263,17 @@ const MyX509Certificates: React.FC = () => {
             },
         },
         {
-            key: 'subject', header: 'Subject', card: 'title', defaultWidth: 280,
+            key: 'subject', header: 'Subject', card: 'title', ...MY_CERT_COLUMN_SIZES.subject,
             exportValue: (c) => c.subjectDN || c.serialNumber,
             render: (c) => <span className="text-sm text-ink truncate">{c.subjectDN || c.serialNumber}</span>,
         },
         {
-            key: 'algorithm', header: 'Algorithm', card: 'fact', defaultWidth: 150,
-            exportValue: (c) => `${c.keyAlgorithm || ''} ${c.keySize || ''}`.trim(),
+            key: 'algorithm', header: 'Algorithm', card: 'fact', ...MY_CERT_COLUMN_SIZES.algorithm,
+            exportValue: (c) => algorithmDisplay(c.keyAlgorithm, c.keySize),
             render: (c) => <span className="text-xs text-ink-muted" title={c.keyAlgorithm || undefined}>{compositeDescription(c.keyAlgorithm || '') || '-'} {c.keySize || ''}</span>,
         },
         {
-            key: 'expires', header: 'Expires', dateTime: true, card: 'fact', defaultWidth: 210, minWidth: 120, truncate: false,
+            key: 'expires', header: 'Expires', card: 'fact', ...MY_CERT_COLUMN_SIZES.expires, truncate: false,
             exportValue: (c) => formatDate(c.notAfter),
             render: (c) => {
                 const now = new Date();
@@ -331,33 +341,17 @@ const MyX509Certificates: React.FC = () => {
 
                 {/* Action buttons */}
                 <div className="flex flex-wrap gap-2 pt-2 border-t border-line">
-                    <button onClick={() => handleDownloadPem(cert)}
-                        className="px-3 py-1.5 text-xs bg-accent text-on-accent rounded hover:bg-accent-hover transition-colors">
-                        PEM
-                    </button>
-                    <button onClick={() => handleDownloadDer(cert)}
-                        className="px-3 py-1.5 text-xs bg-sunken text-ink rounded hover:bg-hover transition-colors">
-                        DER
-                    </button>
-                    <button onClick={() => handleDownloadChain(cert)}
-                        className="px-3 py-1.5 text-xs bg-sunken text-ink rounded hover:bg-hover transition-colors">
-                        Full Chain
-                    </button>
+                    <button onClick={() => handleDownloadPem(cert)} className={actionButton}>PEM</button>
+                    <button onClick={() => handleDownloadDer(cert)} className={actionButton}>DER</button>
+                    <button onClick={() => handleDownloadChain(cert)} className={actionButton}>Full Chain</button>
                     {hasPrivateKey && (
-                        <button onClick={() => handleExportPfx(cert)}
-                            className="px-3 py-1.5 text-xs bg-accent text-on-accent rounded hover:bg-accent-hover transition-colors">
-                            Export PFX
-                        </button>
+                        <button onClick={() => handleExportPfx(cert)} className={actionButton}>Export PFX</button>
                     )}
                     {status !== 'revoked' && !cert.retiredAt && (
-                        <button onClick={() => handleRenew(cert)}
-                            className="px-3 py-1.5 text-xs bg-ok text-on-accent rounded hover:bg-ok-hover transition-colors">
-                            Renew
-                        </button>
+                        <button onClick={() => handleRenew(cert)} className={actionButton}>Renew</button>
                     )}
                     {(status === 'active' || isOnHold(cert)) && (
-                        <button onClick={() => handleRevoke(cert)}
-                            className="px-3 py-1.5 text-xs bg-crit text-on-accent rounded hover:bg-crit-hover transition-colors ml-auto">
+                        <button onClick={() => handleRevoke(cert)} className={`${actionButtonDanger} ml-auto`}>
                             {isOnHold(cert) ? 'Revoke permanently' : 'Revoke'}
                         </button>
                     )}
@@ -367,10 +361,13 @@ const MyX509Certificates: React.FC = () => {
     };
 
     return (
-        <div className="space-y-4 sm:space-y-6">
-            {/* A plain wrapper for the tours to point at; the table inside is laid out as before. */}
+        <>
+            {/* One table card (selfServiceLayout.ts), its filter row inside it; the heading and tabs move with it. */}
+            <CardLayout header={header} blockSets={blockSets} cards={myX509Cards().map((c) => ({ ...c, content: (
             <div data-tour="my-certificates-table">
             <DataTable<any>
+                width="full"
+                toolbarAction={newAction}
                 above={(
                     <div data-tour="my-certificates-filters" className="flex flex-wrap items-center gap-2">
                         <select value={ownership} onChange={(e) => setOwnership(e.target.value as 'mine' | 'viewable')} className={inputClass}
@@ -400,6 +397,7 @@ const MyX509Certificates: React.FC = () => {
                 renderExpanded={renderExpanded}
             />
             </div>
+            ) }))} />
 
             {/* PFX Export Modal */}
             {pfxTarget && (
@@ -482,37 +480,48 @@ const MyX509Certificates: React.FC = () => {
                                 Cancel
                             </button>
                             <button onClick={handleRenewConfirm} disabled={renewLoading}
-                                className="px-4 py-2 text-sm bg-ok text-on-accent rounded hover:bg-ok-hover disabled:opacity-40 transition-colors">
+                                className="px-4 py-2 text-sm bg-accent text-on-accent rounded hover:bg-accent-hover disabled:opacity-40 transition-colors">
                                 {renewLoading ? 'Submitting...' : 'Submit Renewal'}
                             </button>
                         </div>
                     </div>
                 </div>
             )}
-        </div>
+        </>
     );
 };
 
 /**
  * The self-service My Certificates page: the reader's X.509 certificates, and for a reader who
- * may request from an SSH CA an SSH tab with their SSH certificates. Request New opens the
- * request form of the tab in view. A reader with no SSH tab sees no tab strip.
+ * may request from an SSH CA an SSH tab with their SSH certificates, each one table card on the
+ * Synergy layout. "+ New" in the table's header opens the request form of the tab in view, as on
+ * My Requests. A reader with no SSH tab sees no tab strip.
  */
 const MyCertificates: React.FC = () => {
+    const navigate = useNavigate();
     const { capabilities } = useAuth();
     const { tabs, active, setActive } = useKindTabs({ x509: true, ssh: canUseSshTab(capabilities, 'selfCertificates') });
+    const blockSets = myCertificatesBlockSets({ x509: tabs.includes('X.509'), ssh: tabs.includes('SSH') });
+    const header = (<>
+        <TourHeading title="My Certificates" tourId={active === 'X.509' ? 'self-certificates' : null} />
+        <KindTabStrip tabs={tabs} active={active} onChange={setActive} />
+    </>);
+    const newAction = (
+        <span data-tour="my-certificates-request-new" className="inline-flex">
+            <NewButton what={active === 'SSH' ? 'SSH certificate request' : 'certificate request'}
+                onClick={() => navigate(active === 'SSH' ? SELF_SSH_REQUEST_PATH : SELF_REQUEST_PATH)} />
+        </span>
+    );
     return (
         <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <TourHeading title="My Certificates" tourId={active === 'X.509' ? 'self-certificates' : null}>
-                <Link data-tour="my-certificates-request-new" to={active === 'SSH' ? SELF_SSH_REQUEST_PATH : SELF_REQUEST_PATH} className="px-4 py-2 text-sm font-medium bg-accent text-on-accent rounded hover:bg-accent-hover transition-colors">
-                    Request New
-                </Link>
-            </TourHeading>
-            <KindTabStrip tabs={tabs} active={active} onChange={setActive} />
-            {active === 'X.509' && <MyX509Certificates />}
-            {active === 'SSH' && <MySshCertificatesTab />}
+            {active === 'X.509' && <MyX509Certificates header={header} blockSets={blockSets} newAction={newAction} />}
+            {active === 'SSH' && <MySshCertificatesTab header={header} blockSets={blockSets} newAction={newAction} />}
+            {active === null && header}
         </div>
     );
 };
 
-export default MyCertificates;
+/** The page, for an account that holds a requester role anywhere; any other account reads a notice (RequesterOnly). */
+const MyCertificatesPage: React.FC = () => <RequesterOnly title="My Certificates"><MyCertificates /></RequesterOnly>;
+
+export default MyCertificatesPage;

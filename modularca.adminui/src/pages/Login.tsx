@@ -112,9 +112,10 @@ const Login: React.FC = () => {
                     },
                 });
             } else if (data.mfaSetupRequired) {
-                // First login, MFA not yet configured — redirect to setup
+                // First login, MFA not yet configured, or the only factor was a stopped client
+                // certificate: redirect to setup, saying which.
                 await refreshAuth();
-                navigate('/mfa-setup');
+                navigate('/mfa-setup', { state: { certificateFactorStopped: !!data.certificateFactorStopped } });
             } else {
                 // Normal login. The portals live under their own basenames, so this is a full
                 // navigation: back to where the browser was bounced from, or to the portal
@@ -163,7 +164,7 @@ const Login: React.FC = () => {
                     },
                 });
             } else if (data.mfaSetupRequired) {
-                navigate('/mfa-setup');
+                navigate('/mfa-setup', { state: { certificateFactorStopped: !!data.certificateFactorStopped } });
             } else {
                 setMfaSetupRequired(false);
                 await finishSignIn();

@@ -1,5 +1,5 @@
 import React from 'react';
-import { inputClass, labelClass } from '@shared/components/forms';
+import { FieldHint, inputClass, labelClass } from '@shared/components/forms';
 import { RequestProfileRulesEditor } from '../../components/RequestProfileRulesEditor';
 import { InheritanceHint, caDisplayName, caRowId } from '../profileHelpers';
 import type { ProfileFormMode } from './profileFormCore';
@@ -55,6 +55,7 @@ export const RequestProfileForm: React.FC<{
                     <label className="flex items-center gap-2 text-xs text-ink"><input type="checkbox" checked={f.requireApproval} onChange={(e) => set('requireApproval', e.target.checked)} className={checkboxClass} />Require Approval</label>
                     <label className="flex items-center gap-2 text-xs text-ink"><input type="checkbox" checked={f.inheritanceEnabled} onChange={(e) => set('inheritanceEnabled', e.target.checked)} className={checkboxClass} />Enable Inheritance</label>
                 </div>
+                {!f.requireApproval && <FieldHint>Left unticked, a request made by hand still needs an approver other than the requester when EST, SCEP or CMP uses this profile; over the protocol, its own check takes the approver's place.</FieldHint>}
                 <InheritanceHint inheritsFromId={f.inheritsFromId} inheritanceEnabled={f.inheritanceEnabled} />
             </div>
             {/* The Subject DN rules table takes more room than the fields around it. */}

@@ -1562,6 +1562,32 @@ public class ScepPkiOperationTests
     }
 
     /// <summary>
+    /// A reissue of the certificate under new names that an operator stored for approval, waiting
+    /// or approved but not issued, does not stop the device renewing it: it counts only once issued.
+    /// </summary>
+    [Theory]
+    [InlineData("PendingApproval")]
+    [InlineData("Approved")]
+    public async Task A_reissue_under_new_names_not_yet_issued_does_not_block_a_renewal(string status)
+    {
+        var h = Build(requireApproval: false);
+        var key = Rsa();
+        const string subject = "CN=printer13.lab.test";
+        var (signer, row) = IssuedSigner(h, key, "3F06", subject);
+        h.Db.CertificateRequests.Add(new CertRequestEntity
+        {
+            Subject = "CN=renamed.lab.test", CSR = "held", Status = status, SubmittedAt = DateTime.UtcNow,
+            RenewalOfCertificateId = row.CertificateId, SupersedesCertificateId = row.CertificateId,
+        });
+        h.Db.SaveChanges();
+
+        var renewed = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signer, "17", $"tx-held-{status}", Csr(Rsa(), subject)), "lab", "10.0.0.5"));
+
+        Assert.Equal("0", renewed.PkiStatus);
+    }
+
+    /// <summary>
     /// A signer issued under a key the CA has since re-keyed away from, and keeps in service for what
     /// it issued, renews: it is issued directly by a retained generation of this CA.
     /// </summary>

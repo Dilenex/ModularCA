@@ -19,7 +19,7 @@ import { ScopeProvider } from './context/ScopeContext';
 import { legacySelfSshPath, legacySpacePath, legacySshPath } from './legacyPaths';
 import { profileDetailRoute, profileNewRoute } from './pages/profiles/profileRoutes';
 import { SELF_SSH_CERTIFICATE_ROUTE, SELF_SSH_CERTIFICATES_PATH, SSH_CA_KEY_ROUTE, SSH_CERTIFICATES_PATH, SSH_CERTIFICATE_ROUTE } from './pages/sshPlaces';
-import { SYSTEM_ADMIN, SYSTEM_OPERATOR, CA_MANAGE, CEREMONIES, CA_AUDIT, GROUP_MANAGE, USER_MANAGE, ENROLLMENT_CREDENTIALS, CERT_VIEW, AUTHORITIES, CERTIFICATES, CERTIFICATE_REQUEST } from './gates';
+import { SYSTEM_ADMIN, SYSTEM_OPERATOR, CA_MANAGE, CEREMONIES, COMPLIANCE, CA_AUDIT, GROUP_MANAGE, USER_MANAGE, ENROLLMENT_CREDENTIALS, CERT_VIEW, AUTHORITIES, CERTIFICATES, CERTIFICATE_REQUEST } from './gates';
 
 // Auth pages — eagerly loaded (entry points, must render immediately)
 import LoginPage from './pages/Login';
@@ -307,7 +307,7 @@ const App: React.FC = () => {
                                                             <Route path="/intel/inventory" element={<ProtectedRoute {...CERT_VIEW}><CertInventory /></ProtectedRoute>} />
                                                             {/* Vulnerabilities merged into Compliance — redirect the old path. */}
                                                             <Route path="/intel/vulnerabilities" element={<Navigate to="/intel/compliance" replace />} />
-                                                            <Route path="/intel/compliance" element={<ProtectedRoute {...CA_MANAGE}><Compliance /></ProtectedRoute>} />
+                                                            <Route path="/intel/compliance" element={<ProtectedRoute {...COMPLIANCE}><Compliance /></ProtectedRoute>} />
                                                             <Route path="/intel/post-quantum" element={<ProtectedRoute {...CERT_VIEW}><PostQuantumReadiness /></ProtectedRoute>} />
 
                                                             {/* Monitoring */}

@@ -123,7 +123,7 @@ function NavigationStructure() {
         <section className="mb-10">
             <h2 className="text-2xl font-bold text-ink mb-3">Navigation Structure</h2>
             <p className="text-ink leading-relaxed mb-3">
-                The sidebar has five sections. An entry is shown only to an account that may use it, and
+                The sidebar has six sections. An entry is shown only to an account that may use it, and
                 a hidden page cannot be reached by typing its address either: the server makes the same
                 check. My Account is outside the sections.
             </p>
@@ -134,7 +134,8 @@ function NavigationStructure() {
                 <strong>CA Management:</strong> Authorities, Profiles, CA Distribution,
                     Protocol Config, Windows Autoenrollment<br />
                 <strong>Access &amp; Identity:</strong> Users, Groups, Roles, Enrollment Credentials, ACME<br />
-                <strong>Administration:</strong> Ceremonies, Spaces Policy, Settings, Audit Logs,
+                <strong>Approvals:</strong> Ceremonies<br />
+                <strong>Administration:</strong> Spaces Policy, Settings, Audit Logs,
                     Notifications, IP Access Lists, Backup &amp; Restore, Schedules, Web TLS Certificate,
                     Software Update
             </div>
@@ -146,13 +147,15 @@ function NavigationStructure() {
                 Compliance and ACME are not shown to it, and the pages it opens offer no link to them.
                 Revoking, holding or releasing a CA&apos;s own certificate, or the OCSP responder, TSA or CMP
                 signer certificate a CA uses, needs ca.manage on that CA, so those buttons are not offered to
-                an operator. When Ceremonies is the only page an account has in the last section, as for an
-                operator, that section is titled Approvals instead of Administration.
+                an operator. Ceremonies is under Approvals for every account that has it.
             </p>
             <p className="text-ink leading-relaxed mb-3">
                 An auditor (the Auditor role) sees Dashboard, Leaf Certificates, Certificate Requests,
                 Certificate Inventory, Post-Quantum Readiness, Expiry Calendar and Audit Logs, and changes
-                nothing on them. Users needs user.manage and Groups group.manage, so neither page is shown to an
+                nothing on them; an auditor at system scope sees Compliance too. A button or link to something
+                the account may not do is not shown: an auditor is offered no Revoke, Reissue or Retire, and a
+                page it opens names a page it cannot open in plain text. A page opened by its address that the
+                account may not use says, in plain words, who can open it. Users needs user.manage and Groups group.manage, so neither page is shown to an
                 operator or an auditor; their group.view reads the lists of users and groups through the API
                 only. An account&apos;s role on one CA or one space shows the pages for that scope.
             </p>
@@ -225,10 +228,11 @@ function Dashboard() {
                 A certificate profile has a Shortest, a Default and a Longest validity, under Expiry on its page. A request
                 that names no validity gets the default: an ACME order without a notAfter, EST, SCEP, CMP and Windows
                 autoenrollment requests, renewals and reissues, and a console request whose Not After is left as filled in.
-                An empty default means the longest; with an empty default the enrollment protocols, the public enrollment page and cert-manager give a profile that leaves its own longest validity blank a year, as they always have. A profile that inherits takes its parent&apos;s default when it sets none,
+                On an end-entity profile an empty default means 365 days, capped by the profile&apos;s longest validity (a
+                year when it leaves its longest blank). A profile that inherits takes its parent&apos;s default when it sets none,
                 held within its own shortest and longest. CA certificates, a CA&apos;s own timestamp, OCSP and CMP signer
                 certificates and the console&apos;s TLS certificate always take the longest. A new install sets 365 days on
-                each built-in end-entity profile whose longest allows it; an upgraded install sets none, so it issues as before.
+                each built-in end-entity profile whose longest allows it; an upgraded install whose profiles set none issues the same.
             </p>
             <h3 className="text-lg font-semibold text-ink mb-2">Clearing an expiry warning</h3>
             <p className="text-ink leading-relaxed mb-3">
@@ -286,6 +290,7 @@ function LeafCertificates() {
                 <li>For one that the CA&apos;s current key uses, <strong>Issue a replacement first</strong> is on by default for whoever may reissue it there (ca.manage at system scope), and never offered for a hold. It issues the new certificate and points the CA at it, then revokes the old one with the reason you chose (Key Compromise stays Key Compromise): two step-up confirmations, one for each step. If the second is canceled or fails, the dialog says the replacement is in use and the old certificate is not revoked yet, and Revoke then runs only the revocation. One that only an older key of the CA uses is warned about and not replaced: it ends with that key</li>
                 <li>The Dashboard&apos;s quick revoke shows the same notice and option. Revoking several at once lists the service certificates among them, each with a link to its CA&apos;s page, and offers no replacement</li>
                 <li>The certificate&apos;s page also has Copy Serial, Reissue, Retire, Dismiss warning and Access Control (ACL). A CA&apos;s OCSP responder, TSA or CMP signer shows Reissue on the CA page instead, which opens that CA&apos;s Services tab</li>
+                <li>Reissue keeps the same key, whether the request brought it or the server generated it, and revokes the current certificate as superseded once the new one is issued; its page then links the replacement. Changing the subject or a name, where a request made by hand needs an approver (see Issue, under Certificate Requests), issues nothing: the reissue becomes a request, Pending approval, made by you and naming the certificate it replaces, and the dialog says so before you submit. Someone else approves it (or you, as a system administrator where the security policy lets one approve their own requests) and an operator issues it. The certificate&apos;s page links the waiting request for whoever may see it. The current certificate stays valid until then: the Issue dialog, on the request&apos;s page and on the list, shows the certificate the request replaces, with Revoke the certificate it replaces ticked; untick it to keep both valid for a while; only a certificate kept that way can still be renewed. One such request waits per certificate, and none is stored for a certificate already revoked or expired. The same names, in any order or case, reissue at once, and so do new names under a profile that needs no approval</li>
                 <li>A serial is shown in whole octets of upper-case hex, as OpenSSL prints it (<code className="text-sm bg-sunken px-1.5 py-0.5 rounded">02C06F</code>, not <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">2C06F</code>). An address or an API call takes it in either form</li>
             </ul>
             <p className="text-ink leading-relaxed mb-3">
@@ -318,6 +323,9 @@ function CertificateRequests() {
             <p className="text-ink leading-relaxed mb-3">
                 The certificate requests of the CAs you may view. A request made in the management
                 console, in self-service or through the API waits here until an operator issues it.
+                A requester only requests; the Requester role cannot issue. On Request Certificate an
+                operator who may issue on the CA issues in one step under a request profile that requires
+                no approval; the button reads Issue Certificate, and the request is recorded as issued.
                 The address /admin/certificates/search now opens Leaf Certificates; there is no separate
                 search page.
             </p>
@@ -326,7 +334,7 @@ function CertificateRequests() {
                 <li>A request shows its subject, its SANs, when it was submitted, and its key and signature algorithms. An issued request links to its certificate, with the certificate&apos;s status now beside the link, so a revoked or expired certificate shows as such</li>
                 <li><strong>Approve</strong> and <strong>Deny</strong> are on every request that waits: Pending, Pending approval or Partially approved. Approving records the approval; it does not issue. A request needs the number of approvals its request profile sets, at least one, and reads Partially approved until it has them. Both are on ticked rows and in the side panel of one request, with the same dialog and step-up MFA. They need cert.approve on the request&apos;s CA and are shown only to who holds it (cert.revoke before 0.5.0). A request that names no CA is decided by a system administrator only</li>
                 <li>You cannot approve your own request (&ldquo;You cannot approve your own request&rdquo;), unless you are a member of System Super Admin and Allow System Super Self-Approval is on (Settings, Security, Self-approval; setup turns it on when told one person runs the instance). Anyone else needs a second person</li>
-                <li><strong>Issue</strong>, or <strong>Issue Certificate</strong> on a request&apos;s page, signs the certificate. The console offers it once the request is Approved. Issuing needs cert.revoke on the CA</li>
+                <li><strong>Issue</strong>, or <strong>Issue Certificate</strong> on a request&apos;s page, signs the certificate. The console offers it once the request is Approved, or while it is Pending under a request profile that requires no approval. A request made by hand waits for approval instead (Waiting for approval) when its request profile requires approval or EST, SCEP or CMP uses it, or, under no request profile, when a request profile that requires approval, or that EST, SCEP or CMP uses, allows its certificate profile. The requester cannot issue their own Pending request that the rule now holds. Issuing needs cert.revoke on the CA</li>
                 <li><strong>Cancel</strong> withdraws a request that is still waiting. It needs cert.revoke on the CA</li>
                 <li>A request the system writes for one of its own certificates (a CA&apos;s OCSP responder, TSA or CMP signer, an intermediate CA&apos;s certificate, the console&apos;s Web TLS certificate) is not listed here, and approving or issuing one through the API is refused (409, MCA-RES-017): the path that wrote it issues it. One a failed issuance left behind is removed by the protocol cleanup after a day, and named in its audit row; a Web TLS one is never removed there, since the provisioning at start may still be trying it</li>
                 <li>For a request whose key the server generated, the certificate and key are downloaded once from the request, as a PKCS#12 file with a password you choose, with step-up MFA</li>

@@ -25,6 +25,9 @@ namespace ModularCA.Shared.Models.Csr
         /// <summary>
         /// Optional subject DN field overrides (keyed by field name: CN, O, OU, etc.).
         /// When provided, these values replace the CSR's original subject fields at issuance time.
+        /// Each must be a field a request profile rule can name and have a value, taken trimmed and
+        /// as text (a leading '#' included); an email address or domain component must be ASCII.
+        /// Any other is refused with 400 and code <c>MCA-REQ-000</c>.
         /// </summary>
         public Dictionary<string, string>? SubjectOverrides { get; set; }
 

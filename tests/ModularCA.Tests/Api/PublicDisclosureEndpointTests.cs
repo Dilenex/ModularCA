@@ -478,9 +478,30 @@ public sealed class PublicDisclosureEndpointTests
         Assert.Equal("web", row.GetProperty("label").GetString());
         Assert.Equal("https://pki.example.test/acme/web/directory", row.GetProperty("directoryUrl").GetString());
         Assert.Equal(
-            ["directoryUrl", "eabRequired", "isDefault", "label", "name"],
+            ["directoryUrl", "eabRequired", "isDefault", "label", "name", "pqcOnly"],
             row.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal).ToArray());
         Assert.False(row.GetProperty("eabRequired").GetBoolean());
+    }
+
+    /// <summary>
+    /// A CA in a space in PQC Only mode is marked, so the page warns that clients making RSA or
+    /// ECDSA keys are refused there; a CA in a space outside the mode is not.
+    /// </summary>
+    [Fact]
+    public async Task The_user_acme_list_marks_a_ca_whose_space_is_in_pqc_only_mode()
+    {
+        using var db = InMemoryDbContextFactory.Create();
+        var strict = new SpaceEntity { Id = Guid.NewGuid(), Name = "Strict", Slug = "strict", PqcOnlySince = DateTime.UtcNow.AddDays(-1) };
+        var plain = new SpaceEntity { Id = Guid.NewGuid(), Name = "Plain", Slug = "plain" };
+        db.Spaces.AddRange(strict, plain);
+        db.SaveChanges();
+        SeedCa(db, "Pq", "pq", space: strict.Id, acme: true);
+        SeedCa(db, "Classic", "classic", space: plain.Id, acme: true);
+
+        var rows = await UserAcmeAsync(db, InstanceWide(), new FlagStub("ACME.Enabled"));
+
+        Assert.True(rows.Single(r => r.GetProperty("label").GetString() == "pq").GetProperty("pqcOnly").GetBoolean());
+        Assert.False(rows.Single(r => r.GetProperty("label").GetString() == "classic").GetProperty("pqcOnly").GetBoolean());
     }
 
     /// <summary>

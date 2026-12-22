@@ -1,7 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
-import type { MsaeReadinessStep } from '@shared/generated';
+import { Capabilities, type MsaeReadinessStep } from '@shared/generated';
+import type { EffectiveCapabilities } from '@adminui/authz';
+import type { Gate } from '@adminui/gates';
+import { ALL_SCOPE, gateAllows } from '@adminui/scope';
 import {
     actionBody, blockingConditions, checkSteps, clientDetails, clientDetailsOpenByDefault, consoleDateTime, readinessSummary, emptyTemplateForm, fixReachable, isDone,
     nextStepKey, recentEnrollments, stepAction, stepTag, waitsOnStep,
@@ -108,11 +111,21 @@ describe('the readiness checklist', () => {
     });
 
     it('sends a viewer who is not a system administrator nowhere they are refused', () => {
-        expect(fixReachable('/settings?tab=Features', false)).toBe(false);
-        expect(fixReachable('/spaces?tab=kerberos', false)).toBe(false);
-        expect(fixReachable('/spaces/abc?tab=kerberos', false)).toBe(true);
-        expect(fixReachable('/authorities/protocols?ca=a', false)).toBe(true);
-        expect(fixReachable('/settings?tab=Features', true)).toBe(true);
+        // A CA administrator: the Administrator template on CA "a" alone.
+        const caAdmin: EffectiveCapabilities = {
+            system: [],
+            cas: [{ id: 'a', label: 'a', name: 'a', isSshCa: false, spaceId: 's1', spaceName: 'Acme', spaceSlug: 'acme', capabilities: [Capabilities.CaManage, Capabilities.CertView] }],
+            spaces: [],
+        };
+        const systemAdmin: EffectiveCapabilities = { system: [Capabilities.SystemManage, Capabilities.CaManage], cas: [], spaces: [] };
+        const allowsFor = (caps: EffectiveCapabilities) => (gate: Gate | undefined) => gateAllows(caps, gate, ALL_SCOPE);
+        expect(fixReachable('/settings?tab=Features', allowsFor(caAdmin))).toBe(false);
+        expect(fixReachable('/spaces?tab=kerberos', allowsFor(caAdmin))).toBe(false);
+        // A space's page, Kerberos realms included, is a system administrator's (App.tsx guards it with SYSTEM_ADMIN).
+        expect(fixReachable('/spaces/abc?tab=kerberos', allowsFor(caAdmin))).toBe(false);
+        expect(fixReachable('/authorities/protocols?ca=a', allowsFor(caAdmin))).toBe(true);
+        expect(fixReachable('/settings?tab=Features', allowsFor(systemAdmin))).toBe(true);
+        expect(fixReachable('/spaces/abc?tab=kerberos', allowsFor(systemAdmin))).toBe(true);
     });
 
     it('reads the client details off the information step, URLs and ids copyable', () => {

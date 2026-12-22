@@ -150,6 +150,7 @@ public class SiemLogFormatter
             "CertificateRenew" => 3,
             "CsrSubmitted" => 2,
             "CsrApproved" => 3,
+            "CsrIssuedByRequester" => 4,
             "CsrDenied" => 4,
             "CrlGenerated" => 2,
             "UserCreated" => 3,

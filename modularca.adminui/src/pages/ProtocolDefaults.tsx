@@ -14,7 +14,7 @@ import {
     type DefaultableProfile, type DefaultableRequestProfile, type DefaultsForm, type ProtocolDefault,
 } from './protocolDefaultsModel';
 import { classicalOnlyNotice } from './protocolAdvisories';
-import { certProfilesFor, leadCertProfile, noRequestProfileNotice, requestProfileLeads, requestProfilePairNotice } from './protocolSettingsForm';
+import { approvalNotCollectableNotice, certProfilesFor, leadCertProfile, noRequestProfileNotice, requestProfileLeads, requestProfilePairNotice } from './protocolSettingsForm';
 import { requestProfileOptionLabel } from './requestProfileLabel';
 
 /**
@@ -106,6 +106,7 @@ const ProtocolDefaults: React.FC<ProtocolDefaultsProps> = ({
     // The request profile leads: the picker offers what it allows, and the built-in choice follows it.
     const chosenRequest = requestProfiles.find((p) => p.id === form.requestProfileId) ?? null;
     const choices = certProfilesFor(protocol, defaultable, chosenRequest);
+    const approvalNotCollectable = item?.takesProfile && form.enabled ? approvalNotCollectableNotice(protocol, chosenRequest) : null;
     const requestChanged = !!loaded && form.requestProfileId !== loaded.requestProfileId;
     const changedLead = requestChanged && requestProfileLeads(protocol)
         ? defaultable.find((p) => p.id === leadCertProfile(protocol, '', chosenRequest, choices))?.name ?? null
@@ -197,6 +198,7 @@ const ProtocolDefaults: React.FC<ProtocolDefaultsProps> = ({
                                         <FieldHint>The signing profile is always the new CA&apos;s own. The built-in choice takes the request profile&apos;s default when the new CA can use it.</FieldHint>
                                     </div>
                                     {open && <InlineNotice severity="warning" notice={open} />}
+                                    {approvalNotCollectable && <InlineNotice severity="warning" notice={approvalNotCollectable} />}
                                     {pairNotice && <InlineNotice severity="warning" notice={pairNotice} />}
                                 </>
                             )}

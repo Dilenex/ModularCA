@@ -398,9 +398,9 @@ public class ProfileResolutionService : IProfileResolutionService
 
         // JSON array subset checks
         ValidateJsonArraySubset(child.KeyUsages, parent.KeyUsages,
-            "KeyUsages", errors, BuildUsageComparisonKey("Standard"));
+            "KeyUsages", errors, BuildUsageComparisonKey("Standard"), CertProfileUsageValidation.StoredListUnreadable);
         ValidateJsonArraySubset(child.ExtendedKeyUsages, parent.ExtendedKeyUsages,
-            "ExtendedKeyUsages", errors, BuildUsageComparisonKey("Extended"));
+            "ExtendedKeyUsages", errors, BuildUsageComparisonKey("Extended"), CertProfileUsageValidation.StoredListUnreadable);
         ValidateJsonArraySubset(child.AllowedKeyAlgorithms, parent.AllowedKeyAlgorithms,
             "AllowedKeyAlgorithms", errors);
         ValidateJsonArraySubset(child.AllowedKeySizes, parent.AllowedKeySizes,
@@ -598,13 +598,16 @@ public class ProfileResolutionService : IProfileResolutionService
         // CLM-002: Enforce JSON array subset — child must be a subset of parent
         var mergedKeyAlgorithms = ClampJsonArraySubset(
             MergeJsonArray(child.AllowedKeyAlgorithms, parent.AllowedKeyAlgorithms, nameof(EffectiveCertProfile.AllowedKeyAlgorithms), sources),
-            parent.AllowedKeyAlgorithms, nameof(EffectiveCertProfile.AllowedKeyAlgorithms), child.Id, parent.Id);
+            parent.AllowedKeyAlgorithms, nameof(EffectiveCertProfile.AllowedKeyAlgorithms), child.Id, parent.Id,
+            parentUnreadable: NotAStringList);
         var mergedKeySizes = ClampJsonArraySubset(
             MergeJsonArray(child.AllowedKeySizes, parent.AllowedKeySizes, nameof(EffectiveCertProfile.AllowedKeySizes), sources),
-            parent.AllowedKeySizes, nameof(EffectiveCertProfile.AllowedKeySizes), child.Id, parent.Id);
+            parent.AllowedKeySizes, nameof(EffectiveCertProfile.AllowedKeySizes), child.Id, parent.Id,
+            parentUnreadable: NotAStringList);
         var mergedSigAlgorithms = ClampJsonArraySubset(
             MergeJsonArray(child.AllowedSignatureAlgorithms, parent.AllowedSignatureAlgorithms, nameof(EffectiveCertProfile.AllowedSignatureAlgorithms), sources),
-            parent.AllowedSignatureAlgorithms, nameof(EffectiveCertProfile.AllowedSignatureAlgorithms), child.Id, parent.Id);
+            parent.AllowedSignatureAlgorithms, nameof(EffectiveCertProfile.AllowedSignatureAlgorithms), child.Id, parent.Id,
+            parentUnreadable: NotAStringList);
 
         // KeyUsages and ExtendedKeyUsages were the two constrained lists that went straight to
         // MergeJsonArray with no clamp, so a non-empty child list was taken verbatim and could
@@ -612,15 +615,18 @@ public class ProfileResolutionService : IProfileResolutionService
         // profile limited to serverAuth could add codeSigning, or add the KeyUsage bits that make
         // a certificate a signing authority. ValidateCertProfileInheritanceAsync does check the
         // subset, but it is only reachable from an admin preview endpoint; issuance calls
-        // ResolveCertProfileAsync, which is this path.
+        // ResolveCertProfileAsync, which is this path. A parent list that cannot be read is passed
+        // on as it is, so issuance refuses rather than the child's list escaping it.
+        // Blank text and a JSON null count as unreadable here: read as "no usages", they would
+        // issue with no usage extension at all.
         var mergedKeyUsages = ClampJsonArraySubset(
-            MergeJsonArray(child.KeyUsages, parent.KeyUsages, nameof(EffectiveCertProfile.KeyUsages), sources),
+            MergeUsageList(child.KeyUsages, parent.KeyUsages, nameof(EffectiveCertProfile.KeyUsages), sources),
             parent.KeyUsages, nameof(EffectiveCertProfile.KeyUsages), child.Id, parent.Id,
-            BuildUsageComparisonKey("Standard"));
+            BuildUsageComparisonKey("Standard"), parentUnreadable: CertProfileUsageValidation.StoredListUnreadable);
         var mergedExtendedKeyUsages = ClampJsonArraySubset(
-            MergeJsonArray(child.ExtendedKeyUsages, parent.ExtendedKeyUsages, nameof(EffectiveCertProfile.ExtendedKeyUsages), sources),
+            MergeUsageList(child.ExtendedKeyUsages, parent.ExtendedKeyUsages, nameof(EffectiveCertProfile.ExtendedKeyUsages), sources),
             parent.ExtendedKeyUsages, nameof(EffectiveCertProfile.ExtendedKeyUsages), child.Id, parent.Id,
-            BuildUsageComparisonKey("Extended"));
+            BuildUsageComparisonKey("Extended"), parentUnreadable: CertProfileUsageValidation.StoredListUnreadable);
 
         // CLM-002 for the expiry warning: a child warns no later than its parent unless it
         // declares that its settings override the parent's.
@@ -713,11 +719,15 @@ public class ProfileResolutionService : IProfileResolutionService
         }
 
         // CLM-002: Enforce AllowedCertProfileIds — child must be a subset of what the parent
-        // designates: its allowed list and, when that list is not empty, its default. A child list
-        // nothing of which survives takes that set, never an empty (unrestricted) list.
+        // designates: its allowed list and its default, or the default alone when the list is
+        // empty. A child list
+        // nothing of which survives takes that set, never an empty (unrestricted) list, and a
+        // parent list that cannot be read is taken as it is, which the pair rule reads as
+        // allowing nothing.
         var mergedCertProfileIds = ClampJsonArraySubset(
             MergeJsonArray(child.AllowedCertProfileIds, parent.AllowedCertProfileIds, nameof(EffectiveRequestProfile.AllowedCertProfileIds), sources),
-            AllowedWithDefault(parent), nameof(EffectiveRequestProfile.AllowedCertProfileIds), child.Id, parent.Id);
+            AllowedWithDefault(parent), nameof(EffectiveRequestProfile.AllowedCertProfileIds), child.Id, parent.Id,
+            parentUnreadable: ModularCA.Core.Helpers.RequestProfileCertProfiles.AllowedListUnreadable);
 
         var result = new EffectiveRequestProfile
         {
@@ -767,19 +777,42 @@ public class ProfileResolutionService : IProfileResolutionService
     }
 
     /// <summary>
-    /// The certificate profiles <paramref name="parent"/> lets a child list: its allowed list, with
-    /// its default added when that list is not empty. An empty list stays empty, which means no
-    /// restriction; an unreadable one is returned as it is.
+    /// Whether <paramref name="json"/> does not read as a JSON array of strings, as issuance
+    /// reads the key algorithm, key size and signature algorithm lists (an unreadable one fails
+    /// the issuance there).
+    /// </summary>
+    private static bool NotAStringList(string json)
+    {
+        try
+        {
+            JsonSerializer.Deserialize<List<string>>(json);
+            return false;
+        }
+        catch (JsonException)
+        {
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// The certificate profiles <paramref name="parent"/> lets a child list: its allowed list with
+    /// its default added. A parent with a default and an empty list designates only that default,
+    /// so a child is held to it. With no default, an empty list stays empty, which means no
+    /// restriction; an unreadable list is returned as it is.
     /// </summary>
     internal static string AllowedWithDefault(RequestProfileEntity parent)
     {
         var allowed = parent.AllowedCertProfileIds;
-        if (parent.DefaultCertProfileId is not Guid designatedDefault || string.IsNullOrWhiteSpace(allowed) || allowed.Trim() == "[]")
+        if (parent.DefaultCertProfileId is not Guid designatedDefault)
             return allowed;
+        if (string.IsNullOrWhiteSpace(allowed) || IsEmptyJsonArray(allowed))
+            return JsonSerializer.Serialize(new[] { designatedDefault.ToString() });
         try
         {
             var items = JsonSerializer.Deserialize<List<string>>(allowed) ?? [];
-            if (items.Count == 0 || items.Any(i => string.Equals(i, designatedDefault.ToString(), StringComparison.OrdinalIgnoreCase)))
+            if (items.Count == 0)
+                return JsonSerializer.Serialize(new[] { designatedDefault.ToString() });
+            if (items.Any(i => string.Equals(i, designatedDefault.ToString(), StringComparison.OrdinalIgnoreCase)))
                 return allowed;
             items.Add(designatedDefault.ToString());
             return JsonSerializer.Serialize(items);
@@ -874,6 +907,21 @@ public class ProfileResolutionService : IProfileResolutionService
     }
 
     /// <summary>
+    /// <see cref="MergeJsonArray"/> for a usage list. A child list that is blank text or a JSON
+    /// <c>null</c> (<see cref="CertProfileUsageValidation.StoredListUnreadable"/>) inherits the
+    /// parent's usages when the parent lists any, and otherwise stays as it is, so issuance
+    /// refuses it rather than issuing with no usage extension.
+    /// </summary>
+    private static string MergeUsageList(string child, string parent, string fieldName, Dictionary<string, string> sources)
+    {
+        var merged = MergeJsonArray(child, parent, fieldName, sources);
+        if (!CertProfileUsageValidation.StoredListUnreadable(child) || !IsEmptyJsonArray(merged))
+            return merged;
+        sources[fieldName] = "overridden";
+        return child;
+    }
+
+    /// <summary>
     /// True when <paramref name="value"/> carries no entries: null, whitespace, or a JSON array with
     /// zero elements. Malformed JSON counts as NON-empty so a corrupt value surfaces downstream
     /// rather than being silently replaced by the parent's list.
@@ -954,9 +1002,17 @@ public class ProfileResolutionService : IProfileResolutionService
     /// Validates that the child's JSON array values are a subset of the parent's values.
     /// Empty child arrays are treated as "inherit all" and pass validation.
     /// Empty parent arrays are treated as "no restriction" so any child value is allowed.
+    /// A list <paramref name="unreadable"/> says cannot be read, on either side, is an error.
     /// </summary>
-    private static void ValidateJsonArraySubset(string childJson, string parentJson, string fieldName, List<string> errors, Func<string, string>? comparisonKey = null)
+    private static void ValidateJsonArraySubset(string childJson, string parentJson, string fieldName, List<string> errors,
+        Func<string, string>? comparisonKey = null, Func<string, bool>? unreadable = null)
     {
+        if (unreadable != null && (unreadable(childJson) || unreadable(parentJson)))
+        {
+            errors.Add($"{fieldName}: unable to parse JSON array values for subset comparison.");
+            return;
+        }
+
         if (string.IsNullOrEmpty(childJson) || childJson == "[]")
             return; // Child inherits, no override to validate
 
@@ -967,6 +1023,8 @@ public class ProfileResolutionService : IProfileResolutionService
         {
             var childItems = JsonSerializer.Deserialize<List<string>>(childJson) ?? new List<string>();
             var parentItems = JsonSerializer.Deserialize<List<string>>(parentJson) ?? new List<string>();
+            if (parentItems.Count == 0)
+                return; // Parent has no restriction, however the empty list is written
 
             var key = comparisonKey ?? (item => item);
             var parentSet = new HashSet<string>(parentItems.Select(key), StringComparer.OrdinalIgnoreCase);
@@ -1100,15 +1158,28 @@ public class ProfileResolutionService : IProfileResolutionService
     /// <summary>
     /// CLM-002: Clamps a JSON array so that the merged value is a subset of the parent's
     /// allowed values. Any items in the merged set that are not in the parent set are
-    /// removed and a warning is logged.
+    /// removed and a warning is logged. When <paramref name="parentUnreadable"/> says the
+    /// parent's list cannot be read as its consumers read it, that list is returned as it is, so
+    /// the child is held to a list that allows nothing rather than left unclamped or wider. Any
+    /// other parent list with no entries, however it is written, restricts nothing, and the
+    /// child's list stands.
     /// </summary>
-    private string ClampJsonArraySubset(string mergedJson, string parentJson, string fieldName, Guid childId, Guid parentId, Func<string, string>? comparisonKey = null)
+    private string ClampJsonArraySubset(string mergedJson, string parentJson, string fieldName, Guid childId, Guid parentId,
+        Func<string, string>? comparisonKey = null, Func<string, bool>? parentUnreadable = null)
     {
-        if (string.IsNullOrEmpty(mergedJson) || mergedJson == "[]")
-            return mergedJson;
-
-        if (string.IsNullOrEmpty(parentJson) || parentJson == "[]")
+        if (string.IsNullOrEmpty(parentJson))
             return mergedJson; // Parent has no restriction
+
+        if (parentUnreadable != null && parentUnreadable(parentJson))
+        {
+            _logger.LogWarning(
+                "CLM-002: Parent '{ParentId}' {Field} cannot be read; profile '{ChildId}' is held to it and allows nothing.",
+                parentId, fieldName, childId);
+            return parentJson;
+        }
+
+        if (IsEmptyJsonArray(parentJson) || IsEmptyJsonArray(mergedJson))
+            return mergedJson;
 
         try
         {

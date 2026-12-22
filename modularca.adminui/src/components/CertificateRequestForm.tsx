@@ -17,7 +17,9 @@ import { defaultKeyFamilyOf } from '@shared/keyFamily';
 import { PQC_ONLY_Q1 } from '../pages/pqcOnly';
 import { compositeDescription } from '@shared/compositeMlDsa';
 import { PROTOCOL_PROFILES_GROUP, designatedCertProfileIds, groupLast, offeredCertProfiles, protocolRequestProfileIds, settleCertProfile } from '../pages/requestCertProfiles';
-import { casInScope, certProfilesOf, defaultRequestCaId, requestCas, requestProfilesOf, selectionsForCa, settleCa, signingProfilesOf } from '../pages/requestCaPicker';
+import { requestFormDescription } from '../pages/requestProfileDescription';
+import { casInScope, certProfilesOf, defaultRequestCaId, requestCas, requestProfilesOf, selectionsForCa, settleCa, signingProfilesOf, splitDesignatedRequestProfiles, splitUsableRequestProfiles } from '../pages/requestCaPicker';
+import { BY_HAND_APPROVAL_LINE, ONE_STEP_LINE, issuesInOneStep, oneStepFailure, submitButtonLabel, submittedMessage, type SubmitHow } from '../pages/requestOutcome';
 import { useScope } from '../context/ScopeContext';
 import { certificateGroup, issuerGroup, keysGroup, namesGroup, type ConstraintGroup } from '../pages/profileConstraints';
 import { ConstraintPanel } from './ConstraintPanel';
@@ -31,7 +33,7 @@ import { TypedEntryListEditor, type TypedEntryRowStatus } from '@shared/componen
 import { SAN_TYPES as SAN_TYPE_DEFS } from '@shared/generalNames';
 import { dnFieldPlaceholder, dnRuleInWords, errorsShown, fieldsFilledByCsr, isRequiredField, verdictShown, visibleDnFields } from '../pages/requestFieldRules';
 import type { CardSpec } from '@shared/cardLayout';
-import { requestFormCards } from '../pages/requestCertificateLayout';
+import { requestFormCards, requestResultCards } from '../pages/requestCertificateLayout';
 import { CardLayout } from '@shared/components/CardLayout';
 
 /**
@@ -160,6 +162,13 @@ export interface CertificateRequestEndpoints {
      * `canComplete`), so a request nobody could approve is known before it is made.
      */
     approvalOutlook?: (requestProfileId: string, signingProfileId: string, certProfileId: string) => string;
+    /**
+     * Admin only: `upload` and `requestWithKey` take `?issue=true`, which issues the certificate in
+     * the same call when a request made by hand under the request profile needs no approver (the
+     * server refuses it otherwise, and withdraws the request when the issuance fails). The form then offers
+     * "Issue Certificate" for such a profile. Left out, every submission is a request.
+     */
+    oneStepIssue?: boolean;
 }
 
 /** The answer of `approvalOutlook`. */
@@ -274,7 +283,15 @@ interface RequestProfile {
     certificateAuthorityId?: string | null;
     /** Only the user list returns this: the designated certificate profiles, default first. */
     certProfiles?: CertProfileChoice[];
+    /** Only the admin list returns this: the designated certificate profile ids, inheritance applied, default first; empty when it takes any. */
+    designatedCertProfileIds?: string[] | null;
     requireApproval: boolean;
+    /**
+     * Whether a request made here needs an approver other than the requester: the profile
+     * requires approval, or EST, SCEP or CMP uses it. Both lists return it; the resolved view
+     * does not, and takes it from the listed row.
+     */
+    requiresApprovalByHand: boolean;
     /** Only the user list returns this; the admin DTO does not carry it. */
     requiredApprovalCount?: number;
 }
@@ -297,6 +314,8 @@ interface SuccessState {
     keyHeld?: boolean;
     /** Whether the certificate already exists, so the .pfx can be downloaded here and now. */
     certificateIssued?: boolean;
+    /** The issued certificate's serial, when it was issued in the same step. */
+    certificateSerial?: string;
     csrPem?: string;
     requestId?: string;
     subject?: string;
@@ -408,6 +427,7 @@ function normaliseRequestProfile(p: any, id?: string): RequestProfile {
         allowedCertProfileIds: parseIdList(p.allowedCertProfileIds),
         certProfiles: Array.isArray(p.certProfiles) ? p.certProfiles : undefined,
         requireApproval: !!p.requireApproval,
+        requiresApprovalByHand: !!(p.requiresApprovalByHand ?? p.requireApproval),
         requiredApprovalCount: typeof p.requiredApprovalCount === 'number' ? p.requiredApprovalCount : undefined,
     };
 }
@@ -584,8 +604,10 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
     }, [endpoints.resolvedRequestProfile, selectedRequestProfile]);
 
     const selectedProfileObj = resolvedProfile && resolvedProfile.id === selectedRequestProfile
-        ? resolvedProfile
+        ? { ...resolvedProfile, requiresApprovalByHand: resolvedProfile.requireApproval || !!listedProfile?.requiresApprovalByHand }
         : listedProfile;
+    // A request made here needs an approver other than the requester (requiresApprovalByHand).
+    const needsApprover = !!selectedProfileObj?.requiresApprovalByHand;
 
     // The certificate profiles the picker offers. The server refuses a request that names one
     // the request profile does not designate, so the picker holds the designated ones: for a
@@ -604,8 +626,20 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
             designatedCertProfiles)
         : certProfilesOf(selectedProfileObj?.certProfiles ?? [], chosenCa);
     const effectiveCertProfileId = selectedCertProfile;
+    // Both forms list only the request profiles a request can be made under on the chosen CA (the
+    // server refuses the others there); the rest are named in a hint. Self-service reads that from
+    // each profile's own certificate profiles, the management form from what each designates and
+    // the certificate profiles the CA may issue under.
+    const caIssuableCertProfiles = listsCertProfiles && certProfiles.length > 0
+        ? certProfilesOf(certProfiles.map((p: any): CertProfileChoice => ({
+            id: p.id, name: p.name || p.id, spaceId: p.spaceId, certificateAuthorityId: p.certificateAuthorityId, isInfrastructure: !!p.isInfrastructure,
+        })), chosenCa).filter((p) => !p.isInfrastructure)
+        : null;
+    const requestProfileSplit = mode === 'user'
+        ? splitUsableRequestProfiles(caRequestProfiles, chosenCa)
+        : splitDesignatedRequestProfiles(caRequestProfiles, chosenCa, caIssuableCertProfiles);
     // Offered, and listed last under a label: the request profiles a CA's protocols use, which the server takes.
-    const requestProfileGroups = groupLast(caRequestProfiles, (p) => protocolProfileIds.has(p.id));
+    const requestProfileGroups = groupLast(requestProfileSplit.usable, (p) => protocolProfileIds.has(p.id));
 
     // A request profile that designates a certificate profile pre-selects it, and the picker
     // never keeps a choice the list no longer offers.
@@ -613,9 +647,20 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
         setSelectedCertProfile((current) => settleCertProfile(current, certProfileChoices, designatedCertProfiles, offersEveryCertProfile));
     }, [selectedCa, selectedRequestProfile, certProfiles, selectedProfileObj]); // eslint-disable-line react-hooks/exhaustive-deps
 
+    // The management form issues in one step when a request made by hand under the request profile needs no approver:
+    // its CA picker offers only CAs the caller may issue on. Decided on the effective profile once
+    // it has arrived where the API offers one.
+    const submitHow: SubmitHow = tab === 'generate' ? 'generate' : tab === 'kem' ? 'kem' : 'csr';
+    const oneStep = issuesInOneStep({
+        offered: mode === 'admin' && !!endpoints.oneStepIssue,
+        requestProfileChosen: !!selectedProfileObj && (!endpoints.resolvedRequestProfile || resolvedProfile?.id === selectedRequestProfile),
+        requireApproval: selectedProfileObj ? needsApprover : undefined,
+        how: submitHow,
+    });
+
     const [approvalOutlook, setApprovalOutlook] = useState<SubmissionApprovalOutlook | null>(null);
     useEffect(() => {
-        if (!endpoints.approvalOutlook || !selectedRequestProfile || !selectedSigningProfile || !selectedProfileObj?.requireApproval) {
+        if (!endpoints.approvalOutlook || !selectedRequestProfile || !selectedSigningProfile || !needsApprover) {
             setApprovalOutlook(null);
             return;
         }
@@ -624,7 +669,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
             .then((o) => { if (!cancelled) setApprovalOutlook(o); })
             .catch(() => { if (!cancelled) setApprovalOutlook(null); });
         return () => { cancelled = true; };
-    }, [endpoints.approvalOutlook, selectedRequestProfile, selectedSigningProfile, selectedCertProfile, selectedProfileObj?.requireApproval]);
+    }, [endpoints.approvalOutlook, selectedRequestProfile, selectedSigningProfile, selectedCertProfile, needsApprover]);
 
     // --- Validity ceiling pre-flight ---
     // Re-asked whenever the profile pair changes, because both selections feed the answer: the
@@ -1089,7 +1134,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
         setError(null);
         setSuccess(null);
 
-        const requiresApproval = !!selectedProfileObj?.requireApproval;
+        const requiresApproval = needsApprover;
         const requiredApprovalCount = selectedProfileObj?.requiredApprovalCount;
         const validity = showValidityWindow ? {
             notBefore: notBefore ? new Date(notBefore).toISOString() : undefined,
@@ -1118,7 +1163,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                     requestProfileId: selectedRequestProfile,
                 }, subject, sans));
                 setSuccess({
-                    message: created?.message || 'Your certificate request has been submitted for your ML-KEM key.',
+                    message: submittedMessage(mode, 'kem', requiresApproval),
                     requiresApproval,
                     requiredApprovalCount,
                     keyHeld: false,
@@ -1133,7 +1178,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                     return;
                 }
 
-                const created = await apiPost<any>(endpoints.requestWithKey, {
+                const created = await apiPost<any>(oneStep ? `${endpoints.requestWithKey}?issue=true` : endpoints.requestWithKey, {
                     subject,
                     sans,
                     keyAlgorithm: keyChoice!.algorithm,
@@ -1148,20 +1193,19 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                 setSuccess({
                     message: certificateIssued
                         ? 'The certificate has been issued. Download it together with its private key below.'
-                        : mode === 'admin'
-                            ? 'Request submitted with a server-generated key pair. Approve and issue it from the Requests page.'
-                            : 'Your certificate request has been submitted with a server-generated key pair.',
-                    requiresApproval,
+                        : submittedMessage(mode, 'generate', requiresApproval),
+                    requiresApproval: requiresApproval && !certificateIssued,
                     requiredApprovalCount,
                     keyHeld: created?.keyHeld !== false,
                     certificateIssued,
+                    certificateSerial: certificateIssued ? created?.serialNumber : undefined,
                     csrPem: created?.csr,
                     requestId: created?.requestId,
                     subject: subject['CN'] || Object.values(subject)[0],
                 });
             } else {
                 // Standard CSR upload flow
-                await apiPost<any>(endpoints.upload, {
+                const created = await apiPost<any>(oneStep ? `${endpoints.upload}?issue=true` : endpoints.upload, {
                     pem: csrPem.trim(),
                     signingProfileId: selectedSigningProfile,
                     certificateProfileId: effectiveCertProfileId,
@@ -1171,21 +1215,22 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                     ...validity,
                 });
 
+                const certificateIssued = !!created?.certificateIssued;
                 setSuccess({
-                    message: mode === 'admin'
-                        ? (requiresApproval
-                            ? 'Certificate request uploaded. It needs approval before it can be issued from the Requests page.'
-                            : 'Certificate request uploaded. Issue it from the Requests page.')
-                        : (requiresApproval
-                            ? 'Your certificate request has been submitted and will be reviewed by an administrator.'
-                            : 'Your certificate request has been submitted and is being processed.'),
-                    requiresApproval,
+                    message: certificateIssued
+                        ? 'The certificate has been issued; this request profile needs no separate approval.'
+                        : submittedMessage(mode, 'csr', requiresApproval),
+                    requiresApproval: requiresApproval && !certificateIssued,
                     requiredApprovalCount,
+                    certificateIssued,
+                    certificateSerial: certificateIssued ? created?.serialNumber : undefined,
+                    requestId: certificateIssued ? created?.requestId : undefined,
                 });
             }
             resetForm();
         } catch (err: any) {
-            setError(errorNotice(err, 'Certificate request failed'));
+            const notice = errorNotice(err, oneStep ? 'The certificate could not be issued.' : 'Certificate request failed');
+            setError(oneStep && notice ? oneStepFailure(notice, typeof err?.status === 'number' ? err.status : undefined, err?.problem?.raw) : notice);
         } finally {
             setLoading(false);
         }
@@ -1273,7 +1318,10 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                             )}
                         </select>
                         {missingAt('requestProfile')}
-                        {listedProfile?.description && <FieldHint>{listedProfile.description}</FieldHint>}
+                        {requestProfileSplit.unusable.length > 0 && (
+                            <FieldHint>Not offered on this CA: {requestProfileSplit.unusable.map((p) => p.name).join(', ')}, which {requestProfileSplit.unusable.length === 1 ? 'names' : 'name'} no certificate profile it can issue under.</FieldHint>
+                        )}
+                        {requestFormDescription(listedProfile?.description) && <FieldHint>{requestFormDescription(listedProfile?.description)}</FieldHint>}
                         <FieldHint>{REQUEST_FIELD_EXPLANATIONS.requestProfile.text}</FieldHint>
                     </div>
                     <div data-tour="request-field-cert-profile">
@@ -1291,7 +1339,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                             ))}
                         </select>
                         {missingAt('certProfile')}
-                        {selectedRequestProfile && !offersEveryCertProfile && (
+                        {selectedRequestProfile && !offersEveryCertProfile && !requestProfileLacksCertProfile && (
                             <FieldHint>The ones the request profile allows and the CA can issue under.</FieldHint>
                         )}
                         <FieldHint>{REQUEST_FIELD_EXPLANATIONS.certProfile.text}</FieldHint>
@@ -1316,7 +1364,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                         <FieldHint>{REQUEST_FIELD_EXPLANATIONS.signingProfile.text}</FieldHint>
                     </div>
                 </div>
-                {selectedProfileObj?.requireApproval && (
+                {needsApprover && (
                     <div className="flex flex-wrap gap-2">
                         <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-warn-soft text-warn border border-warn/40">
                             Requires Approval{selectedProfileObj.requiredApprovalCount ? ` (${selectedProfileObj.requiredApprovalCount})` : ''}
@@ -1328,6 +1376,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                         )}
                     </div>
                 )}
+                {needsApprover && !selectedProfileObj?.requireApproval && <FieldHint>{BY_HAND_APPROVAL_LINE}</FieldHint>}
                 {approvalOutlook?.requesterMaySelfApprove && (
                     <FieldHint>You may approve this request yourself once it is made; your approval completes it. It stays recorded as self-approved.</FieldHint>
                 )}
@@ -1336,9 +1385,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                         Nobody could complete this approval: it needs {approvalOutlook.requiredCount} {approvalOutlook.requiredCount === 1 ? 'approval' : 'approvals'}, and {approvalOutlook.othersWhoCanApprove === 1 ? '1 other account' : `${approvalOutlook.othersWhoCanApprove} other accounts`} can approve requests on this CA. The request would wait until someone can.
                     </FieldHint>
                 )}
-                {requestProfileLacksCertProfile && (
-                    <FieldHint tone="warn">This request profile names no certificate profile this CA can issue under, so it cannot be used from here. Ask an administrator to set one.</FieldHint>
-                )}
+                {oneStep && <FieldHint>{ONE_STEP_LINE}</FieldHint>}
             </div>
         </div>
     );
@@ -1781,23 +1828,24 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                 disabled={!canSubmit}
                 className="px-6 py-2 text-sm font-semibold bg-accent text-on-accent rounded hover:bg-accent-hover disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
             >
-                {loading ? 'Submitting...' : (tab === 'generate' ? 'Generate Key & Request Certificate' : 'Request Certificate')}
+                {submitButtonLabel(submitHow, oneStep, loading)}
             </button>
             {submitBlocker && !loading && (
                 <p className="text-xs text-ink-muted">{requestSubmitSummary(submitBlock!, showFields ? 4 : 3)}</p>
             )}
-            {!submitBlocker && !loading && chosenCa && (
-                <p className="text-xs text-ink-muted">Requested from <span className="font-medium text-ink">{chosenCa.name}</span>.</p>
-            )}
+            {!submitBlocker && !loading && chosenCa && (oneStep
+                ? <p className="text-xs text-ink-muted">Issued by <span className="font-medium text-ink">{chosenCa.name}</span> as soon as you submit; no separate approval applies.</p>
+                : <p className="text-xs text-ink-muted">Requested from <span className="font-medium text-ink">{chosenCa.name}</span>.</p>)}
         </div>
     );
-    const resultPanels = (<>
-        {error && (
-            <div className="bg-crit-soft border border-crit/40 rounded-lg p-4">
-                <InlineNotice notice={error} variant="line" />
-            </div>
-        )}
-        {success && (
+    const errorPanel = error && (
+        <div className="bg-crit-soft border border-crit/40 rounded-lg p-4">
+            <InlineNotice notice={error} variant="line" />
+        </div>
+    );
+    // The result stands in place of the form; Submit Another brings the emptied form back.
+    const successPanel = success && (<>
+        {(
             <div className={`${success.requiresApproval
                 ? 'bg-warn-soft border-warn/40'
                 : 'bg-ok-soft border-ok/40'} border rounded-lg p-4 space-y-3`}>
@@ -1826,7 +1874,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                 <Link to={requestsPath} className="underline hover:text-warn">
                                     {mode === 'admin' ? 'the Requests page' : 'My Requests'}
                                 </Link>{' '}
-                                once it is approved.
+                                once the certificate is issued.
                             </p>
                         )}
                         {success.csrPem && (
@@ -1841,6 +1889,11 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                     </div>
                 )}
                 <div className="flex flex-wrap gap-3 pt-2">
+                    {mode === 'admin' && success.certificateSerial && (
+                        <Link to={`/certificates/${encodeURIComponent(success.certificateSerial)}`} className="px-4 py-2 text-sm rounded border border-line-strong bg-raised text-ink hover:bg-hover transition-colors">
+                            View Certificate
+                        </Link>
+                    )}
                     <Link to={requestsPath} className="px-4 py-2 text-sm rounded border border-line-strong bg-raised text-ink hover:bg-hover transition-colors">
                         {mode === 'admin' ? 'View Requests' : 'View My Requests'}
                     </Link>
@@ -1856,17 +1909,32 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
     // On a page that gives the header (the admin Request Certificate page), every part is a card of the
     // Synergy layout (requestCertificateLayout.ts) and the heading and tabs move with the cards.
     if (header !== undefined) {
+        if (successPanel) {
+            return (
+                <CardLayout header={header} blockSets={blockSets} cards={requestResultCards()
+                    .map((c) => ({ ...c, content: <div className="@container min-w-0">{successPanel}</div> }))} />
+            );
+        }
         const nodes: Record<string, React.ReactNode> = {
             'step-profiles': stepProfiles,
             allowed: allowedPanel(false),
             'step-key': stepKey,
             'step-fields': stepFields,
             'step-validity': stepValidity,
-            submit: <div className="space-y-4 sm:space-y-6">{submitRow}{resultPanels}</div>,
+            submit: <div className="space-y-4 sm:space-y-6">{submitRow}{errorPanel}</div>,
         };
         return (
             <CardLayout header={header} blockSets={blockSets} cards={requestFormCards({ fields: showFields, validity: showValidityWindow })
                 .map((c) => ({ ...c, content: <div className="@container min-w-0">{nodes[c.id]}</div> }))} />
+        );
+    }
+
+    if (successPanel) {
+        return (
+            <div className={embedded ? 'space-y-4 sm:space-y-6' : 'p-3 sm:p-6 space-y-4 sm:space-y-6'}>
+                {!embedded && <h1 className="text-xl font-semibold text-ink">Request Certificate</h1>}
+                {successPanel}
+            </div>
         );
     }
 
@@ -1884,7 +1952,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                     {stepFields}
                     {stepValidity}
                     {submitRow}
-                    {resultPanels}
+                    {errorPanel}
                 </div>
             </div>
         </div>

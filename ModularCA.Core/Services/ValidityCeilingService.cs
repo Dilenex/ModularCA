@@ -144,7 +144,7 @@ public class ValidityCeilingService : IValidityCeilingService
             signingProfile.Name,
             effectiveCertProfile.Name,
             effectiveCertProfile.ValidityPeriodMax,
-            effectiveCertProfile.IsCaProfile ? null : effectiveCertProfile.ValidityPeriodDefault,
+            ModularCA.Shared.Utils.ValidityDefaultRule.InForce(effectiveCertProfile.ValidityPeriodDefault, effectiveCertProfile.Name, effectiveCertProfile.IsCaProfile, effectiveCertProfile.ValidityPeriodMax),
             issuingCaName,
             issuingCaNotAfter,
             spaceName,

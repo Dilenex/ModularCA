@@ -527,7 +527,8 @@ namespace ModularCA.Core.Services
 
         /// <summary>
         /// Ensures a value is a valid JSON string array. If the input is a
-        /// comma-separated string, it is split and serialized as a JSON array.
+        /// comma-separated string, it is split and serialized as a JSON array. A blank value, a
+        /// JSON <c>null</c> and an array with no entries are stored as <c>[]</c>.
         /// </summary>
         private static string NormalizeJsonStringArray(string? value)
         {
@@ -535,8 +536,7 @@ namespace ModularCA.Core.Services
                 return "[]";
             try
             {
-                JsonSerializer.Deserialize<List<string>>(value);
-                return value;
+                return JsonSerializer.Deserialize<List<string>>(value) is { Count: > 0 } ? value : "[]";
             }
             catch (JsonException)
             {

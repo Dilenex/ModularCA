@@ -167,11 +167,12 @@ namespace ModularCA.API.Controllers.v1.Auth
         /// same time. Account states are told only after the password is right: 403 for a disabled
         /// or locked account, a password that must be changed first (<c>requirePasswordChange</c>;
         /// use <c>change-password</c>), an expired password (<c>passwordExpired</c>), or a second
-        /// factor that is required and not set up (<c>requiresMfaEnrollment</c>). Outside the system
-        /// groups, an account whose only second factor is a client certificate stopped by a CA above
-        /// it (revoked, on hold, disabled, deleted, in a disabled space, or beneath one) gets 403
-        /// <c>MTLS_FACTOR_UNUSABLE</c> instead of a session confined to setting up a factor: a
-        /// password alone never enrolls a factor in its place. The forced
+        /// factor that is required and not set up (<c>requiresMfaEnrollment</c>). An account whose
+        /// only second factor is a client certificate stopped by a CA above it (revoked, on hold,
+        /// disabled, deleted, in a disabled space, or beneath one) gets a session confined to
+        /// setting up another factor, with <c>mfaSetupRequired</c> and
+        /// <c>certificateFactorStopped</c>; the sign-in is audited with reason
+        /// <c>factor_setup_after_stopped_certificate</c>. The forced
         /// change and the expiry concern the local password only. Wrong passwords lock the account
         /// at the security policy's threshold and send the account-locked notification. Limited to
         /// 10 requests in 5 minutes per address, and in failures per username (20 unless changed);
@@ -188,6 +189,8 @@ namespace ModularCA.API.Controllers.v1.Auth
             // amount of time regardless of which validation branch fires.
             var sw = Stopwatch.StartNew();
             var sourceIp = HttpContext.Connection.RemoteIpAddress?.ToString();
+            // Read before the password is checked, so an end of every session made meanwhile refuses the second factor.
+            var firstFactorAt = DateTime.UtcNow;
 
             // Shape-validate before we touch the DB. This blocks unicode
             // homoglyph / overlong / control-char username probes before they can seed audit
@@ -442,19 +445,11 @@ namespace ModularCA.API.Controllers.v1.Auth
                 });
             }
 
-            // A client certificate stopped only because of a CA above it is a factor present but
-            // unusable, not a missing one: a password alone must not open factor setup.
-            if (availableMfaMethods.Count == 0 && !isAdminRole && !hasMtls
-                && await ModularCA.Core.Helpers.MtlsCredentialStatus.HoldsIssuerStoppedAsync(_db, user.Id, DateTime.UtcNow))
-            {
-                MetricsService.AuthLoginFailures.WithLabels("mtls_factor_unusable").Inc();
-                await _db.SaveChangesAsync();
-                await _audit.LogAsync(AuditActionType.UserLoginFailed, user.Id, user.Username,
-                    sourceIp: sourceIp, success: false,
-                    details: new { reason = "mtls_factor_unusable" },
-                    errorMessage: "LoginFailed");
-                return StatusCode(403, new { error = MtlsFactorUnusableMessage, code = MtlsFactorUnusableCode });
-            }
+            // A client certificate stopped by a CA above it, the account's only second factor: the
+            // password opens a session confined to setting up another factor, for every account,
+            // and the sign-in is audited as such.
+            var certificateFactorStopped = availableMfaMethods.Count == 0 && !hasMtls
+                && await ModularCA.Core.Helpers.MtlsCredentialStatus.HoldsIssuerStoppedAsync(_db, user.Id, DateTime.UtcNow);
 
             // SECURITY: do NOT add a `_cache != null` guard here. _cache is non-nullable and is
             // validated at startup. If MFA methods are enrolled we MUST take the MFA step-up
@@ -465,10 +460,10 @@ namespace ModularCA.API.Controllers.v1.Auth
                 // TTL is now driven by SecurityPolicyEntity.MfaSessionTtlSeconds (default 300 s, DB-backed)
                 // and clamped to a sane operator range. Centralized so all six call sites that
                 // hard-coded TimeSpan.FromMinutes(5) read from a single knob.
-                var mfaToken = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+                var mfaToken = ModularCA.Auth.Utils.PendingMfaToken.NewToken();
                 var mfaSessionTtl = Math.Clamp((await _securityPolicy.GetAsync()).MfaSessionTtlSeconds, 60, 900);
                 await ModularCA.Auth.Utils.PendingMfaToken.StoreAsync(_cache, mfaToken, user.Id,
-                    ModularCA.Auth.Utils.PendingMfaToken.Password, TimeSpan.FromSeconds(mfaSessionTtl));
+                    ModularCA.Auth.Utils.PendingMfaToken.Password, TimeSpan.FromSeconds(mfaSessionTtl), ModularCA.Auth.Utils.SessionEndTag.Of(user.SessionsNotValidBefore), firstFactorAt: firstFactorAt);
 
                 // The failed-attempt count stays until the second factor completes: clearing it
                 // here gave every correct password a fresh set of second-factor guesses.
@@ -543,7 +538,7 @@ namespace ModularCA.API.Controllers.v1.Auth
             var userAgentHash = ModularCA.Auth.Utils.FingerprintUtil.ComputeUserAgentHash(Request.Headers.UserAgent.ToString());
             var refreshToken = _jwt.GenerateRefreshToken(user.Id, sourceIp, (await _securityPolicy.GetAsync()).MaxSessionLifetimeHours, userAgentHash,
                 await HttpContext.RequestServices.GetRequiredService<ModularCA.Auth.Services.IDpopProofService>().GetValidatedJktAsync(HttpContext),
-                factors: passwordOnly);
+                factors: passwordOnly, sessionEndTag: ModularCA.Auth.Utils.SessionEndTag.Of(user.SessionsNotValidBefore));
             refreshToken.AccessBadgeId = defaultBadge?.Id;
             var refreshPlaintext = refreshToken.PlaintextTokenForClient ?? refreshToken.Token;
 
@@ -575,7 +570,8 @@ namespace ModularCA.API.Controllers.v1.Auth
                 }
             }
 
-            await _audit.LogAsync(AuditActionType.UserLogin, user.Id, user.Username, sourceIp: sourceIp);
+            await _audit.LogAsync(AuditActionType.UserLogin, user.Id, user.Username, sourceIp: sourceIp,
+                details: certificateFactorStopped ? new { reason = FactorSetupAfterStoppedCertificate, FactorSetup = true } : null);
             MetricsService.AuthLoginTotal.WithLabels(ldapAuthenticated ? "ldap" : "password", "true").Inc();
 
             return Ok(new LoginResponse
@@ -585,6 +581,7 @@ namespace ModularCA.API.Controllers.v1.Auth
                 RefreshToken = refreshPlaintext,
                 MfaSetupRequired = mfaSetupRequired ? true : null,
                 MtlsOnlyWarning = mtlsOnlyWarning ? true : null,
+                CertificateFactorStopped = certificateFactorStopped && mfaSetupRequired ? true : null,
                 IdleTimeoutMinutes = SessionIdle.Effective((await _securityPolicy.GetAsync()).SessionIdleTimeoutMinutes),
                 DpopBound = LoginResponse.BoundTo(refreshToken.CnfJkt)
             });
@@ -653,14 +650,48 @@ namespace ModularCA.API.Controllers.v1.Auth
             => Unauthorized(new { error = "Session ended. Please sign in again.", code = SessionEndedCode });
 
         /// <summary>
-        /// The code of the 403 a password sign-in gets when the account's only second factor is a
-        /// client certificate that a CA above it has stopped (<see cref="ModularCA.Core.Helpers.MtlsCredentialStatus.HoldsIssuerStoppedAsync"/>).
+        /// The audit reason of a password sign-in that opened a session confined to factor setup
+        /// because the account's only second factor is a client certificate a CA above it has
+        /// stopped (<see cref="ModularCA.Core.Helpers.MtlsCredentialStatus.HoldsIssuerStoppedAsync"/>).
         /// </summary>
-        internal const string MtlsFactorUnusableCode = "MTLS_FACTOR_UNUSABLE";
+        internal const string FactorSetupAfterStoppedCertificate = "factor_setup_after_stopped_certificate";
 
-        /// <summary>What the holder is told with <see cref="MtlsFactorUnusableCode"/>: no more than the certificate refusal itself says.</summary>
-        internal const string MtlsFactorUnusableMessage =
-            "Your client certificate can no longer be used to sign in, and no other second factor is set up. Ask an administrator to restore your access.";
+        /// <summary>
+        /// Whether a session whose refresh token records no factors (issued by a build before they
+        /// were recorded) may have been confined to factor setup: it began before the earliest of
+        /// the factors the account now has that count for it (an authenticator app or a security
+        /// key, and for an account outside the system groups a usable client certificate), or its
+        /// start is unknown. Removing a factor ends every session of the account, so a session still
+        /// live had, when it began, no factor that is not among these; one that began before all of
+        /// them began without any, and was confined. The access token is not sent with a refresh,
+        /// and nothing on the refresh token row records confinement, so this is the evidence there is.
+        /// </summary>
+        /// <param name="userId">The account.</param>
+        /// <param name="systemMember">Whether it is in a system group, so only an authenticator app or security key counts.</param>
+        /// <param name="webAuthnCounts">Whether security keys count (WebAuthn is on).</param>
+        /// <param name="sessionStartedAt">The session's sign-in time, its family's creation.</param>
+        private async Task<bool> LegacySessionMayHaveBeenConfinedAsync(Guid userId, bool systemMember, bool webAuthnCounts, DateTime? sessionStartedAt)
+        {
+            if (sessionStartedAt is not DateTime started)
+                return true;
+            var earliest = new List<DateTime?>
+            {
+                await _db.TotpSecrets.Where(t => t.UserId == userId && t.IsVerified).Select(t => (DateTime?)t.RegisteredAt).MinAsync(),
+            };
+            if (webAuthnCounts)
+                earliest.Add(await _db.Fido2Credentials.Where(c => c.UserId == userId).Select(c => (DateTime?)c.RegisteredAt).MinAsync());
+            if (!systemMember)
+                earliest.Add(await _db.MtlsCredentials.Where(await ModularCA.Core.Helpers.MtlsCredentialStatus.UsableAsync(_db, DateTime.UtcNow))
+                    .Where(c => c.UserId == userId).Select(c => (DateTime?)c.IssuedAt).MinAsync());
+            var firstFactorAt = earliest.Where(t => t.HasValue).Select(t => t!.Value).DefaultIfEmpty(DateTime.MaxValue).Min();
+            return started < firstFactorAt;
+        }
+
+        /// <summary>
+        /// The audit reason of a refresh refused because its session was confined to factor setup
+        /// and the account now has the factor it lacked: the session ends rather than widening.
+        /// </summary>
+        internal const string FactorSetupSessionNotWidened = "factor_setup_session_not_widened";
 
         /// <summary>
         /// Exchanges a refresh token for a new access token and a new refresh token.
@@ -704,10 +735,21 @@ namespace ModularCA.API.Controllers.v1.Auth
         /// a proof from the key the session is bound to, while its successor is unused, gets the
         /// same answer again. A token that was never exchanged and whose session has already ended
         /// (a sign-out, the idle timer, a credential change) gets 401 <c>SESSION_ENDED</c> and ends
-        /// nothing more. Outside the system groups, an account whose only second factor is a client
-        /// certificate stopped by a CA above it (revoked, on hold, disabled, deleted, in a disabled
-        /// space, or beneath one) has every session ended and gets 401 <c>SESSION_ENDED</c>, rather than a
-        /// session confined to setting up a factor.
+        /// nothing more. So does a token of a session that began before every session of the
+        /// account was last ended, even one issued by a refresh that raced that end, or by a sign-in
+        /// that read the account before such an end committed: its session is revoked and the
+        /// refusal audited. A rename or a group change does not end a session. A recorded end more than two minutes ahead of the
+        /// server's clock (a clock that ran fast) is not applied. Outside the system groups, when
+        /// an account's only second factor is a client certificate stopped by a CA above it
+        /// (revoked, on hold, disabled, deleted, in a disabled space, or beneath one), a session
+        /// that certificate opened has every session of the account ended and gets 401
+        /// <c>SESSION_ENDED</c> rather than turning into factor setup; a session a password sign-in
+        /// opened confined to setting up another factor refreshes, still confined. A session whose
+        /// own factors never met the account's second-factor rule is never widened: once the account
+        /// has the factor it lacked (enrolled, or its CA enabled again), the refresh gets 401
+        /// <c>SESSION_ENDED</c>, that session is revoked and the refusal audited, and a sign-in with
+        /// the factor is needed. A session from a build that did not record its factors gets the
+        /// same answer when it began before every factor the account now has.
         /// </para>
         /// <para>
         /// Also 401 for an unknown or expired token, and 401 <c>REFRESH_FINGERPRINT_MISMATCH</c>
@@ -791,6 +833,19 @@ namespace ModularCA.API.Controllers.v1.Auth
             // rotation carries a session beyond this horizon.
             var maxSessionHours = (await _securityPolicy.GetAsync()).MaxSessionLifetimeHours;
             var sessionStartedAt = stored.FamilyCreatedAt ?? stored.CreatedAt;
+
+            // Every session of the account was ended after this one began. A rotation that
+            // committed while they were being ended leaves a live successor the revocation could
+            // not see; it is refused here and its family revoked.
+            if (ModularCA.Auth.Services.RefreshTokenRotation.SessionEndedSinceItBegan(stored, request.RefreshToken, stored.User?.SessionsNotValidBefore))
+            {
+                await ModularCA.Auth.Services.RefreshTokenRotation.RevokeEndedSessionAsync(_db, stored, DateTime.UtcNow, CancellationToken.None);
+                await _audit.LogAsync(AuditActionType.UserLoginFailed, stored.UserId, stored.User?.Username,
+                    sourceIp: HttpContext.Connection.RemoteIpAddress?.ToString(), success: false,
+                    errorMessage: $"Refresh refused: every session of the account was ended after this session (family {stored.FamilyId}) began");
+                return SessionEndedRefusal();
+            }
+
             var sessionHorizon = ModularCA.Shared.Utils.SessionLifetime.Horizon(sessionStartedAt, maxSessionHours);
             if (ModularCA.Shared.Utils.SessionLifetime.IsOver(DateTime.UtcNow, sessionStartedAt, maxSessionHours))
             {
@@ -904,8 +959,13 @@ namespace ModularCA.API.Controllers.v1.Auth
                 && await _db.Fido2Credentials.AnyAsync(c => c.UserId == user.Id);
             var hasMtlsCreds = await _db.MtlsCredentials.Where(await ModularCA.Core.Helpers.MtlsCredentialStatus.UsableAsync(_db, DateTime.UtcNow)).AnyAsync(c => c.UserId == user.Id);
             var mfaSetupNeeded = SignInFactors.SetupRequired(groups.Any(g => g.IsSystemGroup), hasTotp, hasWebAuthn, hasMtlsCreds);
-            // A session whose only factor a CA above it has stopped ends; it never turns into factor setup.
+            var sessionFactors = SignInFactors.FromRefreshToken(request.RefreshToken);
+            // Outside the system groups, a session the certificate opened (or one that records no
+            // factors) ends once a CA above the certificate stops it, the account's only factor; it
+            // never turns into factor setup. A session the password opened confined to factor setup
+            // carries on confined.
             if (mfaSetupNeeded && !hasTotp && !hasWebAuthn && !groups.Any(g => g.IsSystemGroup)
+                && (sessionFactors is null || SignInFactors.Includes(sessionFactors, SignInFactors.Certificate))
                 && await ModularCA.Core.Helpers.MtlsCredentialStatus.HoldsIssuerStoppedAsync(_db, user.Id, DateTime.UtcNow))
             {
                 await ModularCA.Core.Helpers.UserSessionTermination.EndAllSessionsAsync(_db, [user.Id], DateTime.UtcNow);
@@ -916,7 +976,27 @@ namespace ModularCA.API.Controllers.v1.Auth
                     details: new { reason = "mtls_factor_unusable", username = user.Username });
                 return SessionEndedRefusal();
             }
-            var sessionFactors = SignInFactors.FromRefreshToken(request.RefreshToken);
+
+            // Confinement belongs to the session: one whose own factors never met the account's
+            // second-factor rule is never widened by a refresh. Once the account has the factor it
+            // lacked (one enrolled, or its CA restored), the session ends and a sign-in with that
+            // factor is needed. A session from a build that recorded no factors is judged by when it
+            // began (LegacySessionMayHaveBeenConfinedAsync).
+            var systemMember = groups.Any(g => g.IsSystemGroup);
+            var neverMetTheRule = sessionFactors is not null
+                ? SignInFactors.SetupRequired(systemMember,
+                    SignInFactors.Includes(sessionFactors, SignInFactors.Totp), SignInFactors.Includes(sessionFactors, SignInFactors.WebAuthn),
+                    SignInFactors.Includes(sessionFactors, SignInFactors.Certificate))
+                : !mfaSetupNeeded && await LegacySessionMayHaveBeenConfinedAsync(user.Id, systemMember, hasWebAuthn, stored.FamilyCreatedAt);
+            if (!mfaSetupNeeded && neverMetTheRule)
+            {
+                await ModularCA.Auth.Services.RefreshTokenRotation.RevokeEndedSessionAsync(_db, stored, DateTime.UtcNow, CancellationToken.None);
+                await _audit.LogAsync(AuditActionType.UserLoginFailed, user.Id, user.Username,
+                    sourceIp: currentIpStr, success: false,
+                    details: new { reason = FactorSetupSessionNotWidened, factorsRecorded = sessionFactors is not null },
+                    errorMessage: "Refresh refused: a session confined to factor setup is never widened; sign in again with the new factor");
+                return SessionEndedRefusal();
+            }
 
             // Keep the session's access badge across rotation; a deleted badge was already
             // cleared from the row, so the session comes back badgeless.
@@ -935,7 +1015,10 @@ namespace ModularCA.API.Controllers.v1.Auth
             // The successor carries the ORIGINAL sign-in time, so the maximum session lifetime is
             // measured from the first login, not from each rotation, and it expires no later than
             // the session's horizon.
-            var newRefreshToken = _jwt.GenerateRefreshToken(stored.UserId, sourceIp, maxSessionHours, currentUaHashForNew, proofJkt ?? stored.CnfJkt, sessionStartedAt, sessionFactors);
+            // The successor carries the session's end tag (or, for a session from before tags were
+            // carried, the one read now), so a later end of every session refuses it too.
+            var newRefreshToken = _jwt.GenerateRefreshToken(stored.UserId, sourceIp, maxSessionHours, currentUaHashForNew, proofJkt ?? stored.CnfJkt, sessionStartedAt, sessionFactors,
+                ModularCA.Auth.Utils.SessionEndTag.In(request.RefreshToken) ?? ModularCA.Auth.Utils.SessionEndTag.Of(user.SessionsNotValidBefore));
             newRefreshToken.FamilyId = stored.FamilyId;
             newRefreshToken.AccessBadgeId = carriedBadge?.Id;
             newRefreshToken.LastActivityAt = lastActivity;
@@ -1591,6 +1674,8 @@ namespace ModularCA.API.Controllers.v1.Auth
         public async Task<IActionResult> CertLogin()
         {
             var sourceIp = HttpContext.Connection.RemoteIpAddress?.ToString();
+            // Read before the certificate is checked, so an end of every session made meanwhile refuses the second factor.
+            var firstFactorAt = DateTime.UtcNow;
             var clientCert = await HttpContext.Connection.GetClientCertificateAsync();
             if (clientCert == null)
             {
@@ -1672,10 +1757,10 @@ namespace ModularCA.API.Controllers.v1.Auth
                 });
             }
 
-            var certMfaToken = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+            var certMfaToken = ModularCA.Auth.Utils.PendingMfaToken.NewToken();
             var certMfaTtl = Math.Clamp((await _securityPolicy.GetAsync()).MfaSessionTtlSeconds, 60, 900);
             await ModularCA.Auth.Utils.PendingMfaToken.StoreAsync(_cache, certMfaToken, user.Id,
-                ModularCA.Auth.Utils.PendingMfaToken.Certificate, TimeSpan.FromSeconds(certMfaTtl), credential!.Id);
+                ModularCA.Auth.Utils.PendingMfaToken.Certificate, TimeSpan.FromSeconds(certMfaTtl), ModularCA.Auth.Utils.SessionEndTag.Of(user.SessionsNotValidBefore), credential!.Id, firstFactorAt);
 
             return Ok(new
             {

@@ -112,7 +112,8 @@ public sealed class CertificateFirstCompletionTests
         /// <summary>Completes a sign-in whose pending token holds <paramref name="value"/> with the current TOTP code.</summary>
         public async Task<IActionResult> TotpVerifyAsync(string value)
         {
-            var mfaToken = Guid.NewGuid().ToString("N");
+            var mfaToken = PendingMfaToken.NewToken();
+            await Cache.SetStringAsync(PendingMfaToken.IssuedKey(mfaToken), DateTime.UtcNow.ToString("O") + "|" + PendingMfaToken.HashEndTag(ModularCA.Auth.Utils.SessionEndTag.Of(null)));
             await Cache.SetStringAsync(PendingMfaToken.Key(mfaToken), value);
 
             using var db = Db();

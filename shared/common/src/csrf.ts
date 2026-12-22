@@ -36,3 +36,31 @@ export function csrfHeader(cookieString?: string): Record<string, string> {
     const token = readCsrfCookie(cookieString);
     return token ? { [CSRF_HEADER]: token } : {};
 }
+
+/** What a page says when one retry could not renew its CSRF cookie. */
+export const CSRF_STALE = 'This page was open too long to send that. Reload it and try again.';
+
+/** Whether a parsed 403 body is the CSRF check's refusal (`csrfFailed`). */
+export function isCsrfRefusal(body: unknown): boolean {
+    return !!body && typeof body === 'object' && (body as { csrfFailed?: unknown }).csrfFailed === true;
+}
+
+/**
+ * `fetch` for a CSRF-protected request from a page that may have outlived its cookie. The check's
+ * refusal carries a fresh cookie, so the request is built and sent once more; `build` runs for each
+ * attempt so the header is read again. A second refusal is answered as a 403 whose `error` and
+ * `message` are {@link CSRF_STALE}, which a caller shows as it shows any other error.
+ */
+export async function fetchWithCsrfRetry(url: string, build: () => RequestInit | Promise<RequestInit>): Promise<Response> {
+    for (let attempt = 0; ; attempt++) {
+        const resp = await fetch(url, await build());
+        if (resp.status !== 403) return resp;
+        const body = await resp.clone().json().catch(() => null);
+        if (!isCsrfRefusal(body)) return resp;
+        if (attempt > 0) {
+            return new Response(JSON.stringify({ error: CSRF_STALE, message: CSRF_STALE, csrfFailed: true }), {
+                status: 403, headers: { 'Content-Type': 'application/json' },
+            });
+        }
+    }
+}

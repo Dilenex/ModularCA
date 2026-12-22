@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import type { NoticeInput } from '@shared/notifications/notice';
 import { InlineNotice } from '@shared/components/InlineNotice';
 import { errorNotice } from '@shared-auth/api/notices';
@@ -13,12 +13,14 @@ import { StepUpOps } from '@shared/generated';
 import { apiGet, apiPutWithMfa } from '../api/client';
 import { useScope } from '../context/ScopeContext';
 import { useStepUp } from '../components/StepUpMfaContext';
+import { GatedLink } from '../components/GatedLink';
 import { usePqcOnlyState } from '../hooks/usePqcOnlyState';
 import ProtocolDefaults from './ProtocolDefaults';
 import { PROTOCOL_COLUMN_SIZES, protocolConfigCards } from './protocolConfigLayout';
 import { CardLayout } from '@shared/components/CardLayout';
-import { issuableCertProfiles } from './protocolDefaultsModel';
-import { PROTOCOL_CANNOT_RUN, advisoriesOf, advisoryCode, classicalOnlyNotice, heldWords, protocolAdvisoryTitle, isBlockingAdvisory, openEnrollmentNotice, savedAdvisoryNotes, systemProfileNotice, type ProtocolAdvisory } from './protocolAdvisories';
+import { issuableCertProfiles, mayEditProtocolDefaults } from './protocolDefaultsModel';
+import { useAuth } from '../context/AuthContext';
+import { CERT_PROFILE_NOT_ALLOWED_ADVISORY, PROTOCOL_CANNOT_RUN, advisoriesOf, advisoryCode, classicalOnlyNotice, heldWords, protocolAdvisoryTitle, isBlockingAdvisory, openEnrollmentNotice, savedAdvisoryNotes, systemProfileNotice, type ProtocolAdvisory } from './protocolAdvisories';
 import {
     ACME_CHALLENGE_OPTIONS, failedProfileLists, initialProtocolConfigState, itemsOf, protocolConfigReducer, saveTarget,
     settleProtocolConfigPage, shownConfigs, type PageList,
@@ -29,7 +31,7 @@ import {
 } from './protocolTable';
 import {
     certProfilesFor, cmpSignerNotice, configRunState, designatedRequestProfileHint, designatedRequestProfiles, formChanged, formFromConfig, formProblem, groupRequestProfiles,
-    lacksRequestProfileInForm, leadCertProfile, missingAddressText, noRequestProfileNotice, pairStateOf, requestBody, requestProfileChoices,
+    approvalNotCollectableNotice, lacksRequestProfileInForm, leadCertProfile, missingAddressText, noRequestProfileNotice, pairStateOf, requestBody, requestProfileChoices,
     requestProfileLeads, requestProfilePairNotice, type ProtocolForm, type RequestProfileChoice,
 } from './protocolSettingsForm';
 import { requestProfileOptionLabel } from './requestProfileLabel';
@@ -60,6 +62,7 @@ const ProtocolConfig: React.FC = () => {
     const { showToast } = useToast();
     const { requireStepUp } = useStepUp();
     const { caId: scopeCaId, spaceId: scopeSpaceId, inScope, spaces } = useScope();
+    const { capabilities } = useAuth();
     const [searchParams] = useSearchParams();
     const { state: pqcOnly } = usePqcOnlyState();
     const [authorities, setAuthorities] = useState<any[]>([]);
@@ -192,6 +195,8 @@ const ProtocolConfig: React.FC = () => {
     useEffect(() => {
         if (selectedScope === null || designatedByScope[selectedScope]) return;
         const scope = selectedScope;
+        // A scope whose defaults the viewer may not read is not asked for; its picker lists its profiles in one group.
+        if (!mayEditProtocolDefaults(capabilities, scope || null)) { setDesignatedByScope((m) => ({ ...m, [scope]: {} })); return; }
         apiGet<any>(`/api/v1/admin/protocol-defaults${scope ? `?spaceId=${encodeURIComponent(scope)}` : ''}`)
             .then((data) => setDesignatedByScope((m) => ({ ...m, [scope]: designatedRequestProfiles(data) })))
             .catch(() => setDesignatedByScope((m) => ({ ...m, [scope]: {} })));
@@ -199,6 +204,8 @@ const ProtocolConfig: React.FC = () => {
     const selectedTableCa = tableCas.find((ca) => ca.id === selectedCaId) ?? null;
     const defaults = defaultsSpace({ caId: scopeCaId, spaceId: scopeSpaceId }, tableCas);
     const defaultsSpaceName = defaults.spaceName ?? (defaults.spaceId ? spaces.find((s) => s.id === defaults.spaceId)?.name ?? null : null);
+    // Defaults for New CAs is offered only to who may set them for the scope (a CA's own manager may not).
+    const mayEditDefaults = mayEditProtocolDefaults(capabilities, defaults.spaceId);
 
     /**
      * Saves one protocol's form to the CA it was filled from. Refused while a load is in flight or
@@ -275,7 +282,7 @@ const ProtocolConfig: React.FC = () => {
 
     const settingsCa = selectedTableCa ?? (selectedCa ? toTableCa(selectedCa, freshRows[selectedCaId]) : null);
 
-    const panelOpen = showDefaults || (!!selectedProtocol && !!settingsCa);
+    const panelOpen = (showDefaults && mayEditDefaults) || (!!selectedProtocol && !!settingsCa);
     const nodes: Record<string, React.ReactNode> = {
         table: (
             <DataTable<TableCa>
@@ -294,7 +301,7 @@ const ProtocolConfig: React.FC = () => {
         ),
         panel: (
             <div ref={panelRef}>
-                {showDefaults && (
+                {showDefaults && mayEditDefaults && (
                     <ProtocolDefaults
                         protocols={protocols}
                         spaceId={defaults.spaceId}
@@ -339,10 +346,12 @@ const ProtocolConfig: React.FC = () => {
             <CardLayout header={(<>
                 <div className="flex flex-wrap items-center justify-between gap-3">
                     <h1 className="text-xl font-semibold text-ink">Protocol Configuration</h1>
-                    <button type="button" onClick={() => { setShowDefaults(true); setSelectedProtocol(null); dispatchConfig({ type: 'select', caId: '' }); }}
-                        aria-pressed={showDefaults} className={actionButton}>
-                        Defaults for New CAs
-                    </button>
+                    {mayEditDefaults && (
+                        <button type="button" onClick={() => { setShowDefaults(true); setSelectedProtocol(null); dispatchConfig({ type: 'select', caId: '' }); }}
+                            aria-pressed={showDefaults} className={actionButton}>
+                            Defaults for New CAs
+                        </button>
+                    )}
                 </div>
                 <p className="text-sm text-ink-muted max-w-3xl">
                     Which enrollment protocols each CA in scope serves. Select a cell to open that protocol&apos;s settings for the CA;
@@ -352,7 +361,7 @@ const ProtocolConfig: React.FC = () => {
                 {hidden.length > 0 && protocols.length > 0 && (
                     <p className="text-xs text-ink-muted">
                         Not listed: {hidden.join(', ')}, disabled system-wide under{' '}
-                        <Link to="/settings" className="text-accent-ink hover:underline">Settings, Features</Link>.
+                        <GatedLink to="/settings?tab=Features" className="text-accent-ink hover:underline" otherwise="Settings, Features, which a system administrator changes">Settings, Features</GatedLink>.
                         Their configuration is kept and returns when the flag does.
                     </p>
                 )}
@@ -436,13 +445,17 @@ const ProtocolSettings: React.FC<ProtocolSettingsProps> = ({
     const issuable = issuableCertProfiles(certProfiles);
     const chosenRequest = requestProfiles.find((p) => p.id === form.requestProfileId) ?? null;
     const offeredCerts = certProfilesFor(protocol, issuable, chosenRequest);
+    const approvalNotCollectable = form.enabled ? approvalNotCollectableNotice(protocol, chosenRequest) : null;
     const storedPair = form.certProfileId === initial.certProfileId && form.requestProfileId === initial.requestProfileId;
     // One state for the header tag and the notices' words: a protocol that cannot run is never said to issue.
     const runState = configRunState(config);
     const pairNotice = requestProfilePairNotice({
         protocol, certProfileId: form.certProfileId, requestProfile: chosenRequest, certProfiles,
-        storedRefusal: storedPair ? config?.certProfileNotAllowed : null, state: pairStateOf(runState),
+        storedRefusal: storedPair ? config?.certProfileNotAllowed : null,
+        stored: config, state: storedPair ? pairStateOf(runState) : 'unsaved',
     });
+    // The stored pair's notice, beside Certificate Profile, names the profiles; the top one would repeat it.
+    const shownAdvisories = storedPair && pairNotice ? advisories.filter((a) => a.reason !== CERT_PROFILE_NOT_ALLOWED_ADVISORY) : advisories;
     const requestGroups = groupRequestProfiles(requestProfiles, designatedRequestProfileIds);
     const requestOption = (p: RequestProfileChoice) => (
         <option key={p.id} value={p.id}>{requestProfileOptionLabel(p, { thisCa: !!p.certificateAuthorityId })}</option>
@@ -477,7 +490,7 @@ const ProtocolSettings: React.FC<ProtocolSettingsProps> = ({
                 {loadError && <InlineNotice notice={loadError} />}
                 {!loading && loaded && (
                     <>
-                        {advisories.map((a) => isBlockingAdvisory(a) ? (
+                        {shownAdvisories.map((a) => isBlockingAdvisory(a) ? (
                             <InlineNotice key={a.reason} severity={PROTOCOL_CANNOT_RUN.severity}
                                 notice={{ title: protocolAdvisoryTitle(protocol, a), detail: a.message, code: advisoryCode(a.reason) }} />
                         ) : (
@@ -534,6 +547,7 @@ const ProtocolSettings: React.FC<ProtocolSettingsProps> = ({
                                         {requestGroups.designated.length > 0 && <FieldHint>{designatedRequestProfileHint(protocol)}</FieldHint>}
                                         {/* Next to the field it is about, and gone as soon as the setting is. */}
                                         {noRequestProfile && <InlineNotice className="mt-2" severity="warning" notice={noRequestProfile} />}
+                                        {approvalNotCollectable && <InlineNotice className="mt-2" severity="warning" notice={approvalNotCollectable} />}
                                     </div>
                                     <div>
                                         <label htmlFor="protocol-cert-profile" className={labelClass}>Certificate Profile</label>
@@ -600,7 +614,7 @@ const ProtocolSettings: React.FC<ProtocolSettingsProps> = ({
                                         <ToggleField label="Require Signature Protection" description="Only signature-based protection is accepted (a client certificate is required). Off, PBMAC (shared secret) is accepted too." checked={form.cmpRequireSignature} onChange={(v) => set({ cmpRequireSignature: v })} />
                                         <FieldHint>
                                             PBMAC shared secrets are issued per client from{' '}
-                                            <Link to="/enrollment" className="text-accent-ink hover:underline">Enrollment Credentials</Link>.
+                                            <GatedLink to="/enrollment" className="text-accent-ink hover:underline">Enrollment Credentials</GatedLink>.
                                         </FieldHint>
                                     </>
                                 )}
@@ -631,7 +645,7 @@ const ProtocolSettings: React.FC<ProtocolSettingsProps> = ({
                                         <ToggleField label="Username authentication" description="Accept the WS-Security UsernameToken (and HTTP Basic) a client configured for username authentication sends." checked={form.msaeAllowUsernameToken} onChange={(v) => set({ msaeAllowUsernameToken: v })} />
                                         <ToggleField label="Windows integrated authentication (Kerberos)" description="Accept tickets from the Active Directory forests bound to this CA's space, and challenge credential-less clients with 401. Needs a realm bound on the space page." checked={form.msaeAllowKerberos} onChange={(v) => set({ msaeAllowKerberos: v })} />
                                         <FieldHint>
-                                            Authentication is only one prerequisite. <Link to={`/authorities/windows/${tableCa.id}`} className="text-accent-ink hover:underline">Windows Autoenrollment</Link> checks all of them for this CA.
+                                            Authentication is only one prerequisite. <GatedLink to={`/authorities/windows/${tableCa.id}`} className="text-accent-ink hover:underline">Windows Autoenrollment</GatedLink> checks all of them for this CA.
                                         </FieldHint>
                                     </>
                                 )}

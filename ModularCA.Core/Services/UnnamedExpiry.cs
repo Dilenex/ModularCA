@@ -10,9 +10,10 @@ namespace ModularCA.Core.Services;
 /// The expiry the enrollment protocols (<see cref="Enrollment.EnrollmentPipeline"/>), the public
 /// enrollment page and cert-manager ask issuance for when the client names none.
 /// <para>
-/// When the effective certificate profile has a default validity, none: issuance gives the default,
-/// held within the profile's limits (<see cref="IssuanceValidationService.DefaultNotAfter"/>).
-/// When it has none, the lesser of the effective maximum and the stored row's own maximum (a year
+/// When the effective certificate profile has a default validity in force
+/// (<see cref="ValidityDefaultRule.InForce"/>, which gives an end-entity profile with none 365 days
+/// when its maximum allows it), none: issuance gives the default, held within the profile's limits
+/// (<see cref="IssuanceValidationService.DefaultNotAfter"/>). When it has none, the lesser of the effective maximum and the stored row's own maximum (a year
 /// when the row's is blank), measured from <c>notBefore</c>. Until 0.4.7 these paths asked for the
 /// stored row's maximum, so a profile that inherits a longer maximum and leaves its own blank was
 /// issued a year; it still is, and a certificate is never longer than it was before an upgrade.
@@ -45,7 +46,7 @@ public static class UnnamedExpiry
     /// <param name="notBefore">The start the request is issued with.</param>
     public static DateTime? For(CertProfileEntity stored, EffectiveCertProfile effective, DateTime notBefore)
     {
-        if (!effective.IsCaProfile && !string.IsNullOrWhiteSpace(effective.ValidityPeriodDefault))
+        if (ValidityDefaultRule.InForce(effective.ValidityPeriodDefault, effective.Name, effective.IsCaProfile, effective.ValidityPeriodMax) != null)
             return null;
         var start = CertificateValidityUtil.AsUtc(notBefore);
         var own = start.Add(Iso8601ParserUtil.ParseIso8601(stored.ValidityPeriodMax ?? "P1Y"));

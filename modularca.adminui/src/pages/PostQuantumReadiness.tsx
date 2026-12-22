@@ -15,6 +15,7 @@ import { CardLayout } from '@shared/components/CardLayout';
 import { tableAskWidth } from '@shared/tableTracks';
 import { CounterGrid } from '../components/CounterGrid';
 import { PQ_HEADER_BLOCKS, postQuantumCards } from './postQuantumLayout';
+import { GatedLink } from '../components/GatedLink';
 import {
     NO_VALUE, PQ_ANCHORS, TEXT, algorithmLabel, caLongLivedClassical, caTags, countedLine, dateHintLine, familyLabel, formatCount, formatLocalDay, instanceKeyAlgorithm,
     instanceKeyRows, instanceWide, keySignerRows, longLivedClassical, nextSteps, pageIntro, policyRuleLabels, policySentence, pqcOnlyBeforeModeText, pqcOnlyBreachNotices,
@@ -188,7 +189,7 @@ const PostQuantumReadiness: React.FC = () => {
             )],
             ['pqc-only', lines.pqcOnly ? (
                 <OneLine title={TEXT.pqcOnly.title} text={lines.pqcOnly}>
-                    <Link to="/settings?tab=Certificates" className="text-xs text-accent-ink hover:underline">PQC Only in Settings</Link>
+                    <GatedLink to="/settings?tab=Certificates" className="text-xs text-accent-ink hover:underline" otherwise={null}>PQC Only in Settings</GatedLink>
                 </OneLine>
             ) : report.pqcOnly && (
                 <Section title={TEXT.pqcOnly.title} says={TEXT.pqcOnly.says}>
@@ -314,7 +315,7 @@ const PostQuantumReadiness: React.FC = () => {
             )],
             ['policy', lines.policy ? (
                 <OneLine title={TEXT.policy.title} text={lines.policy}>
-                    <Link to="/settings?tab=Certificates" className="text-xs text-accent-ink hover:underline">Certificate Policy in Settings</Link>
+                    <GatedLink to="/settings?tab=Certificates" className="text-xs text-accent-ink hover:underline" otherwise={null}>Certificate Policy in Settings</GatedLink>
                 </OneLine>
             ) : (
                 <Section title={TEXT.policy.title} says={TEXT.policy.says}>

@@ -29,7 +29,7 @@ import { LAST_ACTIVITY_KEY, browserStorage, clearSignedOut, createActivityRecord
 import { IDLE_TIMEOUT_KEY, createIdleTimer, effectiveIdleMinutes, readIdleTimeoutMinutes, writeIdleTimeoutMinutes, type IdleState } from './idleTimer';
 import type { NoticeInput, NoticeSeverity } from '@shared/notifications/notice';
 import { noteReported } from '@shared/notifications/reported';
-import { readCsrfCookie as readSharedCsrfCookie } from '@shared/csrf';
+import { CSRF_STALE, fetchWithCsrfRetry, isCsrfRefusal, readCsrfCookie as readSharedCsrfCookie } from '@shared/csrf';
 
 /**
  * A toast notifier supplied by the consuming app.
@@ -81,6 +81,8 @@ export interface LoginResponse {
   expiresAt?: string;
   refreshToken?: string;
   mfaSetupRequired?: boolean;
+  /** Set with mfaSetupRequired when the account's only second factor is a client certificate a CA above it stopped. */
+  certificateFactorStopped?: boolean;
   requiresMfa?: boolean;
   requirePasswordChange?: boolean;
   /** Set with requirePasswordChange when the reason is an expired password. */
@@ -738,7 +740,7 @@ export function createAuthClient(config: AuthClientConfig) {
      * access token when `retry401` is set, since an access token can expire in flight; a second
      * 401, or one that cannot be retried, ends the session here.
      */
-    async function send<T>(path: string, options: ApiRequestOptions, token: string | null, retry401: boolean): Promise<T> {
+    async function send<T>(path: string, options: ApiRequestOptions, token: string | null, retry401: boolean, csrfRetried = false): Promise<T> {
       const headers: Record<string, string> = {
         ...(options.headers as Record<string, string> || {}),
       };
@@ -784,6 +786,12 @@ export function createAuthClient(config: AuthClientConfig) {
         const body = await resp.text();
         try {
           const parsed = JSON.parse(body);
+          if (isCsrfRefusal(parsed)) {
+            if (!csrfRetried) return send<T>(path, options, token, retry401, true);
+            const stale = new Error(CSRF_STALE) as any;
+            stale.csrfStale = true;
+            throw stale;
+          }
           if (parsed.mfaSetupRequired && !window.location.pathname.includes('/mfa-setup')) {
             localStorage.setItem('mfaSetupRequired', 'true');
             window.location.href = mfaSetupPath;
@@ -795,7 +803,7 @@ export function createAuthClient(config: AuthClientConfig) {
             throw err;
           }
         } catch (e) {
-          if (e instanceof Error && (e.message === 'MFA setup required' || (e as any).requiresStepUp)) throw e;
+          if (e instanceof Error && (e.message === 'MFA setup required' || (e as any).requiresStepUp || (e as any).csrfStale)) throw e;
           // Not a JSON body or not MFA-related, fall through to normal error handling
         }
         // Deliberately not toasted: a 403 that is not an MFA sentinel is surfaced by the
@@ -830,11 +838,6 @@ export function createAuthClient(config: AuthClientConfig) {
       // application/x-pem-file, application/pkix-cert, CSV or text/plain, and inferring the shape
       // from whether JSON.parse happened to throw is guesswork: it silently maps a malformed JSON
       // body to a string rather than surfacing it.
-      //
-      // This does not by itself fix the issuance shape problem. /issue and /reissue return
-      // `{pem, warnings}` when warnings exist and a bare PEM otherwise, so callers such as
-      // CertificateReissueModal read `result.newSerialNumber` off a string on the common path and
-      // always fall back to "new serial unknown". That needs the endpoints to return one shape.
       const contentType = resp.headers.get('content-type') ?? '';
       if (!/json/i.test(contentType)) {
         return text as unknown as T;
@@ -956,7 +959,7 @@ export function createAuthClient(config: AuthClientConfig) {
     }
 
 
-    async function apiLogin(username: string, password: string): Promise<LoginResponse> {
+    async function apiLogin(username: string, password: string, csrfRetried = false): Promise<LoginResponse> {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       const csrf = readCsrfCookie();
       if (csrf) {
@@ -977,6 +980,10 @@ export function createAuthClient(config: AuthClientConfig) {
       // caller shows the change form, which posts to /auth/change-password.
       if (resp.status === 403) {
         const body = await resp.json().catch(() => ({ error: `HTTP ${resp.status}` }));
+        if (isCsrfRefusal(body)) {
+          if (!csrfRetried) return apiLogin(username, password, true);
+          throw new Error(CSRF_STALE);
+        }
         if (body.requirePasswordChange || body.passwordExpired) {
           return body.passwordExpired
             ? { requirePasswordChange: true, passwordExpired: true }
@@ -1020,17 +1027,18 @@ export function createAuthClient(config: AuthClientConfig) {
       newPassword: string,
       confirmNewPassword: string,
     ): Promise<{ message: string }> {
-      const cpHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
-      const cpCsrf = readCsrfCookie();
-      if (cpCsrf) {
-        cpHeaders['X-CSRF-Token'] = cpCsrf;
-      }
-
-      const resp = await fetch(`${API_BASE}/auth/change-password`, {
-        method: 'POST',
-        headers: cpHeaders,
-        credentials: 'same-origin',
-        body: JSON.stringify({ username, oldPassword, newPassword, confirmNewPassword }),
+      const resp = await fetchWithCsrfRetry(`${API_BASE}/auth/change-password`, () => {
+        const cpHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+        const cpCsrf = readCsrfCookie();
+        if (cpCsrf) {
+          cpHeaders['X-CSRF-Token'] = cpCsrf;
+        }
+        return {
+          method: 'POST',
+          headers: cpHeaders,
+          credentials: 'same-origin',
+          body: JSON.stringify({ username, oldPassword, newPassword, confirmNewPassword }),
+        };
       });
 
       const body = await resp.json().catch(() => ({ error: `HTTP ${resp.status}` }));

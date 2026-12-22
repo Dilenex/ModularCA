@@ -252,7 +252,9 @@ namespace ModularCA.Core.Services
             ValidityCeilingEnforcement ceilingEnforcement,
             CancellationToken cancellationToken = default,
             PqcOnlyExemption pqcOnlyExemption = PqcOnlyExemption.None,
-            Guid?[]? forCaInScope = null)
+            Guid?[]? forCaInScope = null,
+            bool revokeSuperseded = true,
+            RevocationActor? supersedeActor = null)
         {
             var issuanceDiagnostics = new List<Diagnostic>();
 
@@ -284,9 +286,55 @@ namespace ModularCA.Core.Services
                 && await _db.Certificates.AsNoTracking().AnyAsync(c => c.CertificateId == renewedId && c.RetiredAt != null, cancellationToken))
                 throw new ResourceConflictException(RetiredMessage, ErrorCodes.CertificateRetired);
 
+            // A request that supersedes a certificate (a console reissue under new names that waited
+            // for approval) replaces it once: one already replaced, by another reissue or by
+            // another such request, or renewed into a certificate still valid, is not replaced
+            // again. Its row is locked as a reissue locks it, and as a renewal of it does below.
+            CertificateEntity? superseded = null;
+            if (csrEntity.SupersedesCertificateId is Guid supersededId)
+            {
+                await LockReplacedCertificateAsync(supersededId, cancellationToken);
+                superseded = await _db.Certificates.FirstOrDefaultAsync(c => c.CertificateId == supersededId, cancellationToken)
+                    ?? throw new ResourceNotFoundException("Certificate", "The certificate this request replaces no longer exists.");
+                if (_db.Database.IsNpgsql() && _db.Entry(superseded).State == EntityState.Unchanged)
+                    await _db.Entry(superseded).ReloadAsync(cancellationToken);
+                if (superseded.IsReissued)
+                {
+                    // It can never be issued now, so it is closed in the same step rather than left
+                    // open, where an approved one would keep the certificate from being renewed.
+                    await CloseAlreadyReplacedAsync(csrEntity, issuanceTransaction, SupersededAlreadyReplacedReason, supersedeActor, cancellationToken);
+                    throw new ResourceConflictException(SupersededAlreadyReplacedMessage, ErrorCodes.AlreadyReissued);
+                }
+                // Renewed meanwhile (auto-renewal, a protocol's renewal): issuing this as well would
+                // leave two valid successors, one under the old names. The renewal is what to rename.
+                if (await LiveSuccessorAsync(supersededId, csrEntity.Id, cancellationToken) is { } successor)
+                {
+                    await CloseAlreadyReplacedAsync(csrEntity, issuanceTransaction, RenewedMeanwhileReason(successor.Serial), supersedeActor, cancellationToken);
+                    throw new ResourceConflictException(RenewedMeanwhileMessage(successor.Serial, successor.Subject), ErrorCodes.AlreadyReissued);
+                }
+            }
+            else if (csrEntity.RenewalOfCertificateId is Guid renewalOf)
+            {
+                // A renewal takes the same lock, so it and the issuance of a request that replaces
+                // the same certificate run one at a time, and the second sees what the first did.
+                // A certificate a reissue replaced is renewed only when the operator chose to keep
+                // it valid, which is recorded with the reissue: a device may still hold only it.
+                // Otherwise its revocation, made after the reissue commits, may not have landed
+                // yet or may have failed, and a renewal now would issue under the replaced names.
+                await LockReplacedCertificateAsync(renewalOf, cancellationToken);
+                if (await _db.Certificates.AsNoTracking()
+                        .AnyAsync(c => c.CertificateId == renewalOf && c.IsReissued && !c.KeptValidAfterReissue, cancellationToken))
+                    throw new ResourceConflictException(
+                        "The certificate this request renews has been replaced by a reissue, so the renewal is not issued.", ErrorCodes.AlreadyReissued);
+            }
+
             // A renewal of a certificate revoked or put on hold since the request was made (one an
-            // approver held, say) is not issued.
+            // approver held, say) is not issued. A superseding request is still issued when the
+            // certificate it replaces was revoked as superseded or for cessation of operation, the
+            // reasons a reissue accepts; it is then not revoked again.
             if (csrEntity.RenewalOfCertificateId is Guid revokedId
+                && !(superseded != null && revokedId == superseded.CertificateId && superseded.Revoked
+                    && AllowedReissueReasons.Contains(superseded.RevocationReason, StringComparer.OrdinalIgnoreCase))
                 && await _db.Certificates.AsNoTracking().AnyAsync(c => c.CertificateId == revokedId && c.Revoked, cancellationToken))
                 throw new ResourceConflictException(
                     "The certificate this request renews is revoked or on hold, so the renewal is not issued.", ErrorCodes.RenewedCertificateRevoked);
@@ -455,17 +503,12 @@ namespace ModularCA.Core.Services
             RandomNumberGenerator.Fill(serialBytes.AsSpan(1));
             var serialNumber = new BigInteger(1, serialBytes);
             var subjectPublicKey = publicKeyOverride ?? KeyCodec.PublicKeyOf(csr!);
-            var subjectDn = isCmpRequest
-                ? new X509Name(SanitizeCmpSubject(csrEntity.Subject))
-                : isPublicKeyRequest
-                    ? new X509Name(csrEntity.Subject)
-                    : _builder.ResolveSubjectDn(csr!, csrEntity);
 
-            // Apply subject DN overrides if present
-            subjectDn = ApplySubjectOverrides(subjectDn, csrEntity.SubjectOverrides);
+            // The names to issue, overrides applied: the rule the request pages show them by.
+            var (subjectDn, effectiveSans) = NamesToIssue(csrEntity, requestKey.Kind, csr);
 
-            // Apply SAN overrides if present
-            var effectiveSans = ApplySanOverrides(csrEntity.SubjectAlternativeNames, csrEntity.SanOverrides);
+            // Overrides or none: a CMP or ML-KEM subject is encoded from its text too.
+            RequestProfileEnforcement.EnsureCarried(subjectDn);
 
             // Re-validate overridden subject DN and SANs against profile rules
             ValidateOverridesAgainstProfile(subjectDn, effectiveSans, csrEntity.SubjectOverrides, csrEntity.SanOverrides, effectiveCertProfile.AllowWildcard);
@@ -536,10 +579,46 @@ namespace ModularCA.Core.Services
 
             await SetCsrStatus(_db, csrEntity, certModel.SerialNumber);
 
+            // The certificate a superseding request replaces is marked reissued with the
+            // replacement, as a reissue marks its predecessor. Whether it is still in service is
+            // read here, so one that has expired or was revoked meanwhile is not revoked again.
+            var revokeReplaced = false;
+            if (superseded != null)
+            {
+                var inService = !superseded.Revoked && superseded.NotAfter >= DateTime.UtcNow;
+                revokeReplaced = revokeSuperseded && inService;
+                superseded.IsReissued = true;
+                superseded.KeptValidAfterReissue = inService && !revokeSuperseded;
+                await _db.SaveChangesAsync(cancellationToken);
+            }
+
             // The certificate row and the request's Issued status commit together, releasing the
             // reservation taken at the top. Nothing after this point can undo the issuance.
             if (issuanceTransaction != null)
                 await issuanceTransaction.CommitAsync(cancellationToken);
+
+            // Then the replaced certificate is revoked as superseded, as a reissue revokes its
+            // predecessor: after the replacement has committed, with its fact queued for the
+            // signer's journal. A failure leaves both valid, never neither, and is reported as a
+            // warning naming the certificate to revoke by hand.
+            if (revokeReplaced)
+            {
+                try
+                {
+                    await _revocation.RevokeCertificateAsync(superseded!.CertificateId, null, Shared.Enums.RevocationReason.Superseded, null,
+                        supersedeActor ?? new RevocationActor(null, "system"), RevocationJournaling.Queued);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex,
+                        "Request {CsrId} was issued as {NewSerial} but the certificate it replaces, {OldSerial}, could not be revoked; revoke it (Superseded) manually.",
+                        csrEntity.Id, certModel.SerialNumber, superseded!.SerialNumber);
+                    issuanceDiagnostics.Add(Diagnostic.Warning(ErrorCodes.CertificateRevocationState, "Replaced certificate not revoked",
+                        $"The certificate was issued, but revoking the certificate it replaces ({superseded.SerialNumber}) failed: {ex.Message}",
+                        remediation: "Revoke the replaced certificate by hand, with the reason Superseded."));
+                    await AuditReplacedCertificateNotRevokedAsync(superseded, certModel.SerialNumber, csrEntity, issuingCaEntity, ex);
+                }
+            }
 
             await CarryReviewFlagsAsync(csrEntity.RenewalOfCertificateId, csrEntity.IssuedCertificateId, CancellationToken.None);
 
@@ -591,6 +670,44 @@ namespace ModularCA.Core.Services
         /// back to the system actor. Failures are swallowed at Warning level — the cert
         /// has already been issued and the AuditService handles its own FailMode policy.
         /// </summary>
+        /// <summary>
+        /// Audits <see cref="AuditActionType.ReplacedCertificateNotRevoked"/> against the serial of
+        /// <paramref name="kept"/>, the certificate a replacement was issued for and that could not
+        /// then be revoked as superseded, so both stay valid. An audit failure is logged, never
+        /// thrown: the replacement is already committed.
+        /// </summary>
+        /// <param name="kept">The replaced certificate, still valid.</param>
+        /// <param name="replacementSerial">The serial of the replacement just issued.</param>
+        /// <param name="request">The request the replacement was issued from.</param>
+        /// <param name="issuingCa">The CA that issued the replacement, or null.</param>
+        /// <param name="failure">Why the revocation failed.</param>
+        private async Task AuditReplacedCertificateNotRevokedAsync(CertificateEntity kept, string replacementSerial,
+            CertRequestEntity request, CertificateAuthorityEntity? issuingCa, Exception failure)
+        {
+            try
+            {
+                await _audit.LogAsync(
+                    AuditActionType.ReplacedCertificateNotRevoked,
+                    actorUserId: null,
+                    actorUsername: "system",
+                    targetEntityType: "Certificate",
+                    targetEntityId: kept.SerialNumber,
+                    details: new
+                    {
+                        Reason = "Revoking the replaced certificate failed, so both certificates are valid. Revoke it by hand, with the reason Superseded.",
+                        ReplacementSerial = replacementSerial,
+                        CsrId = request.Id,
+                        Error = failure.Message,
+                    },
+                    certificateAuthorityId: issuingCa?.Id,
+                    spaceId: issuingCa?.SpaceId);
+            }
+            catch (Exception auditEx)
+            {
+                _logger.LogError(auditEx, "Could not audit that certificate {Serial} was not revoked after its replacement was issued.", kept.SerialNumber);
+            }
+        }
+
         private async Task EmitCertificateIssuedAuditAsync(
             CertRequestEntity csrEntity,
             CertificateInfoModel certModel,
@@ -695,6 +812,47 @@ namespace ModularCA.Core.Services
         }
 
         /// <summary>
+        /// Issues a request as <see cref="IssueCertificateAsync(Guid, DateTime?, DateTime?, ValidityCeilingEnforcement, CancellationToken)"/>
+        /// does, choosing for a request that supersedes a certificate
+        /// (<see cref="CertRequestEntity.SupersedesCertificateId"/>) whether that certificate is
+        /// revoked as superseded once the replacement has committed; it is marked reissued either
+        /// way. For any other request <paramref name="revokeReplaced"/> changes nothing.
+        /// </summary>
+        /// <param name="csrId">The request.</param>
+        /// <param name="notBefore">The start, or null for now.</param>
+        /// <param name="notAfter">The end, or null for the profile's default.</param>
+        /// <param name="ceilingEnforcement">Whether the space's validity ceiling may refuse.</param>
+        /// <param name="revokeReplaced">Whether the certificate the request supersedes is revoked.</param>
+        /// <param name="actor">Who the revocation is recorded under.</param>
+        /// <param name="cancellationToken">Cancellation.</param>
+        public Task<IssuanceResult> IssueReplacementAsync(Guid csrId, DateTime? notBefore, DateTime? notAfter,
+            ValidityCeilingEnforcement ceilingEnforcement, bool revokeReplaced, RevocationActor? actor, CancellationToken cancellationToken = default)
+            => IssueCertificateInternalAsync(csrId, notBefore, notAfter, null, allowCaProfile: false, ceilingEnforcement, cancellationToken,
+                revokeSuperseded: revokeReplaced, supersedeActor: actor);
+
+        /// <summary>
+        /// The console's reissue (<see cref="ICertificateReissueService.ReissueByHandAsync"/>): the
+        /// reissue of <see cref="ReissueCertificateAsync"/>, except that one whose names differ from
+        /// the predecessor's (<see cref="ReissueNames"/>), when a request made by hand under the
+        /// request's profiles needs an approver (<see cref="RequestProfileEnforcement.ByHandNeedsApprovalAsync"/>),
+        /// is stored as a new request awaiting approval instead of being signed, and the
+        /// predecessor is left as it is. The names compared are those the replacement would carry,
+        /// whether the caller gives them or the stored request holds them.
+        /// </summary>
+        /// <param name="reissue">The certificate, the new validity and names, and who asks.</param>
+        /// <param name="cancellationToken">Cancellation, observed before anything is signed.</param>
+        public async Task<ReissueOutcome> ReissueByHandAsync(ReissueByHand reissue, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(reissue);
+            cancellationToken.ThrowIfCancellationRequested();
+            var outcome = await ReissueCoreAsync(reissue.CertificateId, reissue.SerialNumber, reissue.RequestId, reissue.NotBefore, reissue.NotAfter,
+                reissue.NewSubjectDn, reissue.NewSans, reissue.CeilingEnforcement, ReissueOptions.Default, holdChangedNamesFor: reissue.RequesterUserId);
+            if (outcome.PredecessorRevocationFailure is { } failure)
+                throw failure;
+            return outcome;
+        }
+
+        /// <summary>
         /// The reissue behind <see cref="ReissueCertificateAsync"/> and <see cref="ReissueAsync"/>.
         /// The key is read through <see cref="CertificateRequestKey"/>: a stored PKCS#10, or the
         /// stored public key of a request for an ML-KEM key, which the link row carries on. A CMP
@@ -706,9 +864,16 @@ namespace ModularCA.Core.Services
         /// passes its flag to the replacement once it has committed (<see cref="RenewalFlags.CarryAsync"/>).
         /// A predecessor revoked for key compromise, or a CA certificate revoked for CA or AA
         /// compromise, is not reissued over the same key (<see cref="ErrorCodes.KeyReuseAfterCompromise"/>).
+        /// With <paramref name="holdChangedNamesFor"/>, a reissue whose names (given or stored) differ from
+        /// the predecessor's, under profiles a request made by hand needs an approver for, is stored
+        /// as a request awaiting approval by that user once every check has passed, and nothing is
+        /// signed or revoked (<see cref="ReissueByHandAsync"/>). New names are held apart from the
+        /// predecessor's request row until the replacement is stored; a refused or held reissue
+        /// leaves that row's names as they were. Overriding SANs are held to the shapes the
+        /// submission forms require (<see cref="EnsureOverrideSanShape"/>).
         /// </summary>
         private async Task<ReissueOutcome> ReissueCoreAsync(Guid? certId, string? certSN, Guid? csrId, DateTime? notBefore, DateTime? notAfter, string? newSubjectDn, List<string>? newSans,
-            ValidityCeilingEnforcement ceilingEnforcement, ReissueOptions options)
+            ValidityCeilingEnforcement ceilingEnforcement, ReissueOptions options, Guid? holdChangedNamesFor = null)
         {
             var issuanceDiagnostics = new List<Diagnostic>();
             CertRequestEntity? csrEntity = null;
@@ -768,6 +933,10 @@ namespace ModularCA.Core.Services
             await using var issuanceTransaction = options.DryRun ? null : await ReserveRequestAsync(csrEntity.Id, CancellationToken.None);
             if (_db.Database.IsNpgsql() && _db.Entry(csrEntity).State == EntityState.Unchanged)
                 await _db.Entry(csrEntity).ReloadAsync();
+            // The predecessor's row too: an approved reissue waiting to replace it is issued under
+            // the same lock (LockReplacedCertificateAsync), so only one of them marks it reissued.
+            if (!options.DryRun && predecessorCertId is Guid lockedPredecessor)
+                await LockReplacedCertificateAsync(lockedPredecessor, CancellationToken.None);
 
             var prevCert = await _db.Certificates
                 .Where(c => c.CertificateId == predecessorCertId)
@@ -889,7 +1058,7 @@ namespace ModularCA.Core.Services
             // reason. "Expired" is no longer a stored revocation reason: natural expiry is detected
             // via NotAfter < now, and an expired predecessor is not revoked. Bootstrap-seeded certs
             // (e.g. the Web TLS cert) carry an empty reason while unrevoked, which reads as "not yet revoked".
-            var allowedReissueReasons = new[] { "Superseded", "CessationOfOperation" };
+            var allowedReissueReasons = AllowedReissueReasons;
             var isExpired = prevCert.NotAfter < DateTime.UtcNow;
             var predecessorInService = !isExpired && !prevCert.Revoked;
             // A caller that keeps the predecessor leaves it valid until it expires; it is still marked reissued.
@@ -965,9 +1134,12 @@ namespace ModularCA.Core.Services
             _validation.ValidateAgainstCertProfile(csrEntity.KeyAlgorithm, csrEntity.KeySize, csrEntity.SignatureAlgorithm, effectiveCertProfile);
             _validation.ValidateAgainstSigningProfile(csrEntity.KeyAlgorithm, csrEntity.SignatureAlgorithm, signingProfile);
 
-            // Infrastructure certs (TSA, OCSP) bypass quota enforcement
-            if (!csrEntity.IsInfrastructureCert)
-                await EnforceQuotaAsync(signingProfile, readOnly: options.DryRun);
+            // Infrastructure certs (TSA, OCSP) bypass quota enforcement. A dry run reads it here;
+            // a run takes it below, once it is known that a certificate will be signed, so a
+            // reissue stored for approval is not refused, nor raises the quota alert, for a
+            // certificate it does not issue.
+            if (!csrEntity.IsInfrastructureCert && options.DryRun)
+                await EnforceQuotaAsync(signingProfile, readOnly: true);
 
             var now = DateTime.UtcNow;
             // As on issuance: the default expiry from the requested start (from now when none was
@@ -1048,9 +1220,13 @@ namespace ModularCA.Core.Services
             var serialNumber = new BigInteger(1, reissueSerialBytes);
 
             // Caller-supplied overrides (newSubjectDn / newSans) take priority over whatever was stored
-            // on the original CSR. We mutate the CSR entity's override JSON fields in-memory so that the
-            // existing ApplySubjectOverrides / ApplySanOverrides path picks them up uniformly. Profile
-            // validation below still re-validates the final subject/SANs, so this cannot bypass any rules.
+            // on the original CSR. They are held in locals and go through the same
+            // ApplySubjectOverrides / ApplySanOverrides path; profile validation below re-validates the
+            // final subject/SANs, so this cannot bypass any rules. The request row takes them only
+            // once the replacement is signed and stored, so a check that refuses leaves nothing on
+            // the tracked row for a later save to write.
+            var reissueSubjectOverrides = csrEntity.SubjectOverrides;
+            var reissueSanOverrides = csrEntity.SanOverrides;
             if (!string.IsNullOrWhiteSpace(newSubjectDn))
             {
                 var parsedRdns = RequestProfileValidationService.ParseSubjectDn(newSubjectDn);
@@ -1059,23 +1235,24 @@ namespace ModularCA.Core.Services
                         $"Reissue subject DN override could not be parsed: '{newSubjectDn}'. " +
                         "Expected comma-separated RDNs such as 'CN=api.example.com,O=Example,C=US'.", ErrorCodes.SubjectDnOverrideInvalid);
                 // Overrides hold values as the subject's value list does (SubjectDnText.AsConverterInput).
-                csrEntity.SubjectOverrides = JsonSerializer.Serialize(parsedRdns.ToDictionary(r => r.Key, r => SubjectDnText.AsConverterInput(r.Value)));
+                reissueSubjectOverrides = JsonSerializer.Serialize(parsedRdns.ToDictionary(r => r.Key, r => SubjectDnText.AsConverterInput(r.Value)));
             }
 
             if (newSans != null)
             {
-                csrEntity.SanOverrides = JsonSerializer.Serialize(newSans);
+                reissueSanOverrides = JsonSerializer.Serialize(newSans);
             }
 
             // Apply subject DN overrides if present
             var reissueSubjectDn = ApplySubjectOverrides(
-                csr != null ? _builder.ResolveSubjectDn(csr, csrEntity) : new X509Name(csrEntity.Subject), csrEntity.SubjectOverrides);
+                csr != null ? _builder.ResolveSubjectDn(csr, csrEntity) : new X509Name(csrEntity.Subject), reissueSubjectOverrides);
+            RequestProfileEnforcement.EnsureCarried(reissueSubjectDn);
 
             // Apply SAN overrides if present
-            var reissueEffectiveSans = ApplySanOverrides(csrEntity.SubjectAlternativeNames, csrEntity.SanOverrides);
+            var reissueEffectiveSans = ApplySanOverrides(csrEntity.SubjectAlternativeNames, reissueSanOverrides);
 
             // Re-validate overridden subject DN and SANs against profile rules
-            ValidateOverridesAgainstProfile(reissueSubjectDn, reissueEffectiveSans, csrEntity.SubjectOverrides, csrEntity.SanOverrides, effectiveCertProfile.AllowWildcard);
+            ValidateOverridesAgainstProfile(reissueSubjectDn, reissueEffectiveSans, reissueSubjectOverrides, reissueSanOverrides, effectiveCertProfile.AllowWildcard);
 
             // A reissue under new names is held to the original request's profile as well.
             await new RequestProfileEnforcement(_db, _profileResolver).EnsureSatisfiedAsync(csrEntity, reissueSubjectDn, reissueEffectiveSans);
@@ -1107,6 +1284,60 @@ namespace ModularCA.Core.Services
             // Every check that can refuse has been made. A dry run ends here, with nothing signed or written.
             if (options.DryRun)
                 return new ReissueOutcome(null, null, null, issuanceDiagnostics);
+
+            // New names under profiles a request made by hand needs an approver for: the reissue
+            // becomes a request awaiting approval, by the person who asked, over the same key and
+            // naming the certificate it replaces. Nothing is signed, and the predecessor stays in
+            // service until the replacement is issued and someone revokes it. The names compared
+            // are those the replacement would carry, whether the caller gave them or the stored
+            // request holds them (overrides that differ from the certificate, or a reissue from an
+            // older request of the same key).
+            if (holdChangedNamesFor is Guid requesterId
+                && !ReissueNames.Same(prevCert, reissueSubjectDn, reissueEffectiveSans)
+                && await new RequestProfileEnforcement(_db, _profileResolver).ByHandNeedsApprovalAsync(csrEntity.RequestProfileId, csrEntity.CertProfileId))
+            {
+                // A request that could never be issued as the replacement is not stored.
+                if (!predecessorInService)
+                    throw new ResourceConflictException(
+                        "This certificate is already revoked or expired, so a reissue under new names cannot wait for approval as its replacement. "
+                        + "Make a new request with these names instead.", ErrorCodes.ReplacedCertificateNotInService);
+                // One reissue under new names waits for each certificate at a time.
+                if (await _db.CertificateRequests.AsNoTracking().AnyAsync(r => r.SupersedesCertificateId == prevCert.CertificateId
+                        && r.IssuedCertificateId == null && OpenStatuses.Contains(r.Status)))
+                    throw new ResourceConflictException(
+                        "A reissue of this certificate under new names already waits for approval. Approve, deny or cancel that request first.",
+                        ErrorCodes.ReissueAwaitingApproval);
+                var held = new CertRequestEntity
+                {
+                    Subject = csrEntity.Subject,
+                    SubjectAlternativeNames = csrEntity.SubjectAlternativeNames,
+                    KeyAlgorithm = csrEntity.KeyAlgorithm,
+                    KeySize = csrEntity.KeySize,
+                    SignatureAlgorithm = csrEntity.SignatureAlgorithm,
+                    Status = "PendingApproval",
+                    RequestorUserId = requesterId,
+                    CertProfileId = csrEntity.CertProfileId,
+                    SigningProfileId = signingProfile.Id,
+                    IsInfrastructureCert = csrEntity.IsInfrastructureCert,
+                    SubmittedAt = DateTime.UtcNow,
+                    RenewalOfCertificateId = prevCert.CertificateId,
+                    SupersedesCertificateId = prevCert.CertificateId,
+                    RequestedNotBefore = notBefore,
+                    RequestedNotAfter = notAfter,
+                };
+                CertificateRequestKey.CarryTo(csrEntity, held);
+                CertificateRequestLineage.CarryForward(csrEntity, held, reusesCsr: true);
+                held.SubjectOverrides = reissueSubjectOverrides;
+                held.SanOverrides = reissueSanOverrides;
+                _db.CertificateRequests.Add(held);
+                await _db.SaveChangesAsync();
+                if (issuanceTransaction != null)
+                    await issuanceTransaction.CommitAsync();
+                return new ReissueOutcome(null, null, null, issuanceDiagnostics, HeldForApprovalRequestId: held.Id);
+            }
+
+            if (!csrEntity.IsInfrastructureCert)
+                await EnforceQuotaAsync(signingProfile);
 
             // A reissue replaces the certificate the request last issued; the signer's journal
             // record says so.
@@ -1143,11 +1374,16 @@ namespace ModularCA.Core.Services
                 csrEntity.SigningProfile = signingProfile;
             }
 
+            // The request row now describes the replacement, so a later renewal or reissue of it
+            // starts from the names it carries.
+            csrEntity.SubjectOverrides = reissueSubjectOverrides;
+            csrEntity.SanOverrides = reissueSanOverrides;
             await SetCsrStatus(_db, csrEntity, certModel.SerialNumber);
 
             // Re-query the previous certificate to avoid overwriting concurrent changes
             await _db.Entry(prevCert).ReloadAsync();
             prevCert.IsReissued = true;
+            prevCert.KeptValidAfterReissue = predecessorInService && !options.RevokePredecessor;
             _db.Update(prevCert);
             await _db.SaveChangesAsync();
 
@@ -1245,6 +1481,7 @@ namespace ModularCA.Core.Services
                     _logger.LogError(ex,
                         "Reissue issued {NewSerial} but could not revoke its predecessor {OldSerial}; revoke it (Superseded) manually.",
                         certModel.SerialNumber, prevCert.SerialNumber);
+                    await AuditReplacedCertificateNotRevokedAsync(prevCert, certModel.SerialNumber, csrEntity, reissueCaEntity, ex);
                     revocationFailure = new InvalidOperationException(
                         $"The replacement certificate {certModel.SerialNumber} was issued, but revoking its predecessor "
                         + $"{prevCert.SerialNumber} failed: {ex.Message} Revoke the predecessor (reason Superseded) manually.", ex);
@@ -1312,6 +1549,77 @@ namespace ModularCA.Core.Services
                     errorMessage: $"CT submission failed: {ex.Message}");
             }
         }
+
+        /// <summary>
+        /// The subject and subject alternative names issuing <paramref name="request"/> gives its
+        /// certificate: the subject the request asks for (a CMP request's sanitized subject text,
+        /// an ML-KEM request's subject text, or the CSR's subject with
+        /// <see cref="CertificateBuilderService.SubjectOf"/>'s fallback to the first DNS name),
+        /// then <see cref="ApplySubjectOverrides"/> and <see cref="ApplySanOverrides"/>. Issuance
+        /// and the request pages both read the names from here.
+        /// </summary>
+        /// <param name="request">The stored request.</param>
+        /// <param name="kind">How the request carries its key (<see cref="CertificateRequestKey.Kind"/>).</param>
+        /// <param name="csr">The parsed PKCS#10, required for <see cref="CertificateRequestKeyKind.Pkcs10"/>.</param>
+        /// <returns>The subject, and the SANs as a JSON array of <c>TYPE:value</c> strings or null.</returns>
+        internal static (X509Name Subject, string? SansJson) NamesToIssue(CertRequestEntity request, CertificateRequestKeyKind kind, Pkcs10CertificationRequest? csr)
+        {
+            var subject = kind switch
+            {
+                CertificateRequestKeyKind.LegacyCmp => new X509Name(SanitizeCmpSubject(request.Subject)),
+                CertificateRequestKeyKind.PublicKey => new X509Name(request.Subject),
+                _ => CertificateBuilderService.SubjectOf(csr ?? throw new InvalidOperationException("A PKCS#10 request needs its CSR to name its subject."), request),
+            };
+            return (ApplySubjectOverrides(subject, request.SubjectOverrides),
+                ApplySanOverrides(request.SubjectAlternativeNames, request.SanOverrides));
+        }
+
+        /// <summary>
+        /// The names issuing the stored <paramref name="request"/> would give its certificate
+        /// (<see cref="NamesToIssue(CertRequestEntity, CertificateRequestKeyKind, Pkcs10CertificationRequest?)"/>),
+        /// for showing: the subject as text and the SANs as <c>TYPE:value</c> strings. Null when the
+        /// request holds no key or its names cannot be read (an override issuance would refuse).
+        /// </summary>
+        /// <param name="request">The stored request.</param>
+        public static (string Subject, List<string> Sans)? NamesToIssue(CertRequestEntity request)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            try
+            {
+                var key = CertificateRequestKey.Read(request);
+                if (!key.HasKey)
+                    return null;
+                var (subject, sans) = NamesToIssue(request, key.Kind, key.Kind == CertificateRequestKeyKind.Pkcs10 ? key.Pkcs10() : null);
+                return (subject.ToString(), ParseSanJson(sans));
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// The names a request list shows for <paramref name="request"/>: those issuing it gives
+        /// (<see cref="NamesToIssue(CertRequestEntity)"/>) when it carries overrides or is still open,
+        /// else those it was made with, under which it was issued. Null when it carries overrides and
+        /// its names cannot be read, which issuance refuses.
+        /// </summary>
+        /// <param name="request">The stored request.</param>
+        /// <param name="requestedSans">The SANs the request was made with, as <c>TYPE:value</c> strings.</param>
+        public static (string Subject, List<string> Sans)? NamesToShow(CertRequestEntity request, List<string> requestedSans)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            var hasOverrides = HasNameOverrides(request);
+            var effective = hasOverrides || request.Status is not ("Issued" or "Rejected" or "Cancelled")
+                ? NamesToIssue(request)
+                : (request.Subject, requestedSans);
+            return effective == null && !hasOverrides ? (request.Subject, requestedSans) : effective;
+        }
+
+        /// <summary>Whether <paramref name="request"/> carries subject or SAN overrides, so its certificate's names are not those it was made with.</summary>
+        /// <param name="request">The stored request.</param>
+        public static bool HasNameOverrides(CertRequestEntity request)
+            => !string.IsNullOrWhiteSpace(request.SubjectOverrides) || !string.IsNullOrWhiteSpace(request.SanOverrides);
 
         /// <summary>
         /// Parses a JSON-encoded list of Subject Alternative Names from the CSR entity.
@@ -1434,7 +1742,11 @@ namespace ModularCA.Core.Services
         /// field overrides and reconstructs the X509Name by replacing matched RDN components.
         /// Returns the original subject DN unchanged when no overrides are present. When the
         /// dictionary carries <see cref="ReplaceSubjectKey"/>, the overrides are the whole subject
-        /// and nothing of <paramref name="originalSubject"/> survives.
+        /// and nothing of <paramref name="originalSubject"/> survives. Override values are held in
+        /// the value converter's input form (<see cref="SubjectDnText.AsConverterInput"/>); each
+        /// kept value of the original encodes as it did, a text value that begins with '#' as text.
+        /// An override value that begins with '#' unescaped is read as hex only when the overrides
+        /// replace the subject; otherwise it is text.
         /// </summary>
         /// <param name="originalSubject">The original subject DN resolved from the CSR.</param>
         /// <param name="subjectOverridesJson">JSON dictionary of subject field overrides, or null.</param>
@@ -1470,7 +1782,16 @@ namespace ModularCA.Core.Services
             foreach (var kvp in overrides)
             {
                 var maxLen = DnComponentSanitizer.GetMaxLength(kvp.Key);
-                sanitized[kvp.Key] = DnComponentSanitizer.Sanitize(kvp.Key, kvp.Value ?? string.Empty, maxLen);
+                var value = kvp.Value ?? string.Empty;
+                // The converter reads a leading backslash as an escape, so the sanitizer checks the text it leaves.
+                var escaped = value.StartsWith('\\');
+                var trimmed = DnComponentSanitizer.Sanitize(kvp.Key, escaped ? value[1..] : value, maxLen);
+                // Text stays text: an escaped value, one that began with a blank (the sanitizer
+                // trims), and, unless the overrides replace the subject, one that begins with '#'
+                // (a row stored before override values were held as text). Only a replaced subject
+                // (MSAE) carries a value that is not text, as '#' and the hex of its DER.
+                var asText = escaped || (value.Length > 0 && char.IsWhiteSpace(value[0])) || (!replace && trimmed.StartsWith('#'));
+                sanitized[kvp.Key] = asText ? SubjectDnText.AsConverterInput(trimmed) : trimmed;
             }
             overrides = sanitized;
 
@@ -1492,9 +1813,27 @@ namespace ModularCA.Core.Services
                 ["STREET"] = X509Name.Street,
             };
 
-            // Extract current RDN OIDs and values (none, when the overrides replace the subject)
-            var oids = replace ? new List<DerObjectIdentifier>() : originalSubject.GetOidList().Cast<DerObjectIdentifier>().ToList();
-            var values = replace ? new List<string>() : originalSubject.GetValueList().Cast<string>().ToList();
+            // Extract current RDN OIDs and values (none, when the overrides replace the subject),
+            // each in the form the value converter takes back unchanged: a string value as its
+            // text, kept from being read as hex when it begins with '#', and any other value as
+            // the hex of its DER, which the converter decodes to the same value.
+            var oids = new List<DerObjectIdentifier>();
+            var values = new List<string>();
+            if (!replace)
+            {
+                foreach (var rdn in Asn1Sequence.GetInstance(originalSubject.ToAsn1Object()))
+                {
+                    foreach (var element in Asn1Set.GetInstance(rdn))
+                    {
+                        var attribute = Asn1Sequence.GetInstance(element);
+                        oids.Add(DerObjectIdentifier.GetInstance(attribute[0]));
+                        var value = attribute[1].ToAsn1Object();
+                        values.Add(value is IAsn1String text && value is not DerUniversalString
+                            ? SubjectDnText.AsConverterInput(text.GetString())
+                            : "#" + Org.BouncyCastle.Utilities.Encoders.Hex.ToHexString(value.GetEncoded()));
+                    }
+                }
+            }
 
             // Apply overrides
             var appliedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1571,7 +1910,13 @@ namespace ModularCA.Core.Services
         /// <summary>
         /// Re-validates the effective subject DN and SANs after overrides have been applied.
         /// Ensures that overridden fields use only well-known RDN types and that SAN entries follow
-        /// the expected TYPE:value format. Logs a warning when overrides are present so that post-issuance
+        /// the expected TYPE:value format. When the SANs are overridden, each entry is also held to
+        /// the shape the submission forms require (<see cref="SanShapeValidator.ValidateShape"/>:
+        /// a strict IPv4 dotted quad or an IPv6 address, an ASCII host name), and a DNS name or
+        /// email address outside ASCII is refused, since the certificate encodes those as IA5
+        /// text and cannot carry such a character; so is a subject E or DC outside ASCII. The caller
+        /// has already refused any other subject value the certificate would not carry as given
+        /// (<see cref="RequestProfileEnforcement.EnsureCarried"/>). Logs a warning when overrides are present so that post-issuance
         /// auditing can flag certificates whose overrides bypassed the original request-profile validation.
         /// </summary>
         /// <param name="effectiveSubjectDn">The subject DN after overrides have been applied.</param>
@@ -1607,14 +1952,20 @@ namespace ModularCA.Core.Services
             };
 
             var oids = effectiveSubjectDn.GetOidList().Cast<DerObjectIdentifier>().ToList();
-            foreach (var oid in oids)
+            var values = effectiveSubjectDn.GetValueList().Cast<string>().ToList();
+            for (var i = 0; i < oids.Count; i++)
             {
+                var oid = oids[i];
                 if (!allowedOids.Contains(oid))
                 {
                     throw new InvalidRequestException(
                         $"Subject DN override produced an unsupported RDN type: OID {oid}. " +
                         "Only standard subject fields (CN, O, OU, C, ST, L, E, SERIALNUMBER, DC, UID, T, STREET) are allowed.", ErrorCodes.SubjectDnOverrideInvalid);
                 }
+                // E and DC are IA5 text in the certificate: a character outside ASCII would be written as '?'.
+                var ia5Field = oid.Equals(X509Name.EmailAddress) ? "E" : oid.Equals(X509Name.DC) ? "DC" : null;
+                if (ia5Field != null && i < values.Count && SanShapeValidator.SubjectFieldShape(ia5Field, values[i]) is string notAscii)
+                    throw new InvalidRequestException(notAscii, ErrorCodes.SubjectDnOverrideInvalid);
             }
 
             // Validate overridden SANs use a recognized TYPE:value format
@@ -1636,6 +1987,9 @@ namespace ModularCA.Core.Services
                         $"SAN override contains unsupported type '{sanType}'. Allowed types: {string.Join(", ", allowedSanTypes)}.", ErrorCodes.SanOverrideInvalid);
                 }
 
+                if (hasSanOverrides)
+                    EnsureOverrideSanShape(sanType, san[(colonIndex + 1)..].Trim());
+
                 // Enforce CA/B Forum BR §7.1.4.2.1 wildcard rules on DNS SANs
                 // (at most one '*', leftmost label only, ≥2 additional labels) and gate the
                 // very presence of wildcards on the resolved cert profile's AllowWildcard
@@ -1653,6 +2007,21 @@ namespace ModularCA.Core.Services
                 if (sanType == "UPN")
                     DnComponentSanitizer.ValidateUpn(san[(colonIndex + 1)..].Trim());
             }
+        }
+
+        /// <summary>
+        /// Throws <see cref="InvalidRequestException"/> (<see cref="ErrorCodes.SanOverrideInvalid"/>)
+        /// when an overriding SAN is not of the shape its type needs: a DNS name or email address
+        /// with a character outside ASCII (the certificate carries those as IA5 text, so the name
+        /// would be written wrongly; the A-label form is asked for instead), or a value
+        /// <see cref="SanShapeValidator.ValidateShape"/> refuses, as the submission forms do.
+        /// </summary>
+        /// <param name="sanType">The SAN type, upper case.</param>
+        /// <param name="value">The SAN value, trimmed.</param>
+        internal static void EnsureOverrideSanShape(string sanType, string value)
+        {
+            if (SanShapeValidator.ValidateShape(sanType, value) is string shapeError)
+                throw new InvalidRequestException(shapeError, ErrorCodes.SanOverrideInvalid);
         }
 
         /// <summary>
@@ -2460,6 +2829,138 @@ namespace ModularCA.Core.Services
                 { "SHA 256", sha256thumbprint }
             };
             return JsonSerializer.Serialize(thumbprintDict);
+        }
+
+        /// <summary>The revocation reasons a certificate may carry and still be reissued or replaced.</summary>
+        private static readonly string[] AllowedReissueReasons = ["Superseded", "CessationOfOperation"];
+
+        /// <summary>What issuing a request answers when the certificate it would replace has been replaced already.</summary>
+        /// <summary>The reason a request is cancelled with when the certificate it would replace was replaced first.</summary>
+        internal const string SupersededAlreadyReplacedReason =
+            "Canceled at issue: the certificate it replaces had already been replaced.";
+
+        /// <summary>The reason a request is canceled with when the certificate it would replace was renewed into a certificate still valid.</summary>
+        /// <param name="successorSerial">The serial of that renewal.</param>
+        internal static string RenewedMeanwhileReason(string successorSerial)
+            => $"Canceled at issue: the certificate it replaces had already been renewed as {successorSerial}.";
+
+        /// <summary>The refusal when a request's certificate to replace was renewed meanwhile; names the renewal and what to do instead.</summary>
+        /// <param name="successorSerial">The renewal's serial.</param>
+        /// <param name="successorSubject">The renewal's subject.</param>
+        internal static string RenewedMeanwhileMessage(string successorSerial, string? successorSubject)
+            => $"The certificate this request replaces was renewed meanwhile as {successorSerial} ({successorSubject}), which is still valid, "
+                + $"so the request is not issued and has been canceled. To change the names, reissue {successorSerial} under the new names.";
+
+        /// <summary>How many generations below a replaced certificate <see cref="LiveSuccessorAsync"/> looks.</summary>
+        internal const int SuccessorGenerations = 32;
+
+        /// <summary>
+        /// A live certificate (not expired, and not revoked or only on hold) that descends from
+        /// <paramref name="certificateId"/> through renewals and reissues issued from requests
+        /// other than <paramref name="exceptRequestId"/>: its renewal, or a renewal or reissue of
+        /// that, and so on, generation by generation up to <see cref="SuccessorGenerations"/>, each
+        /// certificate looked at once; the newest live one of the nearest generation that has one.
+        /// Null when none is live.
+        /// </summary>
+        /// <param name="certificateId">The certificate renewed.</param>
+        /// <param name="exceptRequestId">The request being issued, never its own successor.</param>
+        /// <param name="ct">Cancellation.</param>
+        private async Task<(string Serial, string? Subject)?> LiveSuccessorAsync(Guid certificateId, Guid exceptRequestId, CancellationToken ct)
+        {
+            var now = DateTime.UtcNow;
+            const string hold = nameof(RevocationReason.CertificateHold);
+            var seen = new HashSet<Guid> { certificateId };
+            var generation = new List<Guid> { certificateId };
+            for (var depth = 0; depth < SuccessorGenerations && generation.Count > 0; depth++)
+            {
+                var parents = generation;
+                var children = await (
+                    from r in _db.CertificateRequests.AsNoTracking()
+                    where r.Id != exceptRequestId && r.IssuedCertificateId != null
+                        && ((r.RenewalOfCertificateId != null && parents.Contains(r.RenewalOfCertificateId.Value))
+                            || (r.SupersedesCertificateId != null && parents.Contains(r.SupersedesCertificateId.Value)))
+                    join c in _db.Certificates.AsNoTracking() on r.IssuedCertificateId equals (Guid?)c.CertificateId
+                    select new { c.CertificateId, c.SerialNumber, c.SubjectDN, c.Revoked, c.RevocationReason, c.NotAfter, c.NotBefore })
+                    .ToListAsync(ct);
+                var live = children
+                    .Where(c => (!c.Revoked || c.RevocationReason == hold) && c.NotAfter > now)
+                    .OrderByDescending(c => c.NotBefore).FirstOrDefault();
+                if (live != null)
+                    return (live.SerialNumber, live.SubjectDN);
+                generation = children.Select(c => c.CertificateId).Where(seen.Add).ToList();
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Cancels <paramref name="request"/>, a request that replaces a certificate which has since
+        /// been replaced or renewed, with <paramref name="reason"/>, and commits that at once (with
+        /// <paramref name="transaction"/> when there is one), so the refusal that follows does not
+        /// roll it back. The cancellation is audited as the cancel route audits one, against the
+        /// request's CA and space and by <paramref name="actor"/>, once it is committed: under a
+        /// transaction the caller holds, the refusal rolls the cancellation back, so nothing is audited.
+        /// </summary>
+        /// <param name="request">The open request being issued.</param>
+        /// <param name="transaction">The reservation of the request, or null.</param>
+        /// <param name="reason">Why it is canceled.</param>
+        /// <param name="actor">Who issued it, or null for the system.</param>
+        /// <param name="ct">Cancellation.</param>
+        private async Task CloseAlreadyReplacedAsync(CertRequestEntity request, IDbContextTransaction? transaction, string reason,
+            RevocationActor? actor, CancellationToken ct)
+        {
+            request.Status = "Cancelled";
+            request.RejectionReason = reason;
+            await _db.SaveChangesAsync(ct);
+            if (transaction != null)
+                await transaction.CommitAsync(ct);
+            else if (_db.Database.CurrentTransaction != null)
+                return;
+            try
+            {
+                var issuerId = request.SigningProfile?.IssuerId
+                    ?? await _db.SigningProfiles.AsNoTracking().Where(sp => sp.Id == request.SigningProfileId).Select(sp => sp.IssuerId).FirstOrDefaultAsync(ct);
+                var ca = issuerId == null ? null : await _db.CertificateAuthorities.AsNoTracking()
+                    .Where(c => c.CertificateId == issuerId).Select(c => new { c.Id, c.SpaceId }).FirstOrDefaultAsync(ct);
+                await _audit.LogAsync(AuditActionType.CsrRejected, actor?.UserId, actor?.Username ?? (actor?.UserId == null ? "system" : null),
+                    "CertificateRequest", request.Id.ToString(),
+                    new { Reason = reason, request.Subject, Action = "Cancelled" },
+                    sourceIp: actor?.SourceIp, certificateAuthorityId: ca?.Id, spaceId: ca?.SpaceId);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Could not audit the cancellation of request {CsrId}.", request.Id);
+            }
+        }
+
+        /// <summary>The refusal when a request's certificate to replace was replaced first; the request is cancelled with it.</summary>
+        internal const string SupersededAlreadyReplacedMessage =
+            "The certificate this request replaces has already been replaced, so the request is not issued and has been canceled. "
+            + "Make a new request if the new names are still wanted.";
+
+        /// <summary>The statuses of a request that may still be issued.</summary>
+        internal static readonly string[] OpenStatuses = ["Pending", "PendingApproval", "PartiallyApproved", "Approved"];
+
+        /// <summary>
+        /// Locks the row of a certificate about to be replaced until the current transaction ends,
+        /// so a reissue of it, a renewal of it and the issuance of a request that supersedes it
+        /// (<see cref="CertRequestEntity.SupersedesCertificateId"/>) run one at a time and only one
+        /// marks it reissued. The lock is <c>FOR NO KEY UPDATE</c>: it excludes those and a
+        /// revocation of the certificate (which waits, then judges the committed state), and lets
+        /// rows that only refer to it, a new request renewing it, be written meanwhile. It is the
+        /// only certificate row an issuance locks: no column of <c>Certificates</c> is a foreign
+        /// key to another certificate (<c>IssuerCertificateId</c>, like the request's
+        /// <c>RenewalOfCertificateId</c> and <c>SupersedesCertificateId</c>, is a plain column),
+        /// so inserting the replacement takes no lock on the CA certificate it is issued under.
+        /// A no-op without a transaction or on providers without row locks (the unit tests).
+        /// </summary>
+        /// <param name="certificateId">The certificate.</param>
+        /// <param name="cancellationToken">Cancellation.</param>
+        private async Task LockReplacedCertificateAsync(Guid certificateId, CancellationToken cancellationToken)
+        {
+            if (!_db.Database.IsNpgsql() || _db.Database.CurrentTransaction == null)
+                return;
+            await _db.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT 1 FROM \"Certificates\" WHERE \"CertificateId\" = {certificateId} FOR NO KEY UPDATE", cancellationToken);
         }
 
         /// <summary>

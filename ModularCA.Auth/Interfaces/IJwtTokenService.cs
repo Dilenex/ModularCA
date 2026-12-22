@@ -24,8 +24,9 @@ namespace ModularCA.Auth.Interfaces
         /// <paramref name="sessionStartedAt"/> (now, for a new sign-in), whichever comes first.
         /// The token handed to the client carries <paramref name="factors"/>, the factors that opened
         /// the session (<see cref="ModularCA.Auth.Utils.SignInFactors.TagRefreshToken"/>), so a refresh
-        /// can record them again.
+        /// can record them again, and <paramref name="sessionEndTag"/>, which end of the account's
+        /// sessions the session was opened after (<see cref="ModularCA.Auth.Utils.SessionEndTag"/>).
         /// </summary>
-        RefreshTokenEntity GenerateRefreshToken(Guid userId, string? ip, int maxSessionLifetimeHours, string? userAgentHash = null, string? cnfJkt = null, DateTime? sessionStartedAt = null, string? factors = null);
+        RefreshTokenEntity GenerateRefreshToken(Guid userId, string? ip, int maxSessionLifetimeHours, string? userAgentHash = null, string? cnfJkt = null, DateTime? sessionStartedAt = null, string? factors = null, string? sessionEndTag = null);
     }
 }

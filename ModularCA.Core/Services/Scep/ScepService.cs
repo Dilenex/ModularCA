@@ -381,7 +381,9 @@ public class ScepService : IScepService, IEnrollmentProtocol
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "SCEP PKIOperation at CA {CaLabel} failed.", context.Ca?.Label);
-            await LogPkiOperationRejectedAsync(context, null, sourceIp, "The request could not be processed (badRequest).");
+            // A refusal the enrollment pipeline passed on has its row already.
+            if (!_refusalAudited)
+                await LogPkiOperationRejectedAsync(context, null, sourceIp, "The request could not be processed (badRequest).");
             return await BuildFailureResponse(caCert, caKey, null, null, FailInfoBadRequest);
         }
     }
@@ -722,7 +724,12 @@ public class ScepService : IScepService, IEnrollmentProtocol
                 if (!isRenewal)
                     await RefuseUncollectablePendingAsync(parsedCsr, policy, context, transactionId, sourceIp, operation);
             },
-            Audit = record => WriteScepAuditAsync(record, sourceIp, callerPrincipal, renewalRequest),
+            Audit = record =>
+            {
+                if (record.Event == EnrollmentAuditEvent.Refused)
+                    _refusalAudited = true;
+                return WriteScepAuditAsync(record, sourceIp, callerPrincipal, renewalRequest);
+            },
         };
 
         EnrollmentOutcome outcome;
@@ -1628,6 +1635,9 @@ public class ScepService : IScepService, IEnrollmentProtocol
             success: false, errorMessage: reason,
             certificateAuthorityId: context.Ca?.Id, spaceId: context.Ca?.SpaceId);
 
+    /// <summary>Whether the enrollment pipeline wrote this request's refusal row. The service is scoped to one request.</summary>
+    private bool _refusalAudited;
+
     /// <summary>
     /// Records a PKIOperation the responder could not read or authenticate (the CMS envelope, its
     /// signature, the nonce, the message type, the enveloped request) on the SCEP audit tab. Those
@@ -2019,7 +2029,9 @@ public class ScepService : IScepService, IEnrollmentProtocol
     /// certificate, not one of a CA's service certificates (current or replaced) nor the Web TLS
     /// certificate, issued under the certificate profile the SCEP configuration issues under now
     /// (a certificate from before a change of that profile is not renewed), and not named by an
-    /// issued certificate or an open request as the certificate it renews.
+    /// issued certificate or an open request as the certificate it renews. A reissue under new
+    /// names counts only once issued (<see cref="CertificateRequestLineage.CountsAsRenewal"/>), so
+    /// one awaiting approval never blocks a device's renewal.
     /// </summary>
     private async Task<string?> RenewalRefusalAsync(CertificateEntity? renewed, X509Certificate signer, ResolvedCaContext context)
     {
@@ -2037,7 +2049,8 @@ public class ScepService : IScepService, IEnrollmentProtocol
             .FirstOrDefaultAsync();
         if (profileId != context.CertProfileId)
             return "Renewal signer was not issued under the SCEP configuration's certificate profile.";
-        if (await _db.CertificateRequests.AsNoTracking().AnyAsync(r => r.RenewalOfCertificateId == renewed.CertificateId
+        // A reissue under new names counts only once issued (CertificateRequestLineage.CountsAsRenewal).
+        if (await _db.CertificateRequests.AsNoTracking().Where(CertificateRequestLineage.CountsAsRenewal).AnyAsync(r => r.RenewalOfCertificateId == renewed.CertificateId
                 && (r.IssuedCertificateId != null || r.Status == "Pending" || r.Status == "PendingApproval"
                     || r.Status == "PartiallyApproved" || r.Status == "Approved")))
             return "Renewal signer certificate has already been renewed, or a renewal of it is open.";

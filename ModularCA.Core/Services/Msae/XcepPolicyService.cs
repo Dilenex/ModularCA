@@ -131,9 +131,9 @@ public class XcepPolicyService(
 
     /// <summary>
     /// The template as Windows sees it in the policy, or null when it cannot be offered: its
-    /// certificate profile permits no RSA key, or its extended key usages could not be issued
-    /// under its signing profile (an empty list under one that restricts them, or
-    /// anyExtendedKeyUsage). Each skip is logged with the reason, and the other templates are
+    /// certificate profile permits no RSA key, its usage lists cannot be read, or its extended key
+    /// usages could not be issued under its signing profile (an empty list under one that restricts
+    /// them, or anyExtendedKeyUsage). Each skip is logged with the reason, and the other templates are
     /// still offered. The validity period it advertises is the one a request is issued for: the
     /// profile's default validity, or its maximum when it has none or its default cannot be read
     /// (logged; issuance refuses such a default).
@@ -229,7 +229,7 @@ public class XcepPolicyService(
     /// <summary>
     /// Why a template under <paramref name="profile"/> is left out of the policy, or null when it
     /// is offered: no RSA key is permitted (other keys are not advertised yet), or issuance would
-    /// refuse its extended key usages. The readiness check asks it too.
+    /// refuse its key usages or extended key usages. The readiness check asks it too.
     /// </summary>
     /// <param name="profile">The template's certificate profile, inheritance resolved.</param>
     /// <param name="allowedEkus">The extended key usages its signing profile allows, as stored.</param>
@@ -239,14 +239,18 @@ public class XcepPolicyService(
         var algorithms = ReadList(profile.AllowedKeyAlgorithms);
         if (algorithms.Count > 0 && !algorithms.Any(a => a.Equals("RSA", StringComparison.OrdinalIgnoreCase)))
             return "its certificate profile permits no RSA key, the only kind offered to Windows";
+        var usages = "key usages";
         try
         {
+            validation.SetupAllowedStandardOids(profile.KeyUsages);
+            usages = "extended key usages";
             validation.SetupAllowedExtendedOids(profile.ExtendedKeyUsages, allowedEkus);
             return null;
         }
-        catch (Exception ex) when (ex is ModularCA.Shared.Errors.CertificatePolicyViolationException or InvalidOperationException)
+        catch (Exception ex) when (ex is ModularCA.Shared.Errors.CertificatePolicyViolationException
+            or ModularCA.Shared.Errors.ConfigurationValidationException or InvalidOperationException)
         {
-            return $"its extended key usages cannot be issued: {ex.Message}";
+            return $"its {usages} cannot be issued: {ex.Message}";
         }
     }
 

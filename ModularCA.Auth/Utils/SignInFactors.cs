@@ -59,6 +59,12 @@ public static class SignInFactors
         return sep < 0 ? factors : factors[..sep];
     }
 
+    /// <summary>Whether a recorded value names <paramref name="factor"/>; false when it is missing or malformed.</summary>
+    /// <param name="factors">A value written by <see cref="Of"/>.</param>
+    /// <param name="factor">The factor to look for.</param>
+    public static bool Includes(string? factors, string factor)
+        => IsWellFormed(factors) && factors!.Split(FactorSeparator).Contains(factor);
+
     /// <summary>The factors recorded in <paramref name="principal"/>'s access token, or null.</summary>
     /// <param name="principal">The signed-in caller.</param>
     public static string? Read(ClaimsPrincipal? principal)

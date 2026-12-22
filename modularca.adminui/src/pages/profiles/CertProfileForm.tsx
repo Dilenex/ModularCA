@@ -146,7 +146,7 @@ const CtLogPicker: React.FC<{ value: CertProfileFormState; onChange: (next: Cert
 };
 
 /** The hint under the default validity. */
-export const VALIDITY_DEFAULT_HINT = 'Used when a request names no validity. Empty: the longest validity.';
+export const VALIDITY_DEFAULT_HINT = 'Used when a request names no validity. Empty: 365 days, or the longest validity when that is shorter.';
 
 /** Why the default validity cannot be set on a CA profile or one the application finds by name. */
 export const VALIDITY_DEFAULT_FIXED_HINT = 'CA certificates and the system\u2019s own certificates always take the longest validity, so this profile has no default.';
@@ -165,7 +165,7 @@ const ValidityDefaultField: React.FC<{ value: CertProfileFormState; onChange: (n
             <label className={labelClass} htmlFor="cp-validity-default">Default validity</label>
             <PeriodInput id="cp-validity-default" value={f.validityPeriodDefault} onChange={(v) => onChange({ ...f, validityPeriodDefault: v })}
                 note={fixed ? VALIDITY_DEFAULT_FIXED_HINT : VALIDITY_DEFAULT_HINT} disabled={fixed && !f.validityPeriodDefault}
-                placeholder={inherits && parent?.validityPeriodDefault ? `parent: ${periodWords(parent.validityPeriodDefault)}` : 'longest'} />
+                placeholder={inherits && parent?.validityPeriodDefault ? `parent: ${periodWords(parent.validityPeriodDefault)}` : fixed ? 'longest' : '365 days'} />
             {problems.map((msg) => <FieldHint key={msg} tone="warn">{msg}</FieldHint>)}
         </div>
     );

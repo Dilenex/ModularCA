@@ -78,14 +78,18 @@ internal sealed class RekeyWorld : IAsyncDisposable
 
     /// <summary>
     /// The re-key service over the world, signing through <paramref name="signer"/> (the world's
-    /// when null), with <paramref name="crls"/> as its CRL service (the recorder when null).
+    /// when null), with <paramref name="crls"/> as its CRL service (the recorder when null), and
+    /// <paramref name="stampCache"/> and <paramref name="audit"/> for the sessions a retirement ends,
+    /// logging to <paramref name="logger"/> (nowhere when null).
     /// </summary>
-    public CaRekeyService Rekey(ISigningService? signer = null, ModularCA.Shared.Modes.IInstanceModeGate? gate = null, ICrlService? crls = null)
+    public CaRekeyService Rekey(ISigningService? signer = null, ModularCA.Shared.Modes.IInstanceModeGate? gate = null, ICrlService? crls = null,
+        Microsoft.Extensions.Caching.Distributed.IDistributedCache? stampCache = null, IAuditService? audit = null,
+        Microsoft.Extensions.Logging.ILogger<CaRekeyService>? logger = null)
     {
         W.Db.ChangeTracker.Clear();
         // A stop is simulated a moment after the stage began, so a pending generation is resumed at once.
         return new CaRekeyService(W.Db, signer ?? W.Signer, W.World.Keystore, new CaServiceUrlService(W.Db), crls ?? Crls.AsService, W.Creation,
-            NullLogger<CaRekeyService>.Instance, gate) { PendingResumeAfter = TimeSpan.Zero };
+            logger ?? NullLogger<CaRekeyService>.Instance, gate, stampCache: stampCache, audit: audit) { PendingResumeAfter = TimeSpan.Zero };
     }
 
     /// <summary>
@@ -109,7 +113,10 @@ internal sealed class RekeyWorld : IAsyncDisposable
     public ICrlService SignedCrls(ISigningService? signer = null) => new SignedCrlService(this, signer ?? W.Signer);
 
     /// <summary>The re-key service with <see cref="SignedCrls"/>, both signing through <paramref name="signer"/> (the world's when null).</summary>
-    public CaRekeyService Retirement(ISigningService? signer = null) => Rekey(signer, crls: SignedCrls(signer));
+    public CaRekeyService Retirement(ISigningService? signer = null,
+        Microsoft.Extensions.Caching.Distributed.IDistributedCache? stampCache = null, IAuditService? audit = null,
+        Microsoft.Extensions.Logging.ILogger<CaRekeyService>? logger = null)
+        => Rekey(signer, crls: SignedCrls(signer), stampCache: stampCache, audit: audit, logger: logger);
 
     /// <summary>The renewal service over the world (it re-certifies a CA after its parent's re-key).</summary>
     public CaCertificateRenewalService Renewal()

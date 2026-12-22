@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { docsFooter, readRunningVersion, sourceRef } from '@docsui/runningVersion';
+import { createVersionReader, docsFooter, readRunningVersion, sourceRef, type RunningVersion } from '@docsui/runningVersion';
 
 /**
  * The documentation's files are served to anyone, so they carry no version or commit (the owner's
@@ -51,5 +51,48 @@ describe('the running version in the docs', () => {
         expect(sourceRef(running)).toBe('abc1234');
         expect(readRunningVersion({ version: '0.4.7', commit: 'unknown' })).toEqual({ version: '0.4.7', commit: null });
         expect(readRunningVersion({ commit: 'abc1234' })).toBeNull();
+    });
+});
+
+describe('reading the running version for the session', () => {
+    const settle = () => new Promise((r) => setTimeout(r, 0));
+
+    it('reads it again on the next call when a read failed or answered with nothing, so no page stays versionless', async () => {
+        let held: RunningVersion | null = null;
+        const answers: Array<() => Promise<unknown>> = [
+            () => Promise.reject(new Error('401')),
+            () => Promise.resolve({}),
+            () => Promise.resolve({ version: '0.5.0-dev.1.21', commit: 'abc1234' }),
+        ];
+        let calls = 0;
+        const reader = createVersionReader(() => answers[calls++](), (v) => { held = v; }, () => held);
+        reader.read(); await settle();
+        expect(held).toBeNull();
+        reader.read(); await settle();
+        expect(held).toBeNull();
+        reader.read(); await settle();
+        expect(held).toEqual({ version: '0.5.0-dev.1.21', commit: 'abc1234' });
+        reader.read(); await settle();
+        expect(calls).toBe(3);
+    });
+
+    it('asks once while a read is under way', async () => {
+        let held: RunningVersion | null = null;
+        let calls = 0;
+        let answer!: (body: unknown) => void;
+        const reader = createVersionReader(() => { calls++; return new Promise((r) => { answer = r; }); }, (v) => { held = v; }, () => held);
+        reader.read(); reader.read(); reader.read();
+        expect(calls).toBe(1);
+        answer({ version: '0.5.0' });
+        await settle();
+        expect(held).toEqual({ version: '0.5.0', commit: null });
+    });
+
+    it('is asked after the session check, on each navigation and on each renewed ticket; the hook re-reads at subscribe', () => {
+        const app = read('modularca.docsui/src/App.tsx');
+        expect(app).toContain('versionReader.read();\n        return docsSession.subscribe(() => versionReader.read());');
+        expect(app).toContain('if (!DEV_AUDIENCES) versionReader.read();');
+        expect(app).toContain('onNavigate={onNavigate}');
+        expect(read('modularca.docsui/src/useRunningVersion.ts')).toContain('setV(runningVersion()); return subscribeRunningVersion(setV);');
     });
 });

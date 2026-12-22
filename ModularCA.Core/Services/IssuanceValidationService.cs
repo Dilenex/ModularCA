@@ -154,10 +154,13 @@ namespace ModularCA.Core.Services
 
         /// <summary>
         /// The NotAfter a certificate starting at <paramref name="notBefore"/> gets when its request
-        /// names none: that start plus the effective profile's <c>ValidityPeriodDefault</c>, raised to
-        /// its minimum and never later than <see cref="MaximumNotAfter"/>. A profile with no default,
-        /// and a CA profile, give <see cref="MaximumNotAfter"/>. Measured from now with no requested
-        /// start, as the maximum is. Callers issuing a CA or service certificate use the maximum.
+        /// names none: that start plus the effective profile's default validity in force
+        /// (<see cref="ValidityDefaultRule.InForce"/>: its own default, else 365 days for an end-entity
+        /// profile whose maximum allows it), raised to its minimum and never later than
+        /// <see cref="MaximumNotAfter"/>. A CA profile, a profile the application finds by name and
+        /// one whose maximum is shorter than 365 days with no default give <see cref="MaximumNotAfter"/>.
+        /// Measured from now with no requested start, as the maximum is. Callers issuing a CA or
+        /// service certificate use the maximum.
         /// </summary>
         /// <param name="notBefore">The requested NotBefore, or null when the pipeline chooses the start.</param>
         /// <param name="certProfile">The resolved effective certificate profile.</param>
@@ -165,10 +168,10 @@ namespace ModularCA.Core.Services
         public DateTime DefaultNotAfter(DateTime? notBefore, EffectiveCertProfile certProfile)
         {
             var maximum = MaximumNotAfter(notBefore, certProfile);
-            if (certProfile.IsCaProfile || string.IsNullOrWhiteSpace(certProfile.ValidityPeriodDefault))
+            if (ValidityDefaultRule.InForce(certProfile.ValidityPeriodDefault, certProfile.Name, certProfile.IsCaProfile, certProfile.ValidityPeriodMax) is not string inForce)
                 return maximum;
             var from = CertificateValidityUtil.AsUtc(notBefore) ?? DateTime.UtcNow;
-            var chosen = from.Add(Iso8601ParserUtil.ParseIso8601(certProfile.ValidityPeriodDefault));
+            var chosen = from.Add(Iso8601ParserUtil.ParseIso8601(inForce));
             if (!string.IsNullOrWhiteSpace(certProfile.ValidityPeriodMin))
             {
                 var floor = from.Add(Iso8601ParserUtil.ParseIso8601(certProfile.ValidityPeriodMin));
@@ -326,7 +329,7 @@ namespace ModularCA.Core.Services
             ICollection<Diagnostic>? diagnostics = null,
             bool allowNoExtendedKeyUsage = false)
         {
-            var certEkus = ParseUsageList(certProfileEkus);
+            var certEkus = CertProfileUsageList(certProfileEkus, "extended key usages");
             if (certEkus.Count == 0)
             {
                 // An empty cert-profile list asks for no EKU extension, which leaves a leaf valid
@@ -478,8 +481,26 @@ namespace ModularCA.Core.Services
         }
 
         /// <summary>
-        /// Parses a JSON array of usage identifiers as stored on a profile. Null or whitespace is
-        /// an empty list; malformed JSON throws, as it did before this helper existed.
+        /// A certificate profile's usage list as <see cref="ParseUsageList"/> reads it. One that cannot
+        /// be read, blank text and a JSON <c>null</c> included
+        /// (<see cref="CertProfileUsageValidation.StoredListUnreadable"/>; a child held to a parent
+        /// list that cannot be read, among them), refuses the
+        /// issuance with <see cref="UnreadableCertProfileUsages"/>, never reads as no usages.
+        /// </summary>
+        /// <param name="json">The profile's list.</param>
+        /// <param name="what">What the list holds, for the message.</param>
+        private static List<string> CertProfileUsageList(string? json, string what)
+            => CertProfileUsageValidation.StoredListUnreadable(json) ? throw UnreadableCertProfileUsages(what) : ParseUsageList(json);
+
+        /// <summary>The refusal of an issuance under a certificate profile whose <paramref name="what"/> cannot be read.</summary>
+        /// <param name="what">What the list holds, for the message.</param>
+        private static ConfigurationValidationException UnreadableCertProfileUsages(string what)
+            => new($"The certificate profile's {what}, or those of a profile it inherits from, cannot be read. Correct the profile before issuing under it.",
+                ErrorCodes.ConfigurationRefused);
+
+        /// <summary>
+        /// Parses a JSON array of usage identifiers as stored on a profile. Null, whitespace and a
+        /// JSON <c>null</c> are an empty list; malformed JSON throws.
         /// </summary>
         /// <param name="json">The stored JSON array, or null.</param>
         private static List<string> ParseUsageList(string? json)
@@ -497,15 +518,18 @@ namespace ModularCA.Core.Services
 
         /// <summary>
         /// Resolves the allowed standard (non-extended) key usages from the certificate profile's
-        /// KeyUsages field, filtering against the OID options table.
+        /// KeyUsages field, filtering against the OID options table. An array with no entries gives
+        /// none, and the certificate then carries no KeyUsage extension; a list that is missing,
+        /// blank, a JSON <c>null</c> or not an array of strings refuses the issuance
+        /// (<see cref="UnreadableCertProfileUsages"/>).
         /// </summary>
         /// <param name="allowedStandardOids">JSON array of standard key usage friendly names from the certificate profile.</param>
         /// <returns>List of validated standard key usage friendly names.</returns>
         public List<string> SetupAllowedStandardOids(string allowedStandardOids)
         {
-            var standardOidsDeserialize = JsonSerializer.Deserialize<List<string>>(allowedStandardOids, SafeJsonOptions.Default);
-            if (standardOidsDeserialize == null)
-                return new List<string>();
+            if (string.IsNullOrEmpty(allowedStandardOids))
+                throw UnreadableCertProfileUsages("key usages");
+            var standardOidsDeserialize = CertProfileUsageList(allowedStandardOids, "key usages");
             // Resolve by friendly name OR OID, ignoring case and separators — same reasoning as
             // SetupAllowedExtendedOids. The admin UI's cert-profile editor wrote display labels
             // ("Digital Signature") while the catalog stores "digitalSignature", so a UI-edited

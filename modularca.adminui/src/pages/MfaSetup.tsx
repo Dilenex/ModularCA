@@ -1,5 +1,7 @@
 ﻿import React, { useState, useEffect } from 'react';
-import { useNavigate, Navigate } from 'react-router-dom';
+import { useNavigate, Navigate, useLocation } from 'react-router-dom';
+import { InlineNotice } from '@shared/components/InlineNotice';
+import { browserStorage, markSignedOutFactorSetup } from '@shared-auth/api/activity';
 import { isAuthenticated, isMfaSetupRequired } from '../components/auth';
 import { apiGet, apiPost, clearTokens } from '../api/client';
 import { generateQrSvg } from '@shared-auth/utils/qrcode';
@@ -13,6 +15,8 @@ interface AllowedCa {
 
 const MfaSetup: React.FC = () => {
     const navigate = useNavigate();
+    // Set by the sign-in when the account's only second factor is a client certificate a CA above it stopped.
+    const certificateFactorStopped = !!(useLocation().state as { certificateFactorStopped?: boolean } | null)?.certificateFactorStopped;
 
     // TOTP state
     const [totpSecret, setTotpSecret] = useState<string | null>(null);
@@ -108,7 +112,10 @@ const MfaSetup: React.FC = () => {
             setTotpSuccess(true);
             // Clear tokens now so no context fires an API call with a stale token while the
             // user reads the codes. Auto-redirect only when there is nothing to copy down.
+            // From this confined session the server has ended every session of the account; the
+            // sign-in page says so.
             clearTokens();
+            if (result?.signInAgain) markSignedOutFactorSetup(browserStorage());
             if (codes.length === 0) {
                 setTimeout(() => { window.location.href = LOGIN_PATH; }, 1500);
             }
@@ -153,7 +160,7 @@ const MfaSetup: React.FC = () => {
             const transports = typeof attestationResponse.getTransports === 'function' ? attestationResponse.getTransports() : [];
 
             // Send result to server
-            await apiPost('/auth/webauthn/register', {
+            const registered: any = await apiPost('/auth/webauthn/register', {
                 id: credential.id,
                 rawId: bufferToBase64url(credential.rawId),
                 type: credential.type,
@@ -166,7 +173,11 @@ const MfaSetup: React.FC = () => {
             });
 
             setWebauthnSuccess(true);
-            setTimeout(() => { clearTokens(); window.location.href = LOGIN_PATH; }, 1500);
+            setTimeout(() => {
+                clearTokens();
+                if (registered?.signInAgain) markSignedOutFactorSetup(browserStorage());
+                window.location.href = LOGIN_PATH;
+            }, 1500);
         } catch (err: any) {
             if (err.name === 'NotAllowedError') {
                 setWebauthnError('Security key registration was canceled or timed out.');
@@ -190,6 +201,16 @@ const MfaSetup: React.FC = () => {
                         Your account requires MFA. Set up at least one method to continue.
                     </p>
                 </div>
+
+                {certificateFactorStopped && (
+                    <InlineNotice
+                        severity="info"
+                        notice={{
+                            title: 'Your client certificate no longer signs you in',
+                            detail: 'The CA that issued it is out of service. Set up an authenticator app or a security key to continue; this sign-in reaches nothing else until you do.',
+                        }}
+                    />
+                )}
 
                 {/* TOTP Setup Card */}
                 <div className="bg-raised p-6 rounded-lg border border-line space-y-4">

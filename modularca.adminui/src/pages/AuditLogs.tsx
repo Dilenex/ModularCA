@@ -23,7 +23,8 @@ import { SavedViews } from '@shared/components/SavedViews';
 import { InlineNotice } from '@shared/components/InlineNotice';
 import { FieldHint } from '@shared/components/forms';
 import { Link } from 'react-router-dom';
-import { explainMsaeFailure, type MsaeAuditRow } from './msaeRefusals';
+import { explainMsaeFailure, realmBindingsPath, type MsaeAuditRow } from './msaeRefusals';
+import { mayOpenPath } from '../linkGates';
 import { actionPlainName, currentActionName } from './auditActionNames';
 import { useAuth } from '../context/AuthContext';
 import { Capabilities } from '@shared/generated';
@@ -160,14 +161,15 @@ export function buildColumns(tab: Tab, opts: { canOpenUsers?: boolean } = {}): D
  * row is not a refusal this console can explain, so callers can place it unconditionally.
  */
 export const MsaeWhyNotice: React.FC<{ log: MsaeAuditRow; className?: string }> = ({ log, className = '' }) => {
-    const { can } = useAuth();
-    // The realm pages are system-admin only (SYSTEM_ADMIN in gates.ts).
-    const why = explainMsaeFailure(log, { canOpenRealms: can(Capabilities.SystemManage) });
+    const { allows } = useScope();
+    // Each fix's page is offered only to who may open it (linkGates.ts): the realm pages are a
+    // system administrator's, templates and protocol settings a CA manager's.
+    const why = explainMsaeFailure(log, { canOpenRealms: mayOpenPath(allows, realmBindingsPath(log.spaceId)) });
     if (!why) return null;
     return (
         <div className={`space-y-2 ${className}`}>
             <InlineNotice severity="warning" notice={{ title: why.title, detail: why.explanation, remediation: why.fix }} />
-            {why.link && (
+            {why.link && mayOpenPath(allows, why.link.path) && (
                 <Link to={why.link.path}
                     className="inline-block px-3 py-1.5 text-xs font-medium rounded border border-warn/40 bg-warn-soft text-warn hover:bg-warn/15 transition-colors">
                     {why.link.label}

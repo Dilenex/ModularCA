@@ -11,7 +11,7 @@ const value = (group: { lines: { label: string; value: string }[] }, label: stri
     group.lines.filter((l) => l.label === label).map((l) => l.value);
 
 const profile = (over: Partial<RequestProfileRules> = {}): RequestProfileRules => ({
-    name: 'Web Server (ACME)',
+    name: 'Web TLS',
     subjectDnRules: [
         { field: 'CN', requirement: 'Required', regex: '^[a-z.]+$' },
         { field: 'O', requirement: 'Forbidden' },
@@ -40,7 +40,7 @@ describe('the names a request profile allows', () => {
     it('lists what is required, forbidden, set and filled in, with patterns and SAN rules', () => {
         const group = namesGroup(profile());
         expect(group.title).toBe('Names');
-        expect(group.from).toBe('Web Server (ACME)');
+        expect(group.from).toBe('Web TLS');
         expect(value(group, 'Required')).toEqual(['CN, L']);
         expect(value(group, 'Not allowed')).toEqual(['O, OU']);
         expect(value(group, 'Set by the profile')).toEqual(['C = US']);
@@ -49,7 +49,7 @@ describe('the names a request profile allows', () => {
         expect(value(group, 'Must be')).toEqual(['CN: the pattern the request profile sets', 'IP: the pattern the request profile sets']);
         expect(group.lines.filter((l) => l.label === 'Must be').map((l) => l.title)).toEqual(['^[a-z.]+$', '^10\\.']);
         expect(value(group, 'SANs')).toEqual(['DNS (up to 100), IP (up to 10); at least one']);
-        expect(value(group, 'Approval')).toEqual(['Not required by this profile']);
+        expect(value(group, 'Approval')).toEqual(['An operator issues it; no separate approval applies.']);
     });
 
     it('says so when the profile allows no SAN, has no subject rule, or needs approval', () => {
@@ -63,6 +63,10 @@ describe('the names a request profile allows', () => {
         expect(value(group, 'SANs')).toEqual(['None allowed']);
         expect(value(group, 'Approval')).toEqual(['Required, 2 approvals']);
         expect(value(namesGroup(profile({ requireApproval: true })), 'Approval')).toEqual(['Required']);
+        // A profile EST, SCEP or CMP uses needs an approver for a request made by hand only.
+        expect(value(namesGroup(profile({ requiresApprovalByHand: true })), 'Approval'))
+            .toEqual(['Needed for a request made by hand: an approver other than the requester. Its protocol issues without one.']);
+        expect(value(namesGroup(profile({ requireApproval: true, requiresApprovalByHand: true })), 'Approval')).toEqual(['Required']);
     });
 });
 

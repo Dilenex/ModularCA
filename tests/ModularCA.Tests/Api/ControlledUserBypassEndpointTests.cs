@@ -392,6 +392,130 @@ public sealed class ControlledUserBypassEndpointTests
         Assert.Equal("https://login.example/token", config.Email.OAuth2TokenUrl);
     }
 
+    /// <summary>
+    /// The OAuth2 access token, and the client secret whose token goes to the SMTP server too, are
+    /// guarded as the password is: a host change, a port change or TLS turned off keeping either is
+    /// 400 naming it, and nothing changes; re-entering or removing each lets the change through.
+    /// </summary>
+    [Theory]
+    [InlineData("OAuth2AccessToken", "OAuth2 access token")]
+    [InlineData("OAuth2ClientSecret", "OAuth2 client secret")]
+    public async Task An_email_server_change_needs_a_stored_oauth2_secret_re_entered(string secret, string words)
+    {
+        var w = new ControlledUserWorld();
+        var config = new ModularCA.Shared.Models.Config.SystemConfig();
+        config.Email.SmtpHost = "smtp.example";
+        config.Email.SmtpPort = 587;
+        config.Email.UseTls = true;
+        config.Email.OAuth2TokenUrl = "https://login.example/token";
+        typeof(ModularCA.Shared.Models.Config.EmailConfig).GetProperty(secret)!.SetValue(config.Email, "stored");
+        var dir = Path.Combine(Path.GetTempPath(), $"mca-email-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        using var cleanup = new DirectoryCleanup(dir);
+        var controller = WithServices(Config(w, w.SystemAdmin, config), MovedTo(new MovedSettingsStore(), Path.Combine(dir, "config.yaml"), config));
+
+        foreach (var change in new[] { ("SmtpHost", (object)"evil.example"), ("SmtpPort", (object)2525), ("UseTls", (object)false) })
+        {
+            var kept = Body(Ns + "EmailConfigUpdateRequest", change, (secret, "***"));
+            var refused = await Call(controller, "UpdateEmail", kept);
+            Assert.Equal(400, Status(refused));
+            Assert.Contains(words, System.Text.Json.JsonSerializer.Serialize(((Microsoft.AspNetCore.Mvc.ObjectResult)refused).Value));
+            var leftOut = Body(Ns + "EmailConfigUpdateRequest", change);
+            Assert.Equal(400, Status(await Call(controller, "UpdateEmail", leftOut)));
+        }
+        Assert.Equal(("smtp.example", 587, true), (config.Email.SmtpHost, config.Email.SmtpPort, config.Email.UseTls));
+
+        var removed = Body(Ns + "EmailConfigUpdateRequest", ("SmtpHost", "other.example"), (secret, ""));
+        Assert.Equal(200, Status(await Call(controller, "UpdateEmail", removed)));
+        Assert.Equal("other.example", config.Email.SmtpHost);
+        typeof(ModularCA.Shared.Models.Config.EmailConfig).GetProperty(secret)!.SetValue(config.Email, "stored");
+        var reentered = Body(Ns + "EmailConfigUpdateRequest", ("SmtpHost", "new.example"), (secret, "fresh"));
+        Assert.Equal(200, Status(await Call(controller, "UpdateEmail", reentered)));
+        Assert.Equal(("new.example", "fresh"), (config.Email.SmtpHost, (string)typeof(ModularCA.Shared.Models.Config.EmailConfig).GetProperty(secret)!.GetValue(config.Email)!));
+    }
+
+    /// <summary>Deletes a test's folder when disposed.</summary>
+    private sealed class DirectoryCleanup(string path) : IDisposable
+    {
+        public void Dispose()
+        {
+            try { Directory.Delete(path, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    /// <summary>
+    /// The configuration controller on a host whose environment set the secrets at
+    /// <paramref name="envPaths"/>, as <c>EnvVarConfigOverlay.Apply</c> records them.
+    /// </summary>
+    private static object ConfigWithEnvironment(ControlledUserWorld w, Guid actor, ModularCA.Shared.Models.Config.SystemConfig config, params string[] envPaths)
+    {
+        var overlay = new ModularCA.Shared.Utils.EnvVarConfigOverlay();
+        var sourced = (HashSet<string>)typeof(ModularCA.Shared.Utils.EnvVarConfigOverlay)
+            .GetField("_envSourcedPaths", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(overlay)!;
+        foreach (var path in envPaths)
+            sourced.Add(path);
+        return New(Ns + "AdminConfigController", actor, config, null, new RecordingAuditService(), new CurrentUserStub(actor), NewCache(),
+            new RecordingAlertService(), null, overlay, null, null, null);
+    }
+
+    /// <summary>
+    /// While an SMTP secret comes from the environment, the server's host, port, TLS and the OAuth2
+    /// token URL are not changed from the console, even with the secret "re-entered": the
+    /// environment's value would replace it at the next start and go to the new server. Other
+    /// fields still save.
+    /// </summary>
+    [Theory]
+    [InlineData("Password", "Email.Password", "password")]
+    [InlineData("OAuth2AccessToken", "Email.OAuth2AccessToken", "OAuth2 access token")]
+    [InlineData("OAuth2ClientSecret", "Email.OAuth2ClientSecret", "OAuth2 client secret")]
+    public async Task An_email_secret_from_the_environment_pins_the_server(string secret, string path, string words)
+    {
+        var w = new ControlledUserWorld();
+        var config = new ModularCA.Shared.Models.Config.SystemConfig();
+        config.Email.SmtpHost = "smtp.example";
+        config.Email.SmtpPort = 587;
+        config.Email.UseTls = true;
+        config.Email.OAuth2TokenUrl = "https://login.example/token";
+        typeof(ModularCA.Shared.Models.Config.EmailConfig).GetProperty(secret)!.SetValue(config.Email, "from-environment");
+        var dir = Path.Combine(Path.GetTempPath(), $"mca-email-env-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        using var cleanup = new DirectoryCleanup(dir);
+        var controller = WithServices(ConfigWithEnvironment(w, w.SystemAdmin, config, path), MovedTo(new MovedSettingsStore(), Path.Combine(dir, "config.yaml"), config));
+
+        foreach (var change in new[] { ("SmtpHost", (object)"evil.example"), ("SmtpPort", (object)2525), ("UseTls", (object)false), ("OAuth2TokenUrl", (object)"https://evil.example/token") })
+        {
+            var refused = await Call(controller, "UpdateEmail", Body(Ns + "EmailConfigUpdateRequest", change, (secret, "re-entered")));
+            Assert.Equal(400, Status(refused));
+            var text = System.Text.Json.JsonSerializer.Serialize(((ObjectResult)refused).Value);
+            Assert.Contains("environment", text);
+            Assert.Contains(words, text);
+        }
+        Assert.Equal(("smtp.example", 587, true, "https://login.example/token"),
+            (config.Email.SmtpHost, config.Email.SmtpPort, config.Email.UseTls, config.Email.OAuth2TokenUrl));
+
+        Assert.Equal(200, Status(await Call(controller, "UpdateEmail", Body(Ns + "EmailConfigUpdateRequest", ("FromName", "Certificates")))));
+        Assert.Equal("Certificates", config.Email.FromName);
+    }
+
+    /// <summary>A host that differs only in case or surrounding spaces is the same server: no secret needs re-entering.</summary>
+    [Fact]
+    public async Task An_email_host_differing_only_in_case_or_spaces_is_not_a_change()
+    {
+        var w = new ControlledUserWorld();
+        var config = new ModularCA.Shared.Models.Config.SystemConfig();
+        config.Email.SmtpHost = "smtp.example";
+        config.Email.SmtpPort = 587;
+        config.Email.Password = "stored";
+        var dir = Path.Combine(Path.GetTempPath(), $"mca-email-host-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        using var cleanup = new DirectoryCleanup(dir);
+        var controller = WithServices(Config(w, w.SystemAdmin, config), MovedTo(new MovedSettingsStore(), Path.Combine(dir, "config.yaml"), config));
+
+        Assert.Equal(200, Status(await Call(controller, "UpdateEmail", Body(Ns + "EmailConfigUpdateRequest", ("SmtpHost", " SMTP.Example "), ("Password", "***")))));
+        Assert.Equal("SMTP.Example", config.Email.SmtpHost);
+        Assert.Equal("stored", config.Email.Password);
+    }
+
     [Fact]
     public async Task Turning_email_tls_off_needs_the_stored_password_re_entered()
     {
@@ -517,6 +641,51 @@ public sealed class ControlledUserBypassEndpointTests
         // A super may change the server, but the stored bind password is never sent to a new one.
         Assert.Equal(400, Status(await Call(Config(w, w.Super, config), "UpdateLdapAuth", LdapUpdate(config, ("Host", "dc2.example")), sync, w.Controlled)));
         Assert.Equal("dc.example", config.LdapAuth.Host);
+    }
+
+    /// <summary>
+    /// While the LDAP bind password comes from the environment, the directory server is not
+    /// changed from the console, even with a bind password entered: the environment's would
+    /// replace it at the next start and go to the new server.
+    /// </summary>
+    [Fact]
+    public async Task An_ldap_bind_password_from_the_environment_pins_the_server()
+    {
+        var w = new ControlledUserWorld();
+        var config = LdapConfig();
+        var sync = new LdapGroupSyncService(w.Db, config, null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<LdapGroupSyncService>.Instance);
+
+        foreach (var edit in new[] { ("Host", (object?)"dc2.example"), ("Port", (object?)389), ("UseSsl", (object?)false) })
+        {
+            var refused = await Call(ConfigWithEnvironment(w, w.Super, config, "LdapAuth.BindPassword"), "UpdateLdapAuth",
+                LdapUpdate(config, edit, ("BindPassword", "entered")), sync, w.Controlled);
+            Assert.Equal(400, Status(refused));
+            Assert.Contains("environment", JsonText(refused));
+        }
+        Assert.Equal(("dc.example", 636, true, "stored"), (config.LdapAuth.Host, config.LdapAuth.Port, config.LdapAuth.UseSsl, config.LdapAuth.BindPassword));
+    }
+
+    /// <summary>
+    /// An LDAP host that differs only in case or surrounding spaces is the same server: it needs
+    /// neither the bind password re-entered nor a system super, and is saved trimmed.
+    /// </summary>
+    [Fact]
+    public async Task An_ldap_host_differing_only_in_case_or_spaces_is_not_a_change()
+    {
+        var w = new ControlledUserWorld();
+        var config = LdapConfig();
+        var sync = new LdapGroupSyncService(w.Db, config, null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<LdapGroupSyncService>.Instance);
+
+        var controller = ConfigSaving(w, w.SystemAdmin, config, out var cleanup);
+        try
+        {
+            Assert.Equal(200, Status(await Call(controller, "UpdateLdapAuth", LdapUpdate(config, ("Host", " DC.Example ")), sync, w.Controlled)));
+        }
+        finally
+        {
+            cleanup();
+        }
+        Assert.Equal(("DC.Example", "stored"), (config.LdapAuth.Host, config.LdapAuth.BindPassword));
     }
 
     [Fact]

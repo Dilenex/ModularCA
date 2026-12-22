@@ -81,7 +81,9 @@ public class CertManagerController : ControllerBase
     /// 400 for a missing or unreadable CSR, for a CSR whose key cannot sign (ML-KEM), for an
     /// unreadable duration, when no certificate or signing profile is given or configured, and for
     /// a profile that does not exist. 400 with <c>MCA-CFG-025</c> for a certificate profile the
-    /// system keeps for its own certificates, before anything is recorded. For a key restricted to a
+    /// system keeps for its own certificates, before anything is recorded. 400 with
+    /// <c>MCA-CFG-022</c>, audited and before anything is recorded, for a certificate profile that
+    /// a request profile requiring approval designates (as its default or among those it allows). For a key restricted to a
     /// space or to the instance, 403 when the signing profile's issuing CA is outside its scope or
     /// cannot be determined. 400 with the <c>MCA-POL</c> code of the refusal when the CA issues
     /// only post-quantum certificates (PQC Only) and the CSR's key or the CA's chain is not
@@ -157,6 +159,21 @@ public class CertManagerController : ControllerBase
         // A profile the system keeps for its own certificates is refused before the request row is written.
         if (await ModularCA.Core.Services.InfrastructureCertProfiles.RequestRefusalAsync(_db, certProfile.Id, HttpContext.RequestAborted) is string serviceProfile)
             return BadRequest(new { error = serviceProfile, code = ModularCA.Shared.Errors.ErrorCodes.InfrastructureProfileAsDefault });
+
+        // cert-manager issues with no approval step and under no request profile, so a certificate
+        // profile a request profile that requires approval designates is refused before the row is
+        // written: the key holder cannot choose its way past the approver.
+        if (await new RequestProfileEnforcement(_db, new ProfileResolutionService(_db, Microsoft.Extensions.Logging.Abstractions.NullLogger<ProfileResolutionService>.Instance))
+                .UnattendedIssuanceNeedsApprovalAsync(null, certProfile.Id, HttpContext.RequestAborted))
+        {
+            var refusal = $"The certificate profile '{certProfile.Name}' is one a request profile that requires approval uses, and cert-manager issues with no approval step. Choose another certificate profile.";
+            _logger.LogWarning("cert-manager sign request refused: certificate profile {CertProfileId} needs approval", certProfile.Id);
+            await _audit.LogAsync(AuditActionType.CertManagerSignFailed, null, Caller.Actor("cert-manager"),
+                "CertProfile", certProfile.Id.ToString(),
+                new { Subject = parsedCsr.SubjectName, Namespace = request.Namespace, Name = request.Name, Error = "Certificate profile needs approval" },
+                sourceIp, success: false, errorMessage: refusal);
+            return BadRequest(new { error = refusal, code = ModularCA.Shared.Errors.ErrorCodes.RequestProfileRefused });
+        }
 
         // Resolve signing profile from config default
         var signingProfileId = _config.CertManager.DefaultSigningProfileId;

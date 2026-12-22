@@ -1443,16 +1443,18 @@ public class PostgresUpgradeHarnessTests
                     older.Spaces.Add(new SpaceEntity { Id = space, Name = "Acme", Slug = "acme" });
                     await older.SaveChangesAsync();
                 }
+                var accounts = new List<UserEntity>();
                 Guid Account(string name, ModularCA.Shared.Enums.PasswordSource source)
                 {
                     var id = Guid.NewGuid();
-                    app.Users.Add(new UserEntity { Id = id, Username = name, Email = $"{name}@example.test", PasswordSource = source });
+                    accounts.Add(new UserEntity { Id = id, Username = name, Email = $"{name}@example.test", PasswordSource = source });
                     return id;
                 }
                 var directory = Account("dana", ModularCA.Shared.Enums.PasswordSource.Directory);
                 var local = Account("lou", ModularCA.Shared.Enums.PasswordSource.Local);
                 var inherit = Account("ines", ModularCA.Shared.Enums.PasswordSource.Inherit);
                 var administrator = Account("ada", ModularCA.Shared.Enums.PasswordSource.Local);
+                await AddUsersAsync(WithDatabase(server, appName), accounts.ToArray());
 
                 Guid Group(string name, string? template = "Requester", bool auto = true, bool system = false, bool super = false, bool inSpace = true)
                 {
@@ -1526,11 +1528,16 @@ public class PostgresUpgradeHarnessTests
                 await AssertMarkedAsync();
 
                 // The directory now gives none of these groups: sync takes away the marked rows and no other.
-                var sync = new LdapGroupSyncService(app, new SystemConfig(), null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<LdapGroupSyncService>.Instance);
-                foreach (var user in new[] { directory, local, inherit })
+                // Through the model of before SessionsNotValidBefore: sync reads accounts, and the schema here has no such column.
+                await using (var syncDb = CreateAppBeforeSessionsNotValidBefore(WithDatabase(server, appName)))
                 {
-                    await sync.SyncUserGroupsAsync(user, ["CN=Elsewhere,DC=acme,DC=example"]);
-                    app.ChangeTracker.Clear();
+                    syncDb.SuppressSignerFacts = true;
+                    var sync = new LdapGroupSyncService(syncDb, new SystemConfig(), null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<LdapGroupSyncService>.Instance);
+                    foreach (var user in new[] { directory, local, inherit })
+                    {
+                        await sync.SyncUserGroupsAsync(user, ["CN=Elsewhere,DC=acme,DC=example"]);
+                        syncDb.ChangeTracker.Clear();
+                    }
                 }
                 for (var i = 0; i < rows.Length; i++)
                     Assert.True(rows[i].Marked == (await ScalarAsync(app, $"SELECT count(*) FROM \"CaGroupMembers\" WHERE \"Id\" = '{ids[i]}'") == 0), rows[i].What);
@@ -1981,6 +1988,66 @@ public class PostgresUpgradeHarnessTests
             Assert.Contains("\"SubjectPublicKeyInfo\"", current.CertificateRequests.ToQueryString());
             Assert.Contains("\"ProofOfPossession\"", current.CertificateRequests.ToQueryString());
             Assert.Contains(current.Database.GetMigrations(), m => m.EndsWith("_RequestSubjectPublicKey", StringComparison.Ordinal));
+        }
+
+        /// <summary>
+        /// The columns of <c>RequestSupersedesCertificate</c>: no context of before maps them, so a test
+        /// that reads or writes request or certificate rows at an earlier schema names no such
+        /// column; the real one does.
+        /// </summary>
+        [Fact]
+        public void No_context_of_before_maps_the_superseded_certificate_column()
+        {
+            const string nowhere = "Host=localhost;Database=none;Username=none;Password=none";
+            ModularCADbContext[] befores =
+            [
+                CreateAppBeforeStoredKeyWrap(nowhere), CreateAppBeforeRequestSubjectPublicKey(nowhere),
+                CreateAppBeforeEnrollmentCredentialTargets(nowhere), CreateAppBeforePqcOnlyMode(nowhere),
+                CreateAppBeforeCaKeyGenerations(nowhere), CreateAppBeforeRekeyLinkCertificates(nowhere),
+                CreateAppBeforeSystemKeyNextPin(nowhere), CreateAppBeforeCrossCertificates(nowhere),
+                CreateAppBeforeJournalRestore(nowhere), CreateAppBeforeSessionsNotValidBefore(nowhere),
+            ];
+            using var current = CreateApp(nowhere);
+            try
+            {
+                foreach (var before in befores)
+                {
+                    Assert.Null(before.Model.FindEntityType(typeof(CertRequestEntity))!.FindProperty(nameof(CertRequestEntity.SupersedesCertificateId)));
+                    Assert.DoesNotContain("SupersedesCertificateId", before.CertificateRequests.ToQueryString());
+                    Assert.Null(before.Model.FindEntityType(typeof(CertificateEntity))!.FindProperty(nameof(CertificateEntity.KeptValidAfterReissue)));
+                    Assert.DoesNotContain("KeptValidAfterReissue", before.Certificates.ToQueryString());
+                }
+                Assert.Contains("\"SupersedesCertificateId\"", current.CertificateRequests.ToQueryString());
+                Assert.Contains("\"KeptValidAfterReissue\"", current.Certificates.ToQueryString());
+                Assert.Contains(current.Database.GetMigrations(), m => m.EndsWith("_RequestSupersedesCertificate", StringComparison.Ordinal));
+            }
+            finally
+            {
+                foreach (var before in befores)
+                    before.Dispose();
+            }
+        }
+
+        /// <summary>
+        /// <c>RequestSupersedesCertificate</c>, read without a database: the kept-valid column is not
+        /// null with a false default, and its one data change sets it on the rows marked reissued and
+        /// not revoked; Down drops it.
+        /// </summary>
+        [Fact]
+        public void The_kept_valid_column_is_backfilled_for_reissued_rows_that_are_not_revoked()
+        {
+            using var current = CreateApp("Host=localhost;Database=none;Username=none;Password=none");
+            var assembly = current.GetService<IMigrationsAssembly>();
+            var (_, type) = Assert.Single(assembly.Migrations, m => m.Key.EndsWith("_RequestSupersedesCertificate", StringComparison.Ordinal));
+            var migration = assembly.CreateMigration(type, current.Database.ProviderName!);
+
+            var column = Assert.Single(migration.UpOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.AddColumnOperation>(),
+                c => c.Name == "KeptValidAfterReissue");
+            Assert.Equal(("Certificates", false, false), (column.Table, column.IsNullable, (bool)column.DefaultValue!));
+            var sql = Assert.Single(migration.UpOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>()).Sql;
+            Assert.Equal("UPDATE \"Certificates\" SET \"KeptValidAfterReissue\" = true WHERE \"IsReissued\" AND NOT \"Revoked\";", sql);
+            Assert.Contains(migration.DownOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.DropColumnOperation>(),
+                d => (d.Table, d.Name) == ("Certificates", "KeptValidAfterReissue"));
         }
     }
 
@@ -2581,6 +2648,65 @@ public class PostgresUpgradeHarnessTests
                 var (_, type) = assembly.Migrations.Single(m => m.Key.EndsWith("_" + Migration, StringComparison.Ordinal));
                 var migration = assembly.CreateMigration(type, app.Database.ProviderName!);
                 Assert.Empty(migration.UpOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>());
+
+                await MigrateToLatestAsync(app, "application");
+            }
+            finally
+            {
+                NpgsqlConnection.ClearAllPools();
+                await DropDatabaseAsync(server, appName);
+            }
+        }
+    }
+
+    /// <summary>
+    /// <c>RequestSupersedesCertificate</c> (0.5.0): <c>Certificates</c> gains
+    /// <c>KeptValidAfterReissue</c>, set on the rows from before that are marked reissued and not
+    /// revoked, which issuance renewed before it read the flag; a reissued row that is revoked,
+    /// and a row never reissued, read false.
+    /// </summary>
+    [Trait("Category", "PostgreSQL")]
+    [Trait(TestTier.Name, TestTier.Slow)]
+    [Collection(PostgresLane.Three)]
+    public sealed class RequestSupersedesCertificate
+    {
+        /// <summary>The migration before <c>RequestSupersedesCertificate</c>.</summary>
+        private const string Before = "SessionsNotValidBefore";
+        private const string Migration = "RequestSupersedesCertificate";
+
+        private static CertificateEntity Leaf(string serial, bool reissued, bool revoked) => new()
+        {
+            CertificateId = Guid.NewGuid(), SerialNumber = serial, SubjectDN = $"CN=upgrade-{serial}", Issuer = "CN=Upgrade Root",
+            Pem = "-----BEGIN CERTIFICATE-----\nstub\n-----END CERTIFICATE-----",
+            NotBefore = DateTime.UtcNow.AddDays(-1), NotAfter = DateTime.UtcNow.AddDays(30), IsReissued = reissued, Revoked = revoked,
+        };
+
+        [RequiresEnvironmentFact(ServerVariable)]
+        public async Task A_reissued_certificate_left_valid_before_stays_renewable_and_no_other_row_does()
+        {
+            var server = Environment.GetEnvironmentVariable(ServerVariable)!;
+            var appName = $"modularca_upgrade_app_{Guid.NewGuid().ToString("N")[..12]}";
+            await CreateDatabaseAsync(server, appName);
+            try
+            {
+                await using var app = CreateApp(WithDatabase(server, appName));
+                await MigrateThroughAsync(app, Before);
+                await using (var older = CreateAppBeforeSessionsNotValidBefore(WithDatabase(server, appName)))
+                {
+                    older.SuppressSignerFacts = true;
+                    older.Certificates.AddRange(
+                        Leaf("0A01", reissued: true, revoked: false),
+                        Leaf("0A02", reissued: true, revoked: true),
+                        Leaf("0A03", reissued: false, revoked: false));
+                    await older.SaveChangesAsync();
+                }
+
+                await MigrateThroughAsync(app, Migration);
+
+                Assert.Equal("0A01=true,0A02=false,0A03=false", await TextAsync(app,
+                    "SELECT string_agg(\"SerialNumber\" || '=' || \"KeptValidAfterReissue\"::text, ',' ORDER BY \"SerialNumber\") FROM \"Certificates\""));
+                Assert.Equal("NO", await TextAsync(app,
+                    "SELECT is_nullable FROM information_schema.columns WHERE table_name = 'Certificates' AND column_name = 'KeptValidAfterReissue'"));
 
                 await MigrateToLatestAsync(app, "application");
             }
@@ -3819,8 +3945,9 @@ public class PostgresUpgradeHarnessTests
                     "SELECT string_agg(\"Username\"::text || '=' || \"PasswordSource\", ',' ORDER BY \"Username\"::text COLLATE \"C\") FROM \"Users\""));
                 await ExecAsync(app, User(later, "later"));
                 Assert.Equal("Inherit", await TextAsync(app, $"SELECT \"PasswordSource\" FROM \"Users\" WHERE \"Id\" = '{later}'"));
-                Assert.Equal(ModularCA.Shared.Enums.PasswordSource.Inherit,
-                    (await app.Users.AsNoTracking().SingleAsync(u => u.Id == admin)).PasswordSource);
+                await using (var older = CreateAppBeforeSessionsNotValidBefore(WithDatabase(server, appName)))
+                    Assert.Equal(ModularCA.Shared.Enums.PasswordSource.Inherit,
+                        (await older.Users.AsNoTracking().SingleAsync(u => u.Id == admin)).PasswordSource);
 
                 await MigrateToLatestAsync(app, "application");
             }
@@ -4669,7 +4796,7 @@ public class PostgresUpgradeHarnessTests
                 new ProtocolDefaultEntity { SpaceId = null, Protocol = "EST", IsEnabled = true, RequestProfileId = s.Est },
                 new ProtocolDefaultEntity { SpaceId = s.SpaceA, Protocol = "EST", IsEnabled = true, RequestProfileId = s.Est, CertProfileId = issued });
             var user = new UserEntity { Username = "maya", Email = "maya@example.test", IsActive = true, SecurityStamp = "s" };
-            app.Users.Add(user);
+            await AddUsersAsync(app.Database.GetConnectionString()!, user);
             app.EnrollmentTokens.Add(new EnrollmentTokenEntity
             {
                 Token = "token-hash", CreatedByUserId = user.Id, ExpiresAt = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc), NamedTarget = true,
@@ -5852,9 +5979,12 @@ public class PostgresUpgradeHarnessTests
 
     private sealed class AppBeforeEnrollmentCredentialTargets(DbContextOptions<ModularCADbContext> options) : ModularCADbContext(options)
     {
-        /// <summary>Leaves the request column of <c>EnrollmentCredentialTargets</c> out of a model.</summary>
-        public static void IgnoreCredentialTargetColumns(ModelBuilder modelBuilder) =>
+        /// <summary>Leaves the request column of <c>EnrollmentCredentialTargets</c>, and the later request columns, out of a model.</summary>
+        public static void IgnoreCredentialTargetColumns(ModelBuilder modelBuilder)
+        {
             modelBuilder.Entity<CertRequestEntity>().Ignore(r => r.EnrollmentTokenId);
+            AppBeforeJournalRestore.IgnoreSupersedesCertificate(modelBuilder);
+        }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -6018,6 +6148,21 @@ public class PostgresUpgradeHarnessTests
             modelBuilder.Entity<CertificateEntity>().Ignore(c => c.SubjectPublicKeySha256);
             modelBuilder.Entity<CertComplianceFindingEntity>().Ignore(f => f.SourceCertificateId);
             modelBuilder.Ignore<CertificateKeyComponentEntity>();
+            IgnoreSessionsNotValidBefore(modelBuilder);
+        }
+
+        /// <summary>Leaves out the column <c>SessionsNotValidBefore</c> adds, and those of the later migrations.</summary>
+        public static void IgnoreSessionsNotValidBefore(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<UserEntity>().Ignore(u => u.SessionsNotValidBefore);
+            IgnoreSupersedesCertificate(modelBuilder);
+        }
+
+        /// <summary>Leaves out the request and certificate columns <c>RequestSupersedesCertificate</c> adds.</summary>
+        public static void IgnoreSupersedesCertificate(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<CertRequestEntity>().Ignore(r => r.SupersedesCertificateId);
+            modelBuilder.Entity<CertificateEntity>().Ignore(c => c.KeptValidAfterReissue);
         }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -6025,6 +6170,31 @@ public class PostgresUpgradeHarnessTests
             base.OnModelCreating(modelBuilder);
             IgnoreJournalRestoreColumns(modelBuilder);
         }
+    }
+
+    /// <summary>
+    /// The application context as it was before <c>SessionsNotValidBefore</c>, for a test that
+    /// writes or reads <c>Users</c> through the model while the schema is at an earlier migration.
+    /// </summary>
+    private static ModularCADbContext CreateAppBeforeSessionsNotValidBefore(string connectionString) =>
+        new AppBeforeSessionsNotValidBefore(new DbContextOptionsBuilder<ModularCADbContext>().UseNpgsql(connectionString).Options);
+
+    private sealed class AppBeforeSessionsNotValidBefore(DbContextOptions<ModularCADbContext> options) : ModularCADbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+            AppBeforeJournalRestore.IgnoreSessionsNotValidBefore(modelBuilder);
+        }
+    }
+
+    /// <summary>Stores accounts through the model of before <c>SessionsNotValidBefore</c>.</summary>
+    private static async Task AddUsersAsync(string connectionString, params UserEntity[] users)
+    {
+        await using var older = CreateAppBeforeSessionsNotValidBefore(connectionString);
+        older.SuppressSignerFacts = true;
+        older.Users.AddRange(users);
+        await older.SaveChangesAsync();
     }
 
     private static AuditDbContext CreateAudit(string connectionString) =>

@@ -246,11 +246,20 @@ describe('which stops a person sees', () => {
         expect(stops.map((s) => s.path)).toEqual(['/dashboard', '/authorities/manage', '/profiles', '/certificates/request', '/certificates', undefined]);
     });
 
-    it('is the whole self-service crash course for any signed-in person', async () => {
+    it('is the whole self-service crash course for a person who may request, and leaves the requester pages out for one who may not', async () => {
         vi.stubGlobal('window', { location: { pathname: '/user/dashboard', search: '' } });
         const { userNavSections } = await import('@adminui/nav');
         const course = tourById(SELF_CRASH_COURSE)!;
-        expect(stopsFor(course, userNavSections, (gate) => gateAllows({ system: [], cas: [] }, gate, MINE_SCOPE))).toEqual(course.stops);
+        const requester: EffectiveCapabilities = {
+            system: [],
+            cas: [{ id: 'a', label: 'a', name: 'a', isSshCa: false, spaceId: null, spaceName: '', spaceSlug: '', capabilities: [Capabilities.CertRequest] }],
+            spaces: [],
+        };
+        expect(stopsFor(course, userNavSections, (gate) => gateAllows(requester, gate, MINE_SCOPE))).toEqual(course.stops);
+        const auditor = stopsFor(course, userNavSections, (gate) => gateAllows({ system: [], cas: [] }, gate, MINE_SCOPE));
+        expect(auditor.map((s) => s.path)).not.toContain('/request');
+        expect(auditor.map((s) => s.path)).not.toContain('/certificates');
+        expect(auditor.map((s) => s.path)).toContain('/authorities');
     });
 
     it('leaves out a stop on a page the navigation does not list, and never a walkthrough stop', () => {

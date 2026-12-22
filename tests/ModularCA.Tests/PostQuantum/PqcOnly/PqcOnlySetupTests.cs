@@ -368,6 +368,8 @@ public sealed class PqcOnlySetupTests : IDisposable
         Assert.Single(db.AllowedCertProfileSigningProfiles, l => l.CertProfileId == encryption.Id && l.SigningProfileId == signing.Id);
         var encryptionRequests = db.RequestProfiles.Single(r => r.Name == "Encryption Key (ML-KEM)");
         Assert.Equal(encryption.Id, encryptionRequests.DefaultCertProfileId);
+        // Each request under it waits for an approver other than the requester.
+        Assert.True(encryptionRequests.RequireApproval);
         Assert.False(db.CaProtocolConfigs.Any(c => c.RequestProfileId == encryptionRequests.Id));
         Assert.False(db.RequestProfiles.Any(r => r.Name == "MDM Device (SCEP)"));
         Assert.Equal(["ACME", "CMP", "EST", "MSAE", "OCSP"], db.CaProtocolConfigs.Where(c => c.CaId == root.Id).Select(c => c.Protocol).OrderBy(p => p).ToList());

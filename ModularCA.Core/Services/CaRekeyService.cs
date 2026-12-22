@@ -132,7 +132,8 @@ public sealed record CaRekeyReconcileResult(Guid CaId, string Outcome, bool Chan
 /// </para>
 /// <para>
 /// <b>Retirement</b> of the earlier key once nothing depends on it (<see cref="RetireKeyAsync"/>,
-/// slice 4) is in <c>CaRekeyService.Retirement.cs</c>.
+/// slice 4) is in <c>CaRekeyService.Retirement.cs</c>. The sessions a retirement ends are recorded
+/// through the optional stamp cache (so access tokens are refused at once) and audit service.
 /// </para>
 /// <para>
 /// <b>Not built here.</b> A CA whose key is on a PKCS#11 token is refused with the reason, and a
@@ -149,7 +150,9 @@ public sealed partial class CaRekeyService(
     CaCreationService creation,
     ILogger<CaRekeyService> logger,
     ModularCA.Shared.Modes.IInstanceModeGate? modeGate = null,
-    ICaCertificateChangeListener? caCertificateChanges = null)
+    ICaCertificateChangeListener? caCertificateChanges = null,
+    Microsoft.Extensions.Caching.Distributed.IDistributedCache? stampCache = null,
+    IAuditService? audit = null)
 {
     private const string SignerCaller = nameof(CaRekeyService);
 

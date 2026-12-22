@@ -52,7 +52,10 @@ public class AccessBadgeSwitchController(
     /// <c>requiresStepUp</c>.
     /// </para>
     /// <para>
-    /// 401 when the refresh token is not a live session of the caller's account; 404 when the
+    /// 401 when the refresh token is not a live session of the caller's account, and 401
+    /// <c>SESSION_ENDED</c>, its session revoked, when every session of the account was ended after
+    /// that session began (a refresh that raced the end left it live, or a sign-in read the account
+    /// before the end committed); 404 when the
     /// badge is not the caller's. The new access token ends no later than the session does.
     /// Every switch is audited, naming both badges.
     /// </para>
@@ -74,6 +77,15 @@ public class AccessBadgeSwitchController(
             .FirstOrDefaultAsync(t => t.Token == hashed && t.UserId == user.Id && !t.IsRevoked && t.ExpiresAt > DateTime.UtcNow);
         if (session == null)
             return Unauthorized(new { error = "The refresh token does not belong to a live session of this account." });
+
+        var sessionsNotValidBefore = await db.Users.AsNoTracking().Where(u => u.Id == user.Id).Select(u => u.SessionsNotValidBefore).FirstOrDefaultAsync();
+        if (RefreshTokenRotation.SessionEndedSinceItBegan(session, request.RefreshToken, sessionsNotValidBefore))
+        {
+            await RefreshTokenRotation.RevokeEndedSessionAsync(db, session, DateTime.UtcNow, CancellationToken.None);
+            await audit.LogAsync(AuditActionType.UserLoginFailed, user.Id, user.Username, sourceIp: sourceIp, success: false,
+                errorMessage: $"Badge switch refused: every session of the account was ended after this session (family {session.FamilyId}) began");
+            return Unauthorized(new { error = "Session ended. Please sign in again.", code = "SESSION_ENDED" });
+        }
 
         // What is worn now, from the token; what is asked for, from the body.
         var worn = await badgeContext.GetWornAsync(user.Id);

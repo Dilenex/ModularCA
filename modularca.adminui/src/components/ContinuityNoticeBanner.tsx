@@ -1,10 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { Capabilities, StepUpOps } from '@shared/generated';
 import { apiGet, apiPostWithMfa } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useStepUp } from './StepUpMfaContext';
 import { auditTrailOutlivesEdge, continuityTitle, standingEvents, type ContinuityNotice } from './continuityNotice';
+import { GatedLink } from './GatedLink';
 
 /// <summary>
 /// The standing notice that this instance runs from an earlier or copied state: a snapshot was
@@ -58,7 +58,7 @@ const ContinuityNoticeBanner: React.FC = () => {
                         <span className="font-semibold">{continuityTitle(e.kind)}</span>{' '}
                         {e.message}
                         {auditTrailOutlivesEdge(e) && (
-                            <> The audit trail holds rows from after that time: <Link to="/audit" className="underline hover:no-underline">it may list what was issued and revoked since</Link>.</>
+                            <> The audit trail holds rows from after that time: <GatedLink to="/audit" className="underline hover:no-underline">it may list what was issued and revoked since</GatedLink>.</>
                         )}
                         {' '}A certificate from that time can be revoked from its CA's page, by its serial or by supplying the certificate.
                         {failed === e.id && <span className="font-semibold"> The acknowledgment was not recorded; try again.</span>}

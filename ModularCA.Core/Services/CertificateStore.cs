@@ -130,6 +130,11 @@ public class CertificateStore(ModularCADbContext dbContext) : ICertificateStore
         };
     }
 
+    /// <summary>
+    /// Every stored certificate as a list row, with its key named as the console names it:
+    /// <c>RSA</c>, <c>ECDSA</c>, a post-quantum key by its parameter set (<c>ML-DSA-65</c>), a
+    /// composite by its product name.
+    /// </summary>
     public async Task<IEnumerable<CertificateInfoModel>> ListAsync()
     {
         var entities = await _dbContext.Certificates.AsNoTracking().ToListAsync();
@@ -205,7 +210,8 @@ public class CertificateStore(ModularCADbContext dbContext) : ICertificateStore
                 }
                 else
                 {
-                    model.KeyAlgorithm = pubKey.GetType().Name.Replace("PublicKeyParameters", "");
+                    // ML-DSA, SLH-DSA and ML-KEM by their parameter set ("ML-DSA-65"), as everywhere else.
+                    model.KeyAlgorithm = KeyAlgorithmPolicy.DetectKeyAlgorithm(pubKey);
                 }
                 model.SignatureAlgorithm = CertificateUtil.SignatureAlgorithmNameOf(cert);
             }

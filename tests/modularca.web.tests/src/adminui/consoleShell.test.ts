@@ -64,8 +64,8 @@ describe('the console name', () => {
     });
 });
 
-describe('the Administration section', () => {
-    it('is titled Approvals for an operator, whose only entry in it is Ceremonies', async () => {
+describe('the Approvals and Administration sections', () => {
+    it('put Ceremonies under Approvals for an operator, as for every account that has it', async () => {
         const { nav } = await loadUnder('/admin/dashboard');
         const scope = defaultScope(oneCaOperator);
         const sections = nav.visibleNavSections(nav.adminNavSections, (i) => gateAllows(oneCaOperator, i.gate, scope));
@@ -75,13 +75,14 @@ describe('the Administration section', () => {
         expect(sections.map((s) => s.title)).not.toContain('Administration');
     });
 
-    it('stays Administration once any administrator page is in it, and nothing moves between sections', async () => {
+    it('keep Ceremonies under Approvals beside administrator pages: no section is renamed and nothing moves', async () => {
         const { nav } = await loadUnder('/admin/dashboard');
-        const auditor = nav.visibleNavSections(nav.adminNavSections, (i) => i.path === '/ceremonies' || i.path === '/audit');
-        expect(auditor.map((s) => [s.title, s.items.map((i) => i.path)])).toEqual([['Administration', ['/ceremonies', '/audit']]]);
+        const caAdmin = nav.visibleNavSections(nav.adminNavSections, (i) => i.path === '/ceremonies' || i.path === '/audit');
+        expect(caAdmin.map((s) => [s.title, s.items.map((i) => i.path)])).toEqual([['Approvals', ['/ceremonies']], ['Administration', ['/audit']]]);
         const everything = nav.visibleNavSections(nav.adminNavSections, () => true);
         expect(everything.map((s) => s.title)).toEqual(nav.adminNavSections.map((s) => s.title));
         expect(everything.flatMap((s) => s.items)).toEqual(nav.adminNavSections.flatMap((s) => s.items));
+        expect(nav.adminNavSections.filter((s) => s.items.some((i) => i.path === '/ceremonies')).map((s) => s.title)).toEqual(['Approvals']);
     });
 
     it('is left out when the viewer has nothing in it', async () => {

@@ -94,7 +94,7 @@ public class RequestProfileInheritanceTests
             c => c.AllowedCertProfileIds = $"[\"{allowed}\",\"{notAllowed}\"]");
         using (db)
         {
-            var (resolved, error) = await Validation(db)
+            var (resolved, error, _) = await Validation(db)
                 .ResolveCertProfileIdAsync(notAllowed, Guid.NewGuid(), childId);
 
             // The child tried to widen the allow-list; the parent's restriction must win.
@@ -114,7 +114,7 @@ public class RequestProfileInheritanceTests
             c => c.AllowedCertProfileIds = $"[\"{allowed}\"]");
         using (db)
         {
-            var (resolved, error) = await Validation(db)
+            var (resolved, error, _) = await Validation(db)
                 .ResolveCertProfileIdAsync(allowed, Guid.NewGuid(), childId);
 
             Assert.Equal(allowed, resolved);

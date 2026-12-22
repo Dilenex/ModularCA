@@ -42,6 +42,7 @@ import { localDay, thumbprintRows } from './listDisplay';
 import { caTabTitle, useRecordTitle } from '../hooks/useRecordTitle';
 import { ParkedContent, ParkedSlot, useParking } from '../components/ParkedContent';
 import { PROTOCOL_COLUMN_SIZES, caBlockSets, caTabCards, type CaLayoutFacts } from './caDetailLayout';
+import { GatedLink } from '../components/GatedLink';
 
 function formatDate(d: string | null) {
     if (!d) return '-';
@@ -253,7 +254,7 @@ const CaDetail: React.FC = () => {
                     ))}
                 </div>
                 <p className="mt-2 text-xs text-ink-muted max-w-3xl">
-                    When these raise a notice is set under <Link to="/settings?tab=Certificates" className="text-accent-ink underline">CA Lifecycle Notices in Settings</Link>. A notice is information: it stops nothing.
+                    When these raise a notice is set under <GatedLink to="/settings?tab=Certificates" className="text-accent-ink underline" otherwise="CA Lifecycle Notices in Settings, by a system administrator">CA Lifecycle Notices in Settings</GatedLink>. A notice is information: it stops nothing.
                 </p>
             </DetailSection>
             </div>

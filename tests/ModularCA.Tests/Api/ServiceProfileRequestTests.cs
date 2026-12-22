@@ -241,7 +241,8 @@ public sealed class ServiceProfileRequestTests
         }
         Assert.Equal(before, w.Db.CertificateRequests.Count());
 
-        // A certificate under the OCSP profile that the system did not issue is not renewed through the infra API.
+        // A certificate under the OCSP profile that the system did not issue is not renewed through the infra API:
+        // a certificate under a service profile is a CA's service certificate to it, refused before the profile rule.
         var cert = new CertificateEntity
         {
             CertificateId = Guid.NewGuid(), SerialNumber = "0A1B2C3D4E5F7001", SubjectDN = "CN=responder.example.com", Issuer = "CN=a root",
@@ -258,7 +259,7 @@ public sealed class ServiceProfileRequestTests
         var requests = w.Db.CertificateRequests.Count();
         var renew = await Outcome(w, anyone, Send("POST", "Integration.InfraController", "RenewCertificate", $"/api/v1/integration/infra/certificates/{cert.SerialNumber}/renew",
             ("serial", cert.SerialNumber)));
-        Assert.True(renew.StartsWith("400 ") && renew.Contains(ErrorCodes.InfrastructureProfileAsDefault), $"infra renew: {renew}");
+        Assert.True(renew.StartsWith("403 ") && renew.Contains(ErrorCodes.CaCertificateNotForIntegration), $"infra renew: {renew}");
         Assert.Equal(requests, w.Db.CertificateRequests.Count());
 
         // One the system issued for itself (its request flagged) gets past the gate; whatever stops

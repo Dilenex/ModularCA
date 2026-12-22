@@ -65,7 +65,7 @@ public sealed record NamedUsage(string Value, string Name);
 /// <param name="ExtendedKeyUsages">The extended key usages the certificate carries.</param>
 /// <param name="ValidityPeriodMin">The shortest validity, as an ISO 8601 duration; null for none.</param>
 /// <param name="ValidityPeriodMax">The longest validity the profile allows; a space or CA may shorten it further.</param>
-/// <param name="ValidityPeriodDefault">The validity a request that names none gets, at most the longest; null for the longest.</param>
+/// <param name="ValidityPeriodDefault">The validity a request that names none gets, at most the longest: the profile's own, else 365 days when its longest allows it; null for the longest.</param>
 /// <param name="AllowWildcard">Whether a wildcard DNS name may be issued.</param>
 public sealed record ProfilePairConstraints(
     string? IssuingCaName,

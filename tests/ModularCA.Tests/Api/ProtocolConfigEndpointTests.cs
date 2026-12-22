@@ -915,11 +915,22 @@ public sealed class ProtocolConfigEndpointTests
         Assert.Equal(ModularCA.Shared.Errors.ErrorCodes.RequestProfileRefused, BadRequestBody(await Upsert("EST", other.Id, null)).GetProperty("code").GetString());
         Assert.Equal(tlsServer.Id, est.CertProfileId);
 
-        // A row an earlier version stored with a pair it does not allow: listed with the advice, and a switch still saves.
+        // A row an earlier version stored with a pair it does not allow: listed with the sentence and
+        // as unable to run, since every enrollment under it is refused; a switch still saves.
         est.CertProfileId = seededLeaf;
         db.SaveChanges();
         var row = Rows(await GetByCaAsync(controller, caId)).EnumerateArray().Single(r => r.GetProperty("protocol").GetString() == "EST");
         Assert.Contains("Allowed: TLS Server", row.GetProperty("certProfileNotAllowed").GetString());
+        Assert.False(row.TryGetProperty("issuesUnderCertProfileName", out _));
+        Assert.Equal(["TLS Server"], row.GetProperty("allowedCertProfileNames").EnumerateArray().Select(n => n.GetString()!).ToArray());
+        Assert.Contains(row.GetProperty("advisories").EnumerateArray(), a => a.GetProperty("reason").GetString() == ProtocolRunnability.CertProfileNotAllowedByRequestProfile);
+        // With a list as well: still refused, never issued under the request profile's default in its place.
+        servers.AllowedCertProfileIds = $"[\"{tlsServer.Id}\"]";
+        db.SaveChanges();
+        row = Rows(await GetByCaAsync(controller, caId)).EnumerateArray().Single(r => r.GetProperty("protocol").GetString() == "EST");
+        Assert.Contains(row.GetProperty("advisories").EnumerateArray(), a => a.GetProperty("reason").GetString() == ProtocolRunnability.CertProfileNotAllowedByRequestProfile);
+        servers.AllowedCertProfileIds = "[]";
+        db.SaveChanges();
         Assert.IsType<OkObjectResult>(await Upsert("EST", null, null, enabled: false));
         Assert.IsType<OkObjectResult>(await Upsert("EST", seededLeaf, servers.Id, enabled: true));
         Assert.True(est.IsEnabled);
@@ -930,6 +941,7 @@ public sealed class ProtocolConfigEndpointTests
         Assert.IsType<OkObjectResult>(await Upsert("MSAE", null, servers.Id));
         var msae = Rows(await GetByCaAsync(controller, caId)).EnumerateArray().Single(r => r.GetProperty("protocol").GetString() == "MSAE");
         Assert.Equal(JsonValueKind.Null, msae.GetProperty("certProfileNotAllowed").ValueKind);
+        Assert.DoesNotContain(msae.GetProperty("advisories").EnumerateArray(), a => a.GetProperty("reason").GetString() == ProtocolRunnability.CertProfileNotAllowedByRequestProfile);
     }
 
     /// <summary>A protocol name that is not one of the six is refused before anything is read or written.</summary>
@@ -975,6 +987,7 @@ public sealed class ProtocolConfigEndpointTests
         var advice = row.GetProperty("certProfileNotAllowed").GetString()!;
         Assert.Contains(ModularCA.Core.Helpers.RequestProfileCertProfiles.NoneThisCaCanUse, advice);
         Assert.DoesNotContain("secret", advice);
+        Assert.Empty(row.GetProperty("allowedCertProfileNames").EnumerateArray());
 
         // An id no request profile has any more, as a row could hold one written around the key.
         est.RequestProfileId = Guid.NewGuid();

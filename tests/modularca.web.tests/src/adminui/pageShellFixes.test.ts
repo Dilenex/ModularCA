@@ -79,7 +79,7 @@ describe('the Walkthrough button', () => {
 
     it('is placed by the shared heading on My Certificates too', () => {
         const page = read('modularca.adminui/src/pages/self/MyCertificates.tsx');
-        expect(page).toContain(`<TourHeading title="My Certificates" tourId={active === 'X.509' ? 'self-certificates' : null}>`);
+        expect(page).toContain(`<TourHeading title="My Certificates" tourId={active === 'X.509' ? 'self-certificates' : null} />`);
     });
 });
 

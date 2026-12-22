@@ -1,8 +1,8 @@
-﻿import { lazy, Suspense, useEffect, useState } from 'react';
+﻿import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import ErrorBoundary from './components/ErrorBoundary';
 import { ThemeProvider } from '@shared/context/ThemeContext';
 import DocsSourceNotice from './components/DocsSourceNotice';
-import { readRunningVersion, setRunningVersion } from './runningVersion';
+import { createVersionReader } from './runningVersion';
 import { createAuthClient } from '@shared-auth/api/createClient';
 import IdleWarning from '@shared-auth/components/IdleWarning';
 import { isApiError } from '@shared-auth/api/problem';
@@ -73,6 +73,9 @@ const sessionGate = createSessionGate({
     redirectToLogin: () => { window.location.href = loginUrl(); },
 });
 
+/** The session's read of the running version (runningVersion.ts). */
+const versionReader = createVersionReader(() => authClient.apiGet<unknown>('/api/v1/version', { toast: false }));
+
 /** Before a content load: a ticket good for it, or a new one when a load has just failed. */
 function ensureTicket(force?: boolean): Promise<void> {
     return (force ? docsSession.renew() : docsSession.ensure()).then(() => undefined);
@@ -106,15 +109,17 @@ function Shell() {
 
     useEffect(() => sessionGate.watch(window, document), []);
 
-    // The running version, read once the session is verified: the shell's files carry none.
+    // The running version, read once the session is verified (the shell's files carry none), and
+    // read again on a navigation or a renewed ticket while no read has answered with one.
     useEffect(() => {
         if (authState !== 'ok' || DEV_AUDIENCES) return;
-        let cancelled = false;
-        authClient.apiGet<unknown>('/api/v1/version', { toast: false })
-            .then((body) => { if (!cancelled) setRunningVersion(readRunningVersion(body)); })
-            .catch(() => { if (!cancelled) setRunningVersion(null); });
-        return () => { cancelled = true; };
+        versionReader.read();
+        return docsSession.subscribe(() => versionReader.read());
     }, [authState]);
+    const onNavigate = useCallback(() => {
+        sessionGate.onNavigate();
+        if (!DEV_AUDIENCES) versionReader.read();
+    }, []);
 
     // A renewed ticket can carry different audiences (a role was granted or taken away).
     useEffect(() => {
@@ -154,7 +159,7 @@ function Shell() {
             <Reader
                 audiences={audiences}
                 ensureTicket={ensureTicket}
-                onNavigate={sessionGate.onNavigate}
+                onNavigate={onNavigate}
                 /* AGPL section 13 source offer — see SourceNotice. Served same-origin with the
                    rest of the product, so docs readers are remote users of it too. The reader
                    places it inside the content column, under the page. It names the version

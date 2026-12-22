@@ -17,7 +17,7 @@ export const ACTION_GROUPS: readonly ActionGroup[] = [
     {
         label: 'Certificates',
         names: [
-            'CertificateIssued', 'CertificateRevoked', 'CertificateHeld', 'CertificateUnheld', 'CertificateReissued', 'CertificateExported',
+            'CertificateIssued', 'CertificateRevoked', 'CertificateHeld', 'CertificateUnheld', 'CertificateReissued', 'CertificateReissueAwaitingApproval', 'ReplacedCertificateKeptValid', 'ReplacedCertificateNotRevoked', 'CertificateExported',
             'CertificateAdopted', 'CertificateRenewalInitiated', 'CertificateRetired', 'CertificateRetirementUndone',
             'CertificateExpiryWarningDismissed', 'CertificateExpiryWarningRestored',
             'CompromisedKeyRefused', 'CertificateRenewalsFlagged',
@@ -32,7 +32,7 @@ export const ACTION_GROUPS: readonly ActionGroup[] = [
     {
         label: 'Requests and enrollment',
         names: [
-            'CsrSubmitted', 'CsrApproved', 'CsrRejected', 'HeldKeyDelivered', 'HeldKeyDiscarded',
+            'CsrSubmitted', 'CsrApproved', 'CsrRejected', 'CsrIssuedByRequester', 'HeldKeyDelivered', 'HeldKeyDiscarded',
             'EnrollmentTokenGenerated', 'EnrollmentTokenRevoked', 'QrEnrollmentCompleted', 'QrEnrollmentRejected',
             'AcmeAccountCreated', 'AcmeAccountDeactivated', 'AcmeAccountKeyChanged', 'AcmeOrderFinalized',
             'AcmeEabKeyCreated', 'AcmeEabKeyDeleted', 'ProtocolConfigUpdated',

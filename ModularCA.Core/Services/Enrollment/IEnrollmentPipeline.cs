@@ -55,4 +55,16 @@ public interface IEnrollmentPipeline
     /// <param name="cancellationToken">Cancellation token.</param>
     Task<ModularCA.Shared.Errors.RequestValidationException?> ValidityRefusalAsync(
         EnrollmentSubmission submission, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The refusal <see cref="SubmitAsync"/> would make, before anything is written, because the
+    /// protocol on the CA is set to a certificate profile its request profile does not allow
+    /// (MCA-CFG-022): the sentence for the audit, naming profiles, never for the client. Null when
+    /// the pair is allowed, or when the CA, the protocol or a profile cannot be resolved. Nothing
+    /// is authorized, audited or recorded.
+    /// </summary>
+    /// <param name="submission">The request as it will be submitted, its CSR not yet known.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    Task<string?> ProfilePairRefusalAsync(EnrollmentSubmission submission, CancellationToken cancellationToken = default)
+        => Task.FromResult<string?>(null);
 }

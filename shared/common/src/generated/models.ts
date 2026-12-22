@@ -565,6 +565,7 @@ export interface CertificateInfoModel {
     selfSigned?: boolean | null;
     issuanceChannel?: string | null;
     caServiceUse?: CaServiceCertificateUse | null;
+    caId?: string | null;
     retiredAt?: string | null;
     retiredBy?: string | null;
     retiredReason?: string | null;
@@ -579,6 +580,7 @@ export interface CertificateInfoModel {
     expiryWarningAt?: string | null;
     expiryAlertAt?: string | null;
     renewalFlag?: RenewalFlagInfo | null;
+    pendingReissue?: PendingReissueInfo | null;
 }
 
 /** From `ModularCA.Shared/Models/CertificateInventorySummaryModel.cs`. */
@@ -792,6 +794,14 @@ export interface CertRequestDto {
     approvalCount: number;
     requiredCount?: number | null;
     renewalOfCertificateId?: string | null;
+    supersedesCertificateId?: string | null;
+    supersedesCertificateSerial?: string | null;
+    supersedesCertificateSubject?: string | null;
+    supersedesCertificateSubjectAlternativeNames?: string[] | null;
+    hasNameOverrides: boolean;
+    effectiveSubjectName?: string | null;
+    effectiveSubjectAlternativeNames?: string[] | null;
+    requiresApproval: boolean;
 }
 
 /** From `ModularCA.Shared/Models/Config/SystemConfig.cs`. */
@@ -1353,6 +1363,7 @@ export interface IssueCertificateRequest {
     csrId: string;
     notBefore?: string | null;
     notAfter?: string | null;
+    revokeReplaced?: boolean | null;
 }
 
 /** From `ModularCA.Shared/Models/Issuance/IssueWithKeyRequest.cs`. */
@@ -1581,6 +1592,14 @@ export interface ParseCsrResponse {
     requestedExtensions: CsrRequestedExtensions;
     valid: boolean;
     validationErrors: string[];
+}
+
+/** From `ModularCA.Shared/Models/PendingReissueInfo.cs`. */
+export interface PendingReissueInfo {
+    requestId: string;
+    status: string;
+    subjectName?: string | null;
+    submittedAt: string;
 }
 
 /** From `ModularCA.Shared/Models/Management/PermissionChangeRequest.cs`. */
@@ -1901,6 +1920,7 @@ export interface RequestProfileDto {
     certificateAuthorityId?: string | null;
     inheritsFromId?: string | null;
     inheritanceEnabled: boolean;
+    requiresApprovalByHand: boolean;
     inUse: boolean;
     effectiveDefaultCertProfileId?: string | null;
     designatedCertProfileIds: string[];

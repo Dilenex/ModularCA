@@ -78,11 +78,23 @@ public sealed class DefaultBadgeSignInTests
 
         public void Dispose() => _connection.Dispose();
 
-        /// <summary>Completes a password-first sign-in with the current TOTP code.</summary>
-        public async Task<IActionResult> TotpVerifyAsync()
+        /// <summary>
+        /// Completes a password-first sign-in with the current TOTP code, running
+        /// <paramref name="betweenFactors"/> after the first factor and before the second.
+        /// </summary>
+        public async Task<IActionResult> TotpVerifyAsync(Action<ModularCADbContext>? betweenFactors = null)
         {
-            var mfaToken = Guid.NewGuid().ToString("N");
-            await PendingMfaToken.StoreAsync(Cache, mfaToken, UserId, PendingMfaToken.Password, TimeSpan.FromMinutes(5));
+            var mfaToken = PendingMfaToken.NewToken();
+            DateTime? readAtFirstFactor;
+            using (var first = Db())
+                readAtFirstFactor = first.Users.AsNoTracking().Single(u => u.Id == UserId).SessionsNotValidBefore;
+            await PendingMfaToken.StoreAsync(Cache, mfaToken, UserId, PendingMfaToken.Password, TimeSpan.FromMinutes(5), ModularCA.Auth.Utils.SessionEndTag.Of(readAtFirstFactor));
+            if (betweenFactors != null)
+            {
+                using var between = Db();
+                betweenFactors(between);
+                between.SaveChanges();
+            }
 
             using var db = Db();
             var type = ApiAssembly.TypeNamed(TotpControllerName);
@@ -144,5 +156,76 @@ public sealed class DefaultBadgeSignInTests
         Assert.Equal(w.BadgeId.ToString(), new JwtSecurityTokenHandler().ReadJwtToken(token)
             .Claims.SingleOrDefault(c => c.Type == AccessBadgeContext.BadgeClaim)?.Value);
         Assert.Equal(w.BadgeId, Assert.Single(w.RefreshTokens()).AccessBadgeId);
+    }
+
+    /// <summary>
+    /// A password step passed before every session of the account was ended does not complete
+    /// into a session after it: the second factor is answered as an expired pending sign-in, no
+    /// refresh token is issued, and the refusal is audited.
+    /// </summary>
+    [Fact]
+    public async Task A_sign_in_begun_before_every_session_was_ended_does_not_complete()
+    {
+        using var w = new World();
+
+        var result = await w.TotpVerifyAsync(db =>
+            db.Users.Single(u => u.Id == w.UserId).SessionsNotValidBefore = DateTime.UtcNow.AddSeconds(1));
+
+        var refused = Assert.IsType<UnauthorizedObjectResult>(result);
+        Assert.Contains("invalid or expired", System.Text.Json.JsonSerializer.Serialize(refused.Value));
+        Assert.Empty(w.RefreshTokens());
+        Assert.Contains(w.Audit.Failed, e => e.Action == ModularCA.Shared.Enums.AuditActionType.UserLoginFailed);
+    }
+
+    /// <summary>
+    /// The account's sessions ended after the password step with an instant older than the first
+    /// factor (as a commit racing the first factor or a clock behind would leave it): the change
+    /// of the session-end tag refuses the second factor all the same, exactly.
+    /// </summary>
+    [Fact]
+    public async Task A_sign_in_whose_sessions_ended_after_the_first_factor_does_not_complete_whatever_the_instant()
+    {
+        using var w = new World();
+
+        var result = await w.TotpVerifyAsync(db => db.Users.Single(u => u.Id == w.UserId).SessionsNotValidBefore = DateTime.UtcNow.AddHours(-1));
+
+        Assert.Contains("invalid or expired", System.Text.Json.JsonSerializer.Serialize(Assert.IsType<UnauthorizedObjectResult>(result).Value));
+        Assert.Empty(w.RefreshTokens());
+    }
+
+    /// <summary>
+    /// A stamp rotated between the factors by a rename or a group change ends no session, so the
+    /// sign-in completes.
+    /// </summary>
+    [Fact]
+    public async Task A_stamp_rotated_by_a_group_change_between_the_factors_does_not_refuse_the_sign_in()
+    {
+        using var w = new World();
+
+        var result = await w.TotpVerifyAsync(db => db.Users.Single(u => u.Id == w.UserId).SecurityStamp = "rotated by a group change");
+
+        Assert.IsType<OkObjectResult>(result);
+        Assert.Single(w.RefreshTokens());
+    }
+
+    /// <summary>
+    /// An instant far in the future recorded before the sign-in began (an end recorded while a
+    /// clock ran fast) does not refuse every sign-in: the tag is unchanged, and an instant beyond
+    /// the margin is not applied.
+    /// </summary>
+    [Fact]
+    public async Task An_instant_far_in_the_future_does_not_refuse_a_sign_in()
+    {
+        using var w = new World();
+        using (var db = w.Db())
+        {
+            db.Users.Single(u => u.Id == w.UserId).SessionsNotValidBefore = DateTime.UtcNow.AddHours(1);
+            db.SaveChanges();
+        }
+
+        var result = await w.TotpVerifyAsync();
+
+        Assert.IsType<OkObjectResult>(result);
+        Assert.Single(w.RefreshTokens());
     }
 }

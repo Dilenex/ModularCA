@@ -295,30 +295,45 @@ namespace ModularCA.API.Controllers.v1.Admin
         }
 
         /// <summary>
-        /// The MCA-CFG-022 sentence (advice only) for each protocol configuration whose request
-        /// profile does not allow its certificate profile, as the protocol configuration page gives
-        /// it, keyed by the row's id. Only for rows that are enabled, of a protocol this instance
-        /// serves, whose request profile leads (ACME, EST, SCEP, CMP), on a CA the caller holds
-        /// <c>ca.manage</c> on: the sentence names the request profile and what it allows, which
-        /// is for those who can fix it. The CA's usable profiles are read once per CA and each
-        /// (request profile, certificate profile) pair is checked once per CA. Empty when there is
-        /// no caller or no such row.
+        /// For the protocol configurations whose request profile does not allow their certificate
+        /// profile, so that every enrollment is refused: <c>Refused</c>, the ids of every such row
+        /// whose request profile leads (ACME, EST, SCEP, CMP), for the advisory the protocol map and
+        /// System Health show; and <c>Advice</c>, the MCA-CFG-022 advice
+        /// (<see cref="ModularCA.Core.Helpers.RequestProfileCertProfiles.AdviceAsync"/>: the sentence
+        /// and the allowed profiles) keyed by the row's id, only for enabled rows of a protocol this
+        /// instance serves on a CA the caller holds <c>ca.manage</c> on: the sentence names the
+        /// request profile and what it allows, which is for those who can fix it. Each
+        /// (request profile, certificate profile) pair is checked once, and the CA's usable
+        /// profiles are read once per CA. Both empty when there is no such row.
         /// </summary>
-        private async Task<Dictionary<Guid, string>> CertProfilesNotAllowedAsync(
+        private async Task<(Dictionary<Guid, ModularCA.Core.Helpers.ProtocolPairAdvice> Advice, HashSet<Guid> Refused)> CertProfilesNotAllowedAsync(
             List<Shared.Entities.CertificateAuthorityEntity> cas, List<Shared.Entities.CaProtocolConfigEntity> protocolConfigs)
         {
-            var notAllowed = new Dictionary<Guid, string>();
-            var rows = protocolConfigs
-                .Where(pc => pc.IsEnabled && pc.CertProfileId != null && pc.RequestProfileId != null
-                    && ProtocolDefaults.RequestProfileLeads(pc.Protocol)
+            var notAllowed = new Dictionary<Guid, ModularCA.Core.Helpers.ProtocolPairAdvice>();
+            var refused = new HashSet<Guid>();
+            var ct = HttpContext.RequestAborted;
+            var leading = protocolConfigs
+                .Where(pc => pc.CertProfileId != null && pc.RequestProfileId != null && ProtocolDefaults.RequestProfileLeads(pc.Protocol))
+                .ToList();
+            var pairs = new Dictionary<(Guid Request, Guid Cert), bool>();
+            foreach (var pc in leading)
+            {
+                var pair = (pc.RequestProfileId!.Value, pc.CertProfileId!.Value);
+                if (!pairs.TryGetValue(pair, out var isRefused))
+                    pairs[pair] = isRefused = (await ModularCA.Core.Helpers.RequestProfileCertProfiles.CheckAsync(_db, pair.Item1, pair.Item2, ct: ct)).Refusal != null;
+                if (isRefused)
+                    refused.Add(pc.Id);
+            }
+
+            var rows = leading
+                .Where(pc => refused.Contains(pc.Id) && pc.IsEnabled
                     && _featureFlags.IsEnabled(ModularCA.Shared.Enrollment.ProtocolCompatibility.FeatureFlagName(pc.Protocol)))
                 .ToList();
             if (rows.Count == 0 || _currentUser?.UserId is not Guid userId || _groupAuth == null)
-                return notAllowed;
+                return (notAllowed, refused);
 
             var manageable = (await _groupAuth.GetAccessibleCaIdsAsync(userId, Capabilities.CaManage)).ToHashSet();
-            var ct = HttpContext.RequestAborted;
-            var checks = new Dictionary<(Guid Ca, Guid Request, Guid Cert), string?>();
+            var checks = new Dictionary<(Guid Ca, Guid Request, Guid Cert), ModularCA.Core.Helpers.ProtocolPairAdvice?>();
             foreach (var group in rows.Where(pc => manageable.Contains(pc.CaId)).GroupBy(pc => pc.CaId))
             {
                 var owner = cas.First(c => c.Id == group.Key);
@@ -326,13 +341,13 @@ namespace ModularCA.API.Controllers.v1.Admin
                 foreach (var pc in group)
                 {
                     var key = (owner.Id, pc.RequestProfileId!.Value, pc.CertProfileId!.Value);
-                    if (!checks.TryGetValue(key, out var refusal))
-                        checks[key] = refusal = (await ModularCA.Core.Helpers.RequestProfileCertProfiles.CheckAsync(_db, key.Item2, key.Item3, usable, ct)).Refusal;
-                    if (refusal != null)
-                        notAllowed[pc.Id] = refusal;
+                    if (!checks.TryGetValue(key, out var advice))
+                        checks[key] = advice = await ModularCA.Core.Helpers.RequestProfileCertProfiles.AdviceAsync(_db, key.Item2, key.Item3, usable, ct);
+                    if (advice != null)
+                        notAllowed[pc.Id] = advice;
                 }
             }
-            return notAllowed;
+            return (notAllowed, refused);
         }
 
         /// <summary>
@@ -380,8 +395,12 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// <c>requestProfileId</c>, the request profile that holds its requests (null for none);
         /// and <c>certProfileNotAllowed</c>, for an enabled ACME, EST, SCEP or CMP row on a CA the
         /// caller holds <c>ca.manage</c> on, the advice (code <c>MCA-CFG-022</c>) given when that
-        /// request profile does not allow its certificate profile, null otherwise. System Health
-        /// lists the enabled ones that carry an advisory or that advice.
+        /// request profile does not allow its certificate profile, null otherwise, with
+        /// <c>allowedCertProfileNames</c> (default first). Every enrollment under such a pair is
+        /// refused, and its <c>advisories</c> carry <c>CertProfileNotAllowedByRequestProfile</c>
+        /// whoever reads it. An MSAE row carries that advisory when the request profile of every
+        /// enabled Windows template of the CA does not allow the template's certificate profile;
+        /// the Windows readiness checklist names those templates. System Health lists the enabled ones that carry an advisory or that advice.
         /// </para>
         /// <para>
         /// <c>keyAdvisories</c> lists what an operator should know about the CA's own key and
@@ -436,7 +455,11 @@ namespace ModularCA.API.Controllers.v1.Admin
             var infrastructureProfiles = await InfrastructureCertProfiles.InfrastructureIdsAsync(_db,
                 protocolConfigs.Where(pc => pc.CertProfile != null).Select(pc => pc.CertProfile!).DistinctBy(p => p.Id).ToList(),
                 HttpContext.RequestAborted);
-            var notAllowed = await CertProfilesNotAllowedAsync(cas, protocolConfigs);
+            var (notAllowed, refusedPairs) = await CertProfilesNotAllowedAsync(cas, protocolConfigs);
+            // MSAE issues under its templates' pairs: it cannot run on a CA where every enabled template's is refused.
+            var msaeCaIds = protocolConfigs.Where(pc => pc.Protocol == "MSAE").Select(pc => pc.CaId).ToHashSet();
+            var templatesRefused = msaeCaIds.Count == 0 ? new HashSet<Guid>() : (await ModularCA.Core.Helpers.RequestProfileCertProfiles.TemplatesNotAllowedAsync(_db, msaeCaIds, HttpContext.RequestAborted))
+                .Where(kv => kv.Value.Refused.Count == kv.Value.Enabled).Select(kv => kv.Key).ToHashSet();
             var service = await ModularCA.Core.Services.CaServiceMap.LoadAsync(_db, HttpContext.RequestAborted);
             var utcNow = DateTime.UtcNow;
             // Asked of the request's services, like the OCSP service on the public controller: the
@@ -485,14 +508,17 @@ namespace ModularCA.API.Controllers.v1.Admin
                         // The protocol page marks an enabled protocol that holds its requests to none.
                         pc.RequestProfileId,
                         // Needs attention lists an enabled protocol whose request profile does not allow this profile.
-                        CertProfileNotAllowed = notAllowed.GetValueOrDefault(pc.Id),
+                        CertProfileNotAllowed = notAllowed.GetValueOrDefault(pc.Id)?.Refusal,
+                        // With it, what the request profile allows.
+                        AllowedCertProfileNames = notAllowed.GetValueOrDefault(pc.Id)?.AllowedCertProfileNames,
                         // The CA page names it first: for a protocol the request profile leads the certificate profile.
                         RequestProfileName = pc.RequestProfile?.Name,
                         // The console warns on the CA page when SCEP takes requests without one.
                         pc.ScepChallengeRequired,
                         Advisories = ModularCA.Shared.Enrollment.ProtocolRunnability.Blockers(
                             ModularCA.Shared.Enrollment.ProtocolRunFacts.Of(ca, pc, pc.SigningProfile?.IssuerId, servedInstanceWide: true, keyAlgorithm, caValidity,
-                                pc.Protocol == "OCSP" && ocspStates.TryGetValue(ca.Id, out var ocspState) ? ocspState.Problem : null, notIssuing),
+                                pc.Protocol == "OCSP" && ocspStates.TryGetValue(ca.Id, out var ocspState) ? ocspState.Problem : null, notIssuing)
+                                with { CertProfileNotAllowed = refusedPairs.Contains(pc.Id), EveryTemplateNotAllowed = templatesRefused.Contains(ca.Id) },
                             utcNow),
                     })
                     .ToList();
@@ -3543,7 +3569,8 @@ namespace ModularCA.API.Controllers.v1.Admin
     /// <param name="CertProfileName"/>
     /// <param name="CertProfileInfrastructure">True when its certificate profile is kept for the system's own certificates.</param>
     /// <param name="RequestProfileId">The request profile that holds its requests; null for none.</param>
-    /// <param name="CertProfileNotAllowed">The advice (code <c>MCA-CFG-022</c>) given when the request profile does not allow the certificate profile; null otherwise.</param>
+    /// <param name="CertProfileNotAllowed">The sentence (code <c>MCA-CFG-022</c>) given when the request profile does not allow the certificate profile, so every enrollment is refused; null otherwise.</param>
+    /// <param name="AllowedCertProfileNames">With <paramref name="CertProfileNotAllowed"/>: the profiles the request profile allows that the CA can use, default first; null otherwise.</param>
     /// <param name="RequestProfileName"/>
     /// <param name="ScepChallengeRequired"/>
     /// <param name="Advisories">A code and sentence for each reason the protocol cannot serve a request on this CA; empty when none.</param>
@@ -3557,6 +3584,7 @@ namespace ModularCA.API.Controllers.v1.Admin
         bool CertProfileInfrastructure,
         Guid? RequestProfileId,
         string? CertProfileNotAllowed,
+        IReadOnlyList<string>? AllowedCertProfileNames,
         string? RequestProfileName,
         bool ScepChallengeRequired,
         IReadOnlyList<ModularCA.Shared.Enrollment.ProtocolAdvisory> Advisories);

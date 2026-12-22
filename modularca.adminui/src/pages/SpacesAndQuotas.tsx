@@ -1,4 +1,4 @@
-import { actionButton } from '@shared/components/actionButtons';
+import { actionButton, actionButtonPrimary } from '@shared/components/actionButtons';
 import React, { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import type { NoticeInput } from '@shared/notifications/notice';
@@ -282,7 +282,7 @@ const SpacesAndQuotas: React.FC = () => {
                 {createForm.pqcOnly && <InlineNotice notice={PQC_ONLY_N15} severity="info" />}
             </div>
             <div className="flex gap-2">
-                <button type="submit" disabled={creating} className="px-4 py-2 text-sm bg-ok text-on-accent rounded hover:bg-ok-hover disabled:opacity-50">{creating ? 'Creating…' : 'Create'}</button>
+                <button type="submit" disabled={creating} className={actionButtonPrimary}>{creating ? 'Creating…' : 'Create'}</button>
                 <button type="button" onClick={() => setShowCreate(false)} className={actionButton}>Cancel</button>
             </div>
         </form>

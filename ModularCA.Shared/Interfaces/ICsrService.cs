@@ -95,8 +95,20 @@ namespace ModularCA.Shared.Interfaces
         /// overrides, and an optional requested validity window that issuance falls back to
         /// when the issuer does not specify one. <paramref name="requestProfileId"/> is recorded
         /// on the request as the request profile it was made under; the caller has checked it.
+        /// The request is one made by hand: <paramref name="userId"/> must be a person's account,
+        /// and the request starts as <c>PendingApproval</c> where such a request needs an approver
+        /// (<c>RequestProfileEnforcement.ByHandNeedsApprovalAsync</c>). A request for a system or
+        /// integration client is not stored through here.
         /// </summary>
         Task<string> UploadCsrAsync(string pem, Guid certProfileId, Guid signingProfileId, Guid userId,
+            Dictionary<string, string>? subjectOverrides, List<SanOverride>? sanOverrides,
+            DateTime? requestedNotBefore = null, DateTime? requestedNotAfter = null, Guid? requestProfileId = null);
+
+        /// <summary>
+        /// Stores an uploaded CSR as <c>UploadCsrAsync</c> does, with the same checks, and answers
+        /// the id of the request it stored, so the caller acts on exactly that row afterwards.
+        /// </summary>
+        Task<Guid> UploadCsrForIdAsync(string pem, Guid certProfileId, Guid signingProfileId, Guid userId,
             Dictionary<string, string>? subjectOverrides, List<SanOverride>? sanOverrides,
             DateTime? requestedNotBefore = null, DateTime? requestedNotAfter = null, Guid? requestProfileId = null);
     }
