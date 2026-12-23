@@ -50,7 +50,7 @@ services:
     # The version this file is written for, kept equal to VERSION by
     # scripts/sync-package-versions.mjs; MODULARCA_IMAGE in .env overrides it. A development
     # build publishes no image: build it from ../container/Containerfile (README-DEPLOY.md).
-    image: ${MODULARCA_IMAGE:-ghcr.io/dilenex/modularca:0.5.0-rc.2.0}
+    image: ${MODULARCA_IMAGE:-ghcr.io/dilenex/modularca:0.5.0}
     restart: unless-stopped
     depends_on:
       db:

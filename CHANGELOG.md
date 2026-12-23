@@ -4,6 +4,55 @@ All notable changes to ModularCA are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims to follow
 semantic versioning: a new capability is a minor release, a fix is a patch.
 
+## [0.5.0] — 2026-12-23
+
+Upgrade from 0.4.5. Runtime .NET 10.0.16. 30 application migrations, none for the audit database.
+Full steps: "Upgrading from 0.4.5 to 0.5.0" in the deploy guide.
+
+### Added
+- Composite ML-DSA (RFC 10073) CA keys; ML-KEM encryption certificates; ML-DSA ACME account keys.
+- PQC Only mode for the instance or a space; a Post-Quantum Readiness report.
+- CA re-key for intermediate, root and system CAs; cross-certification between two roots.
+- Software Update in the console and `modularca-apply-update.sh`; `SHA256SUMS` is signed.
+- Setup creates an Issuing CA under the root and shows the root's SHA-256 fingerprint.
+- Certificates and revocations missing from the database are restored from the signer's journal.
+- Bulk reissue; protocol defaults for new CAs; a self-service ACME page; a phone layout; an API
+  reference in the built-in documentation.
+
+### Changed
+- A disabled CA stops issuing and keeps answering CRL, OCSP and revocation requests; the CAs
+  beneath it stop issuing too.
+- Requesters never issue; operators issue in one step only under a profile that needs no approval.
+- A protocol whose request profile does not allow its certificate profile refuses enrollment.
+- The Operator role loses `ca.manage` and gains `ca.approve`; roles are held through groups.
+- A client certificate is one sign-in factor at most. Access tokens last 7 minutes.
+- A revocation takes effect once the signer's journal records it; otherwise 503 (`MCA-SGN-001`).
+- Serial numbers are stored and returned in whole octets (`2C06F` becomes `02C06F`).
+- EST answers 401 with a Basic challenge where a CA takes passwords.
+
+### Fixed
+- SCEP works with micromdm `scepclient`, including renewal under the enrollment's transaction id.
+- ACME no longer lists `tls-alpn-01`, which was never served.
+
+### Removed
+- `GET /api/v1/public/templates`; the `JWT.ExpirationMinutes` setting; `enabledProtocols` in the
+  public API.
+
+### Security
+- Keystores need an authenticated pin; an older copy of a keystore file is refused.
+- Stored keys and sealed secrets are re-wrapped at the first start. 0.4.5 cannot read them.
+- A DPoP proof is accepted for 60 seconds, not 300. ACME EAB keys are sealed and bound to one CA.
+- YamlDotNet 18.1.2 (GHSA-r5w3-c3gf-w53h).
+
+### Upgrade notes
+- Back up with 0.4.5 first; going back means restoring that backup.
+- Split installs: upgrade the signer before the node.
+- The upgrade refuses when one serial is recorded twice in different text; correct the row.
+- Give a custom role to anyone in an Operator group who must still manage CAs.
+- `MODULARCA_KEYSTORE_SECONDARY_PASSPHRASE` must be a JSON object naming each keystore.
+- Enrollment tokens made without a CA are expired; create new ones that name a CA.
+- After the upgrade, read System Health: it names protocols and profiles that need a choice.
+
 ## [0.4.5] — 2026-11-15
 
 A release about what an instance remembers and how long its CAs last. The signer keeps a journal
