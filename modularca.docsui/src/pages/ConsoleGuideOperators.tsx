@@ -11,7 +11,7 @@ function RequestCertificate() {
                 Route: /admin/certificates/request
             </div>
             <p className="text-ink leading-relaxed mb-3">
-                Make a certificate request. The form does not issue the certificate: the request goes to
+                Make a certificate request. Under a profile that requires approval the form does not issue the certificate: the request goes to
                 Certificate Requests, where it is approved and then issued. The form has four steps, and the
                 line under each field says what it is for. With no CA offered, the form says &ldquo;No CA has a
                 signing profile you can request against.&rdquo;

@@ -2,7 +2,7 @@
 
 ModularCA is a certificate authority written in C# that aims to provide common CA features in a free package. It issues X.509 and SSH certificates, serves ACME, EST, SCEP, CMP and Windows autoenrollment so that machines can enroll and renew by themselves, and runs as one instance per organization, with spaces to delegate administration within it. The web consoles are written in React with TypeScript.
 
-This page describes the 0.5.0 development line; the latest release is 0.4.5. [CHANGELOG.md](CHANGELOG.md) lists what each version changed.
+This page describes release 0.5.0. [CHANGELOG.md](CHANGELOG.md) lists what each version changed.
 
 > **Status:** Active development — not ready for production use. Versions are released and listed in the changelog, but none is a production release yet, and the project is currently maintained by a single person. The speed and feasibility of a release depend on contributions. The goal is to provide a strong foundation to attract further development support.
 
@@ -20,7 +20,7 @@ Designed around the functionality the average administrator will appreciate — 
 ## Current Features
 - Root CAs and the intermediate CAs they sign. A CA's certificate can be renewed over the key it has, and from 0.5.0 a CA can be re-keyed: a new key staged, activated and the earlier one retired, with link certificates for a root.
 - Cross-certification between two roots of the instance (0.5.0).
-- CA keys: RSA (3072 to 8192 bits), ECDSA (P-256, P-384, P-521), Ed25519, ML-DSA-44/65/87 and the six SHA2 parameter sets of SLH-DSA. From 0.5.0 a new CA is not made with an Ed448 key; a CA that has one keeps issuing. The console marks the three SLH-DSA "s" sets as high compute.
+- CA keys: RSA (3072 to 8192 bits), ECDSA (P-256, P-384, P-521), Ed25519, ML-DSA-44/65/87 and the twelve parameter sets of SLH-DSA. From 0.5.0 a new CA is not made with an Ed448 key; a CA that has one keeps issuing. The console marks the SLH-DSA "s" sets as high compute.
 - Certificate requests from the console, from self-service and through the REST API, checked against request, signing and certificate profiles, with approval where a profile requires it.
 - Revocation with CRLs, delta CRLs and OCSP. A serial can be revoked without its certificate.
 - Serial numbers are stored and shown in whole octets of upper-case hex, as `openssl x509 -serial` prints them (`02C06F`). Every input also takes the form without the leading zero.

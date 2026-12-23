@@ -101,7 +101,7 @@ export default function WhatsNew() {
                     to the CAs it issued, in any space: a CA beneath a disabled CA, or beneath one in a disabled
                     space, issues nothing either, and the console shows it as &ldquo;Not issuing&rdquo; with the
                     reason. CRLs, OCSP, protocol revocation and status requests keep working, enrollment is refused,
-                    and every CA certificate can still be downloaded. SCEP&apos;s <Code>GetCACert</Code> and
+                    and every CA certificate can still be downloaded. SCEP&apos;s <Code>GetCACert</Code> and{' '}
                     <Code>GetCACaps</Code> still answer, so a device can poll for a request it made. A CA that is not issuing still has its own OCSP
                     responder certificate reissued and renewed while OCSP is on for the instance and for it, so it
                     keeps answering. A CA that is not issuing has no CA certificate renewed, whoever would sign it:
@@ -111,8 +111,9 @@ export default function WhatsNew() {
                     including one issued under an earlier key of a re-keyed CA, and its holder is told only that it can
                     no longer be used to sign in. Disabling a CA or a space, or revoking or holding a CA&rsquo;s
                     certificate, ends every session of each account whose client certificate it stops, as revoking
-                    the certificate does, and an account whose only second factor is such a certificate cannot sign
-                    in with a password alone or set up a new factor in its place until an administrator helps. After
+                    the certificate does, and an account whose only second factor is such a certificate signs in with its
+                    password into a session that can only set up an authenticator app or a security key; setting one up ends
+                    that session, and the account signs in again with the new factor. After
                     the upgrade this also holds for a certificate beneath a CA that was already disabled: enable the
                     CA again, or revoke the account&rsquo;s certificate so it sets up a new factor at its next sign-in. Disabling a CA or a space says how many groups&rsquo; mTLS signing
                     CAs and client certificates that stops; where a client certificate is required on some paths and
@@ -280,7 +281,7 @@ export default function WhatsNew() {
                     <DocLink to="/architecture/ca-hierarchy">CA Hierarchy</DocLink>.
                 </li>
                 <li>
-                    <Ui>More post-quantum keys:</Ui> SLH-DSA in six SHA2 sets for a CA key and twelve sets in profiles,
+                    <Ui>More post-quantum keys:</Ui> SLH-DSA in all twelve sets for a CA key and in profiles,
                     Composite ML-DSA (experimental), and ML-KEM encryption certificates, with key delivery encrypted to
                     an ML-KEM certificate. A profile made before 0.5.0
                     does not list the new algorithms until an administrator adds them.

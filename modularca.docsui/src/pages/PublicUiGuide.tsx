@@ -19,7 +19,7 @@ export default function PublicUiGuide() {
             </h1>
             <p className="text-lg text-ink-muted leading-relaxed mb-8">
                 The public pages are served at <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">/public</code> and
-                gives anyone, without signing in, what a relying party needs to trust and check certificates:
+                give anyone, without signing in, what a relying party needs to trust and check certificates:
                 the CA certificates, the CRLs, and the addresses clients check revocation at. It says nothing
                 else about the instance. The top navigation bar has 3 items: Home, CA Certificates, and CRL
                 Downloads. The header also has a dark mode toggle and a Sign in link to the self-service

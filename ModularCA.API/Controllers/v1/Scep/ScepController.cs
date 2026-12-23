@@ -67,9 +67,7 @@ public class ScepController(IScepService scepService) : ControllerBase
     /// another CA. A <c>PKIOperation</c> message the CA can open but refuses
     /// is answered with a failure <c>CertRep</c>, as by the POST form. 409 with <c>error</c> and
     /// <c>reason</c> when SCEP cannot run on the CA because its key is not RSA: a SCEP client
-    /// encrypts its request to the CA with RSA key transport. For a CA that is disabled, or in a
-    /// disabled space, <c>GetCACert</c> and <c>GetCACaps</c> give the generic 400 instead, as for a
-    /// CA that does not exist. 503 while SCEP is switched off for
+    /// encrypts its request to the CA with RSA key transport. 503 while SCEP is switched off for
     /// the instance (its feature flag), and while the signer is locked or unreachable.
     /// </para>
     /// </remarks>

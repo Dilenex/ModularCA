@@ -674,7 +674,7 @@ function Ssh() {
             <div className="bg-sunken rounded p-4 data-mono mb-3">
                 Routes: /admin/authorities/manage?tab=SSH, /admin/authorities/ssh/&#123;id&#125;,
                 /admin/certificates?tab=SSH, /admin/certificates/ssh/&#123;id&#125;, /admin/certificates/request?tab=SSH
-                (the old /admin/ssh paths redirect here until 0.5)
+                (the old /admin/ssh paths redirect here)
             </div>
             <p className="text-ink leading-relaxed mb-3">
                 Manage SSH CA keys and SSH certificate issuance. Supports both user and host certificate types.
@@ -1157,7 +1157,7 @@ function SpacesPolicy() {
         <section className="mb-10">
             <h2 className="text-2xl font-bold text-ink mb-3">Spaces Policy</h2>
             <div className="bg-sunken rounded p-4 data-mono mb-3">
-                Route: /admin/spaces, /admin/spaces/&#123;id&#125; (the old /admin/tenants paths redirect here until 0.5)
+                Route: /admin/spaces, /admin/spaces/&#123;id&#125; (the old /admin/tenants paths redirect here)
             </div>
             <p className="text-ink leading-relaxed mb-3">
                 Spaces delegate administration within one organization. They share sign-in, backups, the
