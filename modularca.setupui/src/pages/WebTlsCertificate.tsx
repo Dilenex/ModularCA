@@ -3,7 +3,7 @@ import { useAutoFocus } from '../hooks/useAutoFocus';
 import { TypedEntryListEditor } from '@shared/components/TypedEntryListEditor';
 import { type TypedEntry, entriesFromList, entriesToList, sameEntryLists } from '@shared/components/typedEntryList';
 import { INFRA_SAN_TYPES } from '@shared/generalNames';
-import { ML_DSA_CONSOLE_KEY_WARNING, SLH_DSA_CONSOLE_KEY_WARNING } from '@shared/keyFamily';
+import { ML_DSA_CONSOLE_KEY_WARNING, POST_QUANTUM_ENROLLMENT_WARNING, SLH_DSA_CONSOLE_KEY_WARNING } from '@shared/keyFamily';
 import { consoleKeyNotice } from './pqcOnlySetup';
 
 export type TlsKeyAlgorithm = 'ECDSA' | 'RSA' | 'Ed25519' | 'ML-DSA' | 'SLH-DSA';
@@ -287,6 +287,9 @@ const WebTlsCertificate: React.FC<WebTlsCertificateProps> = ({ data, pqcOnly = f
                 {data.keyAlgorithm === 'SLH-DSA' && (
                     <p id="webTlsKeyWarning" role="note" className="text-xs text-warn">⚠ {SLH_DSA_CONSOLE_KEY_WARNING}</p>
                 )}
+                {(data.keyAlgorithm === 'ML-DSA' || data.keyAlgorithm === 'SLH-DSA') && (
+                    <p id="webTlsEnrollmentWarning" role="note" className="text-xs text-warn">⚠ {POST_QUANTUM_ENROLLMENT_WARNING}</p>
+                )}
                 {data.keyAlgorithm === 'Ed25519' && !pqcOnly && (
                     <p id="webTlsKeyWarning" role="note" className="text-xs text-warn">
                         ⚠ Ed25519 web TLS may not be supported: some hosts cannot load the key and many browsers
@@ -309,7 +312,7 @@ const WebTlsCertificate: React.FC<WebTlsCertificateProps> = ({ data, pqcOnly = f
                         inputMode="numeric"
                         value={data.validityDays}
                         onChange={e => { const v = e.target.value.replace(/\D/g, ''); onChange({ ...data, validityDays: v === '' ? ('' as any) : parseInt(v) }); }}
-                        onBlur={() => { if (!data.validityDays) onChange({ ...data, validityDays: 397 }); }}
+                        onBlur={() => { if (!data.validityDays) onChange({ ...data, validityDays: 365 }); }}
                         className="w-full px-3 py-2 bg-raised border border-line-strong rounded text-ink focus:outline-none focus:ring-2 focus:ring-accent focus:border-transparent"
                     />
                     <p className="text-xs text-ink-muted mt-1">

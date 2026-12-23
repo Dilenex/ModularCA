@@ -73,7 +73,7 @@ public sealed class BootstrapIssuingCaRowTests : IDisposable
             BootstrapIssuingCa.EnsureUsable(plan, "Example CA R1", pqcOnly, "issuingCa.", 10);
         }
         BootstrapProfileSeeder.CreateSigningProfile(db, "Example CA R1 Signing Profile", "root", null,
-            JsonSerializer.Serialize(plan == null ? lists.RootSigningKeys : lists.CaKeys), issuableJson);
+            JsonSerializer.Serialize(plan == null ? lists.RootSigningKeys : lists.CaSigningKeys), issuableJson);
         var signing = BootstrapProfileSeeder.GetSigningProfileFromDb(db, "Example CA R1 Signing Profile");
         BootstrapProfileSeeder.LinkCertProfileToSigningProfile(db, caCertProfile, signing);
 

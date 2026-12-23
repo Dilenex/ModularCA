@@ -40,12 +40,13 @@ namespace ModularCA.Core.Services
 
         /// <summary>
         /// Sets <see cref="SigningProfileDto.CaId"/>, <see cref="SigningProfileDto.CaName"/>,
-        /// <see cref="SigningProfileDto.CaSpaceId"/> and <see cref="SigningProfileDto.CaIsDefault"/>
+        /// <see cref="SigningProfileDto.CaSpaceId"/>, <see cref="SigningProfileDto.CaIsDefault"/>,
+        /// <see cref="SigningProfileDto.CaIsEnabled"/> and <see cref="SigningProfileDto.CaIssuing"/>
         /// on each profile from the live CA whose certificate its issuer names, the reading a
         /// request submission makes (<see cref="RequestProfileEnforcement.SettleSubmissionAsync"/>).
         /// <c>CaIsDefault</c> is true only for the default CA while it issues (<see cref="CaServiceRule"/>),
         /// as the default CA resolver reads it. A profile with no issuer, or whose issuer is no live CA's
-        /// certificate (a deleted CA is not live), keeps the three null and the flag false.
+        /// certificate (a deleted CA is not live), keeps the default flag false and the rest null.
         /// </summary>
         /// <param name="profiles">The profiles to fill in.</param>
         private async Task FillIssuingCaAsync(IReadOnlyCollection<SigningProfileDto> profiles)
@@ -55,15 +56,20 @@ namespace ModularCA.Core.Services
                 return;
             var cas = (await _db.CertificateAuthorities.AsNoTracking()
                     .Where(ca => ca.CertificateId != null && issuers.Contains(ca.CertificateId.Value))
-                    .Select(ca => new { ca.Id, ca.Name, ca.SpaceId, ca.IsDefault, CertificateId = ca.CertificateId!.Value })
+                    .Select(ca => new { ca.Id, ca.Name, ca.SpaceId, ca.IsDefault, ca.IsEnabled, CertificateId = ca.CertificateId!.Value })
                     .ToListAsync())
                 .GroupBy(ca => ca.CertificateId)
                 .ToDictionary(g => g.Key, g => g.First());
-            var service = cas.Values.Any(ca => ca.IsDefault) ? await CaServiceMap.LoadAsync(_db) : null;
+            if (cas.Count == 0)
+                return;
+            var service = await CaServiceMap.LoadAsync(_db);
             foreach (var profile in profiles)
             {
-                if (profile.IssuerId is Guid issuer && cas.TryGetValue(issuer, out var ca))
-                    (profile.CaId, profile.CaName, profile.CaSpaceId, profile.CaIsDefault) = (ca.Id, ca.Name, ca.SpaceId, ca.IsDefault && !service!.OutOfService(ca.Id));
+                if (profile.IssuerId is not Guid issuer || !cas.TryGetValue(issuer, out var ca))
+                    continue;
+                var issuing = !service.OutOfService(ca.Id);
+                (profile.CaId, profile.CaName, profile.CaSpaceId) = (ca.Id, ca.Name, ca.SpaceId);
+                (profile.CaIsDefault, profile.CaIsEnabled, profile.CaIssuing) = (ca.IsDefault && issuing, ca.IsEnabled, issuing);
             }
         }
 

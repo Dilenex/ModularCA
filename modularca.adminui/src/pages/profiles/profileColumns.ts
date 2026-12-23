@@ -42,6 +42,16 @@ export function keyFamiliesUnderPqcOnly(allowedKeyAlgorithms: unknown): { any: b
     return { any: algorithms.length === 0, usable, refused };
 }
 
+/** A signing profile's algorithms under PQC Only, each by name: `usable`, and `refused` for the classical ones the mode holds. */
+export function algorithmsUnderPqcOnly(allowedAlgorithms: unknown): { usable: string; refused: string } {
+    const algorithms = parseListField(allowedAlgorithms);
+    const refused = algorithms.filter((a) => !isPqcOnlyAlgorithm(a));
+    return {
+        usable: algorithms.length === 0 ? 'Any post-quantum' : algorithms.filter(isPqcOnlyAlgorithm).join(', ') || 'No post-quantum key',
+        refused: refused.length > 0 ? `${refused.join(', ')} ${PQC_ONLY_REFUSED}` : '',
+    };
+}
+
 /** The Keys column's text under PQC Only, for the export and the cell's title. */
 export function keyFamiliesUnderPqcOnlyText(allowedKeyAlgorithms: unknown): string {
     const { any, usable, refused } = keyFamiliesUnderPqcOnly(allowedKeyAlgorithms);

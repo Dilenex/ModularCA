@@ -1094,8 +1094,8 @@ public static class BootstrapProfileSeeder
     /// the one SLH-DSA set, and the signatures those keys sign their requests with
     /// (<see cref="SetupAlgorithmLists.EndEntitySignatures"/>); a CA of any key issues under them,
     /// since the list is checked against the request's own signature. With
-    /// <paramref name="lists"/>, the end-entity keys, sizes and signatures it gives (a PQC Only
-    /// setup's, <see cref="SetupAlgorithmLists.PqcOnly"/>).
+    /// <paramref name="lists"/>, the end-entity keys, sizes and signatures it gives; a PQC Only
+    /// setup's (<see cref="SetupAlgorithmLists.PqcOnly"/>) are the same.
     /// </summary>
     public static void SeedStandardCertProfiles(ModularCADbContext db, SigningProfileEntity signingProfile, SetupAlgorithmLists? lists = null)
     {
@@ -1137,7 +1137,7 @@ public static class BootstrapProfileSeeder
     /// Idempotent — skips profiles that already exist, so one made by an earlier version keeps the
     /// lists it has. New ones take <see cref="KeyAlgorithmPolicy.SeededKeyAlgorithms"/>, or with
     /// <paramref name="lists"/> its CA lists, and for the Web TLS profile its Web TLS lists
-    /// (a PQC Only setup's keep RSA and ECDSA for the console certificate, <see cref="SetupAlgorithmLists"/>).
+    /// (the same lists in a PQC Only setup, <see cref="SetupAlgorithmLists"/>).
     /// </summary>
     public static void SeedInfrastructureCertProfiles(ModularCADbContext db, SetupAlgorithmLists? lists = null)
     {

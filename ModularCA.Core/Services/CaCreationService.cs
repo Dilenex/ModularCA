@@ -319,14 +319,22 @@ public class CaCreationService(
             throw;
         }
 
-        return await PersistAndRegisterAsync(
-            certEntity, newCaCert, generated.Key, ceremony, subjectCN, label,
-            spaceId: spaceId,
-            caType: "Root", parentCaId: null,
-            parentCertificateId: null,
-            publicBaseUrl: publicBaseUrl,
-            nameConstraintsPermittedJson: nameConstraintsPermittedJson,
-            nameConstraintsExcludedJson: nameConstraintsExcludedJson);
+        try
+        {
+            return await PersistAndRegisterAsync(
+                certEntity, newCaCert, generated.Key, ceremony, subjectCN, label,
+                spaceId: spaceId,
+                caType: "Root", parentCaId: null,
+                parentCertificateId: null,
+                publicBaseUrl: publicBaseUrl,
+                nameConstraintsPermittedJson: nameConstraintsPermittedJson,
+                nameConstraintsExcludedJson: nameConstraintsExcludedJson);
+        }
+        catch
+        {
+            await RemoveUnregisteredRootAsync(certEntity.CertificateId);
+            throw;
+        }
     }
 
     /// <summary>
@@ -619,6 +627,28 @@ public class CaCreationService(
     /// profile is created with those columns populated so leaf issuance through this CA
     /// inherits the same name constraints that were baked into the CA cert itself.
     /// </summary>
+    /// <summary>
+    /// Removes the certificate row of a self-signed root whose CA was never registered. The row is
+    /// saved before the registering transaction opens, so a failed creation left it behind with
+    /// no CA, no key and no way to revoke it. A row a registered CA points at is kept: the failure
+    /// came after the registration. Best effort: the creation's own failure is the one reported.
+    /// </summary>
+    private async Task RemoveUnregisteredRootAsync(Guid certificateId)
+    {
+        try
+        {
+            db.ChangeTracker.Clear();
+            var row = await db.Certificates.FirstOrDefaultAsync(c => c.CertificateId == certificateId);
+            if (row == null || await db.CertificateAuthorities.AnyAsync(c => c.CertificateId == certificateId)) return;
+            db.Certificates.Remove(row);
+            await db.SaveChangesAsync();
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "The certificate row of an unregistered root {CertificateId} could not be removed", certificateId);
+        }
+    }
+
     /// <summary>
     /// Creates a CA entity, its first certificate history row and first key generation
     /// (<see cref="CaKeyRing.InitialGeneration"/>), per-CA signing profile, authorization groups, CRL schedule,
@@ -1935,6 +1965,8 @@ public class CaCreationService(
     /// The subject is "{CA CN} {certType}", within the CA's own DN constraints (<see cref="InfrastructureSubject"/>).
     /// The certificate profile is the one the CA names for <paramref name="role"/>, or the
     /// seeded default when it names none (<see cref="InfrastructureCertProfiles.ResolveAsync"/>).
+    /// A key or signature algorithm that profile does not allow is refused naming the certificate
+    /// and the profile (<see cref="ProfileValidationException.ForServiceCertificate"/>).
     /// </summary>
     private async Task<(X509Certificate cert, Guid certificateId, KeyRef key)> IssueInfrastructureCertAsync(
         X509Certificate caCert,
@@ -1996,12 +2028,24 @@ public class CaCreationService(
 
             return (issuedCert, issuedCertificateId, generated.Key);
         }
+        catch (ProfileValidationException refused) when (refused.ProfileKind == ProfileValidationException.CertificateProfileKind)
+        {
+            await RetireQuietlyAsync(keyContext, generated.Key);
+            throw refused.ForServiceCertificate(ServiceCertificateWords(role), caEntity.Name, certProfile.Name,
+                certProfile.InheritanceEnabled && certProfile.InheritsFromId != null);
+        }
         catch
         {
             await RetireQuietlyAsync(keyContext, generated.Key);
             throw;
         }
     }
+
+    /// <summary>What a refusal calls the certificate of <paramref name="role"/>.</summary>
+    private static string ServiceCertificateWords(InfrastructureCertRole role)
+        => role == InfrastructureCertProfiles.Tsa ? "timestamp signer"
+         : role == InfrastructureCertProfiles.OcspResponder ? "OCSP responder"
+         : "CMP signer";
 
     /// <summary>
     /// The common name of an infrastructure certificate: the CA's common name, a space and

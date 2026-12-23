@@ -157,7 +157,8 @@ HttpsApi:
   # issued certificate point here, so it must match what clients can actually reach. Set to 0 to
   # disable plain HTTP, in which case certificates are issued with no distribution point.
   HttpPort: 8080
-  ValidityDays: 397
+  # Days the console's own certificate is valid: 365 when left out; its profile allows at most 397.
+  ValidityDays: 365
   # The key of the console's own certificate, issued at the first start: ECDSA (KeySize 256, 384 or
   # 521), RSA (2048 to 8192) or ML-DSA-44, ML-DSA-65 or ML-DSA-87. Left out, it is ECDSA P-256.
   # Only some browsers open the console over an ML-DSA certificate: Edge on Windows 11 was seen to,

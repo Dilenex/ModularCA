@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-    caAdmitsCertProfile, casInScope, certProfilesOf, defaultRequestCaId, defaultSigningProfileId, requestCas, requestProfilesOf,
+    caAdmitsCertProfile, casInScope, certProfilesOf, defaultRequestCaId, defaultSigningProfileId, requestCaLabel, requestCas, requestProfilesOf,
     selectionsForCa, settleCa, signingProfilesOf,
     type PickerScope, type RequestCa, type ScopedCertProfile, type SigningProfileRow,
 } from '@adminui/pages/requestCaPicker';
@@ -269,5 +269,23 @@ describe('choosing a CA', () => {
 
     it('back to none empties all three', () => {
         expect(selectionsForCa('', signing)).toEqual({ caId: '', requestProfileId: '', signingProfileId: '', certProfileId: '' });
+    });
+});
+
+describe('a CA that issues nothing now', () => {
+    const cas = requestCas([
+        { id: 'a', caId: 'ca-on', caName: 'On', caIsEnabled: true, caIssuing: true },
+        { id: 'b', caId: 'ca-off', caName: 'Off', caIsEnabled: false, caIssuing: false },
+        { id: 'c', caId: 'ca-held', caName: 'Held', caIsEnabled: true, caIssuing: false },
+        { id: 'd', caId: 'ca-plain', caName: 'Plain' },
+    ]);
+
+    it('stays in the list and is named with its state', () => {
+        expect(cas.map(c => requestCaLabel(c))).toEqual(['Held (not issuing)', 'Off (disabled)', 'On', 'Plain']);
+    });
+
+    it('is named after the default mark', () => {
+        expect(requestCaLabel(cas.find(c => c.id === 'ca-off')!, 'ca-off')).toBe('Off (default) (disabled)');
+        expect(requestCaLabel(cas.find(c => c.id === 'ca-on')!, 'ca-on')).toBe('On (default)');
     });
 });

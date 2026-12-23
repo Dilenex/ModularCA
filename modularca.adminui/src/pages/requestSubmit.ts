@@ -1,9 +1,13 @@
+import { CA_NOT_ISSUING_NOTICE } from './requestCaPicker';
+
 /** How step 2 of the request form takes the key. */
 export type RequestKeyTab = 'paste' | 'upload' | 'generate' | 'kem';
 
 /** What the request form knows when it decides whether the request can be submitted. */
 export interface RequestSubmitState {
     caChosen: boolean;
+    /** The chosen CA issues nothing now, so the server would refuse the request. */
+    caNotIssuing?: boolean;
     requestProfileChosen: boolean;
     signingProfileChosen: boolean;
     certProfileChosen: boolean;
@@ -36,7 +40,7 @@ export interface RequestSubmitBlock {
 }
 
 /**
- * The first thing the request still lacks, in the order the page asks for it (the CA, the
+ * The first thing the request still lacks, in the order the page asks for it (the CA, which must be issuing, the
  * request profile, which decides the certificate profiles allowed, the certificate profile, the
  * signing profile, then the key, the fields and the validity), with the field it belongs to;
  * null when it can be submitted. The form says it beside that field and, with the step, beside
@@ -45,6 +49,7 @@ export interface RequestSubmitBlock {
 export function requestSubmitBlock(s: RequestSubmitState): RequestSubmitBlock | null {
     const block = (field: RequestSubmitField, text: string): RequestSubmitBlock => ({ field, text });
     if (!s.caChosen) return block('ca', 'Choose a certificate authority.');
+    if (s.caNotIssuing) return block('ca', CA_NOT_ISSUING_NOTICE);
     if (!s.requestProfileChosen) return block('requestProfile', 'Choose a request profile.');
     if (s.requestProfileLacksCertProfile) return block('certProfile', 'The request profile allows no certificate profile this CA can issue under. Ask an administrator to set one.');
     if (!s.certProfileChosen) return block('certProfile', 'Choose a certificate profile.');

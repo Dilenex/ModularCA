@@ -507,7 +507,8 @@ public sealed class CaServiceCascadeTests
         Assert.True(status == 200, body);
         Assert.Contains("\"casBeneathStopIssuing\":3", body);
         Assert.Contains("3 CAs beneath it stop issuing", body);
-        var entry = Assert.Single(audit.Entries, e => e.Action == ModularCA.Shared.Enums.AuditActionType.CaUpdated);
+        var entry = Assert.Single(audit.Entries, e => e.Action == ModularCA.Shared.Enums.AuditActionType.CaDisabled);
+        Assert.DoesNotContain(audit.Entries, e => e.Action == ModularCA.Shared.Enums.AuditActionType.CaUpdated);
         Assert.Contains("\"CasBeneathStopIssuing\":3", System.Text.Json.JsonSerializer.Serialize(entry.Details));
         // Nothing beneath is written.
         w.Db.ChangeTracker.Clear();
@@ -517,6 +518,20 @@ public sealed class CaServiceCascadeTests
             SpaceIsolationMatrixTests.Get("Admin.AdminCaController", "GetCertificateAuthorities", "/api/v1/admin/authorities"));
         Assert.True(listStatus == 200, list);
         Assert.Contains($"Not issuing: {parent.Name} is disabled.", list);
+
+        // Enabling it is its own action with its own count; the CA disabled on its own stays out of it.
+        // A name changed with it is a CA updated entry apart.
+        var enable = Activator.CreateInstance(request.GetType())!;
+        enable.GetType().GetProperty("IsEnabled")!.SetValue(enable, (bool?)true);
+        enable.GetType().GetProperty("Name")!.SetValue(enable, "Renamed parent");
+        var (enableStatus, enabled) = await SpaceIsolationMatrixTests.SendAsync(w, admin,
+            SpaceIsolationMatrixTests.Send("PUT", "Admin.AdminCaController", "UpdateCa", $"/api/v1/admin/authorities/{parent.Id}", ("id", parent.Id), ("request", enable)));
+        Assert.True(enableStatus == 200, enabled);
+        Assert.Contains("\"CasBeneathResumeIssuing\":3", Details(audit, ModularCA.Shared.Enums.AuditActionType.CaEnabled));
+        var update = Details(audit, ModularCA.Shared.Enums.AuditActionType.CaUpdated);
+        Assert.Contains("Name", update);
+        Assert.DoesNotContain("IsEnabled", update);
+        Assert.Single(audit.Entries, e => e.Action == ModularCA.Shared.Enums.AuditActionType.CaDisabled);
     }
 
     // ---- certificate sign-in at a disable ----------------------------------------------------
@@ -579,7 +594,7 @@ public sealed class CaServiceCascadeTests
         Assert.Contains("\"mtlsGroupsAffected\":1", body);
         Assert.Contains("\"mtlsCredentialsAffected\":2", body);
         Assert.Contains("2 client certificates no longer sign in", body);
-        var details = Details(audit, ModularCA.Shared.Enums.AuditActionType.CaUpdated);
+        var details = Details(audit, ModularCA.Shared.Enums.AuditActionType.CaDisabled);
         Assert.Contains("\"MtlsCredentialsAffected\":2", details);
         Assert.Contains("\"MtlsSignInStopsAcknowledged\":false", details);
     }
@@ -596,14 +611,14 @@ public sealed class CaServiceCascadeTests
         Assert.Contains("\"mtlsCredentialsAffected\":2", refusal);
         w.Db.ChangeTracker.Clear();
         Assert.True(w.Db.CertificateAuthorities.Single(c => c.Id == w.A.CaId).IsEnabled);
-        Assert.DoesNotContain(audit.Entries, e => e.Action == ModularCA.Shared.Enums.AuditActionType.CaUpdated);
+        Assert.DoesNotContain(audit.Entries, e => e.Action == ModularCA.Shared.Enums.AuditActionType.CaDisabled);
 
         var (status, body) = await DisableCaAsync(w, admin, w.A.CaId, acknowledge: true);
 
         Assert.True(status == 200, body);
         w.Db.ChangeTracker.Clear();
         Assert.False(w.Db.CertificateAuthorities.Single(c => c.Id == w.A.CaId).IsEnabled);
-        Assert.Contains("\"MtlsSignInStopsAcknowledged\":true", Details(audit, ModularCA.Shared.Enums.AuditActionType.CaUpdated));
+        Assert.Contains("\"MtlsSignInStopsAcknowledged\":true", Details(audit, ModularCA.Shared.Enums.AuditActionType.CaDisabled));
     }
 
     [Fact]
@@ -798,7 +813,7 @@ public sealed class CaServiceCascadeTests
         Assert.False(SignedOut(w, underB));
         Assert.False(SignedOut(w, bystander));
         Assert.False(SignedOut(w, admin));
-        var details = Details(audit, ModularCA.Shared.Enums.AuditActionType.CaUpdated);
+        var details = Details(audit, ModularCA.Shared.Enums.AuditActionType.CaDisabled);
         Assert.Contains("\"MtlsUsersSignedOut\":2", details);
         Assert.Contains("\"MtlsSessionsEnded\":4", details);
         Assert.Equal(2, SessionsEndedAudits(audit, "mtls_issuer_disabled"));

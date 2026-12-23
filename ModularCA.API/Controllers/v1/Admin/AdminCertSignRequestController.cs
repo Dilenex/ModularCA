@@ -150,9 +150,10 @@ public class AdminCertSignRequestController(
             requestProfileId, request.CertificateProfileId, request.SigningProfileId, selfService: false,
             request.SubjectName, request.SubjectAlternativeNames);
         var generated = await _csrService.GenerateCsrAsync(request, _currentUser.User.Id);
+        var scope = await RequestApprovers.AuditScopeAsync(_db, request.SigningProfileId);
         await _audit.LogAsync(AuditActionType.CsrSubmitted, _currentUser.User.Id, _currentUser.User.Username,
             "CertificateRequest", generated.RequestId.ToString(), new { request.SubjectName, RequestProfileId = requestProfileId },
-            HttpContext.Connection.RemoteIpAddress?.ToString());
+            HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: scope.CaId, spaceId: scope.SpaceId);
         return Ok(new { csrId = generated.RequestId, csr = generated.CsrPem, keyHeld = generated.KeyHeld });
     }
 
@@ -650,9 +651,10 @@ public class AdminCertSignRequestController(
             request.Pem, request.CertificateProfileId, request.SigningProfileId,
             _currentUser.User.Id, subjectOverrides, request.SanOverrides,
             request.NotBefore, request.NotAfter, requestProfileId);
+        var scope = await RequestApprovers.AuditScopeAsync(_db, request.SigningProfileId);
         await _audit.LogAsync(AuditActionType.CsrSubmitted, _currentUser.User.Id, _currentUser.User.Username,
             "CertificateRequest", stored.ToString(), new { Source = "Upload", HasOverrides = request.SubjectOverrides != null || request.SanOverrides != null, RequestProfileId = requestProfileId },
-            HttpContext.Connection.RemoteIpAddress?.ToString());
+            HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: scope.CaId, spaceId: scope.SpaceId);
         if (oneStep == null)
             return Ok();
         // Exactly the row this call stored: never another request for the same CSR.
@@ -762,12 +764,12 @@ public class AdminCertSignRequestController(
 
         await _db.SaveChangesAsync();
 
-        var caInfoApprove = await ResolveCaFromSigningProfileAsync(csr.SigningProfileId);
+        var caInfoApprove = await RequestApprovers.AuditScopeAsync(_db, csr.SigningProfileId);
         await _audit.LogAsync(AuditActionType.CsrApproved, _currentUser.User.Id, _currentUser.User.Username,
             "CertificateRequest", id.ToString(),
             new { csr.ApprovalCount, RequiredCount = requiredCount, SelfApproved = selfApproved, request.Comment },
             HttpContext.Connection.RemoteIpAddress?.ToString(),
-            certificateAuthorityId: caInfoApprove?.CaId, spaceId: caInfoApprove?.SpaceId);
+            certificateAuthorityId: caInfoApprove.CaId, spaceId: caInfoApprove.SpaceId);
 
         return Ok(new
         {
@@ -951,12 +953,12 @@ public class AdminCertSignRequestController(
         var heldKeyDiscarded = _heldKeys.Discard(csr);
         await _db.SaveChangesAsync();
 
-        var caInfoReject = await ResolveCaFromSigningProfileAsync(csr.SigningProfileId);
+        var caInfoReject = await RequestApprovers.AuditScopeAsync(_db, csr.SigningProfileId);
         await _audit.LogAsync(AuditActionType.CsrRejected, _currentUser.User.Id, _currentUser.User.Username,
             "CertificateRequest", id.ToString(),
             new { request.Reason, csr.Subject, HeldKeyDiscarded = heldKeyDiscarded },
             HttpContext.Connection.RemoteIpAddress?.ToString(),
-            certificateAuthorityId: caInfoReject?.CaId, spaceId: caInfoReject?.SpaceId);
+            certificateAuthorityId: caInfoReject.CaId, spaceId: caInfoReject.SpaceId);
 
         return Ok(new { message = "Request rejected", id, reason = request.Reason });
     }
@@ -1010,29 +1012,14 @@ public class AdminCertSignRequestController(
         var heldKeyDiscarded = _heldKeys.Discard(csr);
         await _db.SaveChangesAsync();
 
-        var caInfoCancel = await ResolveCaFromSigningProfileAsync(csr.SigningProfileId);
+        var caInfoCancel = await RequestApprovers.AuditScopeAsync(_db, csr.SigningProfileId);
         await _audit.LogAsync(AuditActionType.CsrRejected, _currentUser.User.Id, _currentUser.User.Username,
             "CertificateRequest", id.ToString(),
             new { request.Reason, csr.Subject, Action = "Cancelled", HeldKeyDiscarded = heldKeyDiscarded },
             HttpContext.Connection.RemoteIpAddress?.ToString(),
-            certificateAuthorityId: caInfoCancel?.CaId, spaceId: caInfoCancel?.SpaceId);
+            certificateAuthorityId: caInfoCancel.CaId, spaceId: caInfoCancel.SpaceId);
 
         return Ok(new { message = "Request cancelled", id, reason = request.Reason });
-    }
-
-    /// <summary>
-    /// Resolves the CA ID and space ID from a signing profile via the CaProtocolConfig linkage.
-    /// Returns null if the signing profile is not linked to a CA.
-    /// </summary>
-    private async Task<(Guid CaId, Guid? SpaceId)?> ResolveCaFromSigningProfileAsync(Guid? signingProfileId)
-    {
-        if (signingProfileId == null) return null;
-        var config = await _db.CaProtocolConfigs
-            .Include(pc => pc.Ca)
-            .AsNoTracking()
-            .FirstOrDefaultAsync(pc => pc.SigningProfileId == signingProfileId);
-        if (config?.Ca == null) return null;
-        return (config.Ca.Id, config.Ca.SpaceId);
     }
 
     /// <summary>

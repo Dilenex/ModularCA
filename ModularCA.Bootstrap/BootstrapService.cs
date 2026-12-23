@@ -229,7 +229,7 @@ public class BootstrapService
             // Under an Issuing CA the root signs CA and infrastructure certificates only, so its
             // profile admits CA keys; the console exemption and ML-KEM go to the Issuing CA's.
             BootstrapProfileSeeder.CreateSigningProfile(dbContext, signingProfileName, $"Default signing profile for {caCn}",
-                null, JsonSerializer.Serialize(issuingPlan == null ? lists.RootSigningKeys : lists.CaKeys), CertExtendedOidsJson);
+                null, JsonSerializer.Serialize(issuingPlan == null ? lists.RootSigningKeys : lists.CaSigningKeys), CertExtendedOidsJson);
             var signingProfile = BootstrapProfileSeeder.GetSigningProfileFromDb(dbContext, signingProfileName);
             BootstrapProfileSeeder.LinkCertProfileToSigningProfile(dbContext, caCertProfile, signingProfile);
 

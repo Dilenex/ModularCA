@@ -440,7 +440,7 @@ public class PublicEnrollmentController(
             await audit.LogAsync(AuditActionType.CsrSubmitted, null, "QR-Enrollment",
                 "CertificateRequest", csrEntity.Id.ToString(),
                 new { Subject = subject, Protocol = "QR", Status = "PendingApproval" },
-                sourceIp);
+                sourceIp, certificateAuthorityId: issuingCa.Id, spaceId: issuingCa.SpaceId);
 
             return Accepted(new
             {

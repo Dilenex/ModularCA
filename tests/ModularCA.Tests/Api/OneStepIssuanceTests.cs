@@ -837,6 +837,43 @@ public sealed class OneStepIssuanceTests
         Assert.Empty(s.Issuance.Calls);
     }
 
+    /// <summary>
+    /// Every submission from the console, by an operator or in self-service, by CSR or with a key the
+    /// server makes, writes one CsrSubmitted entry stamped with the CA it goes to and that CA's
+    /// space, which is what lets that CA's and that space's auditors read it.
+    /// </summary>
+    [Fact]
+    public async Task Every_console_submission_is_audited_in_the_scope_of_its_ca()
+    {
+        var s = Seed();
+        var key = (IssueWithKeyRequest)ServerKey(s).Args.Single(a => a.Key == "req").Value!;
+        var create = new CreateCsrRequest
+        {
+            SubjectName = "CN=host.example", KeyAlgorithm = "ECDSA", KeySize = "P-256", SignatureAlgorithm = "SHA256withECDSA",
+            CertificateProfileId = s.CertProfile, SigningProfileId = s.W.A.SigningProfile, RequestProfileId = s.W.A.RequestProfile,
+        };
+        var calls = new (Guid User, Call Call)[]
+        {
+            (s.W.Users["space operator"], Upload(s, issue: false)),
+            (s.W.Users["space operator"], Send("POST", "Admin.AdminIssuanceController", "IssueWithServerKey", "/api/v1/admin/certificates/issue-with-key", ("req", key))),
+            (s.Requester, Send("POST", "User.UserCertSignRequestController", "UploadCsrRequest", "/api/v1/user/requests/upload", ("request", UploadBody(s)))),
+            (s.Requester, Send("POST", "User.UserCertSignRequestController", "RequestWithServerKey", "/api/v1/user/requests/request-with-key", ("req", key))),
+            (s.Requester, Send("POST", "User.UserCertSignRequestController", "Generate", "/api/v1/user/requests/generate", ("request", create))),
+        };
+        foreach (var (user, call) in calls)
+        {
+            s.Audit.Stamps.Clear();
+            var before = Requests(s).Select(r => r.Id).ToList();
+
+            var (status, body) = await SendAsync(s.W, user, call);
+
+            Assert.True(status == 200, $"{call.Controller}.{call.Action}: {status} {body}");
+            var stored = Assert.Single(Requests(s), r => !before.Contains(r.Id));
+            var entry = Assert.Single(s.Audit.Stamps, e => e.Action == AuditActionType.CsrSubmitted);
+            Assert.Equal((stored.Id.ToString(), (Guid?)s.W.A.CaId, (Guid?)s.W.A.SpaceId), (entry.TargetId, entry.CaId, entry.SpaceId));
+        }
+    }
+
     /// <summary>When the issuance fails, the request just stored is withdrawn and the failure surfaces.</summary>
     [Fact]
     public async Task A_failed_one_step_issuance_leaves_nothing_waiting()

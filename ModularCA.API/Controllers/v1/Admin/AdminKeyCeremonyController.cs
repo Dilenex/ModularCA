@@ -1080,7 +1080,9 @@ public class AdminKeyCeremonyController : ControllerBase
     /// once the cause is fixed; a re-key, key retirement or cross-certification that stopped part
     /// way is completed by the next execution. A label or name another CA took meanwhile is 409,
     /// an invalid or reserved label 400, a CA certificate profile outside the new CA's scope 404,
-    /// and a key or chain that PQC Only refuses, turned on after the approval, 400 with its
+    /// a key or signature algorithm the profile of the new CA's timestamp signer or OCSP responder
+    /// certificate does not allow 400 with <c>MCA-PRF-000</c> and the profile to change as
+    /// <c>remediation</c>, and a key or chain that PQC Only refuses, turned on after the approval, 400 with its
     /// <c>MCA-POL</c> code. A change to a privileged account refused at execution is 409 and
     /// audited, with <c>ceremonyExpired</c> saying whether the ceremony expired meanwhile. 503 when
     /// the signer is locked or cannot hold the key. A <c>RevokeCa</c>
@@ -1559,6 +1561,12 @@ public class AdminKeyCeremonyController : ControllerBase
         {
             // PQC Only was turned on after the ceremony was approved; it stays Approved and creates nothing.
             return BadRequest(new { error = ex.Message, code = ex.Code });
+        }
+        catch (ModularCA.Shared.Errors.ProfileValidationException ex)
+        {
+            // A profile the new CA or its service certificates are issued under refuses the key.
+            Log.Warning(ex, "Key ceremony {CeremonyId} was refused by a profile", id);
+            return BadRequest(new { error = ex.Message, code = ex.Code, remediation = ex.Remediation });
         }
         catch (ArgumentException ex)
         {

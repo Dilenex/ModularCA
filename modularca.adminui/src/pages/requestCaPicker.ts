@@ -13,12 +13,25 @@
  * `SelfServiceProfileListTests` holds the two sides equal for every CA of every kind of caller.
  */
 
+import { caServiceState } from './disableWarnings';
+
 /** A CA a request can be issued from. */
 export interface RequestCa {
     id: string;
     name: string;
     /** The CA's space; null for an instance CA. */
     spaceId: string | null;
+    /** Set when the CA issues nothing now: disabled itself, or held by its space or a CA above it. */
+    outOfService?: 'disabled' | 'not issuing';
+}
+
+/** What the form says, and submission is held on, when the chosen CA is not issuing: the server's own words (`CaServiceRule.NotIssuing`). */
+export const CA_NOT_ISSUING_NOTICE =
+    'This CA is not issuing: it, the space that holds it, or a CA above it is disabled. It still answers revocation and status requests.';
+
+/** A CA as the picker names it: "(default)" on the default CA, "(disabled)" or "(not issuing)" on one that issues nothing. */
+export function requestCaLabel(ca: RequestCa, defaultCaId = ''): string {
+    return `${ca.name}${ca.id === defaultCaId ? ' (default)' : ''}${ca.outOfService ? ` (${ca.outOfService})` : ''}`;
 }
 
 /** A signing profile row of either list, as far as the picker reads it. */
@@ -32,6 +45,9 @@ export interface SigningProfileRow {
     caSpaceId?: string | null;
     /** Whether that CA is the default CA for new certificates (flagged default and enabled). */
     caIsDefault?: boolean;
+    /** Whether that CA is enabled itself, and whether it issues. The self-service list holds only CAs that issue and leaves both out. */
+    caIsEnabled?: boolean | null;
+    caIssuing?: boolean | null;
 }
 
 /** A request profile row, as far as the picker reads it. */
@@ -75,7 +91,11 @@ export function requestCas(signingProfiles: SigningProfileRow[], canUse?: (caId:
     for (const p of signingProfiles) {
         if (!p.caId || seen.has(p.caId)) continue;
         if (canUse && !canUse(p.caId)) continue;
-        seen.set(p.caId, { id: p.caId, name: p.caName || p.caId, spaceId: p.caSpaceId ?? null });
+        const { status } = caServiceState({ isEnabled: p.caIsEnabled, issuing: p.caIssuing });
+        seen.set(p.caId, {
+            id: p.caId, name: p.caName || p.caId, spaceId: p.caSpaceId ?? null,
+            ...(status === 'enabled' ? {} : { outOfService: status === 'disabled' ? 'disabled' as const : 'not issuing' as const }),
+        });
     }
     return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }

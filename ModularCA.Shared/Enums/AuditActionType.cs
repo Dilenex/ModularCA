@@ -256,7 +256,7 @@ public static class AuditActionType
     /// A certificate issued from the console by the person who made its request: in one step,
     /// under a request profile that requires no approval, or later from the Requests page. Written
     /// in place of the console's <see cref="CertificateIssued"/> entry; issuance still writes its
-    /// own. Details carry the request (<c>CsrId</c>), <c>SubjectDN</c>, <c>RequestProfileId</c>,
+    /// own, which every issuance path has and which names the requester. Details carry the request (<c>CsrId</c>), <c>SubjectDN</c>, <c>RequestProfileId</c>,
     /// <c>OneStep</c> and the approvals it had (<c>ApprovalCount</c>).
     /// </summary>
     public const string CsrIssuedByRequester = "CsrIssuedByRequester";
@@ -384,7 +384,16 @@ public static class AuditActionType
     public const string ProtocolConfigUpdated = "ProtocolConfigUpdated";
 
     // CA management
+    /// <summary>
+    /// A CA's settings were changed: its name, label, default flag, service URLs, user quorum or
+    /// infrastructure profiles. Until 0.5.0 it also recorded disabling and enabling a CA, which
+    /// <see cref="CaDisabled"/> and <see cref="CaEnabled"/> record now.
+    /// </summary>
     public const string CaUpdated = "CaUpdated";
+    /// <summary>A CA was disabled. Details carry how many CAs beneath it stopped issuing with it (<c>CasBeneathStopIssuing</c>) and what stopped for client certificate sign-in.</summary>
+    public const string CaDisabled = "CaDisabled";
+    /// <summary>A CA was enabled. Details carry how many CAs beneath it issue again with it (<c>CasBeneathResumeIssuing</c>).</summary>
+    public const string CaEnabled = "CaEnabled";
     public const string CaCreated = "CaCreated";
     /// <summary>A CA's certificate was renewed over the same key: a new serial and validity; the earlier certificate stays valid.</summary>
     public const string CaCertificateRenewed = "CaCertificateRenewed";

@@ -24,6 +24,8 @@
 #   ./scripts/test-enrollment-protocols.sh https://ca.example.test my-ca-label \
 #        --basic-netrc est.netrc --cmp-secret-file cmp.secret --cmp-ref R --enforcement
 #                                                           # and the request profile's refusals
+#   ... --cacert ca.pem --save-dir out     # verify TLS against ca.pem, and keep the certificates
+#                                          # issued as est.pem, cmp-ir.pem and cmp-kur.pem
 #
 # Exit status is the number of checks that failed, so this is usable from CI once a disposable CA
 # exists to point it at.
@@ -32,12 +34,12 @@ set -uo pipefail
 BASE="${1:-}"
 CA_LABEL="${2:-}"
 [ -z "$BASE" ] || [ -z "$CA_LABEL" ] && {
-    echo "usage: $0 <base-url> <ca-label> [--client-cert F --client-key F] [--basic-netrc F] [--cmp-secret S | --cmp-secret-file F] [--cmp-ref R] [--enforcement] [--insecure]" >&2
+    echo "usage: $0 <base-url> <ca-label> [--client-cert F --client-key F] [--basic-netrc F] [--cmp-secret S | --cmp-secret-file F] [--cmp-ref R] [--enforcement] [--cacert F | --insecure] [--save-dir D]" >&2
     exit 2
 }
 shift 2
 
-CLIENT_CERT=""; CLIENT_KEY=""; CMP_SECRET=""; INSECURE=""; BASIC_NETRC=""; CMP_REF="cmp-probe"; ENFORCEMENT=""
+CLIENT_CERT=""; CLIENT_KEY=""; CMP_SECRET=""; INSECURE=""; BASIC_NETRC=""; CMP_REF="cmp-probe"; ENFORCEMENT=""; CACERT=""; SAVE_DIR=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --client-cert) CLIENT_CERT="$2"; shift 2 ;;
@@ -53,6 +55,9 @@ while [ $# -gt 0 ]; do
         # shared secret the server verifies the MAC against.
         --cmp-ref)     CMP_REF="$2";     shift 2 ;;
         --insecure)    INSECURE="1";     shift ;;
+        # The CAs both curl and openssl cmp verify the server's TLS certificate against.
+        --cacert)      CACERT="$2";      shift 2 ;;
+        --save-dir)    SAVE_DIR="$2";    shift 2 ;;
         # After each enrollment that issues, the same request with one thing changed that the
         # seeded request profile refuses. Under a looser profile the CA issues those too.
         --enforcement) ENFORCEMENT="1";  shift ;;
@@ -71,6 +76,31 @@ head2() { printf '\n\033[36m== %s\033[0m\n' "$1"; }
 
 CURL=(curl -sS --max-time 30)
 [ -n "$INSECURE" ] && CURL+=(-k)
+[ -n "$CACERT" ] && CURL+=(--cacert "$CACERT")
+CMP_TLS=()
+[ -n "$INSECURE" ] && CMP_TLS=(-tls_used -no_check_time)
+[ -n "$CACERT" ] && CMP_TLS=(-tls_used -tls_trusted "$CACERT")
+
+save() {   # $1 = certificate file, $2 = name under --save-dir
+    [ -z "$SAVE_DIR" ] || cp "$1" "$SAVE_DIR/$2"
+}
+
+save_est_leaf() {   # the certificate of the EST response that carries the key just enrolled
+    local want c
+    [ -n "$SAVE_DIR" ] || return 0
+    want=$(openssl pkey -in "$WORK/est-probe.key" -pubout 2>/dev/null)
+    for c in "$WORK"/est-cert-*.pem; do
+        if [ -n "$want" ] && [ "$(openssl x509 -in "$c" -noout -pubkey 2>/dev/null)" = "$want" ]; then
+            save "$c" est.pem
+            return 0
+        fi
+    done
+    fail "the EST response holds no certificate for the key that was enrolled"
+}
+
+# "//" before a subject under Git Bash; the EST section says why.
+SUBJ_PREFIX="/"
+case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*) SUBJ_PREFIX="//" ;; esac
 
 # ── preflight ────────────────────────────────────────────────────────────────
 head2 "Preflight"
@@ -88,7 +118,12 @@ fi
 enabled=$(printf '%s' "$info" | tr -d ' ' | sed -n 's/.*"enabledProtocols":\[\([^]]*\)\].*/\1/p' | tr -d '"')
 case ",$enabled," in *,EST,*) EST_ON=1 ;; *) EST_ON="" ;; esac
 case ",$enabled," in *,CMP,*) CMP_ON=1 ;; *) CMP_ON="" ;; esac
-note "enabled protocols: ${enabled:-none reported}"
+# A server that does not report the list is taken to serve both: skipping there would pass a run
+# that checked nothing.
+if ! printf '%s' "$info" | grep -q '"enabledProtocols"'; then
+    EST_ON=1; CMP_ON=1; enabled="not reported, so both are checked"
+fi
+note "enabled protocols: ${enabled:-none}"
 [ -z "$EST_ON" ] && note "EST is DISABLED on this server — enable it per-CA before its checks mean anything."
 [ -z "$CMP_ON" ] && note "CMP is DISABLED on this server — enable it per-CA before its checks mean anything."
 
@@ -148,8 +183,6 @@ fi
 # MSYS_NO_PATHCONV=1 is the obvious alternative and is wrong here: it also stops $WORK (a POSIX
 # path) being translated, so a Windows openssl cannot open the output files and fails the same way
 # for a different reason. Escape the one argument, not the whole command.
-SUBJ_PREFIX="/"
-case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*) SUBJ_PREFIX="//" ;; esac
 
 openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
     -keyout "$WORK/est.key" -out "$WORK/est.csr" \
@@ -266,6 +299,7 @@ if [ -n "$BASIC_NETRC" ]; then
             est_csr "$BASIC_USER" "DNS:${BASIC_USER}"
             if enroll "/simpleenroll with HTTP Basic (CN=${BASIC_USER}, DNS:${BASIC_USER})" --netrc-file "$BASIC_NETRC"; then
                 EST_BASIC_OK=1
+                save_est_leaf
             fi
         fi
     fi
@@ -332,9 +366,10 @@ else
         -ref "$CMP_REF" -secret "pass:$CMP_SECRET" "${TRUSTED_ARGS[@]}" -unprotected_errors \
         -subject "${SUBJ_PREFIX}CN=cmp-probe.example.test" \
         -newkey "$WORK/cmp.key" -certout "$WORK/cmp.crt" \
-        ${INSECURE:+-tls_used -no_check_time} \
+        "${CMP_TLS[@]}" \
         >"$WORK/cmp.log" 2>&1; then
         pass "initial request (ir) — certificate issued"
+        save "$WORK/cmp.crt" cmp-ir.pem
         openssl x509 -in "$WORK/cmp.crt" -noout -subject -issuer -dates 2>/dev/null | sed 's/^/        /'
 
         # Key update (kur), signed with the certificate just issued. This is the signature-protected
@@ -345,8 +380,9 @@ else
         note ""
         note "Probing key update (kur) signed with the issued certificate:"
         openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$WORK/cmp2.key" >/dev/null 2>&1
-        if openssl cmp -cmd kur             -server "$BASE/cmp/$CA_LABEL"             -cert "$WORK/cmp.crt" -key "$WORK/cmp.key"             -newkey "$WORK/cmp2.key" -certout "$WORK/cmp2.crt" "${TRUSTED_ARGS[@]}" -unprotected_errors             ${INSECURE:+-tls_used -no_check_time}             >"$WORK/cmp-kur.log" 2>&1; then
+        if openssl cmp -cmd kur             -server "$BASE/cmp/$CA_LABEL"             -cert "$WORK/cmp.crt" -key "$WORK/cmp.key"             -newkey "$WORK/cmp2.key" -certout "$WORK/cmp2.crt" "${TRUSTED_ARGS[@]}" -unprotected_errors             "${CMP_TLS[@]}"             >"$WORK/cmp-kur.log" 2>&1; then
             pass "key update (kur) — certificate reissued; the server's CMP signing certificate verified"
+            save "$WORK/cmp2.crt" cmp-kur.pem
             openssl x509 -in "$WORK/cmp2.crt" -noout -subject -issuer -dates 2>/dev/null | sed 's/^/        /'
         else
             fail "key update (kur) failed"
@@ -364,7 +400,7 @@ else
                 -ref "$CMP_REF" -secret "pass:$CMP_SECRET" "${TRUSTED_ARGS[@]}" -unprotected_errors \
                 -subject "${SUBJ_PREFIX}CN=cmp-probe.example.test" -sans "cmp-probe.example.test" \
                 -newkey "$WORK/cmp3.key" -certout "$WORK/cmp3.crt" \
-                ${INSECURE:+-tls_used -no_check_time} \
+                "${CMP_TLS[@]}" \
                 >"$WORK/cmp-sans.log" 2>&1; then
                 fail "CMP, a DNS SAN — issued. Either the request profile CMP uses on this CA allows it, or the profile was not applied"
                 openssl x509 -in "$WORK/cmp3.crt" -noout -subject -ext subjectAltName 2>/dev/null | sed 's/^/        /'

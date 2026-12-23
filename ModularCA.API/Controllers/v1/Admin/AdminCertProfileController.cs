@@ -136,7 +136,8 @@ public class AdminCertProfileController(
     /// <c>MCA-PRF-001</c> for invalid expiry warning settings; with <c>MCA-PRF-002</c> for a key
     /// usage or extended key usage the OID catalog does not hold, named in the message; with
     /// <c>MCA-CFG-024</c> for an end-entity profile whose key usages leave every key it allows
-    /// nothing it can perform; with <c>MCA-PRF-003</c> for a default validity that is not a positive
+    /// nothing it can perform; with <c>MCA-PRF-004</c> for an end-entity profile that lists or
+    /// inherits keyCertSign or cRLSign, which only a CA certificate has; with <c>MCA-PRF-003</c> for a default validity that is not a positive
     /// duration, lies outside the limits, or is set on a CA profile or on a profile the application
     /// finds by name; with <c>MCA-POL-006</c> when the profile's scope is in PQC Only mode and it
     /// allows a classical key or signature algorithm, or lists no key algorithm and inherits
@@ -203,7 +204,8 @@ public class AdminCertProfileController(
     /// The checks of the create call apply, with the same status codes and error codes, to what
     /// the update leaves: <c>ctLogIds</c>, expiry warning settings (<c>MCA-PRF-001</c>), key
     /// usages the update adds that the OID catalog does not hold (<c>MCA-PRF-002</c>), key usages
-    /// no allowed key can perform (<c>MCA-CFG-024</c>), the default validity (<c>MCA-PRF-003</c>),
+    /// no allowed key can perform (<c>MCA-CFG-024</c>), a CA's key usages on an end-entity profile
+    /// (<c>MCA-PRF-004</c>, a profile stored with them included), the default validity (<c>MCA-PRF-003</c>),
     /// PQC Only mode (<c>MCA-POL-006</c>, for a classical algorithm the update adds or a profile
     /// with classical entries moved to such a scope) and a changed inheritance parent. 409 with
     /// <c>MCA-RES-007</c> for a change that would leave something unable to be issued: renaming a

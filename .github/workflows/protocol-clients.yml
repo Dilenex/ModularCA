@@ -1,0 +1,89 @@
+name: Protocol clients
+
+# Proves that outside clients can enroll with a fresh ModularCA over EST, CMP and SCEP: curl,
+# openssl cmp and micromdm's scepclient, against the container image built from this commit,
+# installed unattended and set up through its admin API. tests/protocol-clients/README.md says what
+# is covered and what is not.
+#
+# It also proves that the first administrator can claim the account, set up an authenticator app
+# and create enrollment credentials with the API alone.
+#
+# Slower than build.yml, because it publishes the whole distribution first, so it runs on pushes
+# to the release branches, on pull requests, and on demand rather than on every branch push.
+
+on:
+  push:
+    branches: ['main', '*-dev']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# The runner label comes from the repository variable MODULARCA_RUNNER_LABEL, so a self-hosted
+# runner can name its own image; where the variable is not set the jobs run on ubuntu-latest.
+jobs:
+  clients:
+    name: EST, CMP, SCEP
+    runs-on: ${{ vars.MODULARCA_RUNNER_LABEL || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      # The projects target net10.0: the 11 SDK builds them for the .NET 10 runtime and puts that
+      # runtime in the tarball, and the tests need a .NET 10 runtime on the machine, which the
+      # 10.0 SDK brings. GitHub always takes the newest of both. Elsewhere the runner's image may
+      # carry them, and then nothing is downloaded: the image decides the SDK.
+      - name: Look for a .NET 11 SDK
+        id: sdk
+        run: |
+          if command -v dotnet >/dev/null && dotnet --list-sdks | grep -q '^11\.' && dotnet --list-runtimes | grep -q '^Microsoft.AspNetCore.App 10\.'; then
+            echo "present=true" >> "$GITHUB_OUTPUT"; dotnet --list-sdks
+          fi
+
+      - uses: actions/setup-dotnet@v4
+        if: github.server_url == 'https://github.com' || steps.sdk.outputs.present != 'true'
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      # The dist build runs `dotnet publish`, whose BuildWebUIs target installs and builds the
+      # SPAs itself, so node has to be present but there is no separate npm ci step.
+      - name: Look for Node 24
+        id: node
+        run: |
+          if command -v node >/dev/null && node --version | grep -q '^v24\.'; then
+            echo "present=true" >> "$GITHUB_OUTPUT"; node --version
+          fi
+
+      - uses: actions/setup-node@v4
+        if: github.server_url == 'https://github.com' || steps.node.outputs.present != 'true'
+        with:
+          node-version: '24'
+
+      - name: Build linux-x64 distribution
+        run: bash scripts/build-linux-dist.sh
+
+      # The same build the release workflow pushes, so what is tested is what ships.
+      # --load: where the builder is not the engine itself, the image would otherwise stay in the
+      # builder's cache and the next step would look for it in a registry.
+      - name: Build container image
+        run: |
+          dist="$(ls dist/modularca-*-linux-x64.tar.gz)"
+          docker build --load -f deploy/container/Containerfile --build-arg "DIST=$dist" -t modularca:protocol-ci .
+
+      - name: Run the clients
+        env:
+          MODULARCA_IMAGE: modularca:protocol-ci
+        run: bash tests/protocol-clients/run.sh
+
+      # Each run leaves the image the one before it built untagged. On a runner that keeps its
+      # engine's store between runs they fill the disk. Through the engine the build used.
+      - name: Prune old images
+        if: always()
+        run: docker image prune -f --filter until=2h

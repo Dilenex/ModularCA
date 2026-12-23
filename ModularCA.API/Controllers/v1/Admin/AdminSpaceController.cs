@@ -435,6 +435,7 @@ public partial class AdminSpaceController(
         }
         if (request.ValidityCeilingBehavior.HasValue)
             space.ValidityCeilingBehavior = request.ValidityCeilingBehavior.Value;
+        bool? enabledChangedTo = request.IsEnabled is bool enabled && enabled != space.IsEnabled ? enabled : null;
         if (request.IsEnabled.HasValue)
             space.IsEnabled = request.IsEnabled.Value;
 
@@ -469,14 +470,18 @@ public partial class AdminSpaceController(
         {
             await _audit.LogAsync(AuditActionType.SpaceUpdated, _currentUser.User?.Id, _currentUser.User?.Username,
                 "Space", space.Id.ToString(),
-                new { space.Name, space.Slug, CeremonyRequirementDisabled = true, DisabledBy = _currentUser.User?.Username, MtlsSessionsEnded = sessionsEnded, MtlsUsersSignedOut = usersSignedOut },
+                new { space.Name, space.Slug, CeremonyRequirementDisabled = true, DisabledBy = _currentUser.User?.Username, EnabledChangedTo = enabledChangedTo, MtlsSessionsEnded = sessionsEnded, MtlsUsersSignedOut = usersSignedOut },
                 HttpContext.Connection.RemoteIpAddress?.ToString());
         }
         else
         {
             await _audit.LogAsync(AuditActionType.SpaceUpdated, _currentUser.User?.Id, _currentUser.User?.Username,
                 "Space", space.Id.ToString(),
-                new { space.Name, space.Slug, MtlsSessionsEnded = sessionsEnded, MtlsUsersSignedOut = usersSignedOut },
+                new
+                {
+                    space.Name, space.Slug, CeremonyRequirementEnabled = !ceremonyWasRequired && space.RequireKeyCeremony,
+                    EnabledChangedTo = enabledChangedTo, MtlsSessionsEnded = sessionsEnded, MtlsUsersSignedOut = usersSignedOut,
+                },
                 HttpContext.Connection.RemoteIpAddress?.ToString());
         }
 
@@ -749,6 +754,7 @@ public partial class AdminSpaceController(
                 SettingsBatch = true,
                 GatedThroughCeremony = gateThroughCeremony,
                 CeremonyRequirementDisabled = !gateThroughCeremony && ceremonyWasRequired && !space.RequireKeyCeremony,
+                CeremonyRequirementEnabled = !gateThroughCeremony && !ceremonyWasRequired && space.RequireKeyCeremony,
                 QuotasUpdated = request.CaQuotas.Count,
             },
             HttpContext.Connection.RemoteIpAddress?.ToString());

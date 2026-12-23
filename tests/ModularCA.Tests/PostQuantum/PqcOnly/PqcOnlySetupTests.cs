@@ -314,49 +314,39 @@ public sealed class PqcOnlySetupTests : IDisposable
     }
 
     [Fact]
-    public void In_the_mode_every_seeded_list_is_post_quantum_but_where_the_console_certificate_is_issued()
+    public void In_the_mode_the_certificate_profiles_list_what_a_classical_setup_lists_and_the_signing_profile_stays_post_quantum()
     {
         using var db = InMemoryDbContextFactory.Create();
         var since = new DateTime(2026, 12, 5, 9, 0, 0, DateTimeKind.Utc);
         var (signing, root) = SeedLikeSetup(db, pqcOnly: true, since);
         var caKeys = PqcOnlyPolicy.Narrow(KeyAlgorithmPolicy.SeededKeyAlgorithms);
-        var signatures = PqcOnlyPolicy.Narrow(KeyAlgorithmPolicy.SeededSignatureAlgorithms);
 
-        // The design's lists: three ML-DSA sets, twelve SLH-DSA sets and six composites for a CA's own profiles and every signature list.
+        // The post-quantum part: three ML-DSA sets, twelve SLH-DSA sets and six composites.
         Assert.Equal(21, caKeys.Count);
         Assert.Equal(["ML-DSA-44", "ML-DSA-65", "ML-DSA-87", .. KeyAlgorithmPolicy.SeededSlhDsaSets, .. KeyAlgorithmPolicy.ConsoleCompositeAlgorithms], caKeys);
-        Assert.Equal(caKeys, signatures);
-        foreach (var name in new[] { SystemCertProfiles.MainCa, SystemCertProfiles.Tsa, SystemCertProfiles.OcspResponder, SystemCertProfiles.CmpSigner })
+        foreach (var name in new[] { SystemCertProfiles.MainCa, SystemCertProfiles.Tsa, SystemCertProfiles.OcspResponder, SystemCertProfiles.CmpSigner, SystemCertProfiles.WebTls })
         {
             var profile = db.CertProfiles.Single(p => p.Name == name);
-            Assert.Equal(caKeys, List(profile.AllowedKeyAlgorithms));
-            Assert.Empty(List(profile.AllowedKeySizes));
-            Assert.Equal(signatures, List(profile.AllowedSignatureAlgorithms));
+            Assert.Equal(["RSA", "ECDSA", "Ed25519", "Ed448", .. caKeys], List(profile.AllowedKeyAlgorithms));
+            Assert.Equal(KeyAlgorithmPolicy.SeededKeySizes, List(profile.AllowedKeySizes));
+            Assert.Equal(KeyAlgorithmPolicy.SeededSignatureAlgorithms, List(profile.AllowedSignatureAlgorithms));
         }
         foreach (var name in StandardCertProfiles.All.Select(s => s.Name).Append("Main Certificate Profile"))
         {
             var profile = db.CertProfiles.Single(p => p.Name == name);
-            Assert.Equal(["ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "SLH-DSA-SHA2-128F"], List(profile.AllowedKeyAlgorithms));
-            Assert.Empty(List(profile.AllowedKeySizes));
-            // A new install seeds an end-entity profile with the signatures its own keys make.
-            Assert.Equal(["ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "SLH-DSA-SHA2-128F"], List(profile.AllowedSignatureAlgorithms));
+            Assert.Equal(KeyAlgorithmPolicy.SeededEndEntityKeyAlgorithms, List(profile.AllowedKeyAlgorithms));
+            Assert.Equal(KeyAlgorithmPolicy.SeededKeySizes, List(profile.AllowedKeySizes));
+            Assert.Equal(SetupAlgorithmLists.Classical.EndEntitySignatures, List(profile.AllowedSignatureAlgorithms));
+            // What the mode leaves usable.
+            Assert.Equal(["ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "SLH-DSA-SHA2-128F"], PqcOnlyPolicy.Narrow(List(profile.AllowedKeyAlgorithms)));
+            Assert.Equal(["ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "SLH-DSA-SHA2-128F"], PqcOnlyPolicy.Narrow(List(profile.AllowedSignatureAlgorithms)));
         }
 
-        // The two exceptions, both for the console certificate (D4): the Web TLS profile and the root's signing profile keep RSA and ECDSA.
-        var webTls = db.CertProfiles.Single(p => p.Name == SystemCertProfiles.WebTls);
-        Assert.Equal(["RSA", "ECDSA", .. caKeys], List(webTls.AllowedKeyAlgorithms));
-        Assert.Equal(KeyAlgorithmPolicy.SeededKeySizes, List(webTls.AllowedKeySizes));
-        Assert.Equal(["RSA", "ECDSA"], PqcOnlyPolicy.Classical(List(webTls.AllowedKeyAlgorithms)));
-        Assert.All(PqcOnlyPolicy.Classical(List(webTls.AllowedSignatureAlgorithms)), s => Assert.Matches("^SHA(256|384|512)with(RSA|RSAandMGF1|ECDSA)$", s));
+        // The signing profile keeps RSA and ECDSA for the console certificate alone (D4); under an Issuing CA the root's lists neither.
         Assert.Equal([.. caKeys, "ML-KEM-768", "ML-KEM-1024", "RSA", "ECDSA"], List(signing.AllowedAlgorithms));
         Assert.Equal(["RSA", "ECDSA"], PqcOnlyPolicy.Classical(List(signing.AllowedAlgorithms)));
 
-        // Every other certificate profile setup made lists nothing classical.
-        foreach (var profile in db.CertProfiles.Where(p => p.Name != SystemCertProfiles.WebTls).ToList())
-        {
-            Assert.Empty(PqcOnlyPolicy.Classical(List(profile.AllowedKeyAlgorithms)));
-            Assert.Empty(PqcOnlyPolicy.Classical(List(profile.AllowedSignatureAlgorithms)));
-        }
+        Assert.Equal(caKeys, SetupAlgorithmLists.PqcOnly.CaSigningKeys);
 
         // The encryption profiles, and no SCEP profile or protocol row; MSAE starts off; the instance is in the mode since setup began.
         var encryption = db.CertProfiles.Single(p => p.Name == "Encryption (ML-KEM)");

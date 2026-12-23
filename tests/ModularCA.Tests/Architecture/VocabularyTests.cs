@@ -112,6 +112,7 @@ public sealed class VocabularyTests
         new(Tests + "Api/SpaceBindingTests.cs", Reason.Audit, Text: "keeps its TenantId column"),
         new(Tests + "Api/OpenApiDocumentTests.cs", Reason.Audit, Text: "p.Key == \"tenantId\""),
         new(Tests + "Api/AuditReadScopeTests.cs", Reason.Audit, Text: "TenantId = _caA.SpaceId"),
+        new(Tests + "Api/AuditReadScopeTests.cs", Reason.Legacy, Text: "Row(\"SpaceUpdated\", \"Tenant\", spaceA)"),
         new(Tests + "Database/PostgresProtocolAuditSpaceTests.cs", Reason.Audit, Text: "TenantId = spaceA"),
 
         new("ModularCA.Shared/Enums/AuditActionType.cs", Reason.Pinned, Text: "TenantPolicyChangeApplied"),

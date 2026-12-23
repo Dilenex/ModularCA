@@ -474,7 +474,8 @@ public sealed class MsaeReadinessService(
             return "its signing profile does not issue from this CA";
         if (t.CertProfile != null && await InfrastructureCertProfiles.WhyInfrastructureAsync(db, t.CertProfile, cancellation) != null)
             return "its certificate profile is kept for the system's own certificates; choose one for end-entity certificates";
-        return XcepPolicyService.WhyNotOffered(await profiles.ResolveCertProfileAsync(t.CertProfileId), t.SigningProfile!.AllowedEKUs, validation);
+        return XcepPolicyService.WhyNotOffered(await profiles.ResolveCertProfileAsync(t.CertProfileId), t.SigningProfile!.AllowedEKUs, validation,
+            await new ModularCA.Core.Services.PqcOnly.PqcOnlyGuard(db).InModeAsync([ca.SpaceId], cancellation) is { Found: true });
     }
 
     /// <summary>

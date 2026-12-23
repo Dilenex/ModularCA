@@ -668,7 +668,8 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// <c>reissueRequired</c> (always false), <c>advisories</c>, <c>casBeneathStopIssuing</c>
         /// (when the CA is disabled, how many CAs beneath it issued until then and stop now) and
         /// <c>casBeneathResumeIssuing</c> (when it is enabled, how many CAs beneath it issue again).
-        /// A change writes a <c>CaUpdated</c> audit entry that records both counts.
+        /// Disabling writes a <c>CaDisabled</c> audit entry and enabling a <c>CaEnabled</c> one,
+        /// each with its count; any other change writes a <c>CaUpdated</c> entry naming the fields.
         /// </para>
         /// <para>
         /// Client certificates signed by a CA that is not issuing do not sign in. A disable also
@@ -828,21 +829,32 @@ namespace ModularCA.API.Controllers.v1.Admin
                 ? (await ModularCA.Core.Services.CaServiceMap.LoadAsync(_db, HttpContext.RequestAborted)).InServiceBeneath(ca.Id)
                 : 0;
 
-            if (changes.Count > 0)
-            {
-                await _currentUser.EnsureLoadedAsync();
-                await _audit.LogAsync(AuditActionType.CaUpdated, _currentUser.User?.Id, _currentUser.User?.Username,
+            // The state change is recorded first: it is the row a failed write must not lose.
+            if (enabling)
+                await _audit.LogAsync(AuditActionType.CaEnabled, _currentUser.User?.Id, _currentUser.User?.Username,
+                    "CertificateAuthority", id.ToString(),
+                    new { ca.Name, ca.Label, CasBeneathResumeIssuing = resumeBeneath },
+                    HttpContext.Connection.RemoteIpAddress?.ToString(),
+                    certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
+            else if (changes.Contains("IsEnabled"))
+                await _audit.LogAsync(AuditActionType.CaDisabled, _currentUser.User?.Id, _currentUser.User?.Username,
                     "CertificateAuthority", id.ToString(),
                     new
                     {
-                        Changes = changes, ca.Name, ca.Label, CasBeneathStopIssuing = stopBeneath, CasBeneathResumeIssuing = resumeBeneath,
+                        ca.Name, ca.Label, CasBeneathStopIssuing = stopBeneath,
                         MtlsSigningCasStopping = mtls.SigningCasStopping, MtlsGroupsAffected = mtls.GroupsAffected, MtlsCredentialsAffected = mtls.CredentialsAffected,
                         MtlsSignInStopsAcknowledged = request.AcknowledgeMtlsSignInStops == true && mtls.LeavesNoMtlsSigningCa,
                         MtlsSessionsEnded = signedOut?.SessionsEnded ?? 0, MtlsUsersSignedOut = signedOut?.UsersSignedOut ?? 0,
                     },
                     HttpContext.Connection.RemoteIpAddress?.ToString(),
                     certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
-            }
+            var otherChanges = changes.Where(c => c != "IsEnabled").ToList();
+            if (otherChanges.Count > 0)
+                await _audit.LogAsync(AuditActionType.CaUpdated, _currentUser.User?.Id, _currentUser.User?.Username,
+                    "CertificateAuthority", id.ToString(),
+                    new { Changes = otherChanges, ca.Name, ca.Label },
+                    HttpContext.Connection.RemoteIpAddress?.ToString(),
+                    certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
 
             var message = changes.Count > 0 ? $"CA updated: {string.Join(", ", changes)}" : "No changes";
             if (stopBeneath > 0)
@@ -945,6 +957,9 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// its validity is refused before any ceremony is opened, as is a name constraint the name constraint rules refuse (400). The body names the new CA's scope
         /// explicitly, a space id or scope "instance"; neither is a 400. A body that names no key
         /// algorithm gets the instance's default key (as <c>GET key-defaults</c> gives it).
+        /// The CA's timestamp signer and OCSP responder certificates are issued with it: a key or
+        /// signature algorithm their certificate profile does not allow is a 400
+        /// (<c>MCA-PRF-000</c>) that names the profile, and no CA is created.
         /// </summary>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpPost("create-intermediate")]
@@ -2656,6 +2671,9 @@ namespace ModularCA.API.Controllers.v1.Admin
         /// Create a new self-signed root CA. Requires step-up MFA verification. The body names the
         /// CA's scope explicitly, a space id or scope "instance"; neither is a 400. A name
         /// constraint the name constraint rules refuse is a 400, before any ceremony is opened.
+        /// The CA's timestamp signer and OCSP responder certificates are issued with it: a key or
+        /// signature algorithm their certificate profile does not allow is a 400
+        /// (<c>MCA-PRF-000</c>) that names the profile, and no CA is created.
         /// </summary>
         [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Frozen)]
         [HttpPost("create-root")]

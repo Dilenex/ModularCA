@@ -162,7 +162,7 @@ if (args.Contains("--reset", StringComparer.OrdinalIgnoreCase))
         Console.WriteLine("       ModularCA.API --reset --force --ci-no-confirm");
         Console.WriteLine("       (on an installed instance, with the service stopped:");
         Console.WriteLine("        sudo -u modularca /opt/modularca/ModularCA.API --reset --force --confirm-db-name <database-name>)");
-        Console.WriteLine("WARNING: This will destroy ALL data (databases, keystores, config).");
+        Console.WriteLine("WARNING: This will destroy ALL data (application database tables, keystores, config).");
         Console.WriteLine("         After reset, run normally to access the web setup wizard.");
         Console.WriteLine();
         Console.WriteLine("NOTE: The audit database is NOT dropped — by --reset or by the bootstrap that");
@@ -3810,6 +3810,9 @@ app.UseSerilogRequestLogging(opts =>
         }
     };
 });
+// Again inside the request log and the network audit: they record a refusal that reaches them as
+// an exception as 500, whatever the client was answered.
+app.UseMiddleware<ModularCA.API.Middleware.RequestValidationMiddleware>();
 
 // CORS is gated on an explicit Http.EnableCors
 // flag, not on ASPNETCORE_ENVIRONMENT. A misset env var no longer flips on

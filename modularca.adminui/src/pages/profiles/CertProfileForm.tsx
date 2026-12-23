@@ -10,7 +10,7 @@ import {
 import { PeriodInput } from './PeriodInput';
 import { INHERIT_NONE, INHERIT_ON_NO_PARENT, inheritChoice, inheritChoiceValue, inheritOffValue } from './inheritChoice';
 import { type ProfileFormMode, parseListField } from './profileFormCore';
-import { type CertProfileFormState, expiryProblems, validityDefaultProblems } from './certProfile';
+import { type CertProfileFormState, caUsageOption, expiryProblems, validityDefaultProblems } from './certProfile';
 import { periodText } from '@shared/periodText';
 import { fromEditorState, type KeyPolicyLists } from './keyPolicy';
 import { KeyPolicyEditor, type ParentKeyPolicy } from './KeyPolicyEditor';
@@ -251,7 +251,7 @@ export const CertProfileForm: React.FC<{
                     <CheckboxList id="cp-key-usages" legend="Key Usages" value={f.keyUsages} onChange={(next) => set('keyUsages', next)}
                         options={keyUsageOptions(keyUsageCatalog.options, keyUsageCatalog.label).map((o) => (editorMarksUsage(o.value, fromEditorState(f.keyPolicy).algorithms, f.isCaProfile)
                             ? { ...o, label: `${o.label}*`, title: keyUsageKeyNote(o.value) }
-                            : o))} hint={REQUESTED_USAGE_HINT} />
+                            : o)).map((o) => ({ ...o, ...caUsageOption(o.value, f) }))} hint={REQUESTED_USAGE_HINT} />
                     <CatalogGapNotice missing={keyUsageCatalog.missingFromCatalog} kind="key usage" />
                 </div>
                 <div>

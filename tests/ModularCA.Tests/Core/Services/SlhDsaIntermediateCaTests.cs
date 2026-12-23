@@ -257,12 +257,12 @@ public sealed class SlhDsaSetListTests
         foreach (var set in KeyAlgorithmPolicy.SeededSlhDsaSets)
             Assert.Contains(set, KeyAlgorithmPolicy.SeededSignatureAlgorithms);
 
-        // The three places an end-entity profile is seeded take that list, through SetupAlgorithmLists
-        // (its post-quantum part in a PQC Only setup).
+        // The three places an end-entity profile is seeded take that list, through SetupAlgorithmLists,
+        // in a PQC Only setup too.
         Assert.Contains("JsonSerializer.Serialize(lists.EndEntityKeys)", RepoFile("ModularCA.Bootstrap", "BootstrapProfileSeeder.cs"));
         foreach (var file in new[] { "BootstrapService.cs", "BootstrapModularCA.cs" })
             Assert.Contains("JsonSerializer.Serialize(lists.EndEntityKeys)", RepoFile("ModularCA.Bootstrap", file));
         Assert.Equal(endEntity, ModularCA.Bootstrap.SetupAlgorithmLists.Classical.EndEntityKeys);
-        Assert.Equal(PqcOnlyPolicy.Narrow(endEntity), ModularCA.Bootstrap.SetupAlgorithmLists.PqcOnly.EndEntityKeys);
+        Assert.Equal(endEntity, ModularCA.Bootstrap.SetupAlgorithmLists.PqcOnly.EndEntityKeys);
     }
 }

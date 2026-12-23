@@ -73,6 +73,15 @@ export const POST_QUANTUM_ROOT_CONSOLE_WARNING =
     + 'and SLH-DSA and composite roots are untested. On Windows, certificate sign-in and mutual TLS do not complete.';
 
 /**
+ * The amber warning in the setup wizard where a post-quantum root, or a post-quantum key for the
+ * console's own certificate, is chosen: what it does to devices that enroll. The protocols it
+ * names are the ones the server answers only over HTTPS (HttpSchemeEnforcementMiddleware).
+ */
+export const POST_QUANTUM_ENROLLMENT_WARNING =
+    "SCEP, EST, ACME, CMP and Windows autoenrollment run only over HTTPS. While the console's certificate has a post-quantum key or chain, "
+    + 'devices without post-quantum TLS cannot connect or enroll, until an all-classical certificate replaces it.';
+
+/**
  * The amber warning wherever an ML-DSA key is chosen for the console's own (Web TLS) certificate:
  * the setup wizard's Web TLS step and the console's reissue form. The way back it names is the
  * replacement at start, which issues an ECDSA certificate when the file is missing.

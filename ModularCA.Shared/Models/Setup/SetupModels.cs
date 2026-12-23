@@ -8,7 +8,8 @@ public class SetupRequest
 {
     /// <summary>
     /// Whether the instance starts in PQC Only mode: <c>SecurityPolicy.PqcOnlySince</c> is set to
-    /// the time setup began, and setup seeds post-quantum lists. With it, an explicit
+    /// the time setup began. The certificate profiles list classical algorithms too, which the
+    /// mode holds unusable until it is turned off. With it, an explicit
     /// <c>rootCa.defaultKeyFamily</c> of <c>Classical</c>, a root key that is not post-quantum, a
     /// Web TLS key that is neither post-quantum nor RSA or ECDSA, and SCEP or MSAE turned on are
     /// refused, and a root key left out is ML-DSA-65. False (the default) changes nothing.
@@ -280,11 +281,10 @@ public class SetupWebTlsCertificate
     public int KeySize { get; set; } = 256;
 
     /// <summary>
-    /// Validity in days. Default 397 — the CA/Browser Forum maximum for publicly-trusted
-    /// server certificates (effective 2020). The issuing signing profile may enforce a shorter
-    /// ceiling.
+    /// Validity in days, 365 by default. The Web TLS certificate profile allows at most 397,
+    /// and the issuing signing profile may enforce a shorter ceiling.
     /// </summary>
-    public int ValidityDays { get; set; } = 397;
+    public int ValidityDays { get; set; } = 365;
 }
 
 /// <summary>

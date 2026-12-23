@@ -456,10 +456,11 @@ namespace ModularCA.API.Controllers.v1.Admin
                     return BadRequest(new { error = "Subject DN must contain at least one field." });
                 var kemRequestId = await _csrService.GenerateKeyEstablishmentRequestAsync(
                     KeyEstablishmentRequestOf(req, kemSubjectDn, requestProfileId, withValidity: true), _currentUser.User.Id);
+                var kemScope = await RequestApprovers.AuditScopeAsync(_dbContext, req.SigningProfileId);
                 await _audit.LogAsync(AuditActionType.CsrSubmitted, _currentUser.User.Id, _currentUser.User.Username,
                     "CertificateRequest", kemRequestId.ToString(),
                     new { Source = "ServerKeyGen", KeyAlgorithm = req.KeyAlgorithm, KeySize = (string?)null, KeyHeld = true },
-                    HttpContext.Connection.RemoteIpAddress?.ToString());
+                    HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: kemScope.CaId, spaceId: kemScope.SpaceId);
                 if (issue)
                     return await Issuance().IssueSubmittedAsync(this, _currentUser.User, kemRequestId, keyHeld: true, csr: null);
                 return Ok(new
@@ -554,10 +555,11 @@ namespace ModularCA.API.Controllers.v1.Admin
             // PKCS#12 is downloaded. It is not in this response.
             await _heldKeys.HoldAsync(csrEntity.Id, keyPair.Private, req.KeyAlgorithm);
 
+            var scope = await RequestApprovers.AuditScopeAsync(_dbContext, req.SigningProfileId);
             await _audit.LogAsync(AuditActionType.CsrSubmitted, _currentUser.User.Id, _currentUser.User.Username,
                 "CertificateRequest", csrEntity.Id.ToString(),
                 new { Source = "ServerKeyGen", KeyAlgorithm = req.KeyAlgorithm, KeySize = req.KeySize, KeyHeld = true },
-                HttpContext.Connection.RemoteIpAddress?.ToString());
+                HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: scope.CaId, spaceId: scope.SpaceId);
             if (issue)
                 return await Issuance().IssueSubmittedAsync(this, _currentUser.User, csrEntity.Id, keyHeld: true, csr: csrPem);
 

@@ -49,6 +49,19 @@ public class SigningProfileDto
     /// </summary>
     public bool CaIsDefault { get; set; }
 
+    /// <summary>
+    /// Whether the CA in <see cref="CaId"/> is enabled itself; null when there is no CA.
+    /// Read-only: the service fills it in.
+    /// </summary>
+    public bool? CaIsEnabled { get; set; }
+
+    /// <summary>
+    /// Whether the CA in <see cref="CaId"/> issues: false when it is disabled, in a disabled space
+    /// or beneath a disabled CA, and then a request against the profile is refused. Null when there
+    /// is no CA. Read-only: the service fills it in.
+    /// </summary>
+    public bool? CaIssuing { get; set; }
+
     public int? MaxPathLength { get; set; }
 
     /// <summary>

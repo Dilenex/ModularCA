@@ -30,12 +30,12 @@ import { certProfileInUse, certProfileUseText } from './infrastructureProfiles';
 import { CaScopeName } from '../components/CaScopeName';
 import { expiryAlertText, expiryWarningText } from './profiles/certProfile';
 import { DrawerUsedBy, UnusedTag, ProfileDeleteModal } from './profiles/ProfileUsedBy';
-import { PQC_ONLY_REFUSED, anyRowHas, certProfileUnderPqcOnly, keyFamiliesText, keyFamiliesUnderPqcOnly, keyFamiliesUnderPqcOnlyText, usagesText } from './profiles/profileColumns';
+import { PQC_ONLY_REFUSED, algorithmsUnderPqcOnly, anyRowHas, certProfileUnderPqcOnly, keyFamiliesText, keyFamiliesUnderPqcOnly, keyFamiliesUnderPqcOnlyText, usagesText } from './profiles/profileColumns';
 import { hoursText } from './profiles/sshLifetime';
 import { fittedKeyUsages, fittedKeyUsagesText } from './profiles/keyUsageFit';
 import { KeyUsageText } from './profiles/KeyUsageText';
 import { usePqcCaRows, usePqcOnlyState } from '../hooks/usePqcOnlyState';
-import { PQC_ONLY_W12, sshBlockedByPqcOnly } from './pqcOnly';
+import { PQC_ONLY_W12, signingProfilePqcView, sshBlockedByPqcOnly } from './pqcOnly';
 import { TablePage } from '@shared/components/TablePage';
 import { tableAskWidth } from '@shared/tableTracks';
 import { CERT_PROFILE_COLUMN_SIZES, SIGNING_PROFILE_COLUMN_SIZES, SSH_CERT_PROFILE_COLUMN_SIZES, SSH_REQUEST_PROFILE_COLUMN_SIZES, SSH_SIGNING_PROFILE_COLUMN_SIZES, profilesBlockSets } from './profilesLayout';
@@ -264,6 +264,15 @@ const SigningProfilesTab: React.FC<{ header: React.ReactNode }> = ({ header }) =
         load();
     }, [currentScope]); // eslint-disable-line react-hooks/exhaustive-deps
 
+    const { state: pqcOnly } = usePqcOnlyState();
+    const pqcCas = usePqcCaRows();
+    const underPqcOnly = (p: any): boolean => signingProfilePqcView(pqcOnly, pqcCas, p.issuerId, null).inScope;
+    const algorithmsText = (p: any): string => {
+        if (!underPqcOnly(p)) return parseListField(p.allowedAlgorithms).join(', ') || 'unrestricted';
+        const { usable, refused } = algorithmsUnderPqcOnly(p.allowedAlgorithms);
+        return refused ? `${usable}; ${refused}` : usable;
+    };
+
     /** Resolve authority name from ID */
     const authorityName = (issuerId: string | undefined) => {
         if (!issuerId) return undefined;
@@ -283,7 +292,15 @@ const SigningProfilesTab: React.FC<{ header: React.ReactNode }> = ({ header }) =
             ),
         },
         { key: 'issuer', header: 'Issuer', ...SIGNING_PROFILE_COLUMN_SIZES.issuer, exportValue: (p) => authorityName(p.issuerId) || '', render: (p) => <span className="text-xs text-ink-muted truncate">{authorityName(p.issuerId) || '-'}</span> },
-        { key: 'algorithms', header: 'Algorithms', ...SIGNING_PROFILE_COLUMN_SIZES.algorithms, exportValue: (p) => parseListField(p.allowedAlgorithms).join(', ') || 'unrestricted', render: (p) => <span className="text-xs text-ink-muted truncate">{parseListField(p.allowedAlgorithms).join(', ') || 'unrestricted'}</span> },
+        { key: 'algorithms', header: 'Algorithms', ...SIGNING_PROFILE_COLUMN_SIZES.algorithms, exportValue: algorithmsText, render: (p) => {
+            if (!underPqcOnly(p)) return <span className="text-xs text-ink-muted truncate">{algorithmsText(p)}</span>;
+            const { usable, refused } = algorithmsUnderPqcOnly(p.allowedAlgorithms);
+            return (
+                <span className="text-xs text-ink-muted truncate" title={algorithmsText(p)}>
+                    {usable}{refused && <span className="block truncate text-ink-faint">{refused}</span>}
+                </span>
+            );
+        } },
         // Max Path only while some profile sets one.
         ...(anyRowHas(visibleProfiles, (p) => p.maxPathLength != null)
             ? [{ key: 'maxPath', header: 'Max Path', ...SIGNING_PROFILE_COLUMN_SIZES.maxPath, exportValue: (p: any) => (p.maxPathLength != null ? String(p.maxPathLength) : ''), render: (p: any) => <span className="text-xs text-ink-muted">{p.maxPathLength != null ? p.maxPathLength : '-'}</span> }]
@@ -300,7 +317,7 @@ const SigningProfilesTab: React.FC<{ header: React.ReactNode }> = ({ header }) =
             <DetailField label="Description" value={p.description} />
             <DetailField label="Default" value={p.isDefault ? 'Yes' : 'No'} />
             <DetailField label="Issuer" value={authorityName(p.issuerId)} />
-            <div className="py-1"><span className="text-xs text-ink-muted">Allowed Algorithms</span><AlgorithmSummary items={p.allowedAlgorithms} /></div>
+            <div className="py-1"><span className="text-xs text-ink-muted">Allowed Algorithms</span><AlgorithmSummary items={p.allowedAlgorithms} pqcOnly={underPqcOnly(p)} /></div>
             <div className="py-1"><span className="text-xs text-ink-muted">Allowed EKUs</span><CeilingList noun="EKU" raw={parseListField(p.allowedEKUs ?? p.allowedEkus)} items={canonicalizeUsages(parseListField(p.allowedEKUs ?? p.allowedEkus), ekuCatalog.options, ekuCatalog.aliases).map(ekuCatalog.label)} /></div>
             <DetailField label="Max Path Length" value={p.maxPathLength != null ? String(p.maxPathLength) : undefined} />
             <DrawerUsedBy type="signing" id={spId(p)} />

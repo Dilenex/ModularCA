@@ -89,20 +89,19 @@ public sealed class PostgresPqcOnlySetupTests(ITestOutputHelper output)
                     Assert.Equal("ML-DSA-65", Assert.IsType<MLDsaPublicKeyParameters>(KeyCodec.PublicKeyOf(helper)).Parameters.Name, ignoreCase: true);
                 }
 
-                // Every certificate profile lists only post-quantum algorithms, but the Web TLS one, which keeps RSA and ECDSA (D4).
+                // Every certificate profile but the ML-KEM one lists what a classical setup lists; the mode holds the classical entries.
                 var profiles = db.CertProfiles.AsNoTracking().ToList();
-                foreach (var profile in profiles.Where(p => p.Name != SystemCertProfiles.WebTls))
+                foreach (var profile in profiles.Where(p => p.Name != BootstrapProfileSeeder.EncryptionCertProfileName))
                 {
-                    Assert.True(PqcOnlyPolicy.Classical(List(profile.AllowedKeyAlgorithms)).Count == 0, $"{profile.Name}: {profile.AllowedKeyAlgorithms}");
-                    Assert.True(PqcOnlyPolicy.Classical(List(profile.AllowedSignatureAlgorithms)).Count == 0, $"{profile.Name}: {profile.AllowedSignatureAlgorithms}");
+                    Assert.Equal(["RSA", "ECDSA", "Ed25519", "Ed448"], PqcOnlyPolicy.Classical(List(profile.AllowedKeyAlgorithms)));
+                    Assert.Contains("SHA256withECDSA", List(profile.AllowedSignatureAlgorithms));
                 }
                 var webTls = Assert.Single(profiles, p => p.Name == SystemCertProfiles.WebTls);
                 webTlsProfileId = webTls.Id;
-                Assert.Equal(["RSA", "ECDSA"], PqcOnlyPolicy.Classical(List(webTls.AllowedKeyAlgorithms)));
                 foreach (var standard in StandardCertProfiles.All)
-                    Assert.Equal(["ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "SLH-DSA-SHA2-128F"], List(Assert.Single(profiles, p => p.Name == standard.Name).AllowedKeyAlgorithms));
+                    Assert.Equal(KeyAlgorithmPolicy.SeededEndEntityKeyAlgorithms, List(Assert.Single(profiles, p => p.Name == standard.Name).AllowedKeyAlgorithms));
                 tlsServerProfileId = Assert.Single(profiles, p => p.Name == StandardCertProfiles.TlsServer).Id;
-                Assert.Equal(PqcOnlyPolicy.Narrow(KeyAlgorithmPolicy.SeededKeyAlgorithms), List(Assert.Single(profiles, p => p.Name == SystemCertProfiles.MainCa).AllowedKeyAlgorithms));
+                Assert.Equal(KeyAlgorithmPolicy.SeededKeyAlgorithms, List(Assert.Single(profiles, p => p.Name == SystemCertProfiles.MainCa).AllowedKeyAlgorithms));
                 var signing = db.SigningProfiles.AsNoTracking().Single(p => p.IssuerId == rootCa.CertificateId);
                 rootSigningId = signing.Id;
                 Assert.Equal(["RSA", "ECDSA"], PqcOnlyPolicy.Classical(List(signing.AllowedAlgorithms)));

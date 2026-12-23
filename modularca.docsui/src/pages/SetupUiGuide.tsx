@@ -27,7 +27,7 @@ export default function SetupUiGuide() {
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink text-sm">
                     <li>A configured instance that holds no CA (an empty restore, a wrong database in db.yaml) starts with the wizard open for recovery, with a token of its own printed at start</li>
-                    <li>A reset: with the service stopped, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">--reset --force --confirm-db-name &lt;database-name&gt;</code> destroys the databases, keystores and configuration, and the next start opens the wizard. The audit database is kept, by the reset and by the setup that follows, unless that setup is run with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">--wipe-audit</code>. See <DocLink to="/architecture/config-lifecycle">Configuration Lifecycle</DocLink></li>
+                    <li>A reset: with the service stopped, <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">--reset --force --confirm-db-name &lt;database-name&gt;</code> drops the tables of the application database and deletes the keystores and configuration, and the next start opens the wizard. The audit database is kept, by the reset and by the setup that follows, unless that setup is run with <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">--wipe-audit</code>. See <DocLink to="/architecture/config-lifecycle">Configuration Lifecycle</DocLink></li>
                 </ul>
             </div>
 
@@ -240,6 +240,16 @@ export default function SetupUiGuide() {
                         root only for a test instance or for clients you have tested.
                     </p>
                 </div>
+                <p className="text-ink leading-relaxed mb-3">
+                    A post-quantum root also decides which devices can enroll. SCEP, EST, ACME, CMP and Windows
+                    autoenrollment are answered only over HTTPS; a plain HTTP request is redirected (308). While
+                    the console&apos;s web certificate chains to a post-quantum root, a client whose TLS library
+                    does not support post-quantum signatures cannot complete the handshake, so it cannot enroll,
+                    whatever key it asks for. They can enroll once the web certificate is reissued with an ECDSA
+                    or RSA key from a CA with a classical chain. CRLs, OCSP, CA certificate downloads and
+                    timestamps are also served over plain HTTP and are not affected. The step says this in an
+                    amber warning.
+                </p>
                 <h3 className="text-lg font-semibold text-ink mb-2">PQC Only for the whole instance</h3>
                 <p className="text-ink leading-relaxed mb-3">
                     New in 0.5.0. The first box under Key Configuration puts the whole instance in PQC Only
@@ -251,7 +261,8 @@ export default function SetupUiGuide() {
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>The instance is in the mode from the moment setup begins, before the root is made, so every certificate setup makes falls in it</li>
-                    <li>The profiles setup makes list only ML-DSA, SLH-DSA and Composite ML-DSA, with no key sizes. Two keep RSA and ECDSA, for the console certificate alone: the Web TLS Certificate Profile and the signing profile of the CA that signs that certificate, the Issuing CA&apos;s, or the root&apos;s without one</li>
+                    <li>The certificate profiles setup makes list classical algorithms (RSA, ECDSA, EdDSA) beside the post-quantum ones, as in any setup, but the mode holds them: the console shows them grayed out, they cannot be used or changed, and they work again when the mode is turned off</li>
+                    <li>The signing profiles setup makes list post-quantum keys only. One also lists RSA and ECDSA, for the console certificate while the mode is on: that of the CA that signs that certificate, the Issuing CA&apos;s, or the root&apos;s without one. After the mode is turned off, add the classical keys a CA should sign to its signing profile</li>
                     <li>An encryption certificate profile, &ldquo;Encryption (ML-KEM)&rdquo; (keyEncipherment, emailProtection, ML-KEM-768 and ML-KEM-1024, at most a year), and a request profile, &ldquo;Encryption Key (ML-KEM)&rdquo;, that defaults to it, for the console and the API</li>
                     <li>SCEP is not set up (no request profile, no protocol row for any CA) and Windows autoenrollment starts off: the Security step greys both out</li>
                     <li>The system signing CA and the root&apos;s OCSP responder and timestamp signer get the root&apos;s algorithm, ML-DSA of the composite&apos;s level under a composite root, so they are post-quantum as well. The Issuing CA must have a post-quantum key too, and its responder and signer follow its key the same way</li>
@@ -535,6 +546,13 @@ export default function SetupUiGuide() {
                     scheduled renewal keeps an RSA, ECDSA or ML-DSA key and replaces any other with ECDSA P-256.
                 </p>
                 <p className="text-ink leading-relaxed mb-3">
+                    An ML-DSA or SLH-DSA key here also stops classical devices from enrolling. SCEP, EST, ACME,
+                    CMP and Windows autoenrollment run only over HTTPS, and a client without post-quantum TLS
+                    support cannot complete the handshake with this certificate. Reissue it with an ECDSA or RSA
+                    key, from a CA with a classical chain, before such devices enroll. The step warns of this in
+                    amber when one of the two is chosen.
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
                     Locked out over an ML-DSA console certificate: on the host, move{' '}
                     <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config/api-tls.pfx</code> aside and
                     restart. The instance starts on a temporary certificate and issues a replacement with an ECDSA
@@ -579,7 +597,7 @@ export default function SetupUiGuide() {
                 </ul>
                 <h3 className="text-lg font-semibold text-ink mb-2">Validity</h3>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
-                    <li><strong>Validity (days):</strong> Certificate lifetime (default: 397). Apple devices refuse a TLS server certificate valid for more than 825 days, from any CA</li>
+                    <li><strong>Validity (days):</strong> Certificate lifetime (default: 365; the profile allows up to 397). Apple devices refuse a TLS server certificate valid for more than 825 days, from any CA</li>
                 </ul>
                 <div className="border-l-4 border-info bg-info-soft p-4 rounded-r">
                     <p className="text-ink text-sm">
@@ -624,7 +642,10 @@ export default function SetupUiGuide() {
                     fingerprint with a <strong>Copy</strong> button, in the form{' '}
                     <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">openssl x509 -noout -fingerprint -sha256</code>{' '}
                     prints and the console&apos;s Trusted CAs page shows: compare it with the downloaded certificate
-                    before installing it. When setup refuses a name or key of the root or the
+                    before installing it. An amber notice says to copy{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config/keystore.yaml</code> and{' '}
+                    <code className="text-sm bg-sunken px-1.5 py-0.5 rounded">config/backup.key</code> off the host, apart
+                    from the backup archives: a restore needs both. When setup refuses a name or key of the root or the
                     Issuing CA, the error offers <strong>Change the root CA</strong> or <strong>Change the Issuing CA</strong>.
                 </p>
                 <div className="border-l-4 border-info bg-info-soft p-4 rounded-r">

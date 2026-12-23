@@ -146,14 +146,12 @@ public sealed class PqcOnlySetupIssuanceTests
     {
         var setUp = await SetUp.CreateAsync();
 
-        // As setup seeds the profiles in the mode, Ed25519 is listed nowhere.
+        // As setup seeds the profiles in the mode, the certificate profile lists Ed25519 and the signing profile does not.
         await Assert.ThrowsAnyAsync<Exception>(() => setUp.IssueConsoleAsync("Ed25519", 0));
 
-        // With Ed25519 added to both, the mode itself refuses it: neither post-quantum nor the exception's RSA or ECDSA.
+        // With both listing it, the mode itself refuses it: neither post-quantum nor the exception's RSA or ECDSA.
         var db = setUp.W.Db;
         setUp.RootSigning.AllowedAlgorithms = JsonSerializer.Serialize(SetupAlgorithmLists.PqcOnly.RootSigningKeys.Append("Ed25519"));
-        setUp.WebTls.AllowedKeyAlgorithms = JsonSerializer.Serialize(SetupAlgorithmLists.PqcOnly.WebTlsKeys.Append("Ed25519"));
-        setUp.WebTls.AllowedSignatureAlgorithms = JsonSerializer.Serialize(SetupAlgorithmLists.PqcOnly.WebTlsSignatures.Append("Ed25519"));
         db.SaveChanges();
         var refusal = await Assert.ThrowsAsync<CertificatePolicyViolationException>(() => setUp.IssueConsoleAsync("Ed25519", 0));
         Assert.Equal(ErrorCodes.PqcOnlyKeyNotPostQuantum, refusal.Code);
@@ -178,6 +176,68 @@ public sealed class PqcOnlySetupIssuanceTests
         var leaf = CertificateUtil.ParseFromPem((await world.IssueAsync(postQuantum)).Pem);
         Assert.True(PqcOnlyPolicy.IsPostQuantum(KeyCodec.PublicKeyOf(leaf)));
         Assert.Empty(await setUp.BreachesAsync());
+    }
+
+    /// <summary>
+    /// A profile seeded in the mode lists classical algorithms: with the mode on, a classical
+    /// request is refused at intake and at issuance and the key options offer none; with it
+    /// off, the same unchanged profile accepts and issues them.
+    /// </summary>
+    [Theory]
+    [InlineData("ECDSA", "P-256")]
+    [InlineData("RSA", "2048")]
+    public async Task A_seeded_profile_refuses_a_classical_key_in_the_mode_and_accepts_it_once_the_mode_is_off(string algorithm, string size)
+    {
+        var setUp = await SetUp.CreateAsync();
+        var (world, db) = (setUp.World, setUp.W.Db);
+        BootstrapProfileSeeder.SeedStandardCertProfiles(db, setUp.RootSigning, SetupAlgorithmLists.PqcOnly);
+        var profile = db.CertProfiles.Single(p => p.Name == StandardCertProfiles.TlsServer);
+        var stored = (profile.AllowedKeyAlgorithms, profile.AllowedSignatureAlgorithms);
+        var csr = CompositeLane.Pem(CompositeLane.Csr(KeyAlgorithmPolicy.GenerateKeyPair(algorithm, size), "seeded.ca.lab.example"));
+        var row = world.AddApprovedRequest(world.PqRoot, SubjectFamily.Classical, "seeded-row");
+        db.CertificateRequests.Single(r => r.Id == row).CertProfileId = profile.Id;
+        db.SaveChanges();
+        var options = new ServerKeyOptionsService(db, new ProfileResolutionService(db, NullLogger<ProfileResolutionService>.Instance),
+            new IssuanceValidationService(db, NullLogger<IssuanceValidationService>.Instance));
+
+        var intake = await Assert.ThrowsAsync<CertificatePolicyViolationException>(() =>
+            setUp.Requests.UploadCsrAsync(csr, profile.Id, setUp.RootSigning.Id, world.Holder.Id));
+        Assert.Equal(ErrorCodes.PqcOnlyKeyNotPostQuantum, intake.Code);
+        Assert.Equal(ErrorCodes.PqcOnlyKeyNotPostQuantum, await PqcOnlyWorld.RefusalOfAsync(() => world.IssueAsync(row)));
+        var inMode = (await options.ResolveAsync(setUp.RootSigning.Id, profile.Id))!;
+        Assert.All(inMode.Options, o => Assert.True(PqcOnlyPolicy.IsPostQuantum(o.Algorithm), o.Algorithm));
+        Assert.Equal("ML-DSA-65", inMode.Preferred!.Algorithm);
+
+        world.SetSince(null, null);
+
+        await setUp.Requests.UploadCsrAsync(csr, profile.Id, setUp.RootSigning.Id, world.Holder.Id);
+        var leaf = CertificateUtil.ParseFromPem((await world.IssueAsync(row)).Pem);
+        Assert.False(PqcOnlyPolicy.IsPostQuantum(KeyCodec.PublicKeyOf(leaf)));
+        Assert.Contains((await options.ResolveAsync(setUp.RootSigning.Id, profile.Id))!.Options, o => o.Algorithm == algorithm);
+        Assert.Equal(stored, (profile.AllowedKeyAlgorithms, profile.AllowedSignatureAlgorithms));
+    }
+
+    /// <summary>
+    /// A classical root is refused in the mode though the seeded timestamp and OCSP responder
+    /// profiles list its algorithm, and is created under them, unchanged, once the mode is off.
+    /// </summary>
+    [Fact]
+    public async Task A_classical_root_is_refused_in_the_mode_and_created_under_the_seeded_profiles_once_it_is_off()
+    {
+        var world = await PqcOnlyWorld.CreateAsync();
+        var db = world.W.Db;
+        db.CertProfiles.RemoveRange(db.CertProfiles.Where(p => p.Name == SystemCertProfiles.Tsa || p.Name == SystemCertProfiles.OcspResponder));
+        db.SaveChanges();
+        BootstrapProfileSeeder.LoadOidsToDb(db, YamlOIDLoader.GetDefaultOIDConfig());
+        BootstrapProfileSeeder.SeedInfrastructureCertProfiles(db, SetupAlgorithmLists.PqcOnly);
+        world.SetSince(null, DateTime.UtcNow);
+
+        Assert.Equal(ErrorCodes.PqcOnlyKeyNotPostQuantum, await PqcOnlyWorld.RefusalOfAsync(() => world.CreateRootAsync("Later Classical Root", "RSA", 3072)));
+
+        world.SetSince(null, null);
+        var root = await world.CreateRootAsync("Later Classical Root", "RSA", 3072);
+        Assert.NotNull(root.TsaCertificateId);
+        Assert.NotNull(root.OcspResponderCertificateId);
     }
 
     // ---- The signer's PQC Only refusal at the API ------------------------------------------

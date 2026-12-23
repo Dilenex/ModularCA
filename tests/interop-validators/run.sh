@@ -11,10 +11,13 @@
 # Needs docker, curl and sha256sum and, unless FIXTURES is given, the .NET SDK. Every tool outside
 # .NET runs in a public image, pinned by tag (and the one moving tag by digest); override one with
 # OPENSSL_IMAGE, OPENSSL36_IMAGE, JDK_IMAGE or GO_IMAGE. The BouncyCastle jar is fetched from Maven
-# Central and checked against BC_JAR_SHA256; BC_JAR names a local copy instead.
+# Central and checked against BC_JAR_SHA256; BC_JAR names a local copy instead. The scep-client
+# validator fetches the SCEP library of the micromdm client through the Go module proxy, at the
+# version SCEP_LIB pins, which the Go checksum database verifies.
 #
 # Exits 0 only when no check failed, every validator passed at least one check of each control
-# case (RSA, ECDSA) and failed none, and at least one post-quantum signature check passed. A run
+# case (RSA, ECDSA) and failed none, the SCEP cases passed, and at least one post-quantum
+# signature check passed. A run
 # in which everything was skipped is a failure.
 set -euo pipefail
 
@@ -22,7 +25,7 @@ cd "$(dirname "$0")"
 here="$(pwd)"
 repo="$(cd ../.. && pwd)"
 
-ALL_VALIDATORS=(openssl openssl-3.6 jdk go bc-java)
+ALL_VALIDATORS=(openssl openssl-3.6 jdk go bc-java scep-client)
 validators=("$@")
 [[ ${#validators[@]} -gt 0 ]] || validators=("${ALL_VALIDATORS[@]}")
 for v in "${validators[@]}"; do
@@ -39,6 +42,9 @@ OPENSSL_IMAGE="${OPENSSL_IMAGE:-docker.io/alpine/openssl:3.5.10}"
 OPENSSL36_IMAGE="${OPENSSL36_IMAGE:-docker.io/library/buildpack-deps:forky-curl@sha256:44dbd930448e6c77881037c80d0d3c722bee5f0d8616f67dc16367de4a74ce87}"
 JDK_IMAGE="${JDK_IMAGE:-docker.io/library/eclipse-temurin:25.0.5.1_2-jdk-noble}"
 GO_IMAGE="${GO_IMAGE:-docker.io/library/golang:1.27.4-trixie}"
+# What scepclient 2.3.0 (github.com/micromdm/scep/v2, the version Debian 13 ships) reads a reply
+# with: its go.mod requires this revision.
+SCEP_LIB="${SCEP_LIB:-github.com/smallstep/scep@v0.0.0-20241223071629-a37a330173bc}"
 BC_VERSION="${BC_VERSION:-1.87}"
 BC_JAR_SHA256="${BC_JAR_SHA256:-12d2d3dd82a9ec15e92ec7c7943ee64f6097c6dc12c07e984f1693b77565b9aa}"
 
@@ -76,7 +82,7 @@ echo "== Copying the fixtures into volume $volume"
 docker volume create "$volume" >/dev/null
 docker container create --name "$volume-copy" -v "$volume:/work" "$OPENSSL_IMAGE" true >/dev/null
 docker cp "$fixtures" "$volume-copy:/work/fixtures"
-for f in openssl.sh Validate.java validate.go; do
+for f in openssl.sh Validate.java validate.go scepclient.go; do
     docker cp "$here/$f" "$volume-copy:/work/$f"
 done
 if [[ " ${validators[*]} " == *" bc-java "* ]]; then
@@ -101,6 +107,9 @@ run_validator() {
         # The build cache is in the container's own file system; GOTOOLCHAIN=local keeps the go
         # command from fetching another toolchain.
         go) docker run "${mount[@]}" -e GOTOOLCHAIN=local --entrypoint go "$GO_IMAGE" run /work/validate.go /work/fixtures ;;
+        # A module of its own in the container's file system, since the volume is read-only.
+        scep-client) docker run "${mount[@]}" -e GOTOOLCHAIN=local -e SCEP_LIB="$SCEP_LIB" --entrypoint sh "$GO_IMAGE" -c \
+            'mkdir /tmp/scepcheck && cp /work/scepclient.go /tmp/scepcheck/main.go && cd /tmp/scepcheck && go mod init scepcheck && go get "$SCEP_LIB" && go run . /work/fixtures' ;;
     esac
 }
 
@@ -111,6 +120,7 @@ image_of() {
         jdk) echo "$JDK_IMAGE" ;;
         bc-java) echo "$JDK_IMAGE + bcprov-jdk18on $BC_VERSION" ;;
         go) echo "$GO_IMAGE" ;;
+        scep-client) echo "$GO_IMAGE + ${SCEP_LIB##*/}" ;;
     esac
 }
 
@@ -161,6 +171,7 @@ done
 while read -r name family; do
     [[ "$family" == classical ]] || continue
     for v in "${validators[@]}"; do
+        [[ "$v" == scep-client ]] && continue
         passes="$(awk -v c="$name" '$1 == "PASS" && $2 == c' "$work/$v.out" | wc -l)"
         fails="$(awk -v c="$name" '$1 == "FAIL" && $2 == c' "$work/$v.out" | wc -l)"
         if (( passes == 0 || fails > 0 )); then
@@ -192,6 +203,18 @@ for name in "${scep_cases[@]}"; do
             failed=1
         fi
     done
+done
+
+# The SCEP client's own code must have accepted the answer to an RSA requester, the only kind
+# that client enrolls: the signature, the envelope, and the certificate it would save.
+for v in "${validators[@]}"; do
+    [[ "$v" == scep-client ]] || continue
+    passes="$(awk '$1 == "PASS" && $2 == "scep-certrep-rsa-2048"' "$work/$v.out" | wc -l)"
+    fails="$(awk '$1 == "FAIL"' "$work/$v.out" | wc -l)"
+    if (( passes == 0 || fails > 0 )); then
+        echo "== SCEP case scep-certrep-rsa-2048 did not pass in $v ($passes passed, $fails failed)" >&2
+        failed=1
+    fi
 done
 
 # At least one post-quantum signature was verified by something other than BouncyCastle. A parse

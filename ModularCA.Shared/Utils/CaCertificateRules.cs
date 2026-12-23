@@ -69,6 +69,30 @@ public static class CaCertificateRules
     }
 
     /// <summary>
+    /// The refusal of a certificate profile that is not a CA profile but lists a usage of
+    /// <see cref="RequiredCaKeyUsageMask"/> (<see cref="ErrorCodes.EndEntityProfileCaKeyUsage"/>),
+    /// or null. Asked when a profile is saved; a stored profile is still loaded, and the signer
+    /// refuses the certificates it would make.
+    /// </summary>
+    /// <param name="isCaProfile">Whether the profile is a CA profile.</param>
+    /// <param name="keyUsageFlags">The <see cref="KeyUsage"/> bits its key usages resolve to.</param>
+    public static ConfigurationValidationException? EndEntityProfileRefusal(bool isCaProfile, int keyUsageFlags)
+    {
+        if (isCaProfile || (keyUsageFlags & RequiredCaKeyUsageMask) == 0)
+            return null;
+        var listed = new List<string>();
+        if ((keyUsageFlags & KeyUsage.KeyCertSign) != 0)
+            listed.Add("Key Cert Sign");
+        if ((keyUsageFlags & KeyUsage.CrlSign) != 0)
+            listed.Add("CRL Sign");
+        var names = string.Join(" and ", listed);
+        return new ConfigurationValidationException(
+            $"A certificate profile that is not a CA profile cannot have the key usage {names}: only a CA certificate signs certificates and CRLs.",
+            ErrorCodes.EndEntityProfileCaKeyUsage,
+            $"Remove {names} from the key usages, here or on the profile it inherits from, or make this a CA profile.");
+    }
+
+    /// <summary>
     /// Refuses a CA certificate over a key that cannot sign: an ML-KEM key (FIPS 203), which
     /// establishes a shared secret and nothing else, so it could never sign a certificate or a
     /// CRL. No-op when <paramref name="isCa"/> is false.

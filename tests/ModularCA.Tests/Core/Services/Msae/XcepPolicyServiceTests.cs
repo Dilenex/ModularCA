@@ -136,6 +136,24 @@ public class XcepPolicyServiceTests
         Assert.Equal(["2.25.10", "2.25.30"], policy.Templates.Select(t => t.Oid));
     }
 
+    /// <summary>The profile lists RSA either way; the mode refuses the RSA key a client would make for the template.</summary>
+    [Fact]
+    public async Task A_ca_in_pqc_only_mode_advertises_no_template_and_does_again_once_the_mode_is_off()
+    {
+        var h = Build();
+        h.AddTemplate("Alpha", h.DeviceProfile, "2.25.10");
+        var policy = new SecurityPolicyEntity { PqcOnlySince = DateTime.UtcNow };
+        h.Db.SecurityPolicies.Add(policy);
+        h.Db.Spaces.Add(new SpaceEntity { Id = h.Ca.SpaceId!.Value, Name = "Lab", Slug = "lab", IsEnabled = true });
+        h.Db.SaveChanges();
+
+        Assert.Empty((await h.Service.GetPoliciesAsync("lab", "svc-enroll")).Templates);
+
+        policy.PqcOnlySince = null;
+        h.Db.SaveChanges();
+        Assert.Single((await h.Service.GetPoliciesAsync("lab", "svc-enroll")).Templates);
+    }
+
     [Fact]
     public async Task A_template_whose_profile_permits_no_rsa_key_is_skipped_not_advertised()
     {

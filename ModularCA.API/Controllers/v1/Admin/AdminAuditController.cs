@@ -25,6 +25,7 @@ public class AdminAuditController : ControllerBase
 {
     private const string SpaceTarget = "Space";
     private const string RetiredSpaceTarget = "Tenant";
+    private const string GroupTarget = "CaGroup";
 
     private readonly AuditDbContext? _auditDb;
     private readonly ModularCADbContext _mainDb;
@@ -128,9 +129,10 @@ public class AdminAuditController : ControllerBase
     /// <c>detailsJson</c> and <c>spaceId</c>. Paging and <c>total</c> count the records returned.
     /// </para>
     /// <para>
-    /// A holder of <c>audit.view</c> at system scope sees every record; anyone else sees only the
-    /// records of the CAs where they hold it, and none that belongs to no CA. The filters narrow
-    /// this and never widen it.
+    /// A holder of <c>audit.view</c> at system scope sees every record. Anyone else sees the
+    /// records of the CAs where they hold it and, where they hold it for a whole space, the records
+    /// about that space itself and its groups; no other record that belongs to no CA. The filters
+    /// narrow this and never widen it.
     /// </para>
     /// <para>
     /// <c>actorContains</c> and <c>targetContains</c> match part of the actor's username, or of
@@ -244,7 +246,7 @@ public class AdminAuditController : ControllerBase
 
         // The console's space scope: rows stamped with that space, rows of its retired chain
         // (records before 0.4.0), or rows about one of its CAs, the space itself, or one of its
-        // groups. A group deleted outright is no longer known to be the space's.
+        // groups. A deleted group's records are the space's by their stamp, where they carry one.
         if (spaceId.HasValue)
         {
             var spaceCaIds = await _mainDb.CertificateAuthorities.IgnoreQueryFilters().AsNoTracking()
@@ -261,7 +263,7 @@ public class AdminAuditController : ControllerBase
                 || a.TenantId == spaceId.Value
                 || (a.CertificateAuthorityId != null && spaceCaIds.Contains(a.CertificateAuthorityId.Value))
                 || ((a.TargetEntityType == SpaceTarget || a.TargetEntityType == RetiredSpaceTarget) && a.TargetEntityId == spaceKey)
-                || (a.TargetEntityType == "CaGroup" && a.TargetEntityId != null && spaceGroupIds.Contains(a.TargetEntityId)));
+                || (a.TargetEntityType == GroupTarget && a.TargetEntityId != null && spaceGroupIds.Contains(a.TargetEntityId)));
         }
 
         if (from.HasValue)
@@ -292,10 +294,7 @@ public class AdminAuditController : ControllerBase
 
         var isSystemLevel = await _authService.HasSystemCapabilityAsync(userId.Value, Capabilities.AuditView);
         if (!isSystemLevel)
-        {
-            var accessibleCaIds = await _authService.GetAccessibleCaIdsAsync(userId.Value, Capabilities.AuditView);
-            query = query.Where(a => a.CertificateAuthorityId != null && accessibleCaIds.Contains(a.CertificateAuthorityId.Value));
-        }
+            query = query.Where(await ReadableAsync(userId.Value));
 
         int? routineHidden = null;
         if (excludeRoutine)
@@ -349,7 +348,8 @@ public class AdminAuditController : ControllerBase
     /// <remarks>
     /// The record has every field the audit log keeps, with <c>chainId</c>, the audit chain an
     /// older record belongs to, and <c>spaceId</c>. A holder of <c>audit.view</c> at system scope
-    /// may read any record; anyone else only a record of a CA where they hold it. 404 for a record
+    /// may read any record; anyone else a record of a CA where they hold it, or one about a space,
+    /// or a group of a space, where they hold it space-wide. 404 for a record
     /// that does not exist and for one the caller may not read, with the same answer, so ids
     /// cannot be probed. 503 when no audit database is configured.
     /// </remarks>
@@ -365,26 +365,41 @@ public class AdminAuditController : ControllerBase
         if (entry == null)
             return NotFound();
 
-        // CA-scope check. System-level auditors see everything; CA-
-        // scoped auditors only see rows for their accessible CAs, and never system-wide
-        // rows (null CertificateAuthorityId). Mismatches return 404 so audit GUIDs can
+        // The list's own filter decides. Mismatches return 404 so audit GUIDs can
         // not be used as an existence oracle. A request with no caller is refused.
         var userId = _currentUser.UserId;
         if (!userId.HasValue)
             return Unauthorized();
 
         var isSystemLevel = await _authService.HasSystemCapabilityAsync(userId.Value, Capabilities.AuditView);
-        if (!isSystemLevel)
-        {
-            if (entry.CertificateAuthorityId == null)
-                return NotFound();
-
-            var accessibleCaIds = await _authService.GetAccessibleCaIdsAsync(userId.Value, Capabilities.AuditView);
-            if (!accessibleCaIds.Contains(entry.CertificateAuthorityId.Value))
-                return NotFound();
-        }
+        if (!isSystemLevel && !await _auditDb.AuditLogs.Where(a => a.Id == id).AnyAsync(await ReadableAsync(userId.Value)))
+            return NotFound();
 
         return Ok(Present(entry, "chainId"));
+    }
+
+    /// <summary>
+    /// The general audit records a caller without <c>audit.view</c> at system scope may read. A
+    /// record of a CA is decided by the CA alone: the caller must hold <c>audit.view</c> on it. One
+    /// of no CA is readable only when its target is a space where the caller holds <c>audit.view</c>
+    /// space-wide, or a group of such a space (a deleted one by the space its record carries).
+    /// Everything else, the instance's records above all, is not, whatever space it carries.
+    /// </summary>
+    private async Task<System.Linq.Expressions.Expression<Func<Shared.Entities.AuditLogEntity, bool>>> ReadableAsync(Guid userId)
+    {
+        var caIds = await _authService.GetAccessibleCaIdsAsync(userId, Capabilities.AuditView);
+        var spaceIds = await _authService.GetSpaceIdsWithCapabilityAsync(userId, Capabilities.AuditView);
+        var spaceKeys = spaceIds.Select(id => id.ToString()).ToList();
+        var groupKeys = spaceIds.Count == 0 ? [] : (await _mainDb.CaGroups.AsNoTracking()
+                .Where(g => !g.IsSystemGroup && g.SpaceId != null && spaceIds.Contains(g.SpaceId.Value))
+                .Select(g => g.Id)
+                .ToListAsync())
+            .Select(id => id.ToString()).ToList();
+        return a => (a.CertificateAuthorityId != null && caIds.Contains(a.CertificateAuthorityId.Value))
+            || (a.CertificateAuthorityId == null && a.TargetEntityId != null
+                && (((a.TargetEntityType == SpaceTarget || a.TargetEntityType == RetiredSpaceTarget) && spaceKeys.Contains(a.TargetEntityId))
+                    || (a.TargetEntityType == GroupTarget
+                        && (groupKeys.Contains(a.TargetEntityId) || (a.SpaceId != null && spaceIds.Contains(a.SpaceId.Value))))));
     }
 
     /// <summary>

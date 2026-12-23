@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CreateCertProfileRequest, UpdateCertProfileRequest } from '@shared/generated';
 import {
-    CT_LOGS_EMPTY_REASON, CT_LOGS_UNKNOWN_REASON, EXPIRY_ORDER_REASON, EXPIRY_PERCENT_REASON, EXPIRY_WINDOW_ORDER_REASON, EXPIRY_WINDOW_REASON,
+    CA_ONLY_USAGE_OFF, CA_ONLY_USAGE_REASON, CT_LOGS_EMPTY_REASON, caUsageOption, misplacedCaUsages, CT_LOGS_UNKNOWN_REASON, EXPIRY_ORDER_REASON, EXPIRY_PERCENT_REASON, EXPIRY_WINDOW_ORDER_REASON, EXPIRY_WINDOW_REASON,
     INHERIT_NO_PARENT_REASON, VALIDITY_DEFAULT_ABOVE_MAX_REASON, VALIDITY_DEFAULT_BELOW_MIN_REASON, VALIDITY_DEFAULT_CA_REASON,
     VALIDITY_DEFAULT_FORMAT_REASON, emptyForm, expiryAlertText, expiryProblems, expiryWarningText, formFromProfile, formToCreateBody, formToUpdateBody, isoWindowMs, validate, validityDefaultProblems, validityDefaultText,
 } from '@adminui/pages/profiles/certProfile';
@@ -82,6 +82,24 @@ describe('certificate profile form: shape', () => {
     it('creates and updates with the same body for the same form', () => {
         const form = formFromProfile(stored);
         expect(formToCreateBody(form)).toEqual(formToUpdateBody(form));
+    });
+});
+
+describe('certificate profile form: the key usages of a CA', () => {
+    const leaf = { ...emptyForm(), name: 'Leaf', keyUsages: ['digitalSignature', 'crlSign'] };
+
+    it('cannot be ticked on a profile that is not a CA profile; one stored there can only be unticked', () => {
+        expect(caUsageOption('keyCertSign', leaf)).toEqual({ disabled: true, disabledReason: CA_ONLY_USAGE_OFF });
+        expect(caUsageOption('crlSign', leaf)).toEqual({ tone: 'warn' });
+        expect(caUsageOption('digitalSignature', leaf)).toEqual({});
+        expect(caUsageOption('keyCertSign', { ...leaf, isCaProfile: true })).toEqual({});
+    });
+
+    it('block Save until they are unticked or the profile is a CA profile', () => {
+        expect(misplacedCaUsages(leaf)).toEqual(['crlSign']);
+        expect(validate(leaf, 'edit', [])).toContain(CA_ONLY_USAGE_REASON);
+        expect(validate({ ...leaf, isCaProfile: true }, 'edit', [])).not.toContain(CA_ONLY_USAGE_REASON);
+        expect(validate({ ...leaf, keyUsages: ['digitalSignature'] }, 'edit', [])).not.toContain(CA_ONLY_USAGE_REASON);
     });
 });
 

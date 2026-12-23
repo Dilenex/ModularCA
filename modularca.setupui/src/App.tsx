@@ -178,7 +178,7 @@ const initialData: WizardData = {
         state: '',
         country: 'US',
         sans: [],
-        validityDays: 397,
+        validityDays: 365,
         keyAlgorithm: 'ECDSA',
         keySize: '256',
     },

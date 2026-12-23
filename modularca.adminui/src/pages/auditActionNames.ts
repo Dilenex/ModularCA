@@ -143,6 +143,8 @@ export const ACTION_PLAIN_NAMES: Readonly<Record<string, string>> = {
     'QrEnrollmentRejected': 'QR enrollment rejected',
     'ProtocolConfigUpdated': 'Protocol settings updated',
     'CaUpdated': 'CA updated',
+    'CaDisabled': 'CA disabled',
+    'CaEnabled': 'CA enabled',
     'CaCreated': 'CA created',
     'CaCertificateRenewed': 'CA certificate renewed',
     'CaRekeyRequested': 'CA re-key requested',

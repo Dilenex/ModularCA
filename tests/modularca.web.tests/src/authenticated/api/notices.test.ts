@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ApiError, parseProblem } from '@shared-auth/api/problem';
 import {
@@ -187,5 +189,22 @@ describe('errorNotices', () => {
     it('always says something, even for a thrown value that says nothing', () => {
         expect(errorNotices(null)).toEqual([{ severity: 'error', detail: 'The request failed.' }]);
         expect(errorNotices(new Error(''))).toEqual([{ severity: 'error', detail: 'The request failed.' }]);
+    });
+});
+
+describe('a CA creation refused by the profile of one of its own certificates', () => {
+    it('shows the profile and what to change in the new-CA form', () => {
+        const detail = 'The timestamp signer certificate of the CA "Example" is issued under the certificate profile "TSA Certificate Profile", '
+            + 'which does not allow the signature algorithm "SHA256withRSAandMGF1". Allowed: ML-DSA-65.';
+        const remediation = 'Add SHA256withRSAandMGF1 to the signature algorithms of the certificate profile "TSA Certificate Profile" (Profiles, Certificate), then try again.';
+        const problem = parseProblem(400, JSON.stringify({
+            title: 'Profile does not permit these key parameters', status: 400, detail, code: 'MCA-PRF-000', remediation, allowed: ['ML-DSA-65'],
+        }));
+        const shown = JSON.stringify(problemNotice(problem));
+        expect(shown).toContain(JSON.stringify(detail).slice(1, -1));
+        expect(shown).toContain(JSON.stringify(remediation).slice(1, -1));
+        const form = readFileSync(resolve(__dirname, '../../../../../modularca.adminui/src/pages/CaManagement.tsx'), 'utf8');
+        expect(form).toContain("setCreateError(errorNotice(err, 'Failed to create CA'))");
+        expect(form).toContain('<InlineNotice notice={createError}');
     });
 });

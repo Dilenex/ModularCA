@@ -80,7 +80,7 @@ export const ACTION_GROUPS: readonly ActionGroup[] = [
     {
         label: 'CAs and trust anchors',
         names: [
-            'CaCreated', 'CaUpdated', 'CaCertificateRenewed', 'CaRekeyRequested', 'CaRekeyStaged', 'CaRekeyActivated', 'CaRekeyAborted',
+            'CaCreated', 'CaUpdated', 'CaDisabled', 'CaEnabled', 'CaCertificateRenewed', 'CaRekeyRequested', 'CaRekeyStaged', 'CaRekeyActivated', 'CaRekeyAborted',
             'CaRekeyReconciled', 'CaRekeyLinkWithdrawn', 'CaRekeyLinkInChainsChanged', 'CaKeyRetirementRequested', 'CaKeyRetired',
             'CaCrossCertificationRequested', 'CaCrossCertificateIssued', 'CaCrossCertificateWithdrawn', 'CaCrossCertificateInChainsChanged',
             'CaDeleted', 'CaDecommissioned', 'CaArchived', 'TrustAnchorImported', 'TrustAnchorDeleted', 'TrustAnchorToggled',

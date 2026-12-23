@@ -40,7 +40,8 @@ public class UserCertSignRequestController(
     ICurrentUserService currentUser,
     ModularCADbContext db,
     IProfileResolutionService profiles,
-    IHeldKeyService heldKeys
+    IHeldKeyService heldKeys,
+    IAuditService auditService
 ) : ControllerBase
 {
     private readonly ICsrService _csrService = csrService;
@@ -48,6 +49,7 @@ public class UserCertSignRequestController(
     private readonly ICurrentUserService _currentUser = currentUser;
     private readonly ModularCADbContext _db = db;
     private readonly IHeldKeyService _heldKeys = heldKeys;
+    private readonly IAuditService _audit = auditService;
 
     /// <summary>
     /// Lists the certificate requests the caller has submitted, newest first.
@@ -237,7 +239,8 @@ public class UserCertSignRequestController(
     /// certificate is issued, and hands it over once, with the certificate, from
     /// <c>POST /api/v1/user/requests/{id}/pkcs12</c>. An ML-KEM key cannot sign a request, so
     /// for one the request holds the public key instead and <c>csr</c> is empty. A subject that
-    /// is not a distinguished name is 400. Refused with 503 in maintenance and DR mode.
+    /// is not a distinguished name is 400. The submission is audited. Refused with 503 in
+    /// maintenance and DR mode.
     /// </para>
     /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
@@ -256,6 +259,8 @@ public class UserCertSignRequestController(
             requestProfileId, request.CertificateProfileId, request.SigningProfileId, selfService: true,
             request.SubjectName, request.SubjectAlternativeNames);
         var generated = await _csrService.GenerateCsrAsync(request, _currentUser.User.Id);
+        await AuditSubmittedAsync(_audit, _currentUser.User, generated.RequestId, request.SigningProfileId,
+            new { request.SubjectName, SelfService = true, RequestProfileId = requestProfileId });
         return Ok(new { csrId = generated.RequestId, csr = generated.CsrPem, keyHeld = generated.KeyHeld });
     }
 
@@ -287,7 +292,8 @@ public class UserCertSignRequestController(
     /// ML-DSA key both halves of the signature must verify.
     /// </para>
     /// <para>
-    /// Answers 200 with no body. Refused with 503 in maintenance and DR mode.
+    /// Answers 200 with no body; the submission is audited. Refused with 503 in maintenance and DR
+    /// mode.
     /// </para>
     /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
@@ -304,11 +310,22 @@ public class UserCertSignRequestController(
         var subjectOverrides = await new RequestProfileEnforcement(_db, profiles).SettleUploadAsync(
             requestProfileId, request.CertificateProfileId, request.SigningProfileId, selfService: true,
             request.Pem, request.SubjectOverrides, request.SanOverrides);
-        var pem = await _csrService.UploadCsrAsync(request.Pem, request.CertificateProfileId, request.SigningProfileId, _currentUser.User.Id,
+        var stored = await _csrService.UploadCsrForIdAsync(request.Pem, request.CertificateProfileId, request.SigningProfileId, _currentUser.User.Id,
             subjectOverrides, request.SanOverrides, requestProfileId: requestProfileId);
-        if (pem == null)
-            return BadRequest(new { error = "Failed to upload CSR" });
+        await AuditSubmittedAsync(_audit, _currentUser.User, stored, request.SigningProfileId,
+            new { Source = "Upload", SelfService = true, HasOverrides = request.SubjectOverrides != null || request.SanOverrides != null, RequestProfileId = requestProfileId });
         return Ok();
+    }
+
+    /// <summary>
+    /// Audits a request the caller submitted for themselves (<see cref="AuditActionType.CsrSubmitted"/>),
+    /// in the scope of the CA its signing profile issues from (<see cref="RequestApprovers.AuditScopeAsync"/>).
+    /// </summary>
+    private async Task AuditSubmittedAsync(IAuditService audit, UserEntity user, Guid requestId, Guid? signingProfileId, object details)
+    {
+        var scope = await RequestApprovers.AuditScopeAsync(_db, signingProfileId);
+        await audit.LogAsync(AuditActionType.CsrSubmitted, user.Id, user.Username, "CertificateRequest", requestId.ToString(), details,
+            HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: scope.CaId, spaceId: scope.SpaceId);
     }
 
     /// <summary>What the KEM request endpoint answers once the request is stored.</summary>
@@ -445,10 +462,8 @@ public class UserCertSignRequestController(
             RequestProfileId = requestProfileId,
         }, der, userId, () => replayGuard.TryClaimAsync(KemPossessionChallenge.ClaimKey(accepted.ChallengeId), KemPossessionChallenge.ClaimLifetime));
 
-        await audit.LogAsync(AuditActionType.CsrSubmitted, userId, _currentUser.User.Username,
-            "CertificateRequest", requestId.ToString(),
-            new { Source = "KemChallenge", KeyAlgorithm = algorithm, KeyHeld = false, RequestProfileId = requestProfileId },
-            HttpContext.Connection.RemoteIpAddress?.ToString());
+        await AuditSubmittedAsync(audit, _currentUser.User, requestId, request.SigningProfileId,
+            new { Source = "KemChallenge", KeyAlgorithm = algorithm, KeyHeld = false, RequestProfileId = requestProfileId });
         return Ok(new
         {
             message = KemRequestSubmittedMessage,
@@ -489,7 +504,7 @@ public class UserCertSignRequestController(
     /// <para>
     /// Answers <c>message</c>, <c>requestId</c>, <c>keyHeld</c> (true),
     /// <c>certificateIssued</c> (false) and <c>csr</c>, the request the server built in PEM.
-    /// Refused with 503 in maintenance and DR mode.
+    /// The submission is audited. Refused with 503 in maintenance and DR mode.
     /// </para>
     /// </remarks>
     [ModularCA.Shared.Modes.ModeGate(ModularCA.Shared.Modes.ModeOperation.Issue)]
@@ -547,6 +562,8 @@ public class UserCertSignRequestController(
             var kemRequestId = await _csrService.GenerateKeyEstablishmentRequestAsync(
                 ModularCA.API.Controllers.v1.Admin.AdminIssuanceController.KeyEstablishmentRequestOf(req, kemSubjectDn, requestProfileId, withValidity: false),
                 _currentUser.User.Id);
+            await AuditSubmittedAsync(_audit, _currentUser.User, kemRequestId, req.SigningProfileId,
+                new { Source = "ServerKeyGen", SelfService = true, KeyAlgorithm = req.KeyAlgorithm, KeySize = (string?)null, KeyHeld = true, RequestProfileId = requestProfileId });
             return Ok(new
             {
                 message = KeyEstablishmentSubmittedMessage,
@@ -626,6 +643,8 @@ public class UserCertSignRequestController(
         // The key is held on the request, wrapped, until the certificate is issued and the
         // PKCS#12 is downloaded from My Requests. It is not in this response.
         await _heldKeys.HoldAsync(csrEntity.Id, keyPair.Private, req.KeyAlgorithm);
+        await AuditSubmittedAsync(_audit, _currentUser.User, csrEntity.Id, req.SigningProfileId,
+            new { Source = "ServerKeyGen", SelfService = true, KeyAlgorithm = req.KeyAlgorithm, KeySize = req.KeySize, KeyHeld = true, RequestProfileId = requestProfileId });
 
         return Ok(new
         {

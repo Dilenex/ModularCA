@@ -124,6 +124,38 @@ public class SigningProfileEkuRoundTripTests
         Assert.True((await new SigningProfileService(read).GetByIdAsync(ofDefault))!.CaIsDefault);
     }
 
+    /// <summary>
+    /// The rows say whether their CA is enabled itself and whether it issues, which the request
+    /// form marks its CA list with: a CA beneath a disabled one is enabled and does not issue, and a
+    /// profile with no CA says neither.
+    /// </summary>
+    [Fact]
+    public async Task The_rows_say_whether_their_ca_is_enabled_and_whether_it_issues()
+    {
+        var dbName = $"sp-issuing-{Guid.NewGuid():N}";
+        var (rootCert, childCert, liveCert, rootId) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        using (var seed = InMemoryDbContextFactory.Create(dbName))
+        {
+            seed.CertificateAuthorities.AddRange(
+                new CertificateAuthorityEntity { Id = rootId, Name = "Off", Label = "off", CertificateId = rootCert, Type = "Root", IsEnabled = false },
+                new CertificateAuthorityEntity { Name = "Beneath", Label = "beneath", CertificateId = childCert, Type = "Intermediate", ParentCaId = rootId, IsEnabled = true },
+                new CertificateAuthorityEntity { Name = "Live", Label = "live", CertificateId = liveCert, Type = "Root", IsEnabled = true });
+            seed.SigningProfiles.AddRange(
+                new SigningProfileEntity { Name = "of-off", IssuerId = rootCert },
+                new SigningProfileEntity { Name = "of-beneath", IssuerId = childCert },
+                new SigningProfileEntity { Name = "of-live", IssuerId = liveCert },
+                new SigningProfileEntity { Name = "unbound" });
+            await seed.SaveChangesAsync();
+        }
+
+        using var read = InMemoryDbContextFactory.Create(dbName);
+        var all = (await new SigningProfileService(read).GetAllAsync()).ToDictionary(p => p.Name, p => (p.CaIsEnabled, p.CaIssuing));
+        Assert.Equal(((bool?)false, (bool?)false), all["of-off"]);
+        Assert.Equal(((bool?)true, (bool?)false), all["of-beneath"]);
+        Assert.Equal(((bool?)true, (bool?)true), all["of-live"]);
+        Assert.Equal(((bool?)null, (bool?)null), all["unbound"]);
+    }
+
     [Fact]
     public async Task UpdateAsync_persists_AllowedEKUs()
     {

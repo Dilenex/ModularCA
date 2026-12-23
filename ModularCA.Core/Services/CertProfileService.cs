@@ -65,7 +65,8 @@ namespace ModularCA.Core.Services
         /// (<see cref="EnsureUsagesInCatalogAsync"/>, <see cref="ErrorCodes.CertProfileUsageNotInCatalog"/>).
         /// An end-entity profile whose key usages, after inheritance, leave every key it allows
         /// nothing it can perform is refused (<see cref="CertProfileKeyUsageCheck"/>,
-        /// <see cref="ErrorCodes.KeyUsageUnusableForKey"/>). In a scope in PQC Only mode, a classical
+        /// <see cref="ErrorCodes.KeyUsageUnusableForKey"/>), as is one with the key usages of a CA
+        /// (<see cref="ErrorCodes.EndEntityProfileCaKeyUsage"/>). In a scope in PQC Only mode, a classical
         /// key or signature algorithm, or an empty key list on a profile that inherits nothing, is
         /// refused (<see cref="PqcOnly.PqcOnlyProfileRule"/>, <see cref="ErrorCodes.PqcOnlyProfileClassical"/>).
         /// A default validity that is not a positive duration, lies outside the effective minimum
@@ -123,7 +124,8 @@ namespace ModularCA.Core.Services
         /// <see cref="ErrorCodes.CertProfileUsageNotInCatalog"/>). An update that would leave the
         /// key usages, after inheritance, with nothing any key the profile allows can perform is
         /// refused (<see cref="EnsureKeyUsagesUsableAsync"/>, <see cref="ErrorCodes.KeyUsageUnusableForKey"/>);
-        /// a profile stored that way is refused until its usages or its keys are changed. In a scope in
+        /// a profile stored that way is refused until its usages or its keys are changed. So is an end-entity
+        /// profile with keyCertSign or cRLSign (<see cref="ErrorCodes.EndEntityProfileCaKeyUsage"/>). In a scope in
         /// PQC Only mode, an update that adds a classical key or signature algorithm, or that binds a
         /// profile with classical entries to a CA of such a scope, is refused
         /// (<see cref="PqcOnly.PqcOnlyProfileRule"/>, <see cref="ErrorCodes.PqcOnlyProfileClassical"/>).
@@ -259,7 +261,8 @@ namespace ModularCA.Core.Services
         /// <summary>
         /// Refuses an update that would leave the profile's key usages, after inheritance, with
         /// nothing any key it allows can perform (<see cref="CertProfileKeyUsageCheck"/>,
-        /// <see cref="ConfigurationValidationException"/>, <see cref="ErrorCodes.KeyUsageUnusableForKey"/>).
+        /// <see cref="ConfigurationValidationException"/>, <see cref="ErrorCodes.KeyUsageUnusableForKey"/>),
+        /// or an end-entity profile with a CA's key usages (<see cref="ErrorCodes.EndEntityProfileCaKeyUsage"/>).
         /// Judged on a copy, so <paramref name="profile"/> is left as stored when it is refused.
         /// </summary>
         /// <param name="profile">The profile as stored.</param>

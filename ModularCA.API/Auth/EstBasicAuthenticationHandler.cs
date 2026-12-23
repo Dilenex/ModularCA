@@ -34,9 +34,9 @@ namespace ModularCA.API.Auth;
 /// mean nothing.
 /// </para>
 /// <para>
-/// No <c>WWW-Authenticate</c> challenge is emitted on failure. A challenge invites a browser to
-/// pop a credential dialog, and these routes are reached by devices; the EST controller answers
-/// with the protocol's own refusal instead, which is what a client can act on.
+/// This handler emits no <c>WWW-Authenticate</c> challenge. The EST controller sends one itself,
+/// on the two enrollment routes of a CA whose EST takes a password, when no credential verified
+/// (RFC 7030 section 3.2.3): a client that waits for the challenge could not enroll without it.
 /// </para>
 /// </remarks>
 public class EstBasicAuthenticationHandler(
@@ -82,7 +82,7 @@ public class EstBasicAuthenticationHandler(
     /// <inheritdoc />
     protected override Task HandleChallengeAsync(AuthenticationProperties properties)
     {
-        // Deliberately no WWW-Authenticate header. See the remarks.
+        // No WWW-Authenticate header here: the EST controller sends the challenge. See the remarks.
         Response.StatusCode = StatusCodes.Status401Unauthorized;
         return Task.CompletedTask;
     }

@@ -5,7 +5,7 @@
  */
 import type { PqcOnlyImpact, PqcOnlyState } from '@shared/generated';
 import { isPqcOnlyAlgorithm, isPqcOnlyCaKey } from '@shared/pqcOnly';
-import { ALL_ALGORITHMS, ALL_SIGNATURES, type KeyPolicyLists } from './profiles/keyPolicy';
+import { ALL_ALGORITHMS, ALL_SIGNATURES, parentAllows, type KeyPolicyDimension, type KeyPolicyLists, type KeyPolicyState } from './profiles/keyPolicy';
 
 export const PQC_ONLY_PATH = '/api/v1/admin/pqc-only';
 
@@ -57,7 +57,7 @@ export const pqcOnlyW7 = (onlyChain: boolean): string =>
     `${onlyChain ? 'This CA sits under a CA with a classical key' : 'This CA has a classical key'} and its space is PQC Only, so it issues nothing new. It still publishes CRLs and answers OCSP for the certificates it issued before.`;
 
 /** N8, a profile owned by a scope in the mode. */
-export const PQC_ONLY_N8 = 'PQC Only applies here: classical algorithms in these lists are not used, and new ones cannot be added. An empty list means post-quantum algorithms only.';
+export const PQC_ONLY_N8 = 'PQC Only holds the classical algorithms in these lists: they are grayed out and cannot be used, added or changed, and they return when the mode is turned off. An empty list means post-quantum algorithms only.';
 
 /** N9, an instance-wide profile while spaces are in the mode. */
 export const pqcOnlyN9 = (names: readonly string[]): string =>
@@ -93,6 +93,9 @@ export const PQC_ONLY_Q1 = 'PQC Only applies to this CA: only ML-DSA, SLH-DSA, C
 
 /** Beside a profile editor's classical option that cannot be added. */
 export const PQC_ONLY_CANNOT_ADD = 'Not post-quantum: this profile belongs to a PQC Only scope, so classical algorithms cannot be added.';
+
+/** Why a stored classical entry cannot be unticked. */
+export const PQC_ONLY_HELD = 'Held by PQC Only: kept in the profile and not used. It returns when the mode is turned off.';
 
 /** Beside a stored classical entry the mode does not use. */
 export const PQC_ONLY_NOT_USED = 'not used';
@@ -290,6 +293,30 @@ export type PqcOptionState = 'allowed' | 'unused' | 'blocked';
 export function pqcOptionState(inScope: boolean, stored: readonly string[], value: string): PqcOptionState {
     if (!inScope || isPqcOnlyAlgorithm(value)) return 'allowed';
     return stored.some((s) => s.trim().toLowerCase() === value.trim().toLowerCase()) ? 'unused' : 'blocked';
+}
+
+/**
+ * Whether the mode holds an option of a profile editor, so it can be neither ticked nor unticked:
+ * a classical algorithm or signature, and every size, which only RSA and ECDSA keys have.
+ */
+export const pqcOnlyHolds = (dim: KeyPolicyDimension, value: string): boolean => dim === 'sizes' || !isPqcOnlyAlgorithm(value);
+
+/**
+ * The editor state after a change that replaces every tick (a preset), with the classical entries
+ * put back as they were before it. `ceiling` is pqcOnlyCeiling's: an entry it does not admit, as in
+ * a profile moving into the scope, is not kept.
+ */
+export function keepHeld(before: KeyPolicyState, after: KeyPolicyState, ceiling: KeyPolicyLists): KeyPolicyState {
+    const merge = (dim: 'algorithms' | 'signatures', catalog: readonly string[]) => catalog.filter((v) => (pqcOnlyHolds(dim, v)
+        ? before[dim].includes(v) && parentAllows(ceiling, dim, v)
+        : after[dim].includes(v)));
+    return {
+        ...after,
+        algorithms: merge('algorithms', ALL_ALGORITHMS),
+        signatures: merge('signatures', ALL_SIGNATURES),
+        sizes: before.sizes,
+        explicit: { ...after.explicit, sizes: before.explicit.sizes },
+    };
 }
 
 const NONE = '\u0000none';

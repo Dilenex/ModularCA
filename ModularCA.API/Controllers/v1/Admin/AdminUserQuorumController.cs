@@ -269,7 +269,7 @@ public class AdminUserQuorumController(
 
         await audit.LogAsync(AuditActionType.CaUpdated, currentUser.User?.Id, currentUser.User?.Username,
             "CertificateAuthority", id.ToString(), new { UserCeremonyRequiredApprovals = request.Quorum },
-            HttpContext.Connection.RemoteIpAddress?.ToString());
+            HttpContext.Connection.RemoteIpAddress?.ToString(), certificateAuthorityId: ca.Id, spaceId: ca.SpaceId);
 
         return Ok(new { id, quorum = ca.UserCeremonyRequiredApprovals });
     }

@@ -175,6 +175,76 @@ public sealed class AuditReadScopeTests : IDisposable
         Assert.IsType<NotFoundResult>(await EstByIdAsync(_caAuditor, _estB.Id));
     }
 
+    // ---- an auditor of one space -----------------------------------------------------------
+
+    /// <summary>
+    /// An auditor of space A holds <c>audit.view</c> space-wide. They read the records of its CAs,
+    /// of the space itself and of its groups, a deleted group's by its stamp. Another space's
+    /// records, the instance's, a system group's, and a record that only carries the space stay
+    /// hidden, in the list and by id; naming a space or the other one in the filter changes nothing.
+    /// </summary>
+    [Fact]
+    public async Task An_auditor_of_one_space_reads_the_records_of_that_space_its_groups_and_its_cas_and_no_others()
+    {
+        Guid spaceA = _caA.SpaceId!.Value, spaceB = _caB.SpaceId!.Value;
+        var auditor = Guid.NewGuid();
+        var auditors = new CaGroupEntity { Id = Guid.NewGuid(), Name = "space-a-auditors", DisplayName = "Space A auditors", SpaceId = spaceA };
+        var groupB = new CaGroupEntity { Id = Guid.NewGuid(), Name = "space-b-auditors", DisplayName = "Space B auditors", SpaceId = spaceB };
+        _main.Users.Add(new UserEntity { Id = auditor, Username = "space-a-auditor" });
+        _main.CaGroups.AddRange(auditors, groupB);
+        _main.CapabilityGrants.Add(new CapabilityGrantEntity { GroupId = auditors.Id, Capability = Capabilities.AuditView });
+        _main.CaGroupMembers.Add(new CaGroupMemberEntity { GroupId = auditors.Id, UserId = auditor });
+        _main.SaveChanges();
+        var systemGroup = _main.CaGroups.Single(g => g.IsSystemGroup).Id;
+        AuditLogEntity Row(string action, string? type, Guid? target, Guid? ca = null, Guid? space = null) => new()
+        {
+            ActionType = action, ActorUsername = "admin", Success = true, TargetEntityType = type, TargetEntityId = target?.ToString(),
+            CertificateAuthorityId = ca, SpaceId = space,
+        };
+        AuditLogEntity[] own =
+        [
+            Row("SpaceUpdated", "Space", spaceA),
+            Row("SpaceDisabled", "Space", spaceA),
+            Row("SpaceUpdated", "Tenant", spaceA),
+            Row("GroupMemberAdded", "CaGroup", auditors.Id),
+            Row("GroupMemberRemoved", "CaGroup", auditors.Id, space: spaceA),
+            Row("GroupDeleted", "CaGroup", Guid.NewGuid(), space: spaceA),
+            Row("CsrSubmitted", "CertificateRequest", Guid.NewGuid(), _caA.Id, spaceA),
+        ];
+        AuditLogEntity[] others =
+        [
+            Row("SpaceUpdated", "Space", spaceB),
+            Row("GroupMemberAdded", "CaGroup", groupB.Id),
+            Row("GroupDeleted", "CaGroup", Guid.NewGuid(), space: spaceB),
+            Row("GroupDeleted", "CaGroup", Guid.NewGuid()),
+            Row("GroupMemberAdded", "CaGroup", systemGroup),
+            Row("CsrSubmitted", "CertificateRequest", Guid.NewGuid(), _caB.Id, spaceB),
+            // The CA decides a record that has one, whatever space or target it names.
+            Row("SpaceUpdated", "Space", spaceA, _caB.Id, spaceA),
+            // The space alone opens nothing: a record about something else that carries it.
+            Row("CaCreated", "CertificateAuthority", _caB.Id, space: spaceA),
+            Row("UserUpdated", "User", spaceA, space: spaceA),
+            Row("SecurityPolicyUpdated", "SecurityPolicy", null),
+            Row("CsrSubmitted", "CertificateRequest", Guid.NewGuid()),
+        ];
+        _audit.AuditLogs.AddRange(own);
+        _audit.AuditLogs.AddRange(others);
+        _audit.SaveChanges();
+
+        var (total, ids) = Page(await ListAsync(auditor));
+
+        Assert.Equal(own.Select(r => r.Id).Append(_rowA.Id).Order(), ids.Order());
+        Assert.Equal(own.Length + 1, total);
+        foreach (var row in own)
+            Assert.IsType<OkObjectResult>(await ByIdAsync(auditor, row.Id));
+        foreach (var row in others.Append(_rowB).Append(_rowSystem))
+            Assert.IsType<NotFoundResult>(await ByIdAsync(auditor, row.Id));
+        // An auditor of one CA of that space still reads that CA's records and nothing of the space's.
+        Assert.Equal(new[] { _rowA.Id, own[^1].Id }.Order(), Page(await ListAsync(_caAuditor)).Ids.Order());
+        Assert.IsType<NotFoundResult>(await ByIdAsync(_caAuditor, own[0].Id));
+        Assert.IsType<NotFoundResult>(await ByIdAsync(_caAuditor, own[3].Id));
+    }
+
     // ---- an instance-wide auditor ----------------------------------------------------------
 
     [Fact]

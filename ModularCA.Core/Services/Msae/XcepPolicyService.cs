@@ -119,10 +119,11 @@ public class XcepPolicyService(
             .OrderBy(t => t.Name)
             .ToListAsync();
 
+        var pqcOnly = await new PqcOnly.PqcOnlyGuard(db).InModeAsync([ca.SpaceId]) is { Found: true };
         var templates = new List<XcepMessages.PolicyTemplate>();
         foreach (var template in offered)
         {
-            var policy = await ProjectAsync(template, mayEnroll, caReference, identityBuilt: caller.Kerberos != null);
+            var policy = await ProjectAsync(template, mayEnroll, caReference, identityBuilt: caller.Kerberos != null, pqcOnly);
             if (policy != null) templates.Add(policy);
         }
 
@@ -130,19 +131,19 @@ public class XcepPolicyService(
     }
 
     /// <summary>
-    /// The template as Windows sees it in the policy, or null when it cannot be offered: its
-    /// certificate profile permits no RSA key, its usage lists cannot be read, or its extended key
+    /// The template as Windows sees it in the policy, or null when it cannot be offered: the CA
+    /// is in a PQC Only scope, its certificate profile permits no RSA key, its usage lists cannot be read, or its extended key
     /// usages could not be issued under its signing profile (an empty list under one that restricts
     /// them, or anyExtendedKeyUsage). Each skip is logged with the reason, and the other templates are
     /// still offered. The validity period it advertises is the one a request is issued for: the
     /// profile's default validity, or its maximum when it has none or its default cannot be read
     /// (logged; issuance refuses such a default).
     /// </summary>
-    private async Task<XcepMessages.PolicyTemplate?> ProjectAsync(CertificateTemplateEntity template, bool mayEnroll, int caReference, bool identityBuilt)
+    private async Task<XcepMessages.PolicyTemplate?> ProjectAsync(CertificateTemplateEntity template, bool mayEnroll, int caReference, bool identityBuilt, bool pqcOnly)
     {
         var profile = await profileResolution.ResolveCertProfileAsync(template.CertProfileId);
 
-        if (WhyNotOffered(profile, template.SigningProfile.AllowedEKUs, validation) is string skipped)
+        if (WhyNotOffered(profile, template.SigningProfile.AllowedEKUs, validation, pqcOnly) is string skipped)
         {
             logger.LogWarning("Template {Template} is enabled but not offered to Windows: {Reason}", template.Name, skipped);
             return null;
@@ -228,14 +229,18 @@ public class XcepPolicyService(
 
     /// <summary>
     /// Why a template under <paramref name="profile"/> is left out of the policy, or null when it
-    /// is offered: no RSA key is permitted (other keys are not advertised yet), or issuance would
+    /// is offered: the CA is in a PQC Only scope, which refuses the RSA key a template asks for
+    /// whatever the profile lists, no RSA key is permitted (other keys are not advertised yet), or issuance would
     /// refuse its key usages or extended key usages. The readiness check asks it too.
     /// </summary>
     /// <param name="profile">The template's certificate profile, inheritance resolved.</param>
     /// <param name="allowedEkus">The extended key usages its signing profile allows, as stored.</param>
     /// <param name="validation">Reads the usages as issuance does.</param>
-    internal static string? WhyNotOffered(ModularCA.Core.Models.EffectiveCertProfile profile, string allowedEkus, IssuanceValidationService validation)
+    /// <param name="pqcOnly">Whether the CA's scope is in PQC Only mode.</param>
+    internal static string? WhyNotOffered(ModularCA.Core.Models.EffectiveCertProfile profile, string allowedEkus, IssuanceValidationService validation, bool pqcOnly = false)
     {
+        if (pqcOnly)
+            return "PQC Only refuses an RSA key here, the only kind offered to Windows";
         var algorithms = ReadList(profile.AllowedKeyAlgorithms);
         if (algorithms.Count > 0 && !algorithms.Any(a => a.Equals("RSA", StringComparison.OrdinalIgnoreCase)))
             return "its certificate profile permits no RSA key, the only kind offered to Windows";

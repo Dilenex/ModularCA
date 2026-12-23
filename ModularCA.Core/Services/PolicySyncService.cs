@@ -104,7 +104,8 @@ public class PolicySyncService : IPolicySyncService
     /// OID catalog does not hold, or with <c>anyExtendedKeyUsage</c>, is skipped with an error
     /// naming the usage (<see cref="UsageProblemAsync"/>); the other entries are synced. So is an
     /// end-entity profile whose key usages would leave every key it allows nothing it can perform
-    /// (<see cref="KeyUsageProblemAsync"/>, <c>MCA-CFG-024</c>). So is an entry that PQC Only's
+    /// (<see cref="KeyUsageProblemAsync"/>, <c>MCA-CFG-024</c>) or that has the key usages of a CA
+    /// (<c>MCA-PRF-004</c>). So is an entry that PQC Only's
     /// save rule refuses in a scope in the mode (<see cref="PqcOnlyProblemAsync"/>, <c>MCA-POL-006</c>):
     /// one that adds a classical key or signature algorithm, or creates a profile with no key algorithm.
     /// So is one whose default validity the console would refuse

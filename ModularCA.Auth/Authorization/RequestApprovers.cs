@@ -102,4 +102,18 @@ public static class RequestApprovers
             ? (null, false)
             : resolution.Unscoped ? (null, true) : (resolution.CaIds[0], false);
     }
+
+    /// <summary>
+    /// The CA a request routed through <paramref name="signingProfileId"/> belongs to
+    /// (<see cref="CaOfAsync"/>) and that CA's space, for the scope of an audit entry about the
+    /// request: who may read the entry follows from them. Both null when the request names no CA.
+    /// </summary>
+    public static async Task<(Guid? CaId, Guid? SpaceId)> AuditScopeAsync(ModularCADbContext db, Guid? signingProfileId)
+    {
+        if ((await CaOfAsync(db, signingProfileId)).CaId is not Guid caId)
+            return (null, null);
+        var spaceId = await db.CertificateAuthorities.AsNoTracking().IgnoreQueryFilters()
+            .Where(c => c.Id == caId).Select(c => c.SpaceId).FirstOrDefaultAsync();
+        return (caId, spaceId);
+    }
 }

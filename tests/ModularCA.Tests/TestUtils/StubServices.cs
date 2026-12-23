@@ -100,10 +100,14 @@ internal sealed class RecordingAuditService : ModularCA.Shared.Interfaces.IAudit
     /// <summary>The same rows with their actor and the CA they are scoped to.</summary>
     public List<(string Action, Guid? ActorUserId, string? ActorUsername, string? TargetId, Guid? CaId, object? Details)> Scoped { get; } = new();
 
+    /// <summary>The same rows with the CA and the space each is stamped with.</summary>
+    public List<(string Action, string? TargetId, Guid? CaId, Guid? SpaceId)> Stamps { get; } = new();
+
     public Task LogAsync(string actionType, Guid? actorUserId, string? actorUsername, string? targetEntityType = null,
         string? targetEntityId = null, object? details = null, string? sourceIp = null, bool success = true,
         string? errorMessage = null, Guid? certificateAuthorityId = null, Guid? spaceId = null)
     {
+        Stamps.Add((actionType, targetEntityId, certificateAuthorityId, spaceId));
         Entries.Add((actionType, targetEntityId, details));
         Scoped.Add((actionType, actorUserId, actorUsername, targetEntityId, certificateAuthorityId, details));
         Outcomes.Add((actionType, targetEntityId, success, errorMessage));

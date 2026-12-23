@@ -247,6 +247,9 @@ public sealed class LicensingException(
 /// </remarks>
 public sealed class ProfileValidationException : RequestValidationException
 {
+    /// <summary>The <see cref="ProfileKind"/> of a refusal by the certificate profile a request is issued under.</summary>
+    public const string CertificateProfileKind = "certificate profile";
+
     /// <inheritdoc/>
     public override string Title => "Profile does not permit these key parameters";
 
@@ -258,6 +261,9 @@ public sealed class ProfileValidationException : RequestValidationException
 
     /// <summary>The values the profile permits, for inclusion in the error response.</summary>
     public IReadOnlyList<string> AllowedValues { get; }
+
+    /// <summary>What refused the value, as the message names it: "certificate profile", or a named profile.</summary>
+    public string ProfileKind { get; }
 
     private readonly string? _remediation;
 
@@ -271,7 +277,40 @@ public sealed class ProfileValidationException : RequestValidationException
         Parameter = parameter;
         SuppliedValue = suppliedValue;
         AllowedValues = allowedValues;
+        ProfileKind = profileKind;
         _remediation = remediation;
+    }
+
+    /// <summary>Restates <paramref name="refusal"/> with <paramref name="message"/> and <paramref name="remediation"/>, keeping what was refused and what is allowed.</summary>
+    private ProfileValidationException(ProfileValidationException refusal, string message, string remediation)
+        : base(message)
+    {
+        Parameter = refusal.Parameter;
+        SuppliedValue = refusal.SuppliedValue;
+        AllowedValues = refusal.AllowedValues;
+        ProfileKind = refusal.ProfileKind;
+        _remediation = remediation;
+    }
+
+    /// <summary>
+    /// This refusal, met while a CA issued one of its own service certificates: it names the
+    /// certificate and the profile it is issued under, which the caller did not choose, and says
+    /// which list of that profile to change.
+    /// </summary>
+    /// <param name="certificate">The certificate, e.g. "timestamp signer".</param>
+    /// <param name="caName">The CA it is for.</param>
+    /// <param name="profileName">The certificate profile it is issued under.</param>
+    /// <param name="inherits">Whether that profile inherits from another, whose lists limit it too.</param>
+    public ProfileValidationException ForServiceCertificate(string certificate, string caName, string profileName, bool inherits)
+    {
+        var parameter = char.ToLowerInvariant(Parameter[0]) + Parameter[1..];
+        var list = Parameter.StartsWith("Key size", StringComparison.Ordinal) ? "key sizes"
+            : Parameter.StartsWith("Key", StringComparison.Ordinal) ? "key algorithms" : "signature algorithms";
+        return new ProfileValidationException(this,
+            $"The {certificate} certificate of the CA \"{caName}\" is issued under the certificate profile \"{profileName}\", "
+            + $"which does not allow the {parameter} \"{SuppliedValue}\". Allowed: {(AllowedValues.Count > 0 ? string.Join(", ", AllowedValues) : "(none configured)")}.",
+            $"Add {SuppliedValue} to the {list} of the certificate profile \"{profileName}\" (Profiles, Certificate)"
+            + (inherits ? ", and of the profile it inherits from" : string.Empty) + ", then try again.");
     }
 
     /// <inheritdoc/>

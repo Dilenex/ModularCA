@@ -404,12 +404,12 @@ public sealed class CompositeConsoleListTests
 
     /// <summary>The places a CA's own profiles are seeded take the list that names the composites.</summary>
     [Theory]
-    // Setup seeds from SetupAlgorithmLists: out of PQC Only its lists are the seeded ones, in the mode their post-quantum part.
+    // Setup seeds from SetupAlgorithmLists: the certificate profiles take the seeded lists, and in PQC Only the signing profiles their post-quantum part.
     [InlineData("ModularCA.Bootstrap", "BootstrapService.cs", "var KeyAlgorithmsJson = JsonSerializer.Serialize(lists.CaKeys);")]
     [InlineData("ModularCA.Bootstrap", "BootstrapModularCA.cs", "var KeyAlgorithmsJson = JsonSerializer.Serialize(lists.CaKeys);")]
     [InlineData("ModularCA.Bootstrap", "BootstrapProfileSeeder.cs", "var keyAlgorithms = JsonSerializer.Serialize(lists.CaKeys);")]
     [InlineData("ModularCA.Bootstrap", "PqcOnlySetup.cs", "KeyAlgorithmPolicy.SeededKeyAlgorithms, KeyAlgorithmPolicy.SeededKeySizes, KeyAlgorithmPolicy.SeededSignatureAlgorithms,")]
-    [InlineData("ModularCA.Bootstrap", "PqcOnlySetup.cs", "var caKeys = PqcOnlyPolicy.Narrow(KeyAlgorithmPolicy.SeededKeyAlgorithms);")]
+    [InlineData("ModularCA.Bootstrap", "PqcOnlySetup.cs", "var signingKeys = PqcOnlyPolicy.Narrow(KeyAlgorithmPolicy.SeededKeyAlgorithms);")]
     // Outside PQC Only the per-CA signing profile takes the seeded list; in the mode, its post-quantum part.
     [InlineData("ModularCA.Core", "Services", "CaCreationService.cs", ": KeyAlgorithmPolicy.SeededKeyAlgorithms;")]
     public void A_ca_s_own_profiles_are_seeded_from_the_list_that_names_them(params string[] fileThenSource)

@@ -1,0 +1,115 @@
+# The EST, CMP and SCEP client run: one ModularCA, installed unattended, a container that sets it
+# up through its admin API, and a container with the clients. Driven by run.sh. README.md says what
+# is and is not covered.
+#
+# ca.protocol.test exists only on this project's network, as a network alias.
+name: protocol-clients
+
+services:
+  db:
+    image: docker.io/library/postgres:16
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run.sh sets POSTGRES_PASSWORD}
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem
+      - -c
+      - ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  # Puts the two files an unattended install reads into the config volume. It mounts the volume
+  # first, so Docker fills it from the image, and the files the image ships there are kept.
+  # run.sh copies the two files into the seed volume before this runs.
+  seed:
+    image: ${MODULARCA_IMAGE:?set MODULARCA_IMAGE to the image under test}
+    user: "0"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        cp /seed/bootstrap.yaml /seed/setup-database.yaml /opt/modularca/config/
+        && chown modularca:modularca /opt/modularca/config/bootstrap.yaml /opt/modularca/config/setup-database.yaml
+        && chmod 0600 /opt/modularca/config/setup-database.yaml
+    volumes:
+      - config:/opt/modularca/config
+      - seed:/seed:ro
+
+  modularca:
+    image: ${MODULARCA_IMAGE:?set MODULARCA_IMAGE to the image under test}
+    depends_on:
+      db:
+        condition: service_healthy
+      seed:
+        condition: service_completed_successfully
+    networks:
+      default:
+        aliases: [ca.protocol.test]
+    volumes:
+      - config:/opt/modularca/config
+      - keystores:/opt/modularca/keystores
+      - logs:/opt/modularca/logs
+      - backups:/opt/modularca/backups
+
+  # A shell on the network for run.sh: it waits for ModularCA, fetches the CA certificates, and
+  # receives the files the other containers read, so nothing is mounted from the directory run.sh
+  # runs in: an engine reached over a socket cannot see it.
+  tools:
+    image: ${CURL_IMAGE:-docker.io/curlimages/curl:latest}
+    user: "0"
+    entrypoint: ["tail", "-f", "/dev/null"]
+    volumes:
+      - trust:/trust
+      - seed:/seed
+      - scripts:/scripts
+      - admin:/admin
+
+  # Signs in as the first administrator, sets the instance up and writes one credential per
+  # protocol to /creds.
+  setup:
+    image: ${NODE_IMAGE:-docker.io/library/node:24-trixie-slim}
+    user: "0"
+    profiles: [clients]
+    environment:
+      BASE_URL: https://ca.protocol.test:8443
+      CA_LABEL: ci-issuing-ca
+      NODE_EXTRA_CA_CERTS: /trust/bundle.pem
+    command: ["node", "/scripts/setup.mjs"]
+    volumes:
+      - trust:/trust:ro
+      - scripts:/scripts:ro
+      - admin:/admin:ro
+      - creds:/creds
+
+  # curl, openssl and the Go toolchain that builds scepclient. It sees the enrollment credentials
+  # and not the administrator's claim token.
+  clients:
+    image: ${GO_IMAGE:-docker.io/library/golang:1.27.4-trixie}
+    user: "0"
+    profiles: [clients]
+    environment:
+      BASE_URL: https://ca.protocol.test:8443
+      CA_LABEL: ci-issuing-ca
+      SCEPCLIENT_VERSION: ${SCEPCLIENT_VERSION:-v2.3.0}
+      GOTOOLCHAIN: local
+    command: ["bash", "/scripts/clients.sh"]
+    volumes:
+      - trust:/trust:ro
+      - scripts:/scripts:ro
+      - creds:/creds:ro
+
+volumes:
+  config:
+  keystores:
+  logs:
+  backups:
+  trust:
+  seed:
+  scripts:
+  admin:
+  creds:

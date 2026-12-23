@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
-    PQC_ONLY_MSAE_NOTE, PQC_ONLY_SCEP_NOTE, PQC_ONLY_SETUP_HINT, consoleKeyCase, consoleKeyNotice, pqcOnlySummary,
+    PQC_ONLY_CLASSICAL_HELD_NOTICE, PQC_ONLY_MSAE_NOTE, PQC_ONLY_SCEP_NOTE, PQC_ONLY_SETUP_HINT, consoleKeyCase, consoleKeyNotice, pqcOnlySummary,
     rootKeyFamilyChoices, withPqcOnly,
 } from '@setupui/pages/pqcOnlySetup';
 import { rootKeyFamilyOptions, type KeyAlgorithm } from '@setupui/pages/rootKey';
-import { ML_DSA_CONSOLE_KEY_WARNING } from '@shared/keyFamily';
+import { ML_DSA_CONSOLE_KEY_WARNING, POST_QUANTUM_ENROLLMENT_WARNING } from '@shared/keyFamily';
 
 /**
  * PQC Only on the setup wizard: the choice on the root CA step pre-selects ML-DSA-65 and offers
@@ -43,6 +43,38 @@ describe('the PQC Only choice on the root step', () => {
         expect(PQC_ONLY_SETUP_HINT).toContain('RSA or ECDSA key is the one exception');
         expect(words(PQC_ONLY_SCEP_NOTE)).toBeLessThanOrEqual(20);
         expect(words(PQC_ONLY_MSAE_NOTE)).toBeLessThanOrEqual(20);
+    });
+});
+
+describe('the consequences the wizard states', () => {
+    const page = (name: string) => readFileSync(resolve(__dirname, `../../../../modularca.setupui/src/pages/${name}.tsx`), 'utf8');
+
+    it('are each 20 to 40 words', () => {
+        for (const text of [POST_QUANTUM_ENROLLMENT_WARNING, PQC_ONLY_CLASSICAL_HELD_NOTICE]) {
+            expect(words(text), text).toBeGreaterThanOrEqual(20);
+            expect(words(text), text).toBeLessThanOrEqual(40);
+        }
+    });
+
+    it('name the protocols the server answers only over HTTPS, and no other', () => {
+        const allowed = readFileSync(resolve(__dirname, '../../../../ModularCA.API/Middleware/HttpSchemeEnforcementMiddleware.cs'), 'utf8');
+        for (const name of ['SCEP', 'EST', 'ACME', 'CMP', 'Windows autoenrollment']) expect(POST_QUANTUM_ENROLLMENT_WARNING).toContain(name);
+        for (const path of ['"/scep', '"/est', '"/cmp', '"/msae', '"/.well-known/est']) expect(allowed).not.toContain(path);
+        for (const name of ['OCSP', 'CRL', 'timestamp']) expect(POST_QUANTUM_ENROLLMENT_WARNING).not.toContain(name);
+    });
+
+    it('show in amber for a post-quantum root, Issuing CA or console key only, beside the browser warnings', () => {
+        expect(page('RootCaConfig')).toMatch(/\{isPostQuantumRoot\(data\.keyAlgorithm\) && \(\s*<p id="rootEnrollmentWarning" role="note" className="text-xs text-warn/);
+        expect(page('IssuingCaConfig')).toMatch(/issuingCaShowsConsoleWarning\([^)]*\) && \(\s*<p id="issuingEnrollmentWarning" role="note" className="text-xs text-warn/);
+        const webTls = page('WebTlsCertificate');
+        expect(webTls).toMatch(/\(data\.keyAlgorithm === 'ML-DSA' \|\| data\.keyAlgorithm === 'SLH-DSA'\) && \(\s*<p id="webTlsEnrollmentWarning" role="note" className="text-xs text-warn/);
+        expect(webTls).toContain('{ML_DSA_CONSOLE_KEY_WARNING}');
+        expect(webTls).toContain('{SLH_DSA_CONSOLE_KEY_WARNING}');
+    });
+
+    it('say in cyan, while PQC Only is ticked, that classical algorithms are listed but held', () => {
+        expect(PQC_ONLY_CLASSICAL_HELD_NOTICE).toContain('cannot be used until the mode is turned off');
+        expect(page('RootCaConfig')).toMatch(/\{data\.pqcOnly && \(\s*<p id="pqcOnlyClassicalHeld" role="note" className="text-xs text-info/);
     });
 });
 

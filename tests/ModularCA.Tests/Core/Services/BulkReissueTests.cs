@@ -132,6 +132,11 @@ public sealed class BulkReissueTests
 
         // One CertificateIssued by issuance and one CertificateReissued naming who started the run, for each.
         Assert.Equal(3, lane.IssuanceAudit.Entries.Count(e => e.Action == AuditActionType.CertificateIssued) - lane.IssuedAuditsBeforeRun);
+        // Each names the requesting account by its username, not by its id alone.
+        Assert.All(lane.IssuanceAudit.Scoped.Where(e => e.Action == AuditActionType.CertificateIssued && e.ActorUserId == lane.Holder.Id),
+            e => Assert.Equal("holder", e.ActorUsername));
+        Assert.Contains(lane.IssuanceAudit.Scoped, e => e.Action == AuditActionType.CertificateIssued && e.ActorUserId == lane.Holder.Id);
+        Assert.DoesNotContain(lane.IssuanceAudit.Scoped, e => e.Action == AuditActionType.CertificateIssued && e.ActorUserId == null && e.ActorUsername != null);
         Assert.Equal(3, lane.Audit.Entries.Count(e => e.Action == AuditActionType.CertificateReissued));
         Assert.Equal([AuditActionType.BulkReissuePlanned, AuditActionType.BulkReissueStarted, AuditActionType.BulkReissueFinished],
             lane.Audit.Entries.Where(e => e.Action.StartsWith("BulkReissue", StringComparison.Ordinal)).Select(e => e.Action));

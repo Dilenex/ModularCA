@@ -16,6 +16,14 @@ export const PQC_ONLY_SETUP_HINT =
     'From setup on, every CA must have a post-quantum key under post-quantum CAs, and certificates must have post-quantum keys. '
     + 'SCEP is not set up and Windows autoenrollment starts off. A console certificate with an RSA or ECDSA key is the one exception.';
 
+/**
+ * The notice (cyan) under the control while it is ticked: setup lists classical algorithms in the
+ * certificate profiles whatever the mode (SetupAlgorithmLists on the server), and the mode holds them.
+ */
+export const PQC_ONLY_CLASSICAL_HELD_NOTICE =
+    'The built-in certificate profiles still list classical algorithms, but PQC Only holds them: they are grayed out and cannot be used '
+    + 'until the mode is turned off in the management console.';
+
 /** Beside the SCEP toggle while PQC Only is chosen. */
 export const PQC_ONLY_SCEP_NOTE = 'Not set up under PQC Only: SCEP enrolls RSA keys only.';
 

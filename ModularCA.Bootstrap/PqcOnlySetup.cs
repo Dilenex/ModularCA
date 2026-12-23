@@ -7,22 +7,23 @@ using ModularCA.Shared.Utils;
 namespace ModularCA.Bootstrap;
 
 /// <summary>
-/// The algorithm lists setup seeds into the profiles it makes. Out of PQC Only mode they are the
-/// lists setup has always used (<see cref="Classical"/>); in the mode they are derived from the
-/// same lists with <see cref="PqcOnlyPolicy.Narrow"/> (<see cref="PqcOnly"/>), with two
-/// additions: the root's signing profile also lists the two ML-KEM sets the encryption profile
-/// issues, and it and the Web TLS certificate profile keep RSA and ECDSA for the console's own
-/// certificate, the mode's one named exception (decision D4). Issuance checks a key against both
-/// the certificate profile and the signing profile, so without them the console certificate with
-/// an RSA or ECDSA key, and the ECDSA replacement the node issues at start when the certificate
-/// file is gone, would be refused by the profiles.
+/// The algorithm lists setup seeds into the profiles it makes. The certificate profiles get the
+/// same lists in PQC Only mode (<see cref="PqcOnly"/>) and out of it (<see cref="Classical"/>):
+/// the mode itself refuses the classical entries (<see cref="ModularCA.Core.Services.PqcOnly.PqcOnlyGuard"/>
+/// and the signer), so they are unused while it is on and in use again when it is turned off. Setup
+/// writes them before the mode starts and not through the profile service, whose save rule
+/// (<see cref="ModularCA.Core.Services.PqcOnly.PqcOnlyProfileRule"/>) keeps entries already stored.
+/// Signing profiles differ: in the mode they are the post-quantum keys, and the one that issues
+/// leaves also lists the two ML-KEM sets the encryption profile issues, and RSA and ECDSA for the
+/// console's own certificate, the mode's one named exception (decision D4).
 /// </summary>
 /// <param name="CaKeys">Key algorithms of the CA certificate profile and the TSA, OCSP responder and CMP signer profiles.</param>
-/// <param name="CaKeySizes">Key sizes of those profiles; empty in the mode, where no listed key has a size.</param>
+/// <param name="CaKeySizes">Key sizes of those profiles.</param>
 /// <param name="Signatures">Signature algorithms of every certificate profile but the Web TLS one.</param>
 /// <param name="EndEntityKeys">Key algorithms of the main end-entity profile and the standard profiles.</param>
-/// <param name="EndEntityKeySizes">Key sizes of those profiles; empty in the mode.</param>
-/// <param name="RootSigningKeys">Subject keys the root's own signing profile admits.</param>
+/// <param name="EndEntityKeySizes">Key sizes of those profiles.</param>
+/// <param name="CaSigningKeys">Subject keys the root's signing profile admits when an Issuing CA issues the leaves.</param>
+/// <param name="RootSigningKeys">Subject keys the signing profile that issues leaves admits: the Issuing CA's, or the root's without one.</param>
 /// <param name="WebTlsKeys">Key algorithms of the Web TLS certificate profile.</param>
 /// <param name="WebTlsKeySizes">Key sizes of the Web TLS certificate profile.</param>
 /// <param name="WebTlsSignatures">Signature algorithms of the Web TLS certificate profile.</param>
@@ -32,6 +33,7 @@ public sealed record SetupAlgorithmLists(
     IReadOnlyList<string> Signatures,
     IReadOnlyList<string> EndEntityKeys,
     IReadOnlyList<string> EndEntityKeySizes,
+    IReadOnlyList<string> CaSigningKeys,
     IReadOnlyList<string> RootSigningKeys,
     IReadOnlyList<string> WebTlsKeys,
     IReadOnlyList<string> WebTlsKeySizes,
@@ -58,15 +60,14 @@ public sealed record SetupAlgorithmLists(
     public static SetupAlgorithmLists Classical { get; } = new(
         KeyAlgorithmPolicy.SeededKeyAlgorithms, KeyAlgorithmPolicy.SeededKeySizes, KeyAlgorithmPolicy.SeededSignatureAlgorithms,
         KeyAlgorithmPolicy.SeededEndEntityKeyAlgorithms, KeyAlgorithmPolicy.SeededKeySizes,
-        KeyAlgorithmPolicy.SeededKeyAlgorithms,
+        KeyAlgorithmPolicy.SeededKeyAlgorithms, KeyAlgorithmPolicy.SeededKeyAlgorithms,
         KeyAlgorithmPolicy.SeededKeyAlgorithms, KeyAlgorithmPolicy.SeededKeySizes, KeyAlgorithmPolicy.SeededSignatureAlgorithms);
 
     /// <summary>
-    /// The lists of a PQC Only setup: the three ML-DSA sets, the twelve SLH-DSA sets and the six
-    /// console composites for a CA's own profiles and every signature list; ML-DSA-44, -65, -87
-    /// and SLH-DSA-SHA2-128F for the end-entity profiles; no key sizes. The root's signing profile
-    /// adds ML-KEM-768 and ML-KEM-1024 and the exemption's RSA and ECDSA; the Web TLS profile
-    /// keeps RSA and ECDSA with their sizes and signature algorithms.
+    /// The lists of a PQC Only setup: those of <see cref="Classical"/> for every certificate
+    /// profile. The signing profiles list the three ML-DSA sets, the twelve SLH-DSA sets and the
+    /// six console composites; the one that issues leaves adds ML-KEM-768 and ML-KEM-1024 and the
+    /// exemption's RSA and ECDSA.
     /// </summary>
     public static SetupAlgorithmLists PqcOnly { get; } = BuildPqcOnly();
 
@@ -76,16 +77,12 @@ public sealed record SetupAlgorithmLists(
 
     private static SetupAlgorithmLists BuildPqcOnly()
     {
-        var caKeys = PqcOnlyPolicy.Narrow(KeyAlgorithmPolicy.SeededKeyAlgorithms);
-        var signatures = PqcOnlyPolicy.Narrow(KeyAlgorithmPolicy.SeededSignatureAlgorithms);
-        var exemptionSignatures = PqcOnlyPolicy.Classical(KeyAlgorithmPolicy.SeededSignatureAlgorithms)
-            .Where(s => s.Contains("RSA", StringComparison.OrdinalIgnoreCase) || s.Contains("ECDSA", StringComparison.OrdinalIgnoreCase))
-            .ToList();
-        return new SetupAlgorithmLists(
-            caKeys, [], signatures,
-            PqcOnlyPolicy.Narrow(KeyAlgorithmPolicy.SeededEndEntityKeyAlgorithms), [],
-            [.. caKeys, .. EncryptionKeys, .. ConsoleExemptionKeys],
-            [.. ConsoleExemptionKeys, .. caKeys], KeyAlgorithmPolicy.SeededKeySizes, [.. exemptionSignatures, .. signatures]);
+        var signingKeys = PqcOnlyPolicy.Narrow(KeyAlgorithmPolicy.SeededKeyAlgorithms);
+        return Classical with
+        {
+            CaSigningKeys = signingKeys,
+            RootSigningKeys = [.. signingKeys, .. EncryptionKeys, .. ConsoleExemptionKeys],
+        };
     }
 }
 

@@ -180,11 +180,11 @@ namespace ModularCA.Shared.Utils
             public int HttpPort { get; set; } = 8080;
 
             /// <summary>
-            /// Web TLS certificate validity in days. Default 397 — the CA/Browser Forum maximum
-            /// for publicly-trusted server certificates (effective 2020). The issuing signing
-            /// profile may enforce a shorter ceiling.
+            /// Web TLS certificate validity in days, 365 by default. The Web TLS certificate
+            /// profile allows at most 397, and the issuing signing profile may enforce a shorter
+            /// ceiling.
             /// </summary>
-            public int ValidityDays { get; set; } = 397;
+            public int ValidityDays { get; set; } = 365;
 
             /// <summary>
             /// The key algorithm of the Web TLS certificate the first start issues: <c>ECDSA</c>,

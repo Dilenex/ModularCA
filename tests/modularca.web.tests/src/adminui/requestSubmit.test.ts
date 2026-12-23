@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { requestSubmitBlock, requestSubmitBlocker, requestSubmitSummary, type RequestSubmitState } from '@adminui/pages/requestSubmit';
+import { CA_NOT_ISSUING_NOTICE } from '@adminui/pages/requestCaPicker';
 
 /** A request ready to submit by pasted CSR; each test takes away what it is about. */
 const ready = (over: Partial<RequestSubmitState> = {}): RequestSubmitState => ({
@@ -100,13 +101,30 @@ describe('requestSubmitBlocker', () => {
         expect(form).toContain('const submitBlocker = submitBlock?.text ?? null;');
         // Beside each field, the same answer, only for the field it names.
         for (const field of ['ca', 'requestProfile', 'certProfile', 'signingProfile', 'key', 'validity']) expect(form, field).toContain(`{missingAt('${field}')}`);
-        // A missing choice is a plain hint, as on the Enrollment form; amber is kept for a wrong value.
-        expect(form).toContain('? <FieldHint>{submitBlock.text}</FieldHint>');
+        // A missing choice is a plain hint, as on the Enrollment form; amber is kept for a wrong value and for a CA that is not issuing.
+        expect(form).toContain("? <FieldHint tone={field === 'ca' && chosenCa?.outOfService ? 'warn' : undefined}>{submitBlock.text}</FieldHint>");
+        // The list marks such a CA, whether it is one of several or the only one.
+        expect(form).toContain('>{requestCaLabel(ca, defaultCaId)}</option>');
+        expect(form).toContain('{requestCaLabel(offeredCas[0])}');
     });
 
     it('offers no certificate profile the system keeps for its own certificates, which submission refuses', () => {
         const form = readFileSync(resolve(__dirname, '../../../../modularca.adminui/src/components/CertificateRequestForm.tsx'), 'utf8');
         expect(form).toContain('})), chosenCa).filter((p) => !p.isInfrastructure),');
         expect(form).not.toMatch(/Service profiles|SERVICE_PROFILES_GROUP/);
+    });
+});
+
+describe('a chosen CA that is not issuing', () => {
+    it('holds submission on the CA field with the notice, ahead of what follows', () => {
+        const block = requestSubmitBlock(ready({ caNotIssuing: true, requestProfileChosen: false }));
+        expect(block?.field).toBe('ca');
+        expect(requestSubmitBlocker(ready({ caNotIssuing: true }))).toBe(CA_NOT_ISSUING_NOTICE);
+        expect(requestSubmitBlocker(ready({ caNotIssuing: false }))).toBeNull();
+    });
+
+    it('says what the server says', () => {
+        const rule = readFileSync(resolve(__dirname, '../../../../ModularCA.Core/Services/CaServiceRule.cs'), 'utf8');
+        expect(rule).toContain(CA_NOT_ISSUING_NOTICE);
     });
 });

@@ -259,7 +259,7 @@ public class AdminQuotaController(
                 OldMaxPendingRequests = oldMaxPending,
                 NewMaxPendingRequests = request.MaxPendingRequests
             },
-            HttpContext.Connection.RemoteIpAddress?.ToString());
+            HttpContext.Connection.RemoteIpAddress?.ToString(), spaceId: group.IsSystemGroup ? null : group.SpaceId);
 
         return Ok(new
         {

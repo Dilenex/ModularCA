@@ -242,7 +242,7 @@ const CertProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) => 
                     <DetailField label="Type" value={p.isCaProfile ? 'CA Profile' : 'Leaf Profile'} />
                     <DetailField label="Key Usages" value={<KeyUsageText usages={fittedKeyUsages(canonicalizeUsages(parseListField(p.keyUsages), KEY_USAGE_OPTIONS), p.allowedKeyAlgorithms, !!p.isCaProfile, keyUsageLabel)} />} />
                     <DetailField label="Extended Key Usages" value={canonicalizeUsages(parseListField(p.extendedKeyUsages), ekuCatalog.options, ekuCatalog.aliases).map(ekuCatalog.label).join(', ')} />
-                    <div className="py-1"><span className="text-xs text-ink-muted">Keys and signatures</span><KeyPolicySummary algorithms={p.allowedKeyAlgorithms} sizes={p.allowedKeySizes} signatures={p.allowedSignatureAlgorithms} /></div>
+                    <div className="py-1"><span className="text-xs text-ink-muted">Keys and signatures</span><KeyPolicySummary algorithms={p.allowedKeyAlgorithms} sizes={p.allowedKeySizes} signatures={p.allowedSignatureAlgorithms} pqcOnly={pqcViewStored?.inScope} /></div>
                     <DetailField label="Validity Period Min" value={periodText(p.validityPeriodMin)} />
                     <DetailField label="Validity Period Default" value={validityDefaultText(p.validityPeriodDefault, !!p.isCaProfile || !!p.systemPurpose)} />
                     <DetailField label="Validity Period Max" value={periodText(p.validityPeriodMax)} />
@@ -289,7 +289,7 @@ const CertProfileDetail: React.FC<{ isNew?: boolean }> = ({ isNew = false }) => 
                                             <span key={k} className="ml-2 text-[10px] text-ink-muted">{noun}<FieldSourceBadge source={resolvedProfile.fieldSources[k]} /></span>
                                         ))}
                                     </div>
-                                    <KeyPolicySummary algorithms={resolvedProfile.allowedKeyAlgorithms} sizes={resolvedProfile.allowedKeySizes} signatures={resolvedProfile.allowedSignatureAlgorithms} />
+                                    <KeyPolicySummary algorithms={resolvedProfile.allowedKeyAlgorithms} sizes={resolvedProfile.allowedKeySizes} signatures={resolvedProfile.allowedSignatureAlgorithms} pqcOnly={pqcViewStored?.inScope} />
                                 </div>
                                 <SourceBorderedField source={resolvedProfile.fieldSources?.CtEnabled} label="CT Enabled" value={resolvedProfile.ctEnabled ? 'Yes' : 'No'} />
                                 <SourceBorderedField source={resolvedProfile.fieldSources?.CtLogIds} label="CT Logs" value={ctLogIdsFromStored(resolvedProfile.ctLogIds).map((x) => ctLogDisplay(x, ctLogs).text).join(', ') || 'Every enabled log'} />

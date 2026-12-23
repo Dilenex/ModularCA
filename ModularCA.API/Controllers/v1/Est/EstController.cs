@@ -158,6 +158,9 @@ public class EstController(IEstService estService, ModularCADbContext db, ICaRes
         var authPrecondition = await EnsureEstAuthConfiguredAsync(caLabel);
         if (authPrecondition != null) return authPrecondition;
 
+        var challenge = await PasswordChallengeAsync(caLabel);
+        if (challenge != null) return challenge;
+
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         var body = await ReadBodyAsStringAsync();
         if (string.IsNullOrWhiteSpace(body))
@@ -244,6 +247,9 @@ public class EstController(IEstService estService, ModularCADbContext db, ICaRes
 
         var authPrecondition = await EnsureEstAuthConfiguredAsync(caLabel);
         if (authPrecondition != null) return authPrecondition;
+
+        var challenge = await PasswordChallengeAsync(caLabel);
+        if (challenge != null) return challenge;
 
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         // RFC 7030 §4.2.2: Re-enrollment requires mTLS — client must present
@@ -409,5 +415,30 @@ public class EstController(IEstService estService, ModularCADbContext db, ICaRes
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Answers 401 with a Basic challenge (RFC 7030 section 3.2.3) when the CA's EST takes a
+    /// password and the request carries no credential that verified: none at all, or one
+    /// <see cref="ModularCA.API.Auth.EstBasicAuthenticationHandler"/> refused and audited. A client
+    /// that sends its password only once it is challenged could not enroll while the refusal was a
+    /// 400. Null lets the request through; it decides nothing else, and
+    /// <see cref="EnrollmentAuthorizationService"/> still judges every request that passes.
+    /// </summary>
+    private async Task<IActionResult?> PasswordChallengeAsync(string? caLabel)
+    {
+        if (HttpContext.User?.Identity?.IsAuthenticated ?? false)
+            return null;
+
+        var ca = await caResolver.ResolveCaEntityAsync(caLabel);
+        var takesPassword = ca != null && await db.CaProtocolConfigs.AsNoTracking()
+            .AnyAsync(c => c.CaId == ca.Id && c.Protocol == "EST" && c.IsEnabled && c.EstHttpAuthEnabled);
+        if (!takesPassword)
+            return null;
+
+        MetricsService.EstRequestsTotal.WithLabels("auth_challenge", "error").Inc();
+        MetricsService.ProtocolRequestsTotal.WithLabels("EST", "error").Inc();
+        Response.Headers.WWWAuthenticate = "Basic realm=\"EST\", charset=\"UTF-8\"";
+        return Unauthorized();
     }
 }

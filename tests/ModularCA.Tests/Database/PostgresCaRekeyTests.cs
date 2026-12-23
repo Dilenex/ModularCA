@@ -133,6 +133,30 @@ public class PostgresCaRekeyTests
         };
     }
 
+    /// <summary>
+    /// A root's certificate row is saved before the transaction that registers the CA. When that
+    /// transaction fails, here because no time-stamp signer profile is seeded, the row stayed
+    /// behind with no CA and no key. It goes with the rest.
+    /// </summary>
+    [RequiresEnvironmentFact(PostgresCaFixture.ServerVariable)]
+    public Task A_root_whose_registration_fails_leaves_no_certificate_row()
+        => PostgresCaFixture.WithDatabaseAsync("modularca_orphanroot", async connection =>
+        {
+            await using var h = await SeedAsync(connection, "orphan-ca");
+            await using (var db = PostgresCaFixture.Open(connection))
+            {
+                var creation = new CaCreationService(db, InstanceCeremonyEndpointTests.Fake<ICrlService>.Create(), new CaServiceUrlService(db),
+                    InstanceCeremonyEndpointTests.Fake<ICsrService>.Create(), InstanceCeremonyEndpointTests.Fake<ICertificateIssuanceService>.Create(),
+                    new SystemConfig(), NullLogger<CaCreationService>.Instance, h.Signer);
+                await Assert.ThrowsAnyAsync<Exception>(() => creation.CreateRootAsync(
+                    "Orphan Root", "Example Lab", null, null, null, "US", "ECDSA", 384, 5, null, h.SpaceId));
+            }
+
+            await using var check = PostgresCaFixture.Open(connection);
+            Assert.False(await check.CertificateAuthorities.AnyAsync(c => c.Name == "Orphan Root"));
+            Assert.False(await check.Certificates.AnyAsync(c => c.SubjectDN.Contains("Orphan Root")));
+        });
+
     /// <summary>A leaf row for <paramref name="certificate"/>, issued under <paramref name="issuerCertificateId"/>.</summary>
     private static async Task<Guid> StoreLeafAsync(string connection, X509Certificate certificate, Guid issuerCertificateId)
     {

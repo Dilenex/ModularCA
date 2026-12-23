@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import type { PqcOnlyImpact, PqcOnlyState } from '@shared/generated';
 import {
-    PQC_ONLY_CANNOT_ADD, PQC_ONLY_N1, PQC_ONLY_N10, PQC_ONLY_N11, PQC_ONLY_N15, PQC_ONLY_N8, PQC_ONLY_NEW_PROFILE_NEEDS_KEYS,
+    PQC_ONLY_CANNOT_ADD, PQC_ONLY_HELD, PQC_ONLY_N1, PQC_ONLY_N10, PQC_ONLY_N11, PQC_ONLY_N15, PQC_ONLY_N8, PQC_ONLY_NEW_PROFILE_NEEDS_KEYS,
     PQC_ONLY_PREVIEW_CHANGED, PQC_ONLY_Q1, PQC_ONLY_R1, PQC_ONLY_REASON_LABELS, PQC_ONLY_SCEP_DISABLED, PQC_ONLY_W12,
-    acknowledgedAfterStale, allAcknowledged, certProfileOwner, certProfilePqcView, combineCeilings, isInPqcOnly, missingAcknowledgments, pqcChainVerdict,
-    pqcOnlyC4, pqcOnlyCanPreview, pqcOnlyCeiling, pqcOnlyColumnText, pqcOnlyN3, pqcOnlySetBy, pqcOnlyN5, pqcOnlyN9, pqcOnlyPath, pqcOnlyPreviewPath, pqcOnlySince,
+    acknowledgedAfterStale, allAcknowledged, certProfileOwner, certProfilePqcView, combineCeilings, isInPqcOnly, keepHeld, missingAcknowledgments, pqcChainVerdict,
+    pqcOnlyC4, pqcOnlyCanPreview, pqcOnlyCeiling, pqcOnlyColumnText, pqcOnlyHolds, pqcOnlyN3, pqcOnlySetBy, pqcOnlyN5, pqcOnlyN9, pqcOnlyPath, pqcOnlyPreviewPath, pqcOnlySince,
     pqcOnlyW2, pqcOnlyW6, pqcOnlyW7, pqcOptionState, requestProfileInPqcOnly, signingProfilePqcView, spacesInPqcOnly, stalePreviewOf,
 } from '@adminui/pages/pqcOnly';
-import { parentAllows, PRESETS } from '@adminui/pages/profiles/keyPolicy';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { applyPreset, fromEditorState, parentAllows, PRESETS, setAlgorithms, toEditorState } from '@adminui/pages/profiles/keyPolicy';
+import { algorithmsUnderPqcOnly } from '@adminui/pages/profiles/profileColumns';
 import { presetsForPqcOnly } from '@adminui/pages/policyPresets';
 import { caKeyAlgorithmGroups, newCaKeyDefault } from '@adminui/pages/caKeyChoice';
 import { isBlockingAdvisory, PQC_ONLY_MSAE_ADVISORY } from '@adminui/pages/protocolAdvisories';
@@ -174,6 +177,57 @@ describe('a profile in a PQC Only scope', () => {
         expect(parentAllows(none, 'algorithms', 'RSA')).toBe(false);
         expect(parentAllows(none, 'algorithms', 'ML-DSA-65')).toBe(false);
         expect(combineCeilings(null, ceiling)).toBe(ceiling);
+    });
+
+    const seeded = {
+        algorithms: ['RSA', 'ECDSA', 'ML-DSA-65'], sizes: ['2048', '3072', 'P-256'],
+        signatures: ['SHA256withRSAandMGF1', 'SHA256withECDSA', 'ML-DSA-65'],
+    };
+
+    it('holds classical algorithms, their signatures and every size, and nothing post-quantum', () => {
+        for (const a of ['RSA', 'ECDSA', 'Ed25519', 'Ed448']) expect(pqcOnlyHolds('algorithms', a), a).toBe(true);
+        expect(pqcOnlyHolds('signatures', 'SHA256withECDSA')).toBe(true);
+        expect(pqcOnlyHolds('sizes', 'P-256')).toBe(true);
+        for (const a of ['ML-DSA-65', 'SLH-DSA-SHA2-128F', 'MLDSA65-ECDSA-P256-SHA512']) expect(pqcOnlyHolds('algorithms', a), a).toBe(false);
+        expect(PQC_ONLY_HELD).toContain('returns when the mode is turned off');
+        expect(PQC_ONLY_N8).toContain('grayed out and cannot be used, added or changed');
+    });
+
+    it('saves the held entries as stored when the post-quantum ones change', () => {
+        const ceiling = pqcOnlyCeiling(seeded);
+        const saved = fromEditorState(setAlgorithms(toEditorState(seeded), ['ML-DSA-87'], true, ceiling));
+        expect(saved.algorithms).toEqual([...seeded.algorithms, 'ML-DSA-87']);
+        expect(saved.sizes).toEqual(seeded.sizes);
+        expect(saved.signatures).toEqual([...seeded.signatures, 'ML-DSA-87']);
+    });
+
+    it('keeps the held entries through a preset, and drops them for a profile moving into the scope', () => {
+        const pilot = PRESETS.find((p) => p.id === 'pq-pilot')!;
+        const before = toEditorState(seeded);
+        const fill = (ceiling: ReturnType<typeof pqcOnlyCeiling>) => fromEditorState(keepHeld(before, applyPreset(before, pilot, ceiling), ceiling));
+        const kept = fill(pqcOnlyCeiling(seeded));
+        expect(kept.algorithms).toEqual(['RSA', 'ECDSA', 'ML-DSA-65', 'ML-DSA-44', 'ML-DSA-87', 'SLH-DSA-SHA2-128F']);
+        expect(kept.sizes).toEqual(seeded.sizes);
+        expect(kept.signatures.filter((g) => !g.includes('DSA-'))).toEqual(['SHA256withRSAandMGF1', 'SHA256withECDSA']);
+        const moved = fill(pqcOnlyCeiling({ algorithms: [], sizes: [], signatures: [] }));
+        expect(moved.algorithms).toEqual(['ML-DSA-65', 'ML-DSA-44', 'ML-DSA-87', 'SLH-DSA-SHA2-128F']);
+        expect(moved.sizes).toEqual([]);
+    });
+
+    it('disables every held option in the editor, and marks them where the lists are shown', () => {
+        const source = (name: string) => readFileSync(resolve(__dirname, `../../../../modularca.adminui/src/pages/${name}`), 'utf8');
+        const editor = source('profiles/KeyPolicyEditor.tsx');
+        expect(editor).not.toMatch(/disabled: !allowed\(|disabled=\{!allowed\(/);
+        expect(editor).toContain('allowed(dim, v) && !(pqcOnly && pqcOnlyHolds(dim, v))');
+        for (const page of ['CertProfileDetail.tsx', 'SigningProfileDetail.tsx']) expect(source(page)).toContain('pqcOnly={pqcViewStored?.inScope}');
+        for (const form of ['profiles/CertProfileForm.tsx', 'profiles/SigningProfileForm.tsx'])
+            expect(source(form)).toContain('{pqc?.inScope && <InlineNotice notice={PQC_ONLY_N8} severity="info" />}');
+    });
+
+    it('splits a signing profile\'s algorithms into the usable and the held', () => {
+        expect(algorithmsUnderPqcOnly('["ML-DSA-65","RSA","ECDSA"]')).toEqual({ usable: 'ML-DSA-65', refused: 'RSA, ECDSA refused by PQC Only' });
+        expect(algorithmsUnderPqcOnly('[]')).toEqual({ usable: 'Any post-quantum', refused: '' });
+        expect(algorithmsUnderPqcOnly('["RSA"]').usable).toBe('No post-quantum key');
     });
 
     it('keeps only the presets with a post-quantum algorithm', () => {

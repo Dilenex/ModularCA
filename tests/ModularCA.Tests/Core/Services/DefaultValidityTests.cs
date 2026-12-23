@@ -56,6 +56,14 @@ public sealed class DefaultValidityTests
         Assert.Equal(Start.AddYears(10), Validation().DefaultNotAfter(Start, new EffectiveCertProfile { IsCaProfile = true, ValidityPeriodMax = "P10Y" }));
     }
 
+    /// <summary>Setup asks for the console's own certificate for 365 days, in the wizard's request and in <c>bootstrap.yaml</c>.</summary>
+    [Fact]
+    public void Setup_asks_for_the_web_tls_certificate_for_365_days()
+    {
+        Assert.Equal(365, new ModularCA.Shared.Models.Setup.SetupWebTlsCertificate().ValidityDays);
+        Assert.Equal(365, new YamlBootstrapLoader.HttpsApiConfig().ValidityDays);
+    }
+
     /// <summary>The default in force is what the request form and the pre-flight are told.</summary>
     [Theory]
     [InlineData(null, "TLS Server", false, "P397D", "P365D")]

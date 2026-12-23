@@ -254,6 +254,29 @@ export const KEY_POLICY_REASON = 'Fix the keys and signatures marked in red belo
 /** Why Save is blocked for a profile stored with inheritance on and no parent, which has no effect. */
 export const INHERIT_NO_PARENT_REASON = 'Inheritance is on with no parent chosen. Choose a parent under Inherits from, or None.';
 
+/** The key usages only a CA profile may have; the server refuses them on any other (MCA-PRF-004). */
+export const CA_ONLY_KEY_USAGES: readonly string[] = ['keyCertSign', 'crlSign'];
+
+export const CA_ONLY_USAGE_REASON = 'Untick Key Cert Sign and CRL Sign, or tick CA Profile. Only a CA certificate signs certificates and CRLs.';
+
+/** Why the option cannot be ticked while CA Profile is not. */
+export const CA_ONLY_USAGE_OFF = 'Only for a CA profile.';
+
+type UsageForm = Pick<CertProfileFormState, 'isCaProfile' | 'keyUsages'>;
+
+/** The CA-only usages ticked on a profile that is not a CA profile. */
+export const misplacedCaUsages = (f: UsageForm): string[] =>
+    (f.isCaProfile ? [] : f.keyUsages.filter((u) => CA_ONLY_KEY_USAGES.includes(u)));
+
+/**
+ * What the editor adds to a key usage's checkbox on a profile that is not a CA profile: a CA-only
+ * usage cannot be ticked, and one already ticked is marked and can only be unticked.
+ */
+export const caUsageOption = (usage: string, f: UsageForm): { disabled?: boolean; disabledReason?: string; tone?: 'warn' } => {
+    if (f.isCaProfile || !CA_ONLY_KEY_USAGES.includes(usage)) return {};
+    return f.keyUsages.includes(usage) ? { tone: 'warn' } : { disabled: true, disabledReason: CA_ONLY_USAGE_OFF };
+};
+
 /**
  * Why Save is blocked; empty when the form may be saved. With the CT log catalog (null when it
  * could not be loaded), stored ids naming no log block Save, since the server refuses them. A
@@ -264,6 +287,7 @@ export const validate = (f: CertProfileFormState, _mode: ProfileFormMode, ctLogs
     const reasons: string[] = [];
     if (!f.name) reasons.push(NAME_REQUIRED_REASON);
     if (!f.inheritsFromId && f.inheritanceEnabled) reasons.push(INHERIT_NO_PARENT_REASON);
+    if (misplacedCaUsages(f).length > 0) reasons.push(CA_ONLY_USAGE_REASON);
     if (blockingProblems(f.keyPolicy).length > 0) reasons.push(KEY_POLICY_REASON);
     if (f.ctEnabled && ceilingEmptyOnly(f.ctLogsMode, f.ctLogIds)) reasons.push(CT_LOGS_EMPTY_REASON);
     if (unknownCtLogIds(ceilingListOut(f.ctLogsMode, f.ctLogIds), ctLogs).length > 0) reasons.push(CT_LOGS_UNKNOWN_REASON);

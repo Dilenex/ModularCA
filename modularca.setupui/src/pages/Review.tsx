@@ -18,6 +18,7 @@ import {
 } from './issuingCa';
 import { isPostQuantumRoot } from './rootKey';
 import { ROOT_FINGERPRINT_NOTE, rootFingerprintFrom } from './rootFingerprint';
+import { RESTORE_SECRETS_NOTICE } from './restoreSecrets';
 
 interface DatabaseConfig {
     rootHost: string;
@@ -283,6 +284,9 @@ const Review: React.FC<ReviewProps> = ({ database, organization, rootCa, issuing
                             <p className="text-[11px] text-ink-muted">{ROOT_FINGERPRINT_NOTE}</p>
                         </div>
                     )}
+                </div>
+                <div id="restoreSecretsNotice" role="note" className="bg-warn-soft border border-warn/40 rounded-lg p-4 text-left">
+                    <p className="text-sm text-warn">{RESTORE_SECRETS_NOTICE}</p>
                 </div>
                 <div className="bg-warn-soft border border-warn/40 rounded-lg p-4">
                     <p className="text-warn font-medium">The server is restarting out of setup mode.</p>

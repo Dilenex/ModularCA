@@ -743,6 +743,13 @@ public static class ErrorCodes
     public const string ValidityDefaultInvalid = "MCA-PRF-003";
 
     /// <summary>
+    /// A certificate profile that is not a CA profile lists the key usage keyCertSign or cRLSign.
+    /// Only a CA certificate signs certificates and CRLs, so the signer would refuse every
+    /// certificate of that profile. See <c>CaCertificateRules.EndEntityProfileRefusal</c>.
+    /// </summary>
+    public const string EndEntityProfileCaKeyUsage = "MCA-PRF-004";
+
+    /// <summary>
     /// Codes nothing raises any more. They stay in <see cref="All"/> so their numbers are never
     /// reused, and so a log line or runbook that names one still resolves.
     /// </summary>

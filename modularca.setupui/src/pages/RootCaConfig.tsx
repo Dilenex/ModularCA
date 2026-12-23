@@ -6,14 +6,14 @@ import {
     compositeDetail, isHighComputeComposite,
 } from '@shared/compositeMlDsa';
 import {
-    type DefaultKeyFamilyName, DEFAULT_KEY_FAMILY_HINT, DEFAULT_TO_POST_QUANTUM_LABEL, POST_QUANTUM_ROOT_CONSOLE_WARNING, defaultKeyFamilyOf,
+    type DefaultKeyFamilyName, DEFAULT_KEY_FAMILY_HINT, DEFAULT_TO_POST_QUANTUM_LABEL, POST_QUANTUM_ENROLLMENT_WARNING, POST_QUANTUM_ROOT_CONSOLE_WARNING, defaultKeyFamilyOf,
 } from '@shared/keyFamily';
 import {
-    ROOT_KEY_VARIANTS as keySizeOptions, defaultRootKeyVariant, rootKeyVariantLabel, rootKeyVariantOptionLabel,
+    ROOT_KEY_VARIANTS as keySizeOptions, defaultRootKeyVariant, isPostQuantumRoot, rootKeyVariantLabel, rootKeyVariantOptionLabel,
     showsConsoleCertificateWarning, withDefaultKeyFamily, type KeyAlgorithm,
 } from './rootKey';
 import { rootNameProblem } from './issuingCa';
-import { PQC_ONLY_SETUP_HINT, PQC_ONLY_SETUP_LABEL, rootKeyFamilyChoices, withPqcOnly } from './pqcOnlySetup';
+import { PQC_ONLY_CLASSICAL_HELD_NOTICE, PQC_ONLY_SETUP_HINT, PQC_ONLY_SETUP_LABEL, rootKeyFamilyChoices, withPqcOnly } from './pqcOnlySetup';
 
 export type { KeyAlgorithm } from './rootKey';
 
@@ -192,6 +192,9 @@ const RootCaConfig: React.FC<RootCaConfigProps> = ({ data, orgName, setupToken, 
                         {PQC_ONLY_SETUP_LABEL}
                     </label>
                     <p id="pqcOnlyHint" className="text-xs text-ink-muted mt-1">{PQC_ONLY_SETUP_HINT}</p>
+                    {data.pqcOnly && (
+                        <p id="pqcOnlyClassicalHeld" role="note" className="text-xs text-info mt-2">{PQC_ONLY_CLASSICAL_HELD_NOTICE}</p>
+                    )}
                 </div>
 
                 <div>
@@ -210,6 +213,9 @@ const RootCaConfig: React.FC<RootCaConfigProps> = ({ data, orgName, setupToken, 
                     <p id="defaultPostQuantumHint" className="text-xs text-ink-muted mt-1">{DEFAULT_KEY_FAMILY_HINT}</p>
                     {showsConsoleCertificateWarning(data.keyAlgorithm, defaultFamily) && (
                         <p id="rootConsoleCertificateWarning" role="note" className="text-xs text-warn mt-2">{POST_QUANTUM_ROOT_CONSOLE_WARNING}</p>
+                    )}
+                    {isPostQuantumRoot(data.keyAlgorithm) && (
+                        <p id="rootEnrollmentWarning" role="note" className="text-xs text-warn mt-2">{POST_QUANTUM_ENROLLMENT_WARNING}</p>
                     )}
                 </div>
 

@@ -89,6 +89,19 @@ which opens neither OpenSSL's nor the product's. They use their own receiver, ch
 envelopes OpenSSL made. Before `ScepResponseEnvelope` built its own key agreement recipient,
 BouncyCastle's generator made envelopes that round-tripped in BouncyCastle and failed here.
 
+**The `scep-client` validator** reads the RSA case with the code a real client reads it with:
+`github.com/smallstep/scep` at the revision `scepclient` 2.3.0 (micromdm, the version in
+Debian 13) requires, fetched through the Go module proxy and pinned by `SCEP_LIB` in `run.sh`. It
+parses the CertRep and verifies its signature, opens the envelope with the requester's key, and
+compares the certificate the client would save with `issued.pem`. It skips the EC cases, because
+that client enrolls RSA keys only. It checks nothing else, so it is not asked for the control
+cases.
+
+It is there because the unit tests and OpenSSL both accepted three answers this client could not
+use: a CertRep signed with RSASSA-PSS, a certificate bundle in indefinite-length BER, and a
+bundle whose first certificate was the CA's. It reads stored answers; it does not run the
+`scepclient` binary against a running server.
+
 `manifest.json` describes each case:
 
 - its algorithms, with key and signature OIDs, and whether their parameters are absent;
@@ -246,8 +259,8 @@ decides what the validators do:
 - `classical` makes it a control;
 - `composite` is skipped by OpenSSL unless it lists the OIDs;
 - `bc-java` runs only `composite` and `classical`;
-- `scep` is checked by the OpenSSL validators only, must pass there, and does not count as
-  post-quantum. Its cases are added by `ExportScepCaseAsync`, not `Cases()`.
+- `scep` is checked by the OpenSSL validators and, for the RSA requester, by `scep-client`; it
+  must pass in each, and does not count as post-quantum. Its cases are added by `ExportScepCaseAsync`, not `Cases()`.
 
 **To add a check:**
 

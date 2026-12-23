@@ -2299,6 +2299,8 @@ export interface SigningProfileDto {
     caName?: string | null;
     caSpaceId?: string | null;
     caIsDefault: boolean;
+    caIsEnabled?: boolean | null;
+    caIssuing?: boolean | null;
     maxPathLength?: number | null;
     nameConstraintsPermitted?: string | null;
     nameConstraintsExcluded?: string | null;

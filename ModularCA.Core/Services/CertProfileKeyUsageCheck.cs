@@ -13,6 +13,8 @@ namespace ModularCA.Core.Services;
 /// (<see cref="PolicySyncService"/>). A profile that leaves only some of its keys nothing is
 /// saved; the certificate for such a key is refused when it is built
 /// (<see cref="SubjectKeyUsageRules.ForSubjectKey"/>), which stays the last check.
+/// The same check refuses a CA's key usages on an end-entity profile
+/// (<see cref="CaCertificateRules.EndEntityProfileRefusal"/>, <c>MCA-PRF-004</c>).
 /// </summary>
 internal static class CertProfileKeyUsageCheck
 {
@@ -30,7 +32,8 @@ internal static class CertProfileKeyUsageCheck
     /// the profile's own or an ancestor's it is held to, is refused with
     /// <see cref="ErrorCodes.ConfigurationRefused"/>. The one exception is a comma-separated list the
     /// candidate itself carries, which a policy file may write: its entries are judged here, and
-    /// issuance refuses the profile.
+    /// issuance refuses the profile. After it, keyCertSign or cRLSign among the profile's own usages
+    /// or the ones it would issue with is refused with <see cref="ErrorCodes.EndEntityProfileCaKeyUsage"/>.
     /// </summary>
     /// <param name="db">The database, for the parent profile and the catalog.</param>
     /// <param name="candidate">The profile as it would be saved: at least its kind, key usages, allowed key algorithms and inheritance.</param>
@@ -50,6 +53,13 @@ internal static class CertProfileKeyUsageCheck
             return unreadable;
         var algorithms = CertProfileUsageValidation.ParseField(effective.AllowedKeyAlgorithms);
         var names = CertProfileUsageValidation.ParseField(effective.KeyUsages);
+        var ownNames = CertProfileUsageValidation.ParseField(candidate.KeyUsages);
+        if (names.Count > 0 || ownNames.Count > 0)
+        {
+            catalog ??= await CertProfileUsageCatalog.LoadAsync(db);
+            if (CaCertificateRules.EndEntityProfileRefusal(false, catalog.KeyUsageBits(ownNames.Concat(names))) is { } caUsage)
+                return caUsage;
+        }
         if (algorithms.FirstOrDefault(KeyAlgorithmPolicy.IsKeyEstablishmentOnly) is { } mlKem)
         {
             catalog ??= await CertProfileUsageCatalog.LoadAsync(db);
@@ -60,8 +70,7 @@ internal static class CertProfileKeyUsageCheck
         // Any key may be used (RSA among them), or there is no usage to judge.
         if (algorithms.Count == 0 || names.Count == 0)
             return null;
-        catalog ??= await CertProfileUsageCatalog.LoadAsync(db);
-        return SubjectKeyUsageRules.ProfileRefusal(false, catalog.KeyUsageBits(names), names, algorithms);
+        return SubjectKeyUsageRules.ProfileRefusal(false, catalog!.KeyUsageBits(names), names, algorithms);
     }
 
     /// <summary>The refusal of an effective usage list issuance cannot read, or null when it can or it is the candidate's own comma-separated list.</summary>

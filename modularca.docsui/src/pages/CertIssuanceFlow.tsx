@@ -226,6 +226,12 @@ export default function CertIssuanceFlow() {
                     a client certificate, and each CA&apos;s protocol settings decide what it accepts. The CA
                     certificates and the CSR attributes are served without credentials.
                 </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    Where a CA&apos;s EST takes a password, an enrollment request without one, or with one that
+                    is refused, is answered 401 with a <code>WWW-Authenticate: Basic</code> challenge (RFC 7030
+                    section 3.2.3). A client may send its password with the first request or wait for the
+                    challenge. Refused passwords count toward the account&apos;s lockout, as at sign-in.
+                </p>
                 <div className="bg-sunken rounded p-4 data-mono mb-4">
                     GET  /.well-known/est/&lt;ca-label&gt;/cacerts&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;-- the CA certificates<br />
                     GET  /.well-known/est/&lt;ca-label&gt;/csrattrs&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;-- the CSR attributes<br />
@@ -249,6 +255,19 @@ export default function CertIssuanceFlow() {
                     RSA key transport, so there is no post-quantum path, and a Composite ML-DSA CA with an RSA half
                     is refused like every other. Devices that have to enroll at an ML-DSA, SLH-DSA or composite CA
                     should move to EST or CMP.
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    GetCACert answers with the CA certificate alone for a root, and with the CA certificate and the
+                    certificates above it for any other CA. Some clients encrypt their request to every certificate
+                    in that answer and stop at one whose key is not RSA, as micromdm&apos;s <code>scepclient</code> does
+                    for an RSA issuing CA under an ECDSA or post-quantum root. Tell such a client which certificate
+                    is the CA&apos;s, by its SHA-256 fingerprint: for <code>scepclient</code>,{' '}
+                    <code>-ca-fingerprint</code>. The CA&apos;s page in the console shows it as the SHA-256 thumbprint.
+                </p>
+                <p className="text-ink leading-relaxed mb-3">
+                    A device may keep one transaction id for one key, as clients that derive the id from the key do.
+                    A renewal signed with the certificate an exchange issued may carry that exchange&apos;s id; any
+                    other request that repeats an id within ten minutes is refused as a replay.
                 </p>
                 <p className="text-ink leading-relaxed mb-3">
                     The answer is encrypted too (RFC 8894 section 3.3.2). A certificate that a PKCSReq, a RenewalReq or a

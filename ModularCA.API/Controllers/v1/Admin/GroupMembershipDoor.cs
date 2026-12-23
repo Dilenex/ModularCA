@@ -147,7 +147,7 @@ public sealed class GroupMembershipDoor(
         await db.SaveChangesAsync();
         await TokenRevocationMiddleware.InvalidateUserStampCacheAsync(cache, userId);
         await audit.LogAsync(AuditActionType.GroupMemberAdded, caller.Id, caller.Username, "CaGroup", group.Id.ToString(),
-            new { MemberUserId = userId, MemberUsername = user.Username, TargetGroup = group.Name, group.IsSystemGroup, Bulk = bulk }, Ip);
+            new { MemberUserId = userId, MemberUsername = user.Username, TargetGroup = group.Name, group.IsSystemGroup, Bulk = bulk }, Ip, spaceId: group.IsSystemGroup ? null : group.SpaceId);
         return new MembershipResult(MembershipOutcome.Applied, Username: user.Username);
     }
 
@@ -195,7 +195,7 @@ public sealed class GroupMembershipDoor(
         if (sshLoginNames != null)
             await sshLoginNames.ReconcileUsersAsync([userId], "the user left a group", new SshCaActor(caller.Id, caller.Username, Ip));
         await audit.LogAsync(AuditActionType.GroupMemberRemoved, caller.Id, caller.Username, "CaGroup", group.Id.ToString(),
-            new { MemberUserId = userId, MemberUsername = user!.Username, TargetGroup = group.Name, group.IsSystemGroup, Bulk = bulk }, Ip);
+            new { MemberUserId = userId, MemberUsername = user!.Username, TargetGroup = group.Name, group.IsSystemGroup, Bulk = bulk }, Ip, spaceId: group.IsSystemGroup ? null : group.SpaceId);
         return new MembershipResult(MembershipOutcome.Applied, Username: user.Username);
     }
 

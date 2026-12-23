@@ -5,6 +5,7 @@ name: Outside validators
 # written by the product's own services, in process (Category=InteropExport), for every algorithm
 # a CA may hold; each validator runs in a public image pinned by tag. The OpenSSL validators also
 # open SCEP CertReps with the requester's key (RSA key transport and ECDH key agreement).
+# The SCEP library of the micromdm client (scepclient) reads the CertRep for an RSA requester too.
 # tests/interop-validators/README.md says what each validator checks and what it skips.
 #
 # Slower than build.yml, because the SLH-DSA "s" sets take seconds per signature, so it runs on

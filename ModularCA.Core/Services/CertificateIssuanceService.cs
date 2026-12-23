@@ -664,13 +664,6 @@ namespace ModularCA.Core.Services
         }
 
         /// <summary>
-        /// Unified CertificateIssued audit emission used by both
-        /// <see cref="IssueCertificateAsync"/> and <see cref="ReissueCertificateAsync"/>.
-        /// Actor is resolved from the requesting user when available, otherwise falls
-        /// back to the system actor. Failures are swallowed at Warning level — the cert
-        /// has already been issued and the AuditService handles its own FailMode policy.
-        /// </summary>
-        /// <summary>
         /// Audits <see cref="AuditActionType.ReplacedCertificateNotRevoked"/> against the serial of
         /// <paramref name="kept"/>, the certificate a replacement was issued for and that could not
         /// then be revoked as superseded, so both stay valid. An audit failure is logged, never
@@ -708,6 +701,33 @@ namespace ModularCA.Core.Services
             }
         }
 
+        /// <summary>
+        /// The username of the account that made a request, a deleted account's included; null when
+        /// no account made it, or the name could not be read (the entry then carries the id alone).
+        /// </summary>
+        private async Task<string?> RequesterNameAsync(Guid? requesterId)
+        {
+            if (requesterId is not Guid id)
+                return null;
+            try
+            {
+                return await _db.Users.AsNoTracking().IgnoreQueryFilters()
+                    .Where(u => u.Id == id).Select(u => u.Username).FirstOrDefaultAsync();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "The username of requester {UserId} could not be read for the CertificateIssued audit entry.", id);
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Unified CertificateIssued audit emission used by both
+        /// <see cref="IssueCertificateAsync"/> and <see cref="ReissueCertificateAsync"/>.
+        /// The actor is the requesting user, by id and username, or the system for a request no
+        /// account made. Failures are swallowed at Warning level: the certificate has already been
+        /// issued, and the AuditService handles its own FailMode policy.
+        /// </summary>
         private async Task EmitCertificateIssuedAuditAsync(
             CertRequestEntity csrEntity,
             CertificateInfoModel certModel,
@@ -718,7 +738,7 @@ namespace ModularCA.Core.Services
                 await _audit.LogAsync(
                     AuditActionType.CertificateIssued,
                     actorUserId: csrEntity.RequestorUserId,
-                    actorUsername: null,
+                    actorUsername: await RequesterNameAsync(csrEntity.RequestorUserId),
                     targetEntityType: "Certificate",
                     targetEntityId: certModel.SerialNumber,
                     details: new

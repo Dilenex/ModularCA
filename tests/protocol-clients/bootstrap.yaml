@@ -1,0 +1,57 @@
+# The unattended install the EST, CMP and SCEP clients run against. Setup makes two CAs: the root,
+# "CI Root" (label ci-root), and "CI Issuing CA" (label ci-issuing-ca), which is the default CA and
+# the one that serves the enrollment protocols.
+
+CA:
+  Subject:
+    CN: "CI Root"
+    O: "ModularCA CI"
+    C: "US"
+  Algorithm: ECDSA
+  KeySize: 384
+  ValidityYears: 10
+
+# RSA because SCEP needs it: a client encrypts its request to the CA's key, and setup leaves SCEP
+# off on a CA whose key is of another kind.
+IssuingCA:
+  Create: true
+  CN: "CI Issuing CA"
+  Algorithm: RSA
+  KeySize: 3072
+  ValidityYears: 5
+
+SigningProfile:
+  Name: "default"
+  IsCa: true
+  KeyUsages:
+    - digitalSignature
+    - keyCertSign
+    - crlSign
+  ExtendedKeyUsages:
+    - 1.3.6.1.5.5.7.3.1
+
+Features:
+  CRL: true
+  OCSP: true
+  ACME: false
+  EST: true
+  SCEP: true
+  CMP: true
+  MSAE: false
+
+# run.sh makes a claim token for each run and puts its SHA-256 here. The first administrator then
+# has no password until setup.mjs presents the token and sets one.
+Administration:
+  MultipleAdministrators: false
+  ClaimTokenSha256: "@CLAIM_TOKEN_SHA256@"
+  ClaimTokenLifetimeHours: 2
+
+HttpsApi:
+  CN: "ca.protocol.test"
+  PublicDomain: "ca.protocol.test"
+  SANs:
+    - "DNS:ca.protocol.test"
+    - "DNS:localhost"
+    - "IP:127.0.0.1"
+  Port: 8443
+  HttpPort: 8080

@@ -96,7 +96,7 @@ export default function UserUiGuide() {
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-ink mb-3">
                     <li>Choose the issuing CA first, then the request, certificate and signing profile that go with it. The CA is already chosen when you can request from only one. With several, the form starts on the default CA, marked (default), when you can request from it and it is in scope; otherwise it starts empty. Changing the CA clears the profiles</li>
-                    <li>When no CA is offered, the form says &ldquo;No CA has a signing profile you can request against.&rdquo; Ask an administrator to add you to a group on the CA you need</li>
+                    <li>When no CA is offered, the form says &ldquo;No CA has a signing profile you can request against.&rdquo; Ask an administrator to add you to a group on the CA you need. A CA that is disabled or not issuing is not offered</li>
                     <li>A <Ui>Requires Approval</Ui> badge beside the profiles means the request must be approved before it can be issued; a number in brackets is how many approvals it needs</li>
                     <li>Where the CA is in PQC Only mode, a notice says that only ML-DSA, SLH-DSA, Composite ML-DSA and ML-KEM keys are accepted, and classical keys are not offered. A CSR you upload must then carry one of those keys</li>
                     <li>Upload a PEM-encoded CSR file or paste CSR text</li>

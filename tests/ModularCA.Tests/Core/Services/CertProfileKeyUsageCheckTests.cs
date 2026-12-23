@@ -121,6 +121,92 @@ public sealed class CertProfileKeyUsageCheckTests
         Assert.Single(db.CertProfiles, p => p.Id == created.Id);
     }
 
+    // ── a CA's usages on an end-entity profile ───────────────────────────
+
+    private static async Task<ConfigurationValidationException> CaUsageRefusedAsync(Func<Task> act)
+    {
+        var ex = await Assert.ThrowsAsync<ConfigurationValidationException>(act);
+        Assert.Equal("MCA-PRF-004", ex.Code);
+        Assert.Equal(400, ex.Status);
+        Assert.Contains("make this a CA profile", ex.Remediation);
+        return ex;
+    }
+
+    [Theory]
+    [InlineData("digitalSignature, keyCertSign, crlSign", "Key Cert Sign and CRL Sign")]
+    [InlineData("[\"Digital Signature\",\"Key Certificate Signing\"]", "Key Cert Sign")]
+    [InlineData("CRL Signing", "CRL Sign")]
+    [InlineData("[\"2.5.29.15.5\"]", "Key Cert Sign")]
+    public async Task An_end_entity_profile_with_a_ca_key_usage_is_not_created(string keyUsages, string named)
+    {
+        using var db = Catalogued();
+
+        var ex = await CaUsageRefusedAsync(() => new CertProfileService(db).CreateAsync(Create(keyUsages, "[]")));
+
+        Assert.Contains($"cannot have the key usage {named}:", ex.Message);
+        Assert.Empty(db.CertProfiles);
+    }
+
+    [Fact]
+    public async Task An_update_cannot_give_an_end_entity_profile_a_ca_key_usage_or_turn_a_ca_profile_with_them_into_one()
+    {
+        using var db = Catalogued();
+        var service = new CertProfileService(db);
+        var leaf = db.CertProfiles.Find((await service.CreateAsync(Create("digitalSignature", "[]"))).Id)!;
+        await CaUsageRefusedAsync(() => service.UpdateAsync(leaf.Id, Update(leaf, "digitalSignature, crlSign", "[]")));
+        Assert.Equal("digitalSignature", Assert.Single(CertProfileUsageValidation.ParseField(leaf.KeyUsages)));
+
+        var request = Create("digitalSignature", "[]");
+        request.IsCaProfile = true;
+        var ca = db.CertProfiles.Find((await service.CreateAsync(request)).Id)!;
+        var demote = Update(ca, ca.KeyUsages, "[]");
+        demote.IsCaProfile = false;
+        await CaUsageRefusedAsync(() => service.UpdateAsync(ca.Id, demote));
+
+        // A CA profile keeps saving with them.
+        await service.UpdateAsync(ca.Id, Update(ca, ca.KeyUsages, "[]"));
+    }
+
+    [Fact]
+    public async Task A_stored_end_entity_profile_with_a_ca_key_usage_still_loads_and_saves_once_it_is_removed()
+    {
+        using var db = Catalogued();
+        var stored = new CertProfileEntity { Name = "stored leaf", KeyUsages = "[\"digitalSignature\",\"keyCertSign\"]", ExtendedKeyUsages = "[]", ValidityPeriodMax = "P1Y" };
+        db.CertProfiles.Add(stored);
+        await db.SaveChangesAsync();
+        var service = new CertProfileService(db);
+
+        Assert.Contains("keyCertSign", (await service.GetByIdAsync(stored.Id))!.KeyUsages);
+        await CaUsageRefusedAsync(() => service.UpdateAsync(stored.Id, Update(stored, stored.KeyUsages, "[]")));
+        await service.UpdateAsync(stored.Id, Update(stored, "digitalSignature", "[]"));
+        Assert.DoesNotContain("keyCertSign", stored.KeyUsages);
+    }
+
+    [Fact]
+    public async Task An_end_entity_profile_that_would_inherit_a_ca_key_usage_is_refused()
+    {
+        using var db = Catalogued();
+        var service = new CertProfileService(db);
+        var request = Create("digitalSignature", "[]");
+        request.IsCaProfile = true;
+        var parent = await service.CreateAsync(request);
+
+        await CaUsageRefusedAsync(() => service.CreateAsync(Create("", "[]", parent.Id)));
+        await service.CreateAsync(Create("digitalSignature", "[]", parent.Id));
+    }
+
+    [Fact]
+    public async Task A_policy_file_cannot_write_a_ca_key_usage_onto_an_end_entity_profile()
+    {
+        using var db = Catalogued();
+        var sync = new PolicySyncService(db, NullLogger<PolicySyncService>.Instance);
+
+        var result = await sync.SyncFromYamlAsync("profiles:\n  - name: File Leaf\n    keyUsages: '[\"digitalSignature\",\"crlSign\"]'\n    validityPeriodMax: P1Y\n", "cert");
+
+        Assert.Contains("MCA-PRF-004", Assert.Single(result.Errors));
+        Assert.Empty(db.CertProfiles);
+    }
+
     // ── update ───────────────────────────────────────────────────────────
 
     [Fact]

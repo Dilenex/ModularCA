@@ -18,7 +18,7 @@ import { PQC_ONLY_Q1 } from '../pages/pqcOnly';
 import { compositeDescription } from '@shared/compositeMlDsa';
 import { PROTOCOL_PROFILES_GROUP, designatedCertProfileIds, groupLast, offeredCertProfiles, protocolRequestProfileIds, settleCertProfile } from '../pages/requestCertProfiles';
 import { requestFormDescription } from '../pages/requestProfileDescription';
-import { casInScope, certProfilesOf, defaultRequestCaId, requestCas, requestProfilesOf, selectionsForCa, settleCa, signingProfilesOf, splitDesignatedRequestProfiles, splitUsableRequestProfiles } from '../pages/requestCaPicker';
+import { casInScope, certProfilesOf, defaultRequestCaId, requestCaLabel, requestCas, requestProfilesOf, selectionsForCa, settleCa, signingProfilesOf, splitDesignatedRequestProfiles, splitUsableRequestProfiles } from '../pages/requestCaPicker';
 import { BY_HAND_APPROVAL_LINE, ONE_STEP_LINE, issuesInOneStep, oneStepFailure, submitButtonLabel, submittedMessage, type SubmitHow } from '../pages/requestOutcome';
 import { useScope } from '../context/ScopeContext';
 import { certificateGroup, issuerGroup, keysGroup, namesGroup, type ConstraintGroup } from '../pages/profileConstraints';
@@ -53,7 +53,8 @@ import { CardLayout } from '@shared/components/CardLayout';
  * one, or the console's scope names one) that CA is the choice. With several it starts on the
  * default CA when that CA is offered, and opens empty, with the profile pickers disabled,
  * otherwise; once the requester uses the picker, their choice stands. Under a space scope it
- * offers that space's CAs. The CAs are read off the
+ * offers that space's CAs. A CA that is not issuing is marked in the list and holds the submit
+ * button back. The CAs are read off the
  * signing profile rows, so a signing profile with no issuer never reaches the form. Choosing a
  * CA empties the three profile pickers and puts the CA's default signing profile in; the
  * filtering is in `pages/requestCaPicker.ts`.
@@ -1069,6 +1070,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
     // The first thing missing, named beside the button; the button is disabled by the same answer.
     const submitBlock = requestSubmitBlock({
         caChosen: !!chosenCa,
+        caNotIssuing: !!chosenCa?.outOfService,
         requestProfileChosen: !!selectedRequestProfile,
         signingProfileChosen: !!selectedSigningProfile,
         certProfileChosen: !!selectedCertProfile,
@@ -1088,7 +1090,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
     const canSubmit = !loading && submitBlocker === null;
     /** The first thing missing, said beside `field`: nothing while a submission is in flight. */
     const missingAt = (field: RequestSubmitField) => (submitBlock && !loading && submitBlock.field === field
-        ? <FieldHint>{submitBlock.text}</FieldHint>
+        ? <FieldHint tone={field === 'ca' && chosenCa?.outOfService ? 'warn' : undefined}>{submitBlock.text}</FieldHint>
         : null);
 
     const resetForm = () => {
@@ -1256,7 +1258,8 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                             : <label htmlFor="request-ca" className={labelClass}>Certificate Authority</label>}
                         {offeredCas.length === 1 ? (
                             <>
-                                <p id="request-ca" className="py-2 text-sm text-ink">{offeredCas[0].name}</p>
+                                <p id="request-ca" className="py-2 text-sm text-ink">{requestCaLabel(offeredCas[0])}</p>
+                                {missingAt('ca')}
                                 <FieldHint>
                                     {scope.kind === 'ca' ? 'The console is scoped to this CA.'
                                         : scope.kind === 'space' ? 'The only CA of this space you can request from.'
@@ -1274,7 +1277,7 @@ export const CertificateRequestForm: React.FC<CertificateRequestFormProps> = ({ 
                                 >
                                     <option value="">Choose a certificate authority…</option>
                                     {offeredCas.map((ca) => (
-                                        <option key={ca.id} value={ca.id}>{ca.name}{ca.id === defaultCaId ? ' (default)' : ''}</option>
+                                        <option key={ca.id} value={ca.id}>{requestCaLabel(ca, defaultCaId)}</option>
                                     ))}
                                 </select>
                                 {missingAt('ca')}

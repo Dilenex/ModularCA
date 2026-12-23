@@ -26,7 +26,7 @@
          previous provider needed this pin, different numbers. -->
     <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.16" />
     <PackageReference Include="NCrontab.Signed" Version="3.4.0" />
-    <PackageReference Include="YamlDotNet" Version="16.3.0" />
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
     <!-- Fido2 4.0.1 (through ModularCA.Auth) asks for System.Formats.Cbor 9.0.0, which is affected by
          GHSA-vmv3-wvjp-wqpj. The API and the tests take the library from the ASP.NET Core shared
          framework, which is why only this project resolved the package. Lifted to the patched

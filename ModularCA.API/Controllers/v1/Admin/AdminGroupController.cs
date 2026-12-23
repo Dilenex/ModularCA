@@ -404,7 +404,7 @@ public class AdminGroupController(
         await _audit.LogAsync(AuditActionType.GroupCreated, _currentUser.User?.Id, _currentUser.User?.Username,
             "CaGroup", group.Id.ToString(),
             new { group.Name, group.DisplayName, group.TemplateName, group.CertificateAuthorityId },
-            HttpContext.Connection.RemoteIpAddress?.ToString());
+            HttpContext.Connection.RemoteIpAddress?.ToString(), spaceId: group.IsSystemGroup ? null : group.SpaceId);
 
         return CreatedAtAction(nameof(GetById), new { id = group.Id }, new
         {
@@ -547,10 +547,13 @@ public class AdminGroupController(
 
         await _db.SaveChangesAsync();
 
+        // The record is readable by the group's space; a CA of another space is not named in it.
+        var mtlsCaInGroupSpace = group.MtlsSigningCaId == null || await _db.CertificateAuthorities.AsNoTracking()
+            .AnyAsync(c => c.Id == group.MtlsSigningCaId && (c.SpaceId == null || c.SpaceId == group.SpaceId));
         await _audit.LogAsync(AuditActionType.GroupUpdated, _currentUser.User?.Id, _currentUser.User?.Username,
             "CaGroup", group.Id.ToString(),
-            new { request.DisplayName, request.RequiredQuorum, MtlsSigningCaIdChanged = request.MtlsSigningCaIdSent, group.MtlsSigningCaId },
-            HttpContext.Connection.RemoteIpAddress?.ToString());
+            new { request.DisplayName, request.RequiredQuorum, MtlsSigningCaIdChanged = request.MtlsSigningCaIdSent, MtlsSigningCaId = mtlsCaInGroupSpace ? group.MtlsSigningCaId : null },
+            HttpContext.Connection.RemoteIpAddress?.ToString(), spaceId: group.IsSystemGroup ? null : group.SpaceId);
 
         return Ok(new { message = $"Group {group.Name} updated" });
     }
@@ -609,7 +612,7 @@ public class AdminGroupController(
         await _audit.LogAsync(AuditActionType.GroupDeleted, _currentUser.User?.Id, _currentUser.User?.Username,
             "CaGroup", id.ToString(),
             new { group.Name, group.DisplayName },
-            HttpContext.Connection.RemoteIpAddress?.ToString());
+            HttpContext.Connection.RemoteIpAddress?.ToString(), spaceId: group.IsSystemGroup ? null : group.SpaceId);
 
         return Ok(new { message = $"Group {group.Name} deleted" });
     }

@@ -174,8 +174,10 @@ public class AdminSigningProfileController(
     /// <c>allowedEKUs</c> (JSON arrays as text), <c>extendedKeyUsageCritical</c>,
     /// <c>policyOids</c>, <c>policyQualifiersJson</c>, <c>inhibitAnyPolicy</c>,
     /// <c>maxPathLength</c>, the name constraints, <c>isDefault</c>, <c>issuerId</c> (the issuing
-    /// CA's certificate) with <c>caId</c>, <c>caName</c>, <c>caSpaceId</c> and
-    /// <c>caIsDefault</c>, <c>allowedCertProfileIds</c>, <c>inheritsFromId</c>,
+    /// CA's certificate) with <c>caId</c>, <c>caName</c>, <c>caSpaceId</c>,
+    /// <c>caIsDefault</c>, <c>caIsEnabled</c> and <c>caIssuing</c> (false when the CA is disabled,
+    /// in a disabled space or beneath a disabled CA; a request against the profile is then
+    /// refused), <c>allowedCertProfileIds</c>, <c>inheritsFromId</c>,
     /// <c>inheritanceEnabled</c>, and <c>inUse</c>, true when anything still uses the profile (the
     /// usage read says what).
     /// </para>

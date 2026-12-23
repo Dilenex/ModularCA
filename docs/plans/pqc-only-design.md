@@ -207,13 +207,14 @@ explicit classical default key family is refused; ML-DSA-65 is pre-selected; a c
 refused; `SecurityPolicy.PqcOnlySince` is set to setup time; the system signing CA and the helper
 keys follow the existing post-quantum rules.
 
-Seeds, all derived with `PqcOnlyPolicy.Narrow`:
+Seeds:
 
-- Standard certificate profiles: key algorithms ML-DSA-44, -65, -87 and SLH-DSA-SHA2-128F; no key
-  sizes; signature algorithms the three ML-DSA sets, the twelve SLH-DSA sets and the six console
-  composites.
-- CA, infrastructure and per-CA signing profiles: the three ML-DSA sets, the twelve SLH-DSA sets
-  and the six composites.
+- Certificate profiles (CA, infrastructure, Web TLS and end-entity): the lists of a setup outside
+  the mode, classical algorithms and key sizes included. The mode refuses the classical entries
+  and the console shows them grayed out, so turning it off brings them back.
+- Per-CA signing profiles, derived with `PqcOnlyPolicy.Narrow`: the three ML-DSA sets, the twelve
+  SLH-DSA sets and the six composites; the one that issues leaves adds ML-KEM-768, ML-KEM-1024
+  and, for the console certificate, RSA and ECDSA.
 - The SCEP request profile and protocol row are not seeded; MSAE starts off.
 - **Encryption profile** (after ML-KEM slice 1): certificate profile "Encryption (ML-KEM)" with
   key usage keyEncipherment, extended key usage Email Protection, key algorithms ML-KEM-768 and
@@ -331,7 +332,7 @@ Each slice leaves the product working.
 | 3 Configuration | Profile save rule and notices, `ServerKeyOptionsResolver`, scope-aware key defaults, protocol compatibility and defaults, CA form and editors | Save tests; resolver tests; protocol advisory tests; console model tests | M |
 | 4 Reporting and proof | Readiness group (schema v2), `PqcOnlyBreach`, readiness page | **`PqcOnlyGuaranteeTests`**: a world with a classical instance root, a post-quantum root in space B (on), space A (off), and a post-quantum intermediate in B under the classical root; every path with every family; zero breaches from the real scan query; a row written behind the guard's back is found | M |
 | 5 Signer backstop | `SigningRefusalReason.PqcOnly`; key generation, `JudgeCertificate`, `JudgePendingData`, renewal; the wire mapping; the signer is upgraded first | Signer contract tests in process and over gRPC: a classical subject, signing key or path in an in-mode scope is refused even when the node skips its guard | M |
-| 6 Setup | Wizard and bootstrap.yaml `PqcOnly`, post-quantum seeds, "Encryption (ML-KEM)", Web TLS per D4, docs | `PostgresPqcOnlySetupTests`: install with an ML-DSA-65 root; the node starts; seeded lists are post-quantum only; the ML-KEM profile exists; an ECDSA leaf is refused; an ML-DSA leaf is issued; zero breaches | M |
+| 6 Setup | Wizard and bootstrap.yaml `PqcOnly`, post-quantum seeds, "Encryption (ML-KEM)", Web TLS per D4, docs | `PostgresPqcOnlySetupTests`: install with an ML-DSA-65 root; the node starts; seeded certificate profiles list what a classical setup lists; the ML-KEM profile exists; an ECDSA leaf is refused; an ML-DSA leaf is issued; zero breaches | M |
 
 ## 11. Owner decisions
 

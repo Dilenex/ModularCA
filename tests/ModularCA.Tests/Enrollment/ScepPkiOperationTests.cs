@@ -391,6 +391,7 @@ public class ScepPkiOperationTests
         var inner = recipient is KeyAgreeRecipientInformation
             ? OpenKeyAgreement(envelope, requester.Private)
             : recipient.GetContent(requester.Private);
+        Assert.Equal(Asn1Object.FromByteArray(inner).GetEncoded(Asn1Encodable.DL), inner);
         var certsOnly = new CmsSignedData(inner);
         Assert.Empty(certsOnly.GetSignerInfos().GetSigners());
         return (enveloped, recipient, certsOnly.GetCertificates().EnumerateMatches(null).Cast<X509Certificate>().ToList());
@@ -676,15 +677,39 @@ public class ScepPkiOperationTests
         Assert.Equal("0", status);
         Assert.Null(failInfo);
         Assert.Contains(certs, c => c.SubjectDN.ToString().Contains("printer1.lab.test"));
+        Assert.Contains("printer1.lab.test", certs[0].SubjectDN.ToString());
         Assert.Equal("Issued", Assert.Single(h.Db.ScepTransactions).Status);
         Assert.Contains(h.Audit.Entries, e => e.Operation == "PKCSReq" && e.Success && e.Serial != null);
+    }
+
+    /// <summary>
+    /// The micromdm client takes the first certificate of the reply as the one it was issued, and
+    /// reads definite lengths only. The bundle keeps the order it is given, whichever certificate
+    /// is the shorter, and carries no indefinite length.
+    /// </summary>
+    [Fact]
+    public void The_certificate_bundle_keeps_its_order_and_uses_definite_lengths()
+    {
+        var shorter = SelfSigned(Rsa(), "CN=a");
+        var longer = SelfSigned(Rsa(), "CN=a-much-longer-subject-name.lab.test,O=Example Lab,OU=Devices");
+
+        foreach (var order in new[] { new[] { shorter, longer }, new[] { longer, shorter } })
+        {
+            var bundle = ScepService.BuildCertsOnlyPkcs7(order);
+            Assert.Equal(Asn1Object.FromByteArray(bundle).GetEncoded(Asn1Encodable.DL), bundle);
+            var certificates = Org.BouncyCastle.Asn1.Cms.SignedData.GetInstance(
+                Org.BouncyCastle.Asn1.Cms.ContentInfo.GetInstance(Asn1Object.FromByteArray(bundle)).Content).Certificates;
+            Assert.Equal(order[0].GetEncoded(), certificates[0].ToAsn1Object().GetEncoded());
+            Assert.Equal(order[1].GetEncoded(), certificates[1].ToAsn1Object().GetEncoded());
+        }
     }
 
     /// <summary>
     /// A client checks the CertRep's signature before it trusts anything in it. The SignerInfo
     /// named the algorithm the CA certificate was signed with, as a bare OID, while the signer
     /// signed with RSASSA-PSS, so no client could verify a reply from an RSA CA. It names the
-    /// algorithm the signer used, with its parameters.
+    /// algorithm the signer used, and for an RSA CA that is PKCS #1 v1.5: the micromdm client
+    /// refused an RSASSA-PSS SignerInfo outright ("unsupported algorithm 1.2.840.113549.1.1.10").
     /// </summary>
     [Theory]
     [InlineData(false)]
@@ -701,8 +726,7 @@ public class ScepPkiOperationTests
 
         var signer = new CmsSignedData(response).GetSignerInfos().GetSigners().Cast<SignerInformation>().Single();
         var algorithm = signer.SignerInfo.SignatureAlgorithm;
-        if (algorithm.Algorithm.Equals(PkcsObjectIdentifiers.IdRsassaPss))
-            Assert.IsType<RsassaPssParameters>(RsassaPssParameters.GetInstance(algorithm.Parameters));
+        Assert.Equal(PkcsObjectIdentifiers.Sha256WithRsaEncryption, algorithm.Algorithm);
         Assert.True(signer.Verify(h.Ca.Certificate));
         Assert.Equal(fail ? "2" : "0", Read(response).PkiStatus);
     }
@@ -1828,6 +1852,72 @@ public class ScepPkiOperationTests
         Assert.Empty(h.Db.CertificateRequests);
     }
 
+    /// <summary>
+    /// A client that derives its transaction id from its key sends the same id when it renews
+    /// with that key. Once the first exchange's row has passed its lifetime, the id is free again,
+    /// whether or not the scheduled sweep has removed the row yet.
+    /// </summary>
+    [Fact]
+    public async Task A_transaction_id_is_free_again_once_its_row_has_lapsed()
+    {
+        var h = Build(requireApproval: false);
+        var key = Rsa();
+        const string subject = "CN=printer9.lab.test";
+        var (signer, _) = IssuedSigner(h, key, "0A09", subject);
+        var lapsed = TransactionRow(h, "tx-same-key", issued: Guid.NewGuid(), expiresIn: TimeSpan.FromMinutes(-1));
+
+        var renewed = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signer, "17", "tx-same-key", Csr(key, subject)), "lab", "10.0.0.5"));
+        Assert.True(renewed.PkiStatus == "0", string.Join("; ", h.Audit.Entries.Where(e => !e.Success).Select(e => e.Error)));
+        var kept = Assert.Single(h.Db.ScepTransactions);
+        Assert.NotEqual(lapsed, kept.Id);
+        Assert.True(kept.ExpiresAt > DateTime.UtcNow);
+    }
+
+    /// <summary>
+    /// The same client renewing inside the first exchange's lifetime: the row with its id is the
+    /// finished exchange that issued the certificate the renewal is signed with, and gives way.
+    /// The row of an exchange that issued some other certificate stays, and on a database that
+    /// enforces the unique index the request is then refused as a replay.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_renewal_may_reuse_the_transaction_id_of_the_exchange_that_issued_its_signer(bool issuedTheSigner)
+    {
+        var h = Build(requireApproval: false);
+        var key = Rsa();
+        const string subject = "CN=printer10.lab.test";
+        var (signer, row) = IssuedSigner(h, key, "0A10", subject);
+        var earlier = TransactionRow(h, "tx-own", issued: issuedTheSigner ? row.CertificateId : Guid.NewGuid(), expiresIn: TimeSpan.FromMinutes(9));
+
+        var answer = Read(await h.Service.PkiOperationAsync(
+            Message(h.Ca, key, signer, "17", "tx-own", Csr(key, subject)), "lab", "10.0.0.5"));
+
+        if (issuedTheSigner)
+            Assert.True(answer.PkiStatus == "0", string.Join("; ", h.Audit.Entries.Where(e => !e.Success).Select(e => e.Error)));
+        Assert.Equal(issuedTheSigner, h.Db.ScepTransactions.All(t => t.Id != earlier));
+        Assert.Equal(issuedTheSigner ? 1 : 2, h.Db.ScepTransactions.Count());
+    }
+
+    /// <summary>Plants a finished SCEP exchange with <paramref name="transactionId"/> at the harness CA.</summary>
+    private static Guid TransactionRow(Harness h, string transactionId, Guid issued, TimeSpan expiresIn)
+    {
+        var tx = new ModularCA.Shared.Entities.ScepTransactionEntity
+        {
+            CaId = h.Db.CertificateAuthorities.Single().Id,
+            TransactionId = transactionId,
+            Subject = "CN=earlier.lab.test",
+            RequesterPublicKeyHash = new string('0', 64),
+            Status = "Issued",
+            IssuedCertificateId = issued,
+            ExpiresAt = DateTime.UtcNow.Add(expiresIn),
+        };
+        h.Db.ScepTransactions.Add(tx);
+        h.Db.SaveChanges();
+        return tx.Id;
+    }
+
     // The replay refusal is not tested here. It is the unique index on
     // (CaId, TransactionId) that detects a replayed PKCSReq, and EF Core's in-memory provider
     // does not enforce unique indexes, so a second identical request is simply inserted and
@@ -2287,7 +2377,9 @@ public class ScepPkiOperationTests
     {
         var h = Build(requireApproval: false);
         var key = KeyOf(kind);
-        var subject = $"CN=scep-{kind.ToLowerInvariant()}.interop.test,O=Example Lab";
+        // Long enough that the certificate issued is larger than the CA certificate: sorted as a DER
+        // set the CA certificate would come first, which a client that saves the first one must catch.
+        var subject = $"CN=scep-{kind.ToLowerInvariant()}.interop.test,OU=Fixtures for the outside SCEP clients,O=Example Lab";
         var requester = SelfSigned(key, subject);
         var answer = await h.Service.PkiOperationAsync(
             Message(h.Ca, key, requester, "19", "tx-interop", Csr(key, subject), requestCipher: CmsEnvelopedGenerator.Aes128Cbc),

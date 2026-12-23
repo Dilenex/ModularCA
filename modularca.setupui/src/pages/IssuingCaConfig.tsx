@@ -4,7 +4,7 @@ import {
     COMPOSITE_CA_WARNING, COMPOSITE_FAMILY, COMPOSITE_HIGH_COMPUTE_NOTICE, COMPOSITE_WHAT_IT_IS,
     compositeDetail, isHighComputeComposite,
 } from '@shared/compositeMlDsa';
-import { POST_QUANTUM_ROOT_CONSOLE_WARNING, defaultKeyFamilyOf } from '@shared/keyFamily';
+import { POST_QUANTUM_ENROLLMENT_WARNING, POST_QUANTUM_ROOT_CONSOLE_WARNING, defaultKeyFamilyOf } from '@shared/keyFamily';
 import {
     ROOT_KEY_VARIANTS as keySizeOptions, defaultRootKeyVariant, rootKeyVariantLabel, rootKeyVariantOptionLabel, type KeyAlgorithm,
 } from './rootKey';
@@ -119,6 +119,9 @@ const IssuingCaConfig: React.FC<IssuingCaConfigProps> = ({ data, rootCa, orgName
 
                         {issuingCaShowsConsoleWarning(rootCa.keyAlgorithm, data) && (
                             <p id="issuingConsoleCertificateWarning" role="note" className="text-xs text-warn">{POST_QUANTUM_ROOT_CONSOLE_WARNING}</p>
+                        )}
+                        {issuingCaShowsConsoleWarning(rootCa.keyAlgorithm, data) && (
+                            <p id="issuingEnrollmentWarning" role="note" className="text-xs text-warn">{POST_QUANTUM_ENROLLMENT_WARNING}</p>
                         )}
 
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

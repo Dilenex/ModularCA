@@ -716,7 +716,8 @@ public class ScepService : IScepService, IEnrollmentProtocol
             {
                 txRow = null;
                 return PersistTransactionAsync(
-                    authorized, parsedCsr, context, transactionId, sourceIp, row => txRow = row, operation, cmsSignerCert);
+                    authorized, parsedCsr, context, transactionId, sourceIp, row => txRow = row, operation, cmsSignerCert,
+                    isRenewal ? renewal : null);
             },
             AfterProfileValidation = async policy =>
             {
@@ -881,7 +882,9 @@ public class ScepService : IScepService, IEnrollmentProtocol
 
     /// <summary>
     /// Writes the SCEP transaction row, which is also the replay check: the unique index on
-    /// (CaId, TransactionId) is what a replayed PKCSReq collides with.
+    /// (CaId, TransactionId) is what a replayed PKCSReq collides with. A row whose lifetime has
+    /// passed is removed first, and so is the finished exchange that issued the certificate a
+    /// proven renewal is signed with, so a client may keep one transaction id for one key.
     /// </summary>
     /// <remarks>
     /// Runs from the pipeline's post-authorization hook, which is the place in the order it already
@@ -901,6 +904,7 @@ public class ScepService : IScepService, IEnrollmentProtocol
     /// key every SUCCESS answer to this transaction is encrypted to, and the one a client signs its
     /// polls with. Without one, the requested key is recorded.
     /// </param>
+    /// <param name="renewal">The certificate a proven renewal replaces; null for an initial enrollment.</param>
     private async Task<EnrollmentAuthorizedRequest> PersistTransactionAsync(
         EnrollmentAuthorizedRequest authorized,
         CertificateUtil.ParsedCsrInfo parsedCsr,
@@ -909,7 +913,8 @@ public class ScepService : IScepService, IEnrollmentProtocol
         string? sourceIp,
         Action<ScepTransactionEntity> captured,
         string operation = PkcsReqOperation,
-        X509Certificate? requestSigner = null)
+        X509Certificate? requestSigner = null,
+        EnrollmentRenewal? renewal = null)
     {
         if (string.IsNullOrEmpty(transactionId))
             return authorized;
@@ -919,6 +924,23 @@ public class ScepService : IScepService, IEnrollmentProtocol
         var pubKeyHash = Convert.ToHexString(SHA256.HashData(
             requestSigner?.CertificateStructure.SubjectPublicKeyInfo?.GetDerEncoded()
             ?? parsedCsr.PublicKeyDer ?? Array.Empty<byte>()));
+        // A client that derives its transaction id from its key sends the same id when it renews
+        // with that key. Two rows with that id no longer guard anything and are removed first: one
+        // past its lifetime, which the scheduled sweep has not reached yet, and the finished
+        // exchange that issued the very certificate this renewal is signed with. A renewal is
+        // proven before this runs, and a certificate renews once, so a replayed RenewalReq is
+        // refused there and never reaches this row.
+        var caId = context.Ca?.Id;
+        var now = DateTime.UtcNow;
+        Guid? renewedId = renewal?.RenewedCertificateId;
+        var lapsed = await _db.ScepTransactions
+            .Where(t => t.CaId == caId && t.TransactionId == transactionId
+                && (t.ExpiresAt < now
+                    || (renewedId != null && t.Status == TransactionIssued && t.IssuedCertificateId == renewedId)))
+            .ToListAsync();
+        // Removed in the save that writes the new row, so the id is never left without one.
+        _db.ScepTransactions.RemoveRange(lapsed);
+
         var txRow = new ScepTransactionEntity
         {
             CaId = context.Ca?.Id,
@@ -935,8 +957,11 @@ public class ScepService : IScepService, IEnrollmentProtocol
         }
         catch (DbUpdateException)
         {
-            // Duplicate transaction id → replay.
+            // Duplicate transaction id → replay. A row another request or the sweep removed first
+            // lands here too, and is answered the same way.
             _db.Entry(txRow).State = EntityState.Detached;
+            foreach (var row in lapsed)
+                _db.Entry(row).State = EntityState.Detached;
             await LogPkcsReqRejectedAsync(parsedCsr.SubjectName, context, transactionId, sourceIp,
                 "Duplicate SCEP transaction id (replay).", operation);
             throw new ScepRefusalException(FailInfoBadRequest, "Duplicate SCEP transaction id (replay).");
@@ -1832,7 +1857,7 @@ public class ScepService : IScepService, IEnrollmentProtocol
         var content = encapsulatedContent ?? [];
         var cmsContentInfo = new Org.BouncyCastle.Asn1.Cms.ContentInfo(PkcsOids.Data, new DerOctetString(content));
 
-        var resolvedSigAlg = CertificateUtil.NormalizeSigAlgName(KeyAlgorithmPolicy.ResolveSignatureAlgorithmForKey(KeyCodec.PublicKeyOf(caCert)));
+        var resolvedSigAlg = ReplySignatureAlgorithm(KeyCodec.PublicKeyOf(caCert));
         var signatureAlgorithm = SignatureAlgorithm.FromName(resolvedSigAlg).ToAlgorithmIdentifier();
         var digestAlgOid = GetDigestAlgOid(resolvedSigAlg);
 
@@ -1881,6 +1906,16 @@ public class ScepService : IScepService, IEnrollmentProtocol
         var outerContentInfo = new Org.BouncyCastle.Asn1.Cms.ContentInfo(PkcsOids.SignedData, outerSignedData);
         return outerContentInfo.GetDerEncoded();
     }
+
+    /// <summary>
+    /// The algorithm a SCEP reply is signed with. An RSA CA signs it with PKCS #1 v1.5 over
+    /// SHA-256 whatever the node's RSA default is: SCEP clients read no RSASSA-PSS SignerInfo,
+    /// so a reply signed that way delivered nothing while the certificate was already issued.
+    /// </summary>
+    internal static string ReplySignatureAlgorithm(AsymmetricKeyParameter caPublicKey)
+        => caPublicKey is Org.BouncyCastle.Crypto.Parameters.RsaKeyParameters
+            ? "SHA256withRSA"
+            : CertificateUtil.NormalizeSigAlgName(KeyAlgorithmPolicy.ResolveSignatureAlgorithmForKey(caPublicKey));
 
     /// <summary>
     /// Maps a CA certificate's signature algorithm name to the digest OID used for the
@@ -1959,15 +1994,19 @@ public class ScepService : IScepService, IEnrollmentProtocol
     /// Use BouncyCastle's <see cref="CmsSignedDataGenerator"/> to
     /// produce a canonical degenerate PKCS#7 (certs-only, empty signerInfos/digestAlgorithms).
     /// BC handles the ASN.1 tagging corner cases that strict clients (sscep, Cisco IOS) need.
+    /// It is encoded with definite lengths and the certificates in the order given, the issued one
+    /// first. The generator's default, indefinite-length BER, the micromdm client could not read
+    /// ("ber2der: Invalid BER format"); DER sorts the set, which put a shorter CA certificate first,
+    /// and that client takes the first certificate as the one it was issued.
     /// </summary>
-    private static byte[] BuildCertsOnlyPkcs7(IList<X509Certificate> certificates)
+    internal static byte[] BuildCertsOnlyPkcs7(IList<X509Certificate> certificates)
     {
         var generator = new CmsSignedDataGenerator();
         var store = CollectionUtilities.CreateStore(certificates);
         generator.AddCertificates(store);
         var signed = generator.Generate(
             new CmsProcessableByteArray(Array.Empty<byte>()), encapsulate: false);
-        return signed.GetEncoded();
+        return signed.GetEncoded(Asn1Encodable.DL);
     }
 
     /// <summary>
