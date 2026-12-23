@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect } from 'react';
+﻿import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { API_BASE, apiGet, authClient } from '../api/client';
 import { createDpopProof } from '@shared-auth/api/dpop';
@@ -19,6 +19,13 @@ const MfaVerify: React.FC = () => {
 
     const [activeMethod, setActiveMethod] = useState<string>(state?.method || 'totp');
     const [totpCode, setTotpCode] = useState('');
+    const codeField = useRef<HTMLInputElement>(null);
+    // autoFocus alone loses to the sign-in button, which still holds focus while this page mounts.
+    useEffect(() => {
+        if (activeMethod !== 'totp') return;
+        const id = window.setTimeout(() => codeField.current?.focus(), 0);
+        return () => window.clearTimeout(id);
+    }, [activeMethod]);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [mtlsInfo, setMtlsInfo] = useState<{ enabled: boolean; subdomain?: string } | null>(null);
@@ -254,6 +261,7 @@ const MfaVerify: React.FC = () => {
                                 value={totpCode}
                                 onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ''))}
                                 placeholder="000000"
+                                ref={codeField}
                                 autoFocus
                                 required
                             />

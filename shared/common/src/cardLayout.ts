@@ -30,6 +30,14 @@ export const EMPTY_PAGE_MAX_CARDS = 2;
 /** Small cards beyond this many that all fit one row at their asks take one row instead of rows of four. */
 export const SMALL_ROW_MIN_CARDS = 4;
 
+/** In plain flow (under the phone width), a card asking for no more than this sits two to a row: a count tile, not a list or a table. */
+export const NARROW_PAIR_MAX_ASK_PX = 200;
+
+/** Whether a card in plain flow shares its row with another: a count tile, never a static card (a notice or a strip above the others). */
+export function pairsInFlow(card: { ask: number; static?: unknown }): boolean {
+    return !card.static && card.ask > 0 && card.ask <= NARROW_PAIR_MAX_ASK_PX;
+}
+
 const EPS = 1e-6;
 
 /** A card's kind, from its ask alone, never from the screen. */

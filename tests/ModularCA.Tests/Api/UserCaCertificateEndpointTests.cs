@@ -157,7 +157,7 @@ public sealed class UserCaCertificateEndpointTests
     }
 
     [Fact]
-    public async Task The_list_marks_only_a_certificate_signed_by_its_own_key_as_self_signed()
+    public async Task The_list_marks_self_signed_by_signature_and_leaves_out_a_root_no_ca_holds()
     {
         using var db = InMemoryDbContextFactory.Create();
         var w = Seed(db);
@@ -179,7 +179,8 @@ public sealed class UserCaCertificateEndpointTests
 
         Assert.Equal(linkRow.Issuer, linkRow.SubjectDN);
         Assert.True(items.Single(c => c.CertificateId == w.CaCert.CertificateId).SelfSigned);
-        Assert.True(items.Single(c => c.CertificateId == oldRow.CertificateId).SelfSigned);
+        // Self-signed and held by no CA: what a failed CA creation left behind, not a trust anchor.
+        Assert.DoesNotContain(items, c => c.CertificateId == oldRow.CertificateId);
         Assert.False(items.Single(c => c.CertificateId == linkRow.CertificateId).SelfSigned);
     }
 

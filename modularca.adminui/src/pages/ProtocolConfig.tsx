@@ -271,9 +271,9 @@ const ProtocolConfig: React.FC = () => {
                 return (
                     <button type="button" aria-pressed={pressed} aria-label={label} title={label}
                         onClick={(e) => { e.stopPropagation(); open(ca.id, protocol); }}
-                        className={`text-left rounded px-1 py-0.5 focus-visible:outline-2 focus-visible:outline-accent ${pressed ? 'bg-accent-soft ring-2 ring-accent' : 'hover:bg-hover'}`}>
+                        className={`inline-flex flex-col items-start text-left rounded px-1 py-0.5 focus-visible:outline-2 focus-visible:outline-accent ${pressed ? 'bg-accent-soft ring-2 ring-accent' : 'hover:bg-hover'}`}>
                         <StatusBadge status={CELL_BADGE[state]} label={cellWords(ca, protocol)} />
-                        {lacksRequestProfile(rowOf(ca, protocol)) && <span className="block text-[10px] text-warn mt-0.5">No request profile</span>}
+                        {lacksRequestProfile(rowOf(ca, protocol)) && <span className="text-[10px] text-warn mt-0.5">No request profile</span>}
                     </button>
                 );
             },

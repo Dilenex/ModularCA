@@ -517,7 +517,7 @@ export function DataTable<Row>({
                     {narrow && sortableCols.length > 0 && (
                         <select aria-label="Sort by" value={sortOptionValue(sort)}
                             onChange={(e) => applySort(sortFromOptionValue(e.target.value))}
-                            className="max-w-[12rem] px-2 py-1 text-xs bg-raised border border-line-strong rounded text-ink focus:outline-none focus:border-accent">
+                            className="max-w-full min-w-0 px-2 py-1 text-xs bg-raised border border-line-strong rounded text-ink focus:outline-none focus:border-accent">
                             <option value="">Sort: as listed</option>
                             {sortableCols.map((c) => (
                                 <React.Fragment key={c.key}>

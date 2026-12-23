@@ -31,7 +31,7 @@ namespace ModularCA.API.Controllers.v1.User
         /// <para>
         /// A caller who requests certificates instance-wide sees every CA certificate; any other
         /// caller sees those of the CAs inside their spaces. The instance's own signing
-        /// certificate is never listed.
+        /// certificate is never listed, and neither is a self-signed CA certificate that no CA holds.
         /// </para>
         /// <para>
         /// Answers <c>{ total, page, pageSize, totalPages, items }</c>. Each item carries
@@ -59,6 +59,20 @@ namespace ModularCA.API.Controllers.v1.User
             var caCerts = certs
                 .Where(c => c.IsCA && !(c.SubjectDN?.Contains("System Signing CA") ?? false))
                 .ToList();
+
+            // A self-signed CA certificate no CA holds is what a failed CA creation left behind
+            // before 0.5.0: it is not a trust anchor of this instance and is not offered as one.
+            var held = (await _db.CertificateAuthorities.AsNoTracking().Where(ca => ca.CertificateId != null)
+                    .Select(ca => ca.CertificateId!.Value).ToListAsync())
+                .Concat(await _db.CaKeyGenerations.AsNoTracking().Select(g => g.HeadCertificateId).ToListAsync())
+                .ToHashSet();
+            // Issued to its own name is not enough: a re-keyed root's link certificate is too, and stays.
+            var unheld = caCerts
+                .Where(c => !held.Contains(c.CertificateId) && string.Equals(c.SubjectDN, c.Issuer, StringComparison.Ordinal))
+                .ToList();
+            await MarkSelfSignedAsync(unheld);
+            var leftBehind = unheld.Where(c => c.SelfSigned == true).Select(c => c.CertificateId).ToHashSet();
+            caCerts = caCerts.Where(c => !leftBehind.Contains(c.CertificateId)).ToList();
 
             var fence = SpaceFence.From(HttpContext, ModularCA.Shared.Authorization.Capabilities.CertRequest);
             if (!fence.InstanceWide)

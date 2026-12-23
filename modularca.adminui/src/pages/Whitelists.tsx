@@ -90,6 +90,7 @@ function createBody(form: FormState) {
  * "+N more" after the first addresses: a button that shows the rest on hover and on keyboard
  * focus, and reads them to a screen reader through aria-describedby. The list is placed against
  * the window, so the table's scrolling box does not clip it; a click does not expand the row.
+ * While hidden, the list stays inside the cell's box, so a cut-off cell does not widen the page.
  */
 const MoreAddresses: React.FC<{ rest: string[] }> = ({ rest }) => {
     const id = React.useId();
@@ -100,7 +101,7 @@ const MoreAddresses: React.FC<{ rest: string[] }> = ({ rest }) => {
     };
     const hide = () => setAt(null);
     return (
-        <>
+        <span className="relative">
             <button type="button" aria-describedby={id} onMouseEnter={show} onMouseLeave={hide} onFocus={show} onBlur={hide}
                 onClick={(e) => e.stopPropagation()} onKeyDown={(e) => { if (e.key === 'Escape') hide(); }}
                 className="font-sans text-ink-muted underline decoration-dotted underline-offset-2 hover:text-ink rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-accent">
@@ -110,7 +111,7 @@ const MoreAddresses: React.FC<{ rest: string[] }> = ({ rest }) => {
                 className={at ? 'fixed z-50 w-60 max-h-72 overflow-y-auto rounded-md border border-line bg-raised px-3 py-2 data-mono text-xs text-ink shadow-lg' : 'sr-only'}>
                 {rest.map((c) => <span key={c} className="block">{c}</span>)}
             </span>
-        </>
+        </span>
     );
 };
 

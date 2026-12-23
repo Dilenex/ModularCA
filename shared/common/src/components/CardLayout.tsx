@@ -5,7 +5,7 @@
  */
 import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-    CARD_GAP_PX, cardBlock, cardBoxStyle, cardDataAttributes, cardFlowOrder, cardHeaderStyle, samePlacement, settleCardLayout,
+    CARD_GAP_PX, cardBlock, cardBoxStyle, cardDataAttributes, cardFlowOrder, cardHeaderStyle, pairsInFlow, samePlacement, settleCardLayout,
     type CardHeights, type CardPlan, type PlacedCard, type CardSettlement, type CardSpec, type CardStatic,
 } from '../cardLayout';
 import { useNarrowScreen } from '../hooks/useNarrowScreen';
@@ -73,7 +73,7 @@ function insideStretchedCard(node: Node): boolean {
  *
  * While the window is under the phone width (useNarrowScreen, the line DataTable switches to
  * cards at), and until the cards are first measured, the cards are in plain document flow in zone
- * order. The window decides, not the container: a 1024 px window leaves 752 px beside the menu,
+ * order, each full width except count tiles, which sit two to a row. The window decides, not the container: a 1024 px window leaves 752 px beside the menu,
  * which is a tablet's layout, not a phone's. Otherwise each card is absolutely placed and the container gets an explicit
  * height; the DOM order is the reading order, so keyboard order follows what the eye sees. Cards
  * that end short of the container are centered as a block, and `header` gets the block's left
@@ -196,7 +196,12 @@ export function CardLayout({ cards, header, headerClassName = 'space-y-4 sm:spac
         : cardFlowOrder(specs);
     const containerStyle: React.CSSProperties = placed
         ? { position: 'relative', height: placed.height, minWidth: 0 }
-        : { display: 'flex', flexDirection: 'column', gap: CARD_GAP_PX, minWidth: 0 };
+        : { display: 'flex', flexWrap: 'wrap', gap: CARD_GAP_PX, minWidth: 0 };
+    // In flow a card is full width, but count tiles sit two to a row.
+    const flowBasis = (id: string): string => {
+        const card = byId.get(id);
+        return card && pairsInFlow(card) ? `calc(50% - ${CARD_GAP_PX / 2}px)` : '100%';
+    };
 
     return (
         <>
@@ -206,7 +211,7 @@ export function CardLayout({ cards, header, headerClassName = 'space-y-4 sm:spac
             <div ref={container} className={className} style={containerStyle}>
                 {list.map((c) => (
                     <div key={c.id} ref={refFor(c.id)} {...cardDataAttributes(c)}
-                        style={{ display: 'grid', minWidth: 0, ...(c.box ? cardBoxStyle(c.box) : null) }}>
+                        style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', minWidth: 0, ...(c.box ? cardBoxStyle(c.box) : { flex: `1 1 ${flowBasis(c.id)}` }) }}>
                         {byId.get(c.id)?.content}
                     </div>
                 ))}

@@ -524,8 +524,8 @@ update helper.
 
 #### The migrations
 
-The application database gets 28 migrations, the first five from the first part. The audit
-database gets none. Ten change data on an upgraded install; the rest add tables, columns or
+The application database gets 30 migrations, the first five from the first part. The audit
+database gets none. Twelve change data on an upgraded install; the rest add tables, columns or
 indexes, and a new column is empty or holds its default.
 
 | Migration | What it does to existing data |
@@ -546,6 +546,8 @@ indexes, and a new column is empty or holds its default.
 | `CertificateKeyFingerprints` | Adds to certificates the fingerprint of their key, a table of the fingerprints of a composite key's two parts, and to compliance findings the revoked certificate that raised one, all empty, with an index on each. Building the index on certificates reads the table once and holds back writes to it, not reads, while it does. Each start then fills the fingerprints in the background; until a certificate's is filled, the compromised-key check reads the certificate itself. |
 | `SessionsNotValidBefore` | Adds to accounts the time all their sessions were last ended, empty on every account. An empty value refuses nothing; from now on, ending every session of an account refuses a refresh token from a session that began before then. |
 | `RequestSupersedesCertificate` | Adds to requests the certificate a reissue waiting for approval replaces, empty, and to certificates a mark that a reissue kept the certificate valid. The mark is set on every certificate already marked reissued and not revoked, so each can still be renewed as before the upgrade; every other certificate reads false. From now on a reissued certificate is renewed only when its reissue kept it valid. |
+| `WebTlsRequestsLeaveTheSystemProfile` | 0.4.5's request profile "Web TLS (Internal)" issued under "Web TLS Certificate Profile", which 0.5.0 keeps for the console's own certificate. Request profiles that used it, their open requests and the certificates people requested under it now name "TLS Server", so they can still be requested, reissued and renewed: a renewal follows the "TLS Server" rules. Issued certificates are not altered, the console's own certificate keeps its profile, and nothing moves where the instance has no instance-wide "TLS Server" profile. |
+| `WebTlsInternalDescription` | Replaces the description 0.4.5 gave "Web TLS (Internal)", which called it the console's own certificate, where nobody edited it. |
 
 Going back to 0.4.5 means restoring the 0.4.5 backup taken before the upgrade ("Going back to
 0.4.5", below).

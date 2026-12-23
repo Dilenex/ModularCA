@@ -2049,6 +2049,48 @@ public class PostgresUpgradeHarnessTests
             Assert.Contains(migration.DownOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.DropColumnOperation>(),
                 d => (d.Table, d.Name) == ("Certificates", "KeptValidAfterReissue"));
         }
+
+        /// <summary>
+        /// <c>WebTlsRequestsLeaveTheSystemProfile</c>, read without a database: one statement that
+        /// moves request profiles, requests people made and their certificates off the console's
+        /// profile, leaves the system's own rows, and does nothing without both profiles.
+        /// </summary>
+        [Fact]
+        public void Requests_under_the_console_profile_move_to_tls_server_and_system_rows_stay()
+        {
+            using var current = CreateApp("Host=localhost;Database=none;Username=none;Password=none");
+            var assembly = current.GetService<IMigrationsAssembly>();
+            var (_, type) = Assert.Single(assembly.Migrations, m => m.Key.EndsWith("_WebTlsRequestsLeaveTheSystemProfile", StringComparison.Ordinal));
+            var migration = assembly.CreateMigration(type, current.Database.ProviderName!);
+
+            var sql = Assert.Single(migration.UpOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>()).Sql;
+            Assert.Single(migration.UpOperations);
+            Assert.Contains("IF web IS NULL OR tls IS NULL THEN RETURN; END IF;", sql);
+            Assert.Contains("\"SpaceId\" IS NULL AND \"CertificateAuthorityId\" IS NULL", sql);
+            Assert.Contains("UPDATE \"RequestProfiles\" SET \"DefaultCertProfileId\" = tls WHERE \"DefaultCertProfileId\" = web;", sql);
+            Assert.Contains("WHERE \"CertProfileId\" = web AND NOT \"IsInfrastructureCert\";", sql);
+            Assert.Contains("AND NOT EXISTS (SELECT 1 FROM \"CertificateRequests\" r", sql);
+            Assert.Empty(migration.DownOperations);
+        }
+
+        /// <summary>
+        /// <c>WebTlsInternalDescription</c>, read without a database: one statement that rewrites
+        /// only the description 0.4.5 seeded, on the profile of that name.
+        /// </summary>
+        [Fact]
+        public void The_seeded_description_of_web_tls_internal_is_replaced_where_unedited()
+        {
+            using var current = CreateApp("Host=localhost;Database=none;Username=none;Password=none");
+            var assembly = current.GetService<IMigrationsAssembly>();
+            var (_, type) = Assert.Single(assembly.Migrations, m => m.Key.EndsWith("_WebTlsInternalDescription", StringComparison.Ordinal));
+            var migration = assembly.CreateMigration(type, current.Database.ProviderName!);
+
+            var sql = Assert.Single(migration.UpOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>()).Sql;
+            Assert.Single(migration.UpOperations);
+            Assert.Contains("WHERE \"Name\" = 'Web TLS (Internal)'", sql);
+            Assert.Contains("AND \"Description\" = 'Management UI Web TLS certificate (bootstrap + admin reissue).", sql);
+            Assert.DoesNotContain("Management UI", sql[..sql.IndexOf("WHERE", StringComparison.Ordinal)]);
+        }
     }
 
     /// <summary>
