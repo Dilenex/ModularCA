@@ -100,7 +100,7 @@ public sealed class WebTlsReissueWriteTests
         Assert.Contains(w.Audit.Entries, e => e.Action == ModularCA.Shared.Enums.AuditActionType.CertificateReissued);
     }
 
-    [FilePermissionsFact]
+    [ReadOnlyFileRefusesReplacementFact]
     public async Task A_password_that_cannot_be_saved_is_a_500_and_the_earlier_file_is_back()
     {
         using var w = await WebTlsWorld.CreateAsync();

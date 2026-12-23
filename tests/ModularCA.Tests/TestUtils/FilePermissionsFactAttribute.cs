@@ -22,3 +22,18 @@ public sealed class FilePermissionsFactAttribute : FactAttribute
     /// </summary>
     public static bool RunningAsRoot => !OperatingSystem.IsWindows() && Environment.UserName == "root";
 }
+
+/// <summary>
+/// A <see cref="FactAttribute"/> for a test that relies on a read-only file refusing to be
+/// replaced. Only Windows refuses: on Linux and macOS a rename over a read-only file succeeds
+/// when its folder is writable, so there the test is reported as skipped.
+/// </summary>
+public sealed class ReadOnlyFileRefusesReplacementFactAttribute : FactAttribute
+{
+    /// <summary>Skips the test on systems where a read-only file can be replaced by a rename.</summary>
+    public ReadOnlyFileRefusesReplacementFactAttribute()
+    {
+        if (!OperatingSystem.IsWindows())
+            Skip = "A read-only file is replaced by a rename on this system.";
+    }
+}
